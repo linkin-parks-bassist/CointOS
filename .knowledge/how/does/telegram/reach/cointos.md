@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-25T09:18:40+11:00"
+revised_at: "2026-11-25T15:20:15+11:00"
 ---
 
-Coin is the independent Telegram service in cointos/coin.py. Credentials remain outside source. The daemon owns task lifecycle/inbox delivery; Coin owns conversational intake, replies and dispatch coordination.
+Coin is the CointOS Telegram service in cointos/coin.py. Amateur's standalone transport is owned by agent-events. The daemon owns task lifecycle/inbox delivery; Coin owns conversational intake, replies and dispatch coordination.
 
 ## Five separate outcomes
 
@@ -15,7 +15,7 @@ Coin is the independent Telegram service in cointos/coin.py. Credentials remain 
 
 ## Operation
 
-Polling is independent of model work, wakes, attachment filesystem work and progress observation. Foreground tools still delay fresh-input admission. Plain text takes precedence; initial conversational admission is half history_messages and genuinely new arrivals may extend to history_messages. History batches twenty down by seven to thirteen; the archive survives. All accepted outgoing parts, including partial sends and notices, enter one locked archive with chat-scoped IDs. Mid-turn outgoing deliveries join the next prompt. Acceptance logs use hashes/IDs rather than text or credentials.
+Polling is independent of model work, wakes, attachment filesystem work and progress observation. Foreground tools still delay fresh-input admission. Plain text takes precedence; initial conversational admission is half history_messages and genuinely new arrivals may extend to history_messages. History uses configured threshold/front-discard counts, currently 50/20; ordinary archives survive. All accepted outgoing parts, including partial sends and notices, enter one locked archive with chat-scoped IDs. Mid-turn outgoing deliveries join the next prompt. Acceptance logs use hashes/IDs rather than text or credentials.
 
 Captionless attachments save/route without model turns or history slots. Standing attachment_route rules have no expected-total quota; collisions preserve existing files and receipts prevent resurrection of organised files. Focused attachment/history owners define replay contracts.
 

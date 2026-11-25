@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-16T11:21:21+11:00"
+revised_at: "2026-11-25T15:16:13+11:00"
 ---
 
-Cointel is three separate bot identities on one CointOS daemon, ledger, scheduler, gateway and shared local model runner. The three-installation experiment has been rolled back; do not deploy separate daemons for these identities.
+Cointel has three separate bot identities sharing the local model gateway. Professional and Personal run as CointOS Coins. Amateur runs in the standalone agent-runtime/agent-events profile; its deployment owner is agent-events:how/to/migrate/cointel/amateur.md. The former three-CointOS-installation experiment remains rolled back; do not duplicate model daemons.
 
 - Cointel Professional is stationed in `~/Work` and serves employee work under professional disclosure policy.
 - Cointel Amateur is stationed in `~` and serves general workstation tasks.
@@ -15,4 +15,4 @@ Each identity requires independent bot credentials, name, identity slug, convers
 
 `config/coins/*.json` and `cointos/coins.py` define profiles. `COINTEL` selects the profile, `state/coin-<identity>` separates archives, and the gateway conversation owner is `<identity>/<user digest>`. `how/do/the/cointel/identities/run.md` owns deployment and assisted qualification. Knowledge access remains governed by root policy; identity selection grants no additional access.
 
-One daemon and all three identity services are active after the resident-lifetime repair. The user accepts correctly stationed bots with separate identities and conversations; hard filesystem confinement is not required or planned. Durable generic intake remains unfinished. Personal data must remain outside hosted debugging context.
+One CointOS daemon serves the remaining Professional and Personal Coin services and Amateur's ordinary OpenAI endpoint binding. The old Amateur Coin service is disabled and ownership-guarded while the new profile polls its bot. The user accepts correctly stationed bots with separate identities and conversations; hard filesystem confinement is not required or planned. Durable generic intake remains unfinished. Hosted code helpers receive source-only copies and generated fixtures; Coin logs and all personal data remain excluded.
