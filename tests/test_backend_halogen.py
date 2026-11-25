@@ -180,11 +180,14 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
         self.finished = False
         self.native_done = {}
         self.cache_seen = None
+        self.keeps = []
+        self.released_handles = []
         test = self
         class Engine:
             slots = asyncio.Semaphore(1)
             info = {'version': '0.20.5', 'ctx': 131072}
             async def generate(self, ids, count, eos, **kw):
+                test.keeps.append((kw['keep'], kw['keep_end']))
                 kw['progress'].put_nowait({'cache': len(ids) if test.cache_seen is None else test.cache_seen})
                 await asyncio.sleep(0)
                 yield 3, None, None
@@ -193,7 +196,7 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
                 test.finished = True
                 yield None, {'reason': 'length', 'decode_ms': 100, 'prefill_ms': 0, 'kept': 1, **test.native_done}, None
             async def release(self, handle):
-                pass
+                test.released_handles.append(handle)
         class App:
             def post(self, path):
                 def register(fn):
@@ -308,3 +311,16 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
         result=await self.call({'op':'prefill','lane':0,'tokens':list(range(2048))+[3,4,9],
                                 'held':2050,'max_input_tokens':1024})
         self.assertIn('lost:',result['error'])
+
+    async def test_prompt_pin_survives_tail_replacement_and_all_release_with_owner(self):
+        self.release.set()
+        await self.call({'op':'prefill','lane':0,'tokens':[1,2],'held':0,'max_input_tokens':1024})
+        prompt=self.keeps[-1][0]
+        await self.call({'op':'think','lane':0,'tokens':[1,2],'held':2,'max_new':2,'max_input_tokens':1024})
+        first_tail=self.keeps[-1][0]
+        await self.call({'op':'think','lane':0,'tokens':[1,2,3,4],'held':4,'max_new':2,'max_input_tokens':1024})
+        second_tail=self.keeps[-1][0]
+        self.assertEqual([end for _,end in self.keeps],[False,True,True])
+        self.assertEqual(self.released_handles,[first_tail])
+        await self.call({'op':'release_residents','owners':['fixture']})
+        self.assertEqual(set(self.released_handles),{prompt,first_tail,second_tail})

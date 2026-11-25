@@ -67,8 +67,9 @@ def install(app, tok, engine):
                 if op == 'release_residents':
                     for owner in body['owners']:
                         state = owners.pop(owner, None)
-                        if state and state.get('handle'):
-                            await engine.release(state['handle'])
+                        for field in ('handle', 'prompt_handle'):
+                            if state and state.get(field):
+                                await engine.release(state[field])
                     return {'result': {}}
                 if op not in ('prefill', 'think'):
                     raise ValueError('unsupported control operation')
@@ -92,8 +93,11 @@ def install(app, tok, engine):
                 ctl = {}
                 lost = False
                 cache_seen = None
-                old_handle = state.get('handle')
-                next_handle = secrets.randbits(62) + 1 if op == 'think' else None
+                # Keep the prompt boundary independently of the generated tail:
+                # a re-rendered reply can invalidate the latter on the next call.
+                handle_field = 'handle' if op == 'think' else 'prompt_handle'
+                old_handle = state.get(handle_field)
+                next_handle = secrets.randbits(62) + 1
                 released = False
                 async def watch():
                     nonlocal lost, cache_seen, released
@@ -137,7 +141,7 @@ def install(app, tok, engine):
                     engine.slots.release()
                     if old_handle and not released:
                         await engine.release(old_handle)
-                    state['handle'] = next_handle if done and done.get('kept', 0) else None
+                    state[handle_field] = next_handle if done and done.get('kept', 0) else None
                 if lost:
                     state['tokens'] = []
                     return {'error': f'lost: engine retained {cache_seen} of {held} prefix tokens'}
