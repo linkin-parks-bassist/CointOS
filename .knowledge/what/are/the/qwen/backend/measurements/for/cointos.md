@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-25T22:43:41+11:00"
+revised_at: "2026-11-25T23:07:27+11:00"
 ---
 
-The earlier abliterated target-only observation measured 8.61–9.40 native tokens/s at ~67k/96k contexts with zero drafts (/tmp/cointos-speed-live-a.json). Its twelve checkpoint switches had medians 4.039 seconds save, 2.889 restore and 6.896 total, using ~6.57/4.76 GB RAM snapshots; component serialization/checksum/copy costs were not isolated. That path violated the resident-pointer requirement. That historical path was replaced by canonical Qwen/DFlash with V10 switching. Current Halogen/QFN qualification belongs to how/to/integrate/halogen/with/cointos.md; its84–85native tokens/s differs from gateway wall throughput. Measurements below concern older engines/settings, not current deployment. Draft precision has its owner.
+The earlier abliterated target-only observation measured 8.61–9.40 native tokens/s at ~67k/96k contexts with zero drafts (/tmp/cointos-speed-live-a.json). Its twelve checkpoint switches had medians 4.039 seconds save, 2.889 restore and 6.896 total, using ~6.57/4.76 GB RAM snapshots; component serialization/checksum/copy costs were not isolated. That path violated the resident-pointer requirement. That historical path was replaced by canonical Qwen/DFlash with V10 switching. Current Halogen/QFN performance belongs to what/is/the/current/halogen/performance/qualification/for/cointos.md;84–85 tokens/s was narrow native qualification. Measurements below concern older engines/settings, not current deployment. Draft precision has its owner.
 
 A captured-agent v7 trace at 38,080 occupied tokens is 96.76% GPU-kernel busy during generation: 61.6% of summed kernel time in quantized verification and 23.5% in attention. Normal/profiled/normal vectors and draft counts match; unprofiled controls range 17.03–19.29 native tokens/s. This establishes neither speedup nor precise profiler overhead (native-profile-20261019/replay-kernels/{run,profile-summary}.json).
 
