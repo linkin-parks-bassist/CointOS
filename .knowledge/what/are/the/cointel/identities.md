@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-25T22:02:12+11:00"
+revised_at: "2026-11-25T22:30:07+11:00"
 ---
 
-Cointelamateur, Cointelprofessional and Cointelpersonal are three independent bot identities in the standalone agent-runtime/agent-events profile cointelamateur-go on loopback 4212/4222. Names are one word. Cointelamateur's role is solely non-sensitive work. David reported that Cointelprofessional disclosed work information to it; until locally reviewed, Amateur's current history must therefore be treated as potentially sensitive rather than exposed to hosted debugging. Cointelprofessional and Cointelpersonal handle sensitive data. Do not treat professional logs as non-sensitive or expose them to hosted models. The existing CointOS gateway supplies shared local QFN inference; do not create duplicate model daemons. The factory remains disabled.
+Cointelamateur, Cointelprofessional and Cointelpersonal are three independent bot identities in the standalone agent-runtime/agent-events profile cointel on loopback 4212/4222. Names are one word. Cointelamateur's role is solely non-sensitive work. David reported that Cointelprofessional disclosed work information to it; until locally reviewed, Amateur's current history must therefore be treated as potentially sensitive rather than exposed to hosted debugging. Cointelprofessional and Cointelpersonal handle sensitive data. Do not treat professional logs as non-sensitive or expose them to hosted models. The existing CointOS gateway supplies shared local QFN inference; do not create duplicate model daemons. The factory remains disabled.
 
 Cointelprofessional is stationed in ~/Work, Cointelpersonal in ~/Personal, and Cointelamateur at ~/ with personal folder ~/.local/share/agents/cointelamateur. Its cwd is independent of filesystem grants and KT startup runs from its personal folder. Grants overlapping ~/Personal are permitted only for cointelpersonal and its actual descendants, including ancestor-directory grants. Personal content must never enter hosted inference or hosted code helpers. Personal's persistent runtime suppresses diagnostics and completed native-session copies; events retain rolling context, deliberately saved knowledge/files and unfinished obligations. Children retain ordinary storage by default while preserving locality and grants.
 

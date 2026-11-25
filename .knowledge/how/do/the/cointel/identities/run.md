@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-11-25T20:14:41+11:00"
+revised_at: "2026-11-25T22:30:07+11:00"
 ---
 
-Cointelamateur, Cointelprofessional and Cointelpersonal run in the shared standalone agent-runtime/agent-events profile cointelamateur-go. The CointOS gateway on port4200 supplies local inference; the standalone controllers use4212/4222. Current identity boundaries and migration evidence have one owner:
+Cointelamateur, Cointelprofessional and Cointelpersonal run in the shared standalone agent-runtime/agent-events profile cointel. The CointOS gateway on port4200 supplies local inference; the standalone controllers use4212/4222. Current identity boundaries and migration evidence have one owner:
 
 ![[what/are/the/cointel/identities.md]]
 
-Use agent-console tui --profile cointelamateur-go --identity cointelamateur --popup to open the retained native session, replacing the identity as needed. The dashboard is http://127.0.0.1:4222/dashboard. A TUI assistant answer is not evidence of a Telegram send; verify the user.messages publication and sink receipt.
+Use agent-console tui --profile cointel --identity cointelamateur --popup to open the retained native session, replacing the identity as needed. The dashboard is http://127.0.0.1:4222/dashboard. A TUI assistant answer is not evidence of a Telegram send; verify the user.messages publication and sink receipt.
 
 Legacy cointel-<profile>-coin.service units are disabled and ownership-guarded. Their state/coin-<identity> archives and wake registries are frozen rollback evidence. COINTEL=<profile> selects historical configuration through cointos/coins.py; these units must not become duplicate Telegram pollers. The removed three-installation deployment must not return. The historical cointos-coin.service remains disabled.
 

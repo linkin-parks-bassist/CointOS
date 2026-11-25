@@ -542,8 +542,8 @@ TOOLS = [coin_telegram.DISCOVERY, coin_telegram.DOWNLOAD, *[coin_telegram.declar
     tool("send", "Send a direct reply now; the turn continues. Use report_result for unsolicited completion/milestone announcements. All Telegram text must come from the model; never send a canned queued receipt or forward system warnings.", {"message": {"type": "string"}}, ["message"]),
     tool("done", "End this turn silently. Ordinary model output is internal and never sent to Telegram. Use send or report_result explicitly to deliver a message."),
 ]
-INPUT_GUIDANCE = ("(This is the current pending input, durably saved. Use tools as needed, then send the answer; "
-                  "no preliminary acknowledgement is required. Never claim unperformed work is complete. Dispatch using dispatch or "
+INPUT_GUIDANCE = ("(This is the current pending input, durably saved. For a new user Telegram message, acknowledge immediately before task work; "
+                  "automated events need no user acknowledgement. Then use tools and send useful results. Never claim unperformed work is complete. Dispatch using dispatch or "
                   "queue_item; always defer substantive searches, record updates, diagnostics and execution. "
                   "For unclear work, dispatch an Operator to determine how to dispatch its execution. "
                   "Use update_work for a continuation to an existing dispatched owner; do not kill/revise it. "

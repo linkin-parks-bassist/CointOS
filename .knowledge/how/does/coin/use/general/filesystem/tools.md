@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-16T10:34:12+11:00"
+revised_at: "2026-11-25T22:34:06+11:00"
 ---
 
-Coin may use tools or dispatch before replying; no preliminary acknowledgement is required. The runner refuses silent completion until newly admitted user input has an accepted nonempty reply; later input reopens that obligation. Stable schemas retain prefix reuse. The completion guard does not prove truthful wording or timely replies. Searches, record updates, diagnostics and execution remain delegated by guidance; super trivial lookups may stay in the conversational turn. General tools are available before or after a reply.
+Acknowledge user Telegram messages before work; automated events need no acknowledgement. The runner refuses silent completion until newly admitted user input has an accepted nonempty reply; later input reopens that obligation. Stable schemas retain prefix reuse. The completion guard does not prove truthful wording or timely replies. Searches, record updates, diagnostics and execution remain delegated by guidance; super trivial lookups may stay in the conversational turn. General tools are available before or after a reply.
 
 Coin retains Bash/filesystem capabilities. Its home station has everything; mcp_tools/mcp_call reach configured local MCP servers (how/do/cointos/stations/work.md). run_command(command, cwd?, timeout?) runs Bash as the local user, defaulting to home, and returns stdout/stderr, actual exit code and success. Recognized grep/rg/find/fd/locate/ag/ack shell searches have a five-second coin.search_seconds ceiling even if a longer timeout is requested. Timeout kills the process group. Other commands retain their existing timeout; arbitrary search programs are not detected. An observed recursive home grep blocked Coin for 28 minutes scanning build RPMs because downstream exclusions filtered results rather than pruning traversal. Killing that grep released the tool wait and Coin resumed model reading while the worker waited. This establishes foreground tool blocking, not compaction causation. Search timeouts are deployed; new-message interruption remains unresolved.
 
