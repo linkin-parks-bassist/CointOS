@@ -1,17 +1,11 @@
 ---
 status: green
-revised_at: "2026-11-25T15:17:08+11:00"
+revised_at: "2026-11-25T20:26:08+11:00"
 ---
 
 Halogen monitoring paused. Resume on request: investigate near-tail prefix fallback (why/does/halogen/reread/a/large/context/after/each/generation/burst.md).
 
-Remaining Professional/Personal work (what/are/the/cointel/identities.md); Amateur belongs to agent-events:
-- Verify ~/Personal internal/session repairs locally; workers stopped, repairs unverified. Require redacted receipts in ~/.local/state/cointos/personal-case-rename-20261116.
-0. Extend Personal's no-transcript policy to delegated Operators; their normal task/session storage remains durable. Preserve required work/context and verify cleanup without exposing contents.
-1. Split intake from Telegram: a durable intake record per identity carrying source identity, then a Telegram adapter and one generic local source (HTTP endpoint plus CLI pipe), so another adapter needs no turn-logic change.
-2. Move Gufo lifecycle under Lemonade; preserve native steps/residents/snapshots and one shared Machine-panel default. Surface refused/down defaults through alerts and Coin (what/is/broken.md).
-3. Quietly reload staged gateway/Coin code for owner-tagged previews and period-specific report guidance. Profile journal watchers are installed. Replace shared status with separate Coin panels/viewers; qualify recurring reports by actual coverage.
-4. Qualify with the factory disabled: each remaining Coin replying within its window, a non-Telegram source accepted per Coin, no cross-identity conversation or archive bleed, and a personal request answered without hosted content.
+Standalone Cointel deployment and remaining viewer/tool qualification belong to agent-runtime and agent-events. All three former Coin units are disabled and guarded. what/are/the/cointel/identities.md owns current station, privacy and migration evidence; do not continue the superseded Coin intake/Telegram migration here. Retained Personal case-rename repairs remain unverified locally and must not expose sensitive contents.
 
 Next: qualify native Coin-to-Operator execution and explicit timer/reminder dispatch with factory/supervisors/recovery disabled. Standalone deployment/qualification belongs to agent-runtime and agent-events.
 
