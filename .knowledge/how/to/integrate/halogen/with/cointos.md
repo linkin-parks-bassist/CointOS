@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-25T23:07:49+11:00"
+revised_at: "2026-11-26T08:55:56+11:00"
 ---
 
-Halogen is the deployed shared CointOS default on halomit: Qwen3.8-Flash-Next-Halogen, selectable as halogen:Qwen3.8-Flash-Next-Halogen. GET /api/models owns current selection. The user authorized experimental retained-cache switching: roughly 58 MiB recurrent-state copies while attention KV remains in place. Other backends retain their resident-switch requirement.
+Retired CointOS used Halogen Qwen3.8-Flash-Next-Halogen. The independent agent-runtime now owns production; its how/does/the/runtime/own/native/local/inference.md owns current configuration. The following describes legacy integration and qualification. The user authorized experimental retained-cache switching: roughly 58 MiB recurrent-state copies while attention KV remains in place. Other backends retain their resident-switch requirement.
 
 backend_halogen.py translates bounded native operations through halogen_control.py in the pinned 0.20.5 frontend, which owns the engine connection. PARK plus another GEN cancels a parked request with one slot; scheduling instead uses completed bounded token steps with KEEP/KEEPEND. Cache mode 2 permits arbitrary prompt-boundary resume and can differ numerically from a cold read. Native synthetic interleaving matched a continuous 256-token greedy output. Direct native qualification requires the daemon stopped; production probes use the scheduler gateway. This does not establish broad model quality or identical sampled RNG across step partitions.
 
