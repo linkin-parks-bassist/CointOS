@@ -1,14 +1,14 @@
 ---
 status: green
-revised_at: "2026-11-04T08:13:04+11:00"
+revised_at: "2026-11-26T01:15:04+11:00"
 ---
 
-Each open dashboard fetches the whole /api/ledger once a second. The ledger is about 13.4 MB of JSON, roughly 11 MB of it settled task history (about 1,420 tasks). Every fetch deep-copies the ledger under LOCK (about 30 ms), JSON-encodes it (about 90 ms) and gzips it at level 1 in the request thread, all GIL-bound Python. With three dashboard streams this costs close to a full core of GIL time per second, so ordinary API calls on other threads slow down. A 60-second probe with three dashboards open measured inbox calls at median 0.62 s, p95 1.7 s, versus about 142 ms in the earlier cleanup qualification. Rare spikes can still pass client.py's 10-second api_seconds timeout.
+The complete /api/ledger contains retained tasks, system contexts and historical state. A live measurement during the assisted standalone soak returned about 15.4 MB. Repeatedly copying and JSON-encoding it consumes GIL time and bandwidth even when a caller needs only numeric counters; old multi-dashboard measurements showed median inbox latency0.62s and p95 1.7s under that load. Those historical timings are not current service guarantees.
 
-memory.measure (about 2 ms) and the per-tick process/window scans are minor in a py-spy sample and are not the cause. Per-poll GGUF re-parsing in /api/models used to dominate (60% of daemon samples). models.metadata now parses each file once per identity; how/to/change/the/cointos/default/model.md owns that.
+/api/telemetry now projects only scheduler controls, per-thought numeric progress/decode counters, smoothed performance, gateway memory headroom and model footprints from the owning ledger under one lock. It excludes prompts, task history, tool definitions and system contexts. The full /api/ledger contract remains available unchanged. Generated tests ensure large canary prompt/history data does not enter telemetry.
 
-Proposed fix, awaiting the user's decision: send settled tasks to the dashboard once or when they change, instead of shipping the full ledger every second. This changes the /api/ledger contract and web/dashboard.html. Until then, closing unused dashboard tabs reduces the load roughly in proportion. Inbox waits already retry unreachable polls until their deadline (how/do/cointos/agents/use/cointos/tools/and/messages.md).
+The standalone agent-events dashboard uses /api/telemetry for its frequent refresh and falls back to /api/ledger only when an older gateway returns404 for the small route. Network errors do not cause repeated full-ledger fetches. Its browser refreshes remain nonoverlapping and its server caches numeric samples briefly. Legacy CointOS dashboard clients still use the full ledger; their settled-history polling has not been redesigned in this change.
 
-Blocker: User decision on changing the /api/ledger dashboard contract
+models.metadata caches GGUF parsing by file identity; per-poll model parsing is no longer the old dominant cost. Memory sampling and process/window scans were minor in the earlier profiler sample. Inbox deadlines and retry behavior remain owned by how/do/cointos/agents/use/cointos/tools/and/messages.md.
 
-Next check: 2026-11-11
+Evidence: gateway.telemetry_view and /api/telemetry route, tests/test_gateway_telemetry.py, agent_events/telemetry.py and generated dashboard compatibility tests. Confirm deployed payload size and ordinary API responsiveness separately from software checks.

@@ -28,6 +28,22 @@ from cointos import api, backend_chat, coins, journal, keys, lanes, lifecycle, m
 from cointos.config import ROOT, coin_name, identity as coin_identity
 from cointos.state import STARTUP, ACTIVE, BACKEND, CONFIG, LOCK, L, STOPPING, now, log, _snapshot
 
+def telemetry_view():
+    """Small numeric projection for frequent polling; state remains in the ledger."""
+    with LOCK:
+        return _snapshot({
+            'scheduler': L.get('scheduler', {}),
+            'performance': performance.snapshot(),
+            'thoughts': {ident: {key: row.get(key) for key in
+                ('lane', 'rate', 'prompt', 'generated', 'progress_at', 'reading', 'read', 'held', 'decode')}
+                for ident, row in L['thoughts'].items()},
+            'memory': {'headroom_gb': L['memory'].get('headroom_gb'),
+                'server': {key: (L['memory'].get('server') or {}).get(key) for key in ('used_gb', 'limit_gb')}},
+            'model_memory': {name: {key: row.get(key) for key in
+                ('memory_gb', 'weights_gb', 'weights_reclaimable')} for name, row in L['model_memory'].items()},
+        })
+
+
 def coin_view():
     """Coin's current card/panel state; an old busy report cannot keep a stopped worker active."""
     value = dict(L['coin'])
@@ -643,6 +659,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/models":
             return self.reply(200, {"object": "list", "data": [
                 {"id": name, "object": "model", "owned_by": "cointos"} for name in ["default", *CONFIG["models"]]]})
+        if path == "/api/telemetry":
+            return self.reply(200, telemetry_view())
         if path == "/api/ledger":
             with LOCK:
                 snapshot = _snapshot({**L, "performance": performance.snapshot(), "default_model": models.status(), "coin": coin_view(), "startup": dict(STARTUP), "gateway_coin": startup.coin_digest(keys.OWNERS), "queue": queues.view(),
