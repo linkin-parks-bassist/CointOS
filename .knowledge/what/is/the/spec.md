@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-11-25T15:20:36+11:00"
+revised_at: "2026-11-25T15:42:33+11:00"
 ---
 
 Current mode: Coin and requested Operators, with responsive Telegram and preemptive scheduling. `factory_enabled: false` suspends project construction, discovery, maintenance and their supervision/recovery chains; current project enrollments are disabled and the runtime-review schedule is paused. Preserve all work. Idle capacity stays idle. Automatic supervision/recovery also stays off for Operators. Only explicit Coin/user/tool or timer/reminder dispatch starts additional agents. Keep gateway, memory guard, reminders and requested schedules online. how/to/disable/the/cointos/factory.md owns controls. Factory-specific requirements below are suspended until explicit re-enablement.
@@ -24,6 +24,6 @@ Developers change the system, never inhabitants without specific user instructio
 
 15. Provide a dashboard chooser for disk and Lemonade models. One shared default covers Coin, agents and ordinary/private sessions. Drain replies, preserve work and unload the old model before loading its replacement; failures visibly restore the previous choice. User inference outranks background work.
 
-16. Cointel shares one model gateway/lane across three identities: Cointel Professional stationed in `~/Work`, Cointel Amateur in `~`, Cointel Personal in `~/Personal`. Each has independent credentials, name, slug, archive, intake, notifications, receipts and conversation owner; resident state must never cross identities. Professional and Personal retain the CointOS daemon; Amateur uses the standalone runtime/event layer through the shared gateway. Personal content never reaches a hosted model. Telegram is one input transport, not the interface: other sources must deliver to the same identity through one durable intake. Requirement owner: what/are/the/cointel/identities.md.
+16. Cointel preserves three independent identities: Cointel Professional stationed in `~/Work`, Cointel Amateur in `~`, Cointel Personal in `~/Personal`. Each has independent credentials, name, slug, archive, intake, notifications, receipts and conversation owner; resident state must never cross identities. Professional and Personal retain the CointOS daemon; Amateur's standalone runtime/event layer supports explicit local/hosted bindings. Personal content never reaches a hosted model. Telegram is one input transport, not the interface: other sources must deliver to the same identity through one durable intake. Requirement owner: what/are/the/cointel/identities.md.
 
 how/to/keep/cointos/simple.md governs truthful reporting: never claim CointOS is fixed. what/is/the/cointos/acceptance/contract.md owns measurable scenarios. Failure of local execution may require personal intervention or a stronger remote agent; Sole Survivor is excluded unless revisited. Dynamic lane shapes, multiple work models and deeper review hierarchies remain later work. Requirements do not certify acceptance.
