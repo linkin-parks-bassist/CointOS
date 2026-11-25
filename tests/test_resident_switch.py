@@ -25,7 +25,7 @@ class ResidentSwitch(unittest.TestCase):
              patch.object(lanes.snapshots, 'keep') as keep, \
              patch.object(lanes.BACKEND, 'restore') as restore:
             lanes.switch(0, [1, 2, 3, 4], 'a')
-        select.assert_called_once_with(state.CONFIG, self.model, 0, 'a')
+        select.assert_called_once_with(state.CONFIG, self.model, 0, 'a', tokens=[1, 2, 3, 4])
         keep.assert_not_called()
         restore.assert_not_called()
         self.assertEqual(lanes.HELD[0], [1, 2, 3])
@@ -44,7 +44,8 @@ class ResidentSwitch(unittest.TestCase):
 
     def test_partial_read_needs_no_serialized_fairness_checkpoint(self):
         state.L['thoughts']['a'] = {'model': self.model}
-        with patch.object(lanes.snapshots, 'keep') as keep:
+        with patch.object(lanes.snapshots, 'keep') as keep, \
+             patch.object(lanes.BACKEND, 'resident_capacity', return_value=None):
             lanes.checkpoint_read(0, 'a', [1, 2])
         keep.assert_not_called()
 

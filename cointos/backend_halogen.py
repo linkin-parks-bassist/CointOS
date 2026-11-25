@@ -181,6 +181,10 @@ def select(config, model, lane, owner):
     return result['tokens']
 
 
+def select_prefix(config, model, lane, owner, tokens):
+    return _call(config, model, 'select', lane=lane, owner=owner, tokens=tokens)['tokens']
+
+
 def release_residents(config, model, owners):
     _call(config, model, 'release_residents', owners=owners)
 

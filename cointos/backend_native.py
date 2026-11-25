@@ -42,7 +42,10 @@ def resident_capacity(config, model):
     return backend_llama.resident_capacity(config, model) if _backend(config, model) is backend_llama else None
 def eviction(config, model, owner):
     return backend_llama.eviction(config, model, owner) if _backend(config, model) is backend_llama else None
-def select(config, model, lane, owner): return _backend(config, model).select(config, model, lane, owner)
+def select(config, model, lane, owner, *, tokens=None):
+    backend = _backend(config, model)
+    prefix = getattr(backend, 'select_prefix', None)
+    return prefix(config, model, lane, owner, tokens) if tokens is not None and prefix else backend.select(config, model, lane, owner)
 def release_residents(config, model, owners): return _backend(config, model).release_residents(config, model, owners)
 def residents(config, model): return _backend(config, model).residents(config, model)
 def resident_bytes(config, model): return _backend(config, model).resident_bytes(config, model)

@@ -1,17 +1,15 @@
 ---
 status: green
-revised_at: "2026-11-25T20:26:08+11:00"
+revised_at: "2026-11-26T00:58:00+11:00"
 ---
 
-Halogen monitoring paused. Resume on request: investigate near-tail prefix fallback (why/does/halogen/reread/a/large/context/after/each/generation/burst.md).
+Qualify authorized Halogen cache repairs. why/does/halogen/reread/a/large/context/after/each/generation/burst.md owns bounded replay, retained prompt selection and reset boundaries.
 
 Standalone Cointel deployment and remaining viewer/tool qualification belong to agent-runtime and agent-events. All three former Coin units are disabled and guarded. what/are/the/cointel/identities.md owns current station, privacy and migration evidence; do not continue the superseded Coin intake/Telegram migration here. Retained Personal case-rename repairs remain unverified locally and must not expose sensitive contents.
 
-Next: qualify native Coin-to-Operator execution and explicit timer/reminder dispatch with factory/supervisors/recovery disabled. Standalone deployment/qualification belongs to agent-runtime and agent-events.
-
 Factory qualification is paused until explicit re-enablement; preserve artifacts. Core scheduling and memory work remains relevant. how/to/disable/the/cointos/factory.md owns controls.
 
-Paused by David: generation-floor experiments. Current selection belongs to model facts. KV comparison remains incomplete. Resume only on request.
+Hardware qualification is authorized for the soak. Separate decode, prefill and scheduling; retain 128 tokens/5 seconds unless measurements justify changes. Model facts owns selection; KV comparison remains incomplete.
 
 Factory qualification: qualify Git-free recovery/review/acceptance after the witness's blocked handback. Observe FSM recovery's unknown dependency; preserve its files and checks. Qualify recovery tools/administration/supervision; how/should/cointos/insulate/agents/from/version/control.md owns scope. Coin's reread owner records current cache divergence.
 

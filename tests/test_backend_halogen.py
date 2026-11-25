@@ -320,7 +320,25 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
         first_tail=self.keeps[-1][0]
         await self.call({'op':'think','lane':0,'tokens':[1,2,3,4],'held':4,'max_new':2,'max_input_tokens':1024})
         second_tail=self.keeps[-1][0]
-        self.assertEqual([end for _,end in self.keeps],[False,True,True])
+        self.assertEqual([end for _,end in self.keeps],[True,True,True])
         self.assertEqual(self.released_handles,[first_tail])
         await self.call({'op':'release_residents','owners':['fixture']})
         self.assertEqual(set(self.released_handles),{prompt,first_tail,second_tail})
+
+    async def test_missing_optional_kept_counter_does_not_orphan_native_handles(self):
+        self.release.set()
+        self.native_done={'kept':None}
+        result=await self.call({'op':'prefill','lane':0,'tokens':[1,2],'held':0,'max_input_tokens':1024})
+        self.assertIsNone(result['result']['kept_tokens'])
+        handle=self.keeps[-1][0]
+        await self.call({'op':'release_residents','owners':['fixture']})
+        self.assertEqual(self.released_handles,[handle])
+
+    async def test_select_reuses_saved_prompt_when_generated_tail_was_edited(self):
+        self.release.set()
+        await self.call({'op':'prefill','lane':0,'tokens':[1,2,5,6],'held':0,'max_input_tokens':1024})
+        await self.call({'op':'think','lane':0,'tokens':[1,2,5,6],'held':4,'max_new':2,'max_input_tokens':1024})
+        selected=await self.call({'op':'select','lane':0,'owner':'fixture','tokens':[1,2,5,6,8]})
+        self.assertEqual(selected['result']['tokens'],[1,2,5,6])
+        incompatible=await self.call({'op':'select','lane':0,'owner':'fixture','tokens':[9,2,5,6,8]})
+        self.assertEqual(incompatible['result']['tokens'],[])

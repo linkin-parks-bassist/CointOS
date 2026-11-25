@@ -63,7 +63,12 @@ def install(app, tok, engine):
                     owner = body['owner']
                     active[body['lane']] = owner
                     state = owners.setdefault(owner, {'tokens': [], 'handle': None})
-                    return {'result': {'tokens': state['tokens']}}
+                    selected = state['tokens']
+                    if 'tokens' in body:
+                        target = body['tokens']
+                        candidates = (selected, state.get('prompt_tokens', []))
+                        selected = max((ids for ids in candidates if ids == target[:len(ids)]), key=len, default=[])
+                    return {'result': {'tokens': selected}}
                 if op == 'release_residents':
                     for owner in body['owners']:
                         state = owners.pop(owner, None)
@@ -126,7 +131,7 @@ def install(app, tok, engine):
                     async for tid, result, lp in engine.generate(ids,
                             body.get('max_new', 0), sorted({tok.eos_token_id, tok.convert_tokens_to_ids('<|im_end|>')}),
                             drafter=1, sample=sample, penalty=penalty,
-                            keep=next_handle, keep_end=(op == 'think'),
+                            keep=next_handle, keep_end=True,
                             progress=progress, ctl=ctl):
                         if tid is not None:
                             new.append(tid)
@@ -141,7 +146,9 @@ def install(app, tok, engine):
                     engine.slots.release()
                     if old_handle and not released:
                         await engine.release(old_handle)
-                    state[handle_field] = next_handle if done and done.get('kept', 0) else None
+                    # Older native DONE receipts omit kept; we must still release
+                    # the requested handle later, even if keeping was refused.
+                    state[handle_field] = next_handle if done else None
                 if lost:
                     state['tokens'] = []
                     return {'error': f'lost: engine retained {cache_seen} of {held} prefix tokens'}
@@ -149,8 +156,9 @@ def install(app, tok, engine):
                     state['tokens'] = []
                     raise RuntimeError(f'incomplete native step: {done}')
                 if op == 'prefill':
-                    new = []  # GEN 0 computes logits and returns their argmax, without a decode tick.
+                    new = []  # GEN 0 returns a preview without an accepted decode token.
                 state['tokens'] = ids + new
+                if op == 'prefill':state['prompt_tokens'] = ids
                 speculation = {}
                 timing_helper = getattr(api, 'timings_of', None)
                 if 'rounds' in done and callable(timing_helper):
@@ -165,7 +173,7 @@ def install(app, tok, engine):
                     'prefill_seconds': done['prefill_ms'] / 1000,
                     'prefill_tokens': max(0, len(ids) - (cache_seen or 0)),
                     'cache_tokens': cache_seen or 0,
-                    'kept_tokens': done.get('kept', 0),
+                    'kept_tokens': done.get('kept'),
                     'call_seconds': time.monotonic() - started, **speculation}}
             except Exception as error:
                 return {'error': f'{type(error).__name__}: {error}'}

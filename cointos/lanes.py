@@ -326,7 +326,7 @@ def switch(position: int, tokens: list[int], owner: str) -> str | None:
                 snapshots.keep(position, outgoing, victim, 'suspended')
             with LOCK:
                 RESIDENT.pop((lane['model'], victim), None)
-        selected = BACKEND.select(CONFIG, lane['model'], lane['index'], owner)
+        selected = BACKEND.select(CONFIG, lane['model'], lane['index'], owner, tokens=tokens)
         if BACKEND.can_continue(CONFIG, lane['model'], selected, tokens):
             with LOCK:
                 HELD[position] = selected
