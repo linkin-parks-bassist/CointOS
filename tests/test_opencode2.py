@@ -2,9 +2,23 @@
 import copy
 import json
 import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 from cointos import frontier, gateway, opencode2, sessions, state, tasks
 from tests import support
+
+
+class InstalledExecutable(unittest.TestCase):
+    def test_launch_preflight_does_not_gate_on_a_version_string_or_npm_manifest(self):
+        from cointos import opencode
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / 'opencode'
+            executable.write_text('#!/bin/sh\necho future-version\n')
+            executable.chmod(0o755)
+            with patch.object(opencode, 'OPENCODE2', str(executable)):
+                opencode.require_opencode2()
 
 
 class MigrationVerification(unittest.TestCase):

@@ -28,9 +28,8 @@ from cointos.config import ROOT, STATE, api_url, load as load_config, write_json
 
 TIMEOUTS = load_config()["timeouts"]
 OPENCODE = str(Path.home() / ".local/bin/opencode")
-OPENCODE2 = str(Path.home() / '.local/lib/cointos/opencode2/node_modules/.bin/opencode')
+OPENCODE2 = str(Path.home() / '.opencode/bin/opencode')
 LEGACY_OPENCODE = str(Path.home() / '.local/lib/cointos/opencode1/opencode')
-OPENCODE2_VERSION = '2.3.0'
 COMPACTION_CLI_SHA = "572e9e9f838c0a150558c8b412a50c3130acea0edd07288ab8da73b3b0a2380e"
 PROVIDER = "cointos"
 # Commands no agent may run; `control` ability lifts only the CointOS lifecycle ones.
@@ -44,12 +43,8 @@ LOOKING = ["systemctl status*", "systemctl --user status*", "systemctl cat*", "s
 
 
 def require_opencode2():
-    # The V1 exporter is deliberately absent: David required the old binaries removed, so only
-    # V2 assets are preflight-required. A recognised legacy store still refuses conversion.
-    manifest = Path(OPENCODE2).parent.parent / '@opencode/cli/package.json'
-    if (not Path(OPENCODE2).is_file()
-            or not manifest.is_file() or json.loads(manifest.read_text()).get('version') != OPENCODE2_VERSION):
-        raise ValueError('OpenCode 2 assets are missing or unpinned; run scripts/install-opencode2 before installation')
+    if not Path(OPENCODE2).is_file() or not os.access(OPENCODE2, os.X_OK):
+        raise ValueError('OpenCode is missing; run scripts/install-opencode2')
 
 
 def run_dir(agent_id: str) -> Path:
