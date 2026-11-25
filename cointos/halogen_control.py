@@ -103,7 +103,7 @@ def install(app, tok, engine):
                         # A retained-cache miss may replay a bounded tail. Do not
                         # discard a 44k prefix merely because its latest 64 tokens
                         # were not pinned by the engine's kept-state budget.
-                        if len(ids) - event['cache'] > body['max_input_tokens']:
+                        if max(0, held - event['cache']) > body['max_input_tokens']:
                             lost = True
                             ctl['stop'] = True
                             if 'req' in ctl and engine.w is not None:

@@ -179,12 +179,14 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
         self.release = asyncio.Event()
         self.finished = False
         self.native_done = {}
+        self.cache_seen = None
         test = self
         class Engine:
             slots = asyncio.Semaphore(1)
             info = {'version': '0.20.5', 'ctx': 131072}
             async def generate(self, ids, count, eos, **kw):
-                kw['progress'].put_nowait({'cache': len(ids)})
+                kw['progress'].put_nowait({'cache': len(ids) if test.cache_seen is None else test.cache_seen})
+                await asyncio.sleep(0)
                 yield 3, None, None
                 await test.release.wait()
                 yield 4, None, None
@@ -287,3 +289,22 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
             result=await self.call({'op':'think','lane':0,'tokens':[1,2],'max_new':2,'max_input_tokens':1024})
             self.assertEqual(result['result']['tokens'],[3,4])
             self.assertNotIn('draft_rounds',result['result'])
+
+    async def test_one_missing_retained_token_does_not_count_new_input_as_cache_loss(self):
+        # A full fresh read chunk plus one missing old tail token must replay
+        # that one token, rather than lose the entire retained conversation.
+        self.release.set()
+        await self.call({'op':'think','lane':0,'tokens':[1,2], 'max_new':2,'max_input_tokens':1024})
+        self.cache_seen=3
+        result=await self.call({'op':'prefill','lane':0,'tokens':[1,2,3,4]+list(range(1024)),
+                                'held':4,'max_input_tokens':1024})
+        self.assertIn('result',result)
+        self.assertEqual(result['result']['cache_tokens'],3)
+
+    async def test_large_retained_prefix_loss_is_still_reported(self):
+        self.release.set()
+        await self.call({'op':'think','lane':0,'tokens':list(range(2048)), 'max_new':2,'max_input_tokens':1024})
+        self.cache_seen=0
+        result=await self.call({'op':'prefill','lane':0,'tokens':list(range(2048))+[3,4,9],
+                                'held':2050,'max_input_tokens':1024})
+        self.assertIn('lost:',result['error'])
