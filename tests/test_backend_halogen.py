@@ -178,6 +178,7 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
         from cointos import halogen_control
         self.release = asyncio.Event()
         self.finished = False
+        self.native_done = {}
         test = self
         class Engine:
             slots = asyncio.Semaphore(1)
@@ -188,7 +189,7 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
                 await test.release.wait()
                 yield 4, None, None
                 test.finished = True
-                yield None, {'reason': 'length', 'decode_ms': 100, 'prefill_ms': 0, 'kept': 1}, None
+                yield None, {'reason': 'length', 'decode_ms': 100, 'prefill_ms': 0, 'kept': 1, **test.native_done}, None
             async def release(self, handle):
                 pass
         class App:
@@ -202,6 +203,7 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
                 self.body_iterator = iterator
         api = SimpleNamespace(shield_messages=None, shield_kwargs=None, tokenize_offsets=None,
                               textify_pad_mentions=None, token_bytes=lambda tok, tid: {3: b'x', 4: b'y'}[tid])
+        self.frontend_api = api
         self.patches = patch.dict(sys.modules, {'__main__': api,
             'fastapi': SimpleNamespace(Request=object),
             'fastapi.responses': SimpleNamespace(StreamingResponse=StreamingResponse)})
@@ -260,3 +262,28 @@ class HalogenFrontendStream(unittest.IsolatedAsyncioTestCase):
             await waiting
         selected = await selecting
         self.assertEqual(selected['result']['tokens'], [1, 2, 3, 4])
+
+    async def test_native_counters_delegate_to_canonical_frontend_timing_helper(self):
+        from unittest.mock import Mock
+        self.native_done={'rounds':10,'commit':25,'shared':2,'head_drafted':17}
+        helper=Mock(return_value={'draft_n':17,'draft_n_accepted':13})
+        self.frontend_api.timings_of=helper
+        self.release.set()
+        result=await self.call({'op':'think','lane':0,'tokens':[1,2],'max_new':2,'max_input_tokens':1024})
+        counters=result['result']
+        self.assertEqual({key:counters[key] for key in ('draft_rounds','draft_tokens','draft_accepted_tokens')},
+                         {'draft_rounds':10,'draft_tokens':17,'draft_accepted_tokens':13})
+        self.assertEqual(counters['tokens'],[3,4]);self.assertEqual(counters['generation_seconds'],.1)
+        helper.assert_called_once()
+        self.assertEqual(helper.call_args.args[0]['commit'],25)
+        self.assertEqual(helper.call_args.args[1]['version'],'0.20.5')
+
+    async def test_older_frontend_or_unavailable_draft_counts_remain_compatible(self):
+        from unittest.mock import Mock
+        self.native_done={'rounds':10,'commit':25}
+        self.release.set()
+        for helper in (None,Mock(return_value={'predicted_n':2})):
+            self.frontend_api.timings_of=helper
+            result=await self.call({'op':'think','lane':0,'tokens':[1,2],'max_new':2,'max_input_tokens':1024})
+            self.assertEqual(result['result']['tokens'],[3,4])
+            self.assertNotIn('draft_rounds',result['result'])

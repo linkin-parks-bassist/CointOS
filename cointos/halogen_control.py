@@ -147,6 +147,14 @@ def install(app, tok, engine):
                 if op == 'prefill':
                     new = []  # GEN 0 computes logits and returns their argmax, without a decode tick.
                 state['tokens'] = ids + new
+                speculation = {}
+                timing_helper = getattr(api, 'timings_of', None)
+                if 'rounds' in done and callable(timing_helper):
+                    timings = timing_helper(done, engine.info)
+                    if 'draft_n' in timings and 'draft_n_accepted' in timings:
+                        speculation = {'draft_rounds': done['rounds'],
+                            'draft_tokens': timings['draft_n'],
+                            'draft_accepted_tokens': timings['draft_n_accepted']}
                 return {'result': {'tokens': new, 'held': len(state['tokens']),
                     'done': done['reason'] != 'length',
                     'generation_seconds': done['decode_ms'] / 1000,
@@ -154,7 +162,7 @@ def install(app, tok, engine):
                     'prefill_tokens': max(0, len(ids) - (cache_seen or 0)),
                     'cache_tokens': cache_seen or 0,
                     'kept_tokens': done.get('kept', 0),
-                    'call_seconds': time.monotonic() - started}}
+                    'call_seconds': time.monotonic() - started, **speculation}}
             except Exception as error:
                 return {'error': f'{type(error).__name__}: {error}'}
 
