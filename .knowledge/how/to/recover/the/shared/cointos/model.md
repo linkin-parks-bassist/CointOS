@@ -1,14 +1,12 @@
 ---
 status: green
-revised_at: "2026-11-16T16:12:55+11:00"
+revised_at: "2026-11-26T08:48:04+11:00"
 ---
 
-Check CointOS status and Lemonade health first. A healthy Lemonade daemon with no loaded model, guard rung 3/killed=true and an explicit unload in its journal indicates deliberate memory shedding; check memory.events separately before claiming a kernel OOM or server crash.
+CointOS no longer owns the shared model. It is intentionally stopped and disabled while the independent agent-runtime/agent-inference services own Halogen/QFN. Do not start CointOS or use up/go for normal recovery. The sibling runtime tree's how/does/the/runtime/own/native/local/inference.md owns current engine supervision and cache recovery.
 
-Recovery requires the configured calm interval and enough headroom for the work model's memory_gb estimate. Headroom is the tighter host reserve and server-cgroup allowance. Large host MemAvailable alone does not satisfy that test: orphan tmpfs KV files can remain charged to inference.slice after their producing process/cgroup disappears.
+For an explicitly authorized legacy CointOS rollback only, inspect daemon/Lemonade health and the memory guard before diagnosing a crash. A healthy daemon with no model, guard rung3/killed=true and an explicit unload indicates deliberate shedding; inspect memory.events before claiming kernel OOM. Recovery requires the configured calm interval and both host reserve and server-cgroup headroom. Host MemAvailable alone can miss orphan tmpfs KV charged to inference.slice after the producing process disappears.
 
-Inspect the configured snapshot root and any known retired cache namespace by metadata. Compare names against live ledger/reservation references and verify no process uses the retired files. Retire only verified untracked, unused disposable cache files; do not read their payloads or move unknown private KV onto disk. Never clear active snapshots or weaken memory controls merely to force a load.
+Inventory configured and retired cache namespaces by metadata against live ledger/reservation references. Remove only verified untracked, unused disposable files; never read private KV, move it to disk, clear active snapshots or weaken controls to force a load. Historical evidence: four unused /dev/shm/cointos-mtp-q8-3 files occupied9,818,193,920 allocated bytes; reclaiming them allowed the legacy guard to reload. This explains the accounting hazard, not current engine ownership.
 
-The retired /dev/shm/cointos-mtp-q8-3 namespace held four untracked, unused files occupying 9,818,193,920 allocated bytes. Reclaiming them let the existing guard leave killed state and reload Flash automatically. The configured cache root remains /dev/shm/cointos-contexts. Cross-namespace orphan inventory is not automatic; migration cleanup remains in the plan.
-
-Watch guard transitions, loading progress, actual inference and post-load headroom. Restore cointos up/go if repair stopped or paused services. Verify the shared server still has one 131,072-token slot and one CointOS lane. A successful reload alone does not establish stability under long-prompt/checkpoint load. The memory, snapshot-storage and server-build owners hold the governing contracts.
+Any explicitly requested rollback must first hand GPU ownership back cleanly, preserve session/history boundaries and independently verify model loading, inference, slot configuration and headroom. A reload alone does not prove long-prompt/checkpoint stability.

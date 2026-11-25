@@ -168,8 +168,8 @@ class Turns(unittest.TestCase):
         lanes.HELD[0] = held
         lanes.RESIDENT[WORK, 'a'] = held
         calls = []
-        def select(config, model, index, owner):
-            calls.append(('select', owner))
+        def select(config, model, index, owner, *, tokens=None):
+            calls.append(('select', owner, tokens))
             return held if owner == 'a' else []
         def keep(position, tokens, owner, kind):
             calls.append(('save', owner, list(tokens)))
@@ -182,7 +182,7 @@ class Turns(unittest.TestCase):
              patch.object(lanes.snapshots, 'keep', side_effect=keep), \
              patch.object(lanes.capacity, 'headroom_gb', return_value=100):
             lanes.switch(0, [9, 10], 'b')
-        self.assertEqual(calls, [('select', 'a'), ('save', 'a', held), ('select', 'b')])
+        self.assertEqual(calls, [('select', 'a', None), ('save', 'a', held), ('select', 'b', [9, 10])])
         self.assertNotIn((WORK, 'a'), lanes.RESIDENT)
 
     def test_small_tail_edit_reuses_the_single_earlier_checkpoint(self):

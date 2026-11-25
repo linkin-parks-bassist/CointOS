@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-25T22:30:07+11:00"
+revised_at: "2026-11-26T08:48:03+11:00"
 ---
 
-Cointelamateur, Cointelprofessional and Cointelpersonal run in the shared standalone agent-runtime/agent-events profile cointel. The CointOS gateway on port4200 supplies local inference; the standalone controllers use4212/4222. Current identity boundaries and migration evidence have one owner:
+Cointelamateur, Cointelprofessional and Cointelpersonal run in the shared standalone agent-runtime/agent-events profile cointel. The standalone controllers use4212/4222 and schedule directly against their independent Halogen engine on8731. CointOS is stopped and supplies no production inference. Current identity boundaries and migration evidence have one owner:
 
 ![[what/are/the/cointel/identities.md]]
 
@@ -13,4 +13,4 @@ Legacy cointel-<profile>-coin.service units are disabled and ownership-guarded. 
 
 Retained performance evidence explains a gateway constraint. The former prefill loop came from cleanup recognizing only the old Coin owner prefix and retiring active residents. The correction recognizes all configured owners and protects active thoughts independently of task/prefix recognition. Do not trim prompts or replace the runner as a workaround. Assisted qualification on2026-11-16 found three concurrent synthetic requests complete in23.33,25.74 and28.96seconds after deployment;193 focused checks passed. Evidence lives at ~/.local/state/cointos/identity-repair-20261116/verification.json. This establishes that mechanism at that boundary, not current autonomous performance or Telegram delivery.
 
-Source-only reviewers receive isolated code and generated fixtures. Coin logs and private histories stay local. Current tests use simulated providers rather than GPU prompts.
+Source-only reviewers receive isolated code and generated fixtures. Coin logs and private histories stay local. Software tests use simulated providers. Explicitly authorized inference-performance qualification uses bounded public/generated GPU prompts; never use private inhabitants as test subjects.
