@@ -29,12 +29,15 @@ function loadEventsConfig() {
 export default {
   id: "cointos-inbox",
   async setup(ctx) {
-    const watched = new Map(); // sessionID -> { ephemeralId, abort }
+    const watched = new Map(); // sessionID -> { ephemeralId, abort, after, seen }
 
     async function ensureWatcher(sessionID) {
-      if (!sessionID || watched.has(sessionID)) return watched.get(sessionID)?.ephemeralId;
+      if (!sessionID) return null;
+      if (watched.has(sessionID)) return watched.get(sessionID)?.ephemeralId;
+      const state = { ephemeralId: null, abort: new AbortController(), after: 0, seen: new Set() };
+      watched.set(sessionID, state);
       const { url, token } = loadEventsConfig();
-      if (!token) return null;
+      if (!token) { watched.delete(sessionID); return null; }
 
       const locality = process.env.COINTOS_SESSION_LOCALITY || "hosted";
       const provider = process.env.COINTOS_SESSION_PROVIDER || (locality === "local" ? "local" : "github-copilot");
@@ -53,15 +56,15 @@ export default {
             title: `OpenCode (${ctx.location.directory.split("/").pop() || "session"})`,
           }),
         });
-        if (!res.ok) return null;
+        if (!res.ok) { watched.delete(sessionID); return null; }
         reg = await res.json();
       } catch {
+        watched.delete(sessionID);
         return null;
       }
 
       const ephemeralId = reg.id;
-      const state = { ephemeralId, abort: new AbortController(), after: 0 };
-      watched.set(sessionID, state);
+      state.ephemeralId = ephemeralId;
 
       // Start from current tail so old pre-session messages are not replayed.
       try {
@@ -72,6 +75,7 @@ export default {
           const items = await existing.json();
           if (Array.isArray(items) && items.length) {
             state.after = Math.max(...items.map(e => Number(e.seq) || 0));
+            for (const item of items) if (item.id) state.seen.add(item.id);
           }
         }
       } catch {}
@@ -103,6 +107,8 @@ export default {
                 try {
                   const ev = JSON.parse(dataLine.slice(6));
                   if (Number(ev.seq) > state.after) state.after = Number(ev.seq);
+                  if (ev.id && state.seen.has(ev.id)) continue;
+                  if (ev.id) state.seen.add(ev.id);
                   const sender = ev.publisher || "cointos";
                   const text = ev.payload?.text ?? JSON.stringify(ev.payload);
                   await ctx.session.synthetic({
