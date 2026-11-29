@@ -164,7 +164,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     definition = {'id': ident, 'context': instructions, 'compaction': True}
     request_id = 'job_' + dbs.digest([ident, 'initial'])[:32]
     current = {
-        'id': request_id, 'stream': 'ephemeral.schedule', 'type': 'scheduled.job',
+        'id': request_id, 'seq': 0, 'stream': 'ephemeral.schedule', 'type': 'scheduled.job',
         'payload': {'job': job['name'], 'brief': job['brief']},
         'publisher': 'scheduler', 'at': time.time(),
     }
@@ -173,16 +173,25 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     lineage = [job['notify_identity']] if job.get('notify_identity') else []
     bound = station_binding_fn(service, station, ident, folder / '.knowledge', lineage=lineage)
 
+    provider = backend_info.get('provider') or ('local' if backend_info.get('location') == 'local' else None)
     record = {
         'id': ident, 'origin': ident, 'standalone': True,
         'parent': job.get('notify_identity') or '__standalone__',
         'backend': backend_name, 'backend_location': backend_info.get('location', 'local'),
+        'provider': provider,
         'station': station['id'], 'state': 'active', 'admission': 'creating',
         'notify_parent': bool(job.get('notify_identity')), 'parent_knowledge': 'none',
         'request': request_id, 'created_at': time.time(),
     }
+    actor = {
+        'id': ident, 'identity': '__interactive__', 'execution': ident,
+        'ephemeral': True, 'external': True,
+        'locality': backend_info.get('location', 'local'),
+        'provider': provider, 'directory': station['directory'],
+    }
     with dbs.transaction(service['root']) as db:
         dbs.put(db, 'ephemera', ident, record)
+        dbs.put(db, 'actors', ident, actor)
 
     await runtime_fn(service, 'instances', {
         'id': ident, 'backend': backend_name, 'station': bound,
