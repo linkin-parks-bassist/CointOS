@@ -136,7 +136,7 @@ def main():
         if not handle:
             raise ValueError('unknown identity or job')
         data = api('runtime', f'instances/{handle}/transcript')
-        messages = data.get('messages', data) if isinstance(data, dict) else data
+        messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
         if args.action == 'transcript':
             print(transcript_cli.format_transcript(messages, fmt='json' if args.json else args.format))
         else:

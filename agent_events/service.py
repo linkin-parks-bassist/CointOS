@@ -1109,7 +1109,7 @@ async def tool(service, actor, name, body):
                     if (st or {}).get('local_only') and not ((st or {}).get('allowed_providers') and actor.get('provider') in st['allowed_providers']):
                         raise ValueError('local_only transcript cannot be read from a hosted session')
             data = await runtime(service, f'instances/{jid}/transcript')
-            messages = data.get('messages', data) if isinstance(data, dict) else data
+            messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
             fmt = body.get('format', 'log')
             if fmt == 'log':
                 return {'id': jid, 'format': 'log', 'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 20))}
@@ -1504,7 +1504,7 @@ async def tool(service, actor, name, body):
                 raise ValueError('ephemeral job belongs to another identity')
             current = lifecycle.current_job(db, child)
         data = await runtime(service, f"instances/{current['id']}/transcript")
-        messages = data.get('messages', data) if isinstance(data, dict) else data
+        messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
         fmt = body.get('format', 'log')
         if fmt == 'log':
             return {'id': current['id'], 'format': 'log', 'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 20))}
