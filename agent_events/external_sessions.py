@@ -1,5 +1,6 @@
 """Register interactive external OpenCode sessions as temporary CointOS ephemera."""
 import contextlib
+import os
 from pathlib import Path
 import re
 import secrets
@@ -7,6 +8,20 @@ import time
 from . import storage as dbs
 
 SAFE_ID = re.compile(r'[^A-Za-z0-9._-]+')
+
+
+def is_alive(record):
+    if not isinstance(record, dict) or record.get('state') != 'active':
+        return False
+    pid = record.get('pid')
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+    return True
 
 
 def _normalize_id(raw):
@@ -66,6 +81,7 @@ def register(service, body, tool_token_fn):
         'directory': directory,
         'knowledge_tree': str(kt_dir),
         'title': title,
+        'pid': body.get('pid') if isinstance(body.get('pid'), int) else None,
         'temporary': True,
         'created_at': now,
         'updated_at': now,

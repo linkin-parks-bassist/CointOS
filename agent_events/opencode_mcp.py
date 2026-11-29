@@ -47,6 +47,7 @@ def register_session(profile='cointel'):
         'locality': locality,
         'provider': provider,
         'client': 'opencode',
+        'pid': os.getpid(),
         'title': f'OpenCode ({Path(os.getcwd()).name})',
     }
     try:

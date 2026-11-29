@@ -1044,10 +1044,15 @@ async def tool(service, actor, name, body):
                     for item in dbs.objects(db, 'identities')
                     if item.get('state') != 'deleted' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
                 ]
+                from . import external_sessions
                 exts = [
-                    {'id': item['id'], 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'), 'title': item.get('title')}
+                    {'id': item['id'], 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'),
+                     'title': item.get('title'), 'directory': item.get('directory'), 'created_at': item.get('created_at'),
+                     'provider': item.get('provider'), 'locality': item.get('backend_location')}
                     for item in dbs.objects(db, 'ephemera')
-                    if item.get('state') == 'active' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
+                    if item.get('state') == 'active'
+                    and (item.get('driver') != 'external' or external_sessions.is_alive(item))
+                    and not (stations_map.get(item.get('station')) or {}).get('sandbox')
                 ]
             return {'identities': idents, 'ephemera': exts}
         if name == 'list_backends':
@@ -1299,8 +1304,9 @@ async def tool(service, actor, name, body):
             backends = await runtime(service, 'backends')
             if body['backend'] not in backends:
                 raise ValueError('unknown backend: ' + str(body['backend']))
-            if local_only and backends[body['backend']].get('location') != 'local':
-                raise ValueError('local_only identity cannot schedule a hosted backend')
+            allowed_provs = spawning.effective_allowed_providers(binding, identity)
+            if not spawning.backend_permitted(body['backend'], backends[body['backend']], local_only=local_only, allowed_providers=allowed_provs):
+                raise ValueError('local_only or provider-restricted identity cannot schedule backend: ' + str(body['backend']))
         with dbs.transaction(service['root']) as db:
             stream = source['stream']
             existing_stream = dbs.get(db, 'streams', stream) or {'id': stream}
@@ -1456,10 +1462,15 @@ async def tool(service, actor, name, body):
                 for item in dbs.objects(db, 'identities')
                 if item.get('state') != 'deleted' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
             ]
+            from . import external_sessions
             exts = [
-                {'id': item['id'], 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'), 'title': item.get('title')}
+                {'id': item['id'], 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'),
+                 'title': item.get('title'), 'directory': item.get('directory'), 'created_at': item.get('created_at'),
+                 'provider': item.get('provider'), 'locality': item.get('backend_location')}
                 for item in dbs.objects(db, 'ephemera')
-                if item.get('state') == 'active' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
+                if item.get('state') == 'active'
+                and (item.get('driver') != 'external' or external_sessions.is_alive(item))
+                and not (stations_map.get(item.get('station')) or {}).get('sandbox')
             ]
         return {'identities': idents, 'ephemera': exts}
     if name == 'list_backends':
@@ -1474,7 +1485,8 @@ async def tool(service, actor, name, body):
             or parent.get('local_only')
             or parent.get('disclosure_local_only')
         )
-        return spawning.public_backends(await runtime(service, 'backends'), local_only=local_only)
+        allowed_provs = spawning.effective_allowed_providers(binding, identity)
+        return spawning.public_backends(await runtime(service, 'backends'), local_only=local_only, allowed_providers=allowed_provs)
     if name=='revive_ephemeral':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             if not parentage.owns(actor, dbs.require(db,'ephemera',body['id']), db):

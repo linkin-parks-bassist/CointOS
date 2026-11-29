@@ -49,6 +49,7 @@ export default {
             locality,
             provider,
             client: "opencode",
+            pid: process.pid,
             title: `OpenCode (${ctx.location.directory.split("/").pop() || "session"})`,
           }),
         });

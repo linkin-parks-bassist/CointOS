@@ -91,6 +91,34 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                 self.assertFalse(disclosure.readable(db, pers_ev, 'hosted', 'github-copilot'))
                 self.assertTrue(disclosure.readable(db, pers_ev, 'local', 'local'))
 
+    def test_spawning_honours_allowed_providers_while_blocking_unlisted_and_personal(self):
+        from agent_events import spawning
+        backends = {
+            'local': {'mode': 'step', 'location': 'local', 'model': 'QFN'},
+            'github-copilot/gemini-4-neon': {'mode': 'opencode', 'location': 'hosted', 'provider': 'github-copilot', 'model': 'gemini-4-neon'},
+            'opencode-go/deepseek-v4.1-flash': {'mode': 'opencode', 'location': 'hosted', 'provider': 'opencode-go', 'model': 'deepseek-v4.1-flash'},
+        }
+        prof_station = {'id': 'work', 'directory': '/tmp', 'local_only': True, 'allowed_providers': ['local', 'github-copilot']}
+        pers_station = {'id': 'pers', 'directory': '/tmp', 'local_only': True}
+        prof = {'id': 'cointelprofessional', 'station': 'work', 'backend': 'local', 'local_only': True,
+                'allowed_providers': ['local', 'github-copilot'], 'definition': {}}
+        pers = {'id': 'cointelpersonal', 'station': 'pers', 'backend': 'local', 'local_only': True, 'definition': {}}
+
+        # public_backends exposes github-copilot/* to cointelprofessional but hides opencode-go/*
+        pro_visible = [b['id'] for b in spawning.public_backends(
+            backends, local_only=True, allowed_providers=spawning.effective_allowed_providers(prof_station, prof))]
+        self.assertIn('local', pro_visible)
+        self.assertIn('github-copilot/gemini-4-neon', pro_visible)
+        self.assertNotIn('opencode-go/deepseek-v4.1-flash', pro_visible)
+
+        # resolve allows cointelprofessional -> github-copilot/gemini-4-neon, blocks opencode-go and cointelpersonal -> hosted
+        resolved = spawning.resolve({}, prof, {'work': prof_station}, backends, backend='github-copilot/gemini-4-neon')
+        self.assertEqual(resolved['backend'], 'github-copilot/gemini-4-neon')
+        with self.assertRaises(ValueError):
+            spawning.resolve({}, prof, {'work': prof_station}, backends, backend='opencode-go/deepseek-v4.1-flash')
+        with self.assertRaises(ValueError):
+            spawning.resolve({}, pers, {'pers': pers_station}, backends, backend='github-copilot/gemini-4-neon')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -3,16 +3,58 @@ import math
 from . import context
 
 PERSONA = 'You are an ephemeral agent with one assigned job and no persistent persona. Your job can span conversations and event wakes; ordinary assistant turn completion does not complete the job.'
-PUBLIC_BACKEND_FIELDS = ('location', 'model', 'mode', 'context', 'output', 'default')
+PUBLIC_BACKEND_FIELDS = ('location', 'model', 'mode', 'context', 'output', 'default', 'provider')
 
 
-def public_backends(backends, *, local_only=False):
+def backend_provider(name, info):
+    if info.get('location') == 'local':
+        return 'local'
+    if info.get('provider'):
+        return info['provider']
+    if isinstance(name, str) and '/' in name:
+        return name.split('/', 1)[0]
+    return None
+
+
+def effective_allowed_providers(*sources):
+    """Compute effective allowed provider set across parent/station records.
+
+    - If any source is strictly local_only without an explicit allowed_providers list, return {'local'}.
+    - If one or more sources declare allowed_providers, intersect them.
+    - Otherwise return None (unrestricted).
+    """
+    sets = []
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        ap = src.get('allowed_providers')
+        if ap is not None:
+            sets.append(set(ap))
+        elif src.get('local_only') or src.get('disclosure_local_only'):
+            sets.append({'local'})
+    if not sets:
+        return None
+    result = set(sets[0])
+    for s in sets[1:]:
+        result &= s
+    return result
+
+
+def backend_permitted(name, info, *, local_only=False, allowed_providers=None):
+    if info.get('location') == 'local':
+        return True
+    if allowed_providers is not None:
+        return backend_provider(name, info) in allowed_providers
+    return not local_only
+
+
+def public_backends(backends, *, local_only=False, allowed_providers=None):
     visible = []
     for name in sorted(backends):
         info = backends[name]
         if not isinstance(info, dict):
             continue
-        if local_only and info.get('location') != 'local':
+        if not backend_permitted(name, info, local_only=local_only, allowed_providers=allowed_providers):
             continue
         item = {'id': name}
         for key in PUBLIC_BACKEND_FIELDS:
@@ -70,8 +112,9 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     if access not in ('none', 'read', 'read_write'):
         raise ValueError('invalid parent_knowledge grant')
     hosted = backends[selected]['location'] == 'hosted'
-    if hosted and (station.get('local_only') or parent_station.get('local_only') or parent.get('local_only') or parent.get('disclosure_local_only')):
-        raise ValueError('local-only station/parent knowledge cannot be sent to a hosted backend')
+    allowed_provs = effective_allowed_providers(station, parent_station, parent)
+    if hosted and not backend_permitted(selected, backends[selected], allowed_providers=allowed_provs):
+        raise ValueError('local-only or provider-restricted station/parent knowledge cannot be sent to backend: ' + str(selected))
     compaction = context.validate_compaction(value.get('compaction', True))
     if not compaction and hosted:
         raise ValueError('only local agents may disable compaction')
