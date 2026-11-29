@@ -680,7 +680,7 @@ async def deliver(service, row):
         with dbs.transaction(service['root']) as db:
             current=db.execute('SELECT status,request FROM deliveries WHERE id=?',(row['id'],)).fetchone()
             if current['status'] not in ('pending', 'admitting'):return
-            current_identity = dbs.require(db,'identities',identity['id'])
+            current_identity = identity if standalone_target else dbs.require(db,'identities',identity['id'])
             if current_identity['state'] in EXPLICIT_HOLD_STATES:
                 raise ValueError('identity is inactive; delivery retained')
             if ephemeral:
