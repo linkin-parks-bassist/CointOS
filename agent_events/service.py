@@ -2554,6 +2554,16 @@ async def handle(request):
                 except Exception as error:observed={'phase':'unknown','error':str(error)}
                 views.append({**identity,'desired_state':identity['state'],'execution_status':observed})
             return web.json_response(views)
+        if len(parts)==2 and parts[0]=='ephemera' and request.method=='GET':
+            target_id=parts[1]
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                job=dbs.get(db,'ephemera',target_id)
+                if job is None:
+                    job=next((item for item in dbs.objects(db,'ephemera') if item.get('origin')==target_id),None)
+                if job is None:
+                    raise KeyError('unknown job: '+target_id)
+                current=lifecycle.current_job(db,job)
+            return web.json_response(current)
         if parts==['ephemera'] and request.method=='GET':
             with contextlib.closing(dbs.connect(service['root'])) as db:jobs=dbs.objects(db,'ephemera')
             views=[]

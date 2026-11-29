@@ -84,22 +84,29 @@ def main():
         from . import viewer_window
         from agent_runtime.viewer import attach
         import hashlib
-        def selected():
-            if args.job:
+        def resolve_job(job_id):
+            try:
+                return api('events', 'ephemera/' + job_id)
+            except Exception:
                 jobs=api('events','ephemera')
-                job=next((item for item in jobs if item['id']==args.job or item.get('origin')==args.job),None)
-                if job is None:raise ValueError('unknown job: '+args.job)
+                job=next((item for item in jobs if item['id']==job_id or item.get('origin')==job_id),None)
+                if job is None:raise ValueError('unknown job: '+job_id)
                 while job.get('successor'):
                     job=next(item for item in jobs if item['id']==job['successor'])
-                return job['id']
+                return job
+        def selected():
+            if args.job:
+                return resolve_job(args.job)['id']
             identity=next((item for item in api('events','identities') if item['id']==args.identity),None)
             if identity is None:raise ValueError('unknown identity: '+args.identity)
             return identity['instance']
-        handle=selected()
-        key=args.job or args.identity
         if args.job:
-            job=next(item for item in api('events','ephemera') if item['id']==handle)
+            job=resolve_job(args.job)
+            handle=job['id']
             key=job.get('origin',handle)
+        else:
+            handle=selected()
+            key=args.identity
         title=('Ephemera-'+key[-8:]) if args.job else args.identity[:1].upper()+args.identity[1:]
         registry=Path(args.viewer_registry) if args.viewer_registry else EVENTS/'viewers'/(hashlib.sha256(key.encode()).hexdigest()+'.json')
         if args.popup:
