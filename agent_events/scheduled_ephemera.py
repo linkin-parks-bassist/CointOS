@@ -41,8 +41,9 @@ def create_or_update(service, body, backends):
     notify_identity = body.get('notify_identity') or None
     with dbs.transaction(service['root']) as db:
         station = dbs.require(db, 'stations', station_id)
-        if station.get('local_only') and backend_info.get('location') != 'local':
-            raise ValueError('local_only station cannot schedule a hosted backend')
+        station_ap = spawning.effective_allowed_providers(station)
+        if not spawning.backend_permitted(backend, backend_info, allowed_providers=station_ap):
+            raise ValueError('station provider policy refuses scheduled backend: ' + str(backend))
         if notify_identity:
             dbs.require(db, 'identities', notify_identity)
 
@@ -79,7 +80,7 @@ def create_or_update(service, body, backends):
         dbs.put(db, 'streams', stream_id, {
             'id': stream_id,
             'owner': notify_identity or '__standalone__',
-            **({'local_only': True} if station.get('local_only') else {}),
+            **({'allowed_providers': sorted(station_ap)} if station_ap is not None else {}),
         })
         dbs.put(db, 'subscriptions', stream_id, {
             'id': stream_id,
@@ -154,8 +155,9 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
         existing = dbs.get(db, 'ephemera', ident)
     if existing and existing.get('admission') == 'accepted':
         return existing
-    if station.get('local_only') and backend_info.get('location') != 'local':
-        raise ValueError('local_only station refuses hosted backend')
+    station_ap = spawning.effective_allowed_providers(station)
+    if not spawning.backend_permitted(backend_name, backend_info, allowed_providers=station_ap):
+        raise ValueError('station provider policy refuses backend: ' + str(backend_name))
 
     folder = service['root'] / 'ephemera' / ident
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)

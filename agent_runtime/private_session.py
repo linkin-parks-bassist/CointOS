@@ -188,7 +188,7 @@ def main(argv=None) -> int:
         directory.chmod(stat.S_IRWXU)
         env = environment(directory, url, client_key, binding_id,context=shape.get('context',131072),output=shape.get('output',32768))
         call(url,token,'instances',{'id':binding_id,'backend':chosen,'driver':'external',
-            'privacy':{'diagnostics':False},'station':{'directory':temp,'tools':[],'local_only':True},
+            'privacy':{'diagnostics':False},'station':{'directory':temp,'tools':[],'allowed_providers':['local']},
             'client_pid':os.getpid(),'client_started':Path('/proc/self/stat').read_text().split(') ',1)[1].split()[19],
             'client_boot':Path('/proc/sys/kernel/random/boot_id').read_text().strip()})
         command = [str(BINARY)]

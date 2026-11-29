@@ -47,12 +47,16 @@ def named(value):
 
 def save_object(service, kind, body):
     ident = named(body['id'])
+    if kind in ('stations', 'streams', 'identities'):
+        body = spawning.normalize_providers(body)
     if kind in ('streams', 'subscriptions') and 'delivery_mode' in body:
         event_context.validate_delivery_mode(body['delivery_mode'])
     if kind == 'subscriptions' and body.get('action') not in (None, 'respawn','spawn'):
         raise ValueError('unsupported subscription action')
     with dbs.transaction(service['root']) as db:
         existing = dbs.get(db, kind, ident)
+        if existing is not None and kind in ('stations', 'streams', 'identities'):
+            existing = spawning.normalize_providers(existing)
         if existing and existing != body:
             raise ValueError('existing object has different settings')
         saved=dbs.put(db, kind, ident, body)
@@ -92,21 +96,21 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     inherited=dbs.get(db,'event_labels',causation) if causation else None
     publishing_job=dbs.get(db,'ephemera',publisher) if publisher_actor and publisher_actor.get('ephemeral') else None
     publishing_station=dbs.get(db,'stations',publishing_job['station']) if (publishing_job and publishing_job.get('station')) else {}
-    local_only=bool((publishing_station or {}).get('local_only') or stream_config.get('local_only') or (owner or {}).get('local_only') or (owner or {}).get('disclosure_local_only') or (subject or {}).get('local_only') or (inherited or {}).get('local_only'))
+    allowed_provs = spawning.intersect_allowed_providers(publishing_station, stream_config, owner, subject, inherited)
     ident = dbs.identifier('evt')
     db.execute('INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)',
                (ident, stream, kind, dbs.canonical(payload), publisher, at if at is not None else time.time(), causation, operation, fingerprint))
     event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (ident,)).fetchone())
-    dbs.put(db,'event_labels',ident,{'local_only':local_only})
+    dbs.put(db,'event_labels',ident,{'allowed_providers':allowed_provs} if allowed_provs is not None else {})
     recipient=field(event,stream_config['recipient_field']) if stream_config.get('recipient_field') else None
-    if local_only and recipient:
+    if allowed_provs is not None and recipient:
         recipient_job=dbs.get(db,'ephemera',recipient)
         if recipient_job:recipient_job=lifecycle.current_job(db,recipient_job)
         recipient_identity=dbs.get(db,'identities',recipient_job['parent'] if recipient_job else recipient)
         if recipient_identity:disclosure.require_route(db,event,recipient_identity['id'],recipient_job['id'] if recipient_job else None)
     for subscription in dbs.objects(db, 'subscriptions') if dispatch else []:
         if matches(subscription, event):
-            if local_only and subscription.get('target'):
+            if allowed_provs is not None and subscription.get('target'):
                 disclosure.require_route(db,event,subscription['target'],subscription.get('execution'))
             delivery = dbs.digest([subscription['id'], event['id']])
             db.execute('INSERT OR IGNORE INTO deliveries VALUES(?,?,?,?,?,?,?)',
@@ -261,8 +265,9 @@ async def identity_create(service, body):
         raise ValueError('only local agents may disable compaction')
     with contextlib.closing(dbs.connect(service['root'])) as db:
         station = dbs.require(db, 'stations', body['station'])
-    if station.get('local_only') and backends[body['backend']]['location'] != 'local':
-        raise ValueError('station requires local inference')
+    station_ap = spawning.effective_allowed_providers(station, body)
+    if not spawning.backend_permitted(body['backend'], backends[body['backend']], allowed_providers=station_ap):
+        raise ValueError('station requires local inference' if spawning.is_local_only(station, body) else 'station provider policy refuses backend: ' + str(body['backend']))
     ceiling = station.get('agent_tools', ['*'])
     allowed = body.get('agent_tools', ceiling)
     if not isinstance(allowed, list) or any(not isinstance(t, str) for t in allowed):
@@ -278,7 +283,8 @@ async def identity_create(service, body):
     private = await asyncio.to_thread(init_knowledge, folder)
     record = {'id': ident, 'definition': body, 'instance': instance, 'station': body['station'],
               'backend': body['backend'], 'backend_location': backends[body['backend']]['location'],
-              'local_only': bool(station.get('local_only')), 'bootstrap_context': body.get('context', ''),
+              **({'allowed_providers': sorted(station_ap)} if station_ap is not None else {}),
+              'bootstrap_context': body.get('context', ''),
               'private_tree': str(private), 'publish': body.get('publish', ['*']), 'state': 'active', 'compaction': compaction}
     if 'personal_directory' in body:
         record['personal_directory'] = body['personal_directory']
@@ -344,8 +350,9 @@ async def change_backend(service, ident, body):
     previous_state = (in_flight[-1].get('previous_state', 'active') if in_flight else 'active') if identity['state'] == 'reconfiguring' else identity['state']
     if previous_state not in ('active', 'stopped', 'paused'):
         raise ValueError('binding change requires an eligible identity state')
-    if (station.get('local_only') or identity.get('disclosure_local_only')) and backends[body['backend']]['location'] != 'local':
-        raise ValueError('station requires local inference')
+    rebind_ap = spawning.effective_allowed_providers(station, identity)
+    if not spawning.backend_permitted(body['backend'], backends[body['backend']], allowed_providers=rebind_ap):
+        raise ValueError('station requires local inference' if spawning.is_local_only(station, identity) else 'station provider policy refuses backend: ' + str(body['backend']))
     if not identity.get('compaction', True) and backends[body['backend']]['location'] != 'local':
         raise ValueError('hosted backend requires compaction')
     observed = await execution_state.snapshot(service, identity['instance'], runtime)
@@ -395,7 +402,8 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             parent, stations, parent_record = parentage.resolve(db, identity, parent_job)
             dbs.require(db, 'stations', station_id or parent['station'])
             existing = dbs.get(db, 'ephemera', ident)
-            event_local = bool(isinstance(event, dict) and event.get('id') and (dbs.get(db, 'event_labels', event['id']) or {}).get('local_only'))
+            event_label = dbs.get(db, 'event_labels', event['id']) if isinstance(event, dict) and event.get('id') else None
+            event_ap = spawning.intersect_allowed_providers(event_label) if event_label is not None else None
         if existing and existing.get('intent'):
             if existing['intent'] != intent:
                 raise ValueError('ephemeral operation ID reused with different content')
@@ -409,7 +417,11 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         else:
             if not existing and parent['state'] in ('stopped', 'deleted'):
                 raise ValueError('parent is ' + parent['state'] + '; cannot spawn ephemeral')
-            resolve_parent = {**parent, 'local_only': True} if event_local else parent
+            if event_ap is not None:
+                merged_ap = spawning.intersect_allowed_providers(parent, {'allowed_providers': event_ap})
+                resolve_parent = {**spawning.normalize_providers(parent), 'allowed_providers': merged_ap}
+            else:
+                resolve_parent = parent
             options = spawning.resolve(
                 service['config'], resolve_parent, stations, await runtime(service, 'backends'),
                 backend=backend, station_id=station_id, configuration=raw_configuration,
@@ -596,13 +608,18 @@ async def deliver(service, row):
         target_location=disclosure.execution_location(db,target,recipient if ephemeral else None)
         target_provider=disclosure.execution_provider(db,target,recipient if ephemeral else None)
         observations=[item for item in observations if disclosure.readable(db,item,target_location,target_provider)]
-        if disclosure.local_event(db,event):
+        ev_allowed = disclosure.event_allowed_providers(db, event)
+        if ev_allowed is not None:
             if standalone_target:
                 if not disclosure.readable(db, event, target_location, target_provider):
-                    raise ValueError('local_only event cannot be delivered to hosted standalone ephemeral')
+                    raise ValueError('restricted event cannot be delivered to unauthorized standalone ephemeral')
             else:
-                disclosure.require_route(db,event,identity['id'],recipient if ephemeral else None)
-                target['disclosure_local_only']=True;dbs.put(db,'identities',target['id'],target)
+                disclosure.require_route(db, event, identity['id'], recipient if ephemeral else None)
+                tainted = spawning.intersect_allowed_providers(target, {'allowed_providers': ev_allowed})
+                target = spawning.normalize_providers(target)
+                if tainted is not None:
+                    target['allowed_providers'] = tainted
+                dbs.put(db, 'identities', target['id'], target)
     observed = None
     if prior_request and not subscription.get('condition'):
         original_recipient=request.get('_recipient',recipient)
@@ -871,9 +888,14 @@ def event_subscriptions(service, actor, body, *, remove=False):
                 owned_lifecycle=True
             inherited=any(row.get('target')==identity['id'] and row['stream']==stream and row.get('enabled',True) for row in existing)
             if '*' not in ceiling and stream not in ceiling and not inherited and not owned_lifecycle and definition.get('owner') != identity['id'] and not (definition.get('system') and definition.get('public_metadata')):raise ValueError('stream subscription is not granted')
-            grants.validate_message(bool(definition.get('local_only')),location)
-            if options.get('condition') and definition.get('local_only') and not result_stream.get('local_only'):
-                raise ValueError('local-only semantic subscription requires a local-only result_stream')
+            caller_provider = disclosure.execution_provider(db, identity, actor['execution'] if actor['ephemeral'] else None)
+            def_ap = spawning.effective_allowed_providers(definition)
+            if not spawning.provider_permitted(location, caller_provider, def_ap):
+                grants.validate_message(True, location)
+            if options.get('condition') and def_ap is not None:
+                res_ap = spawning.effective_allowed_providers(result_stream)
+                if res_ap is None or not (res_ap <= def_ap):
+                    raise ValueError('restricted semantic subscription requires a matching restricted result_stream')
             forced={}
             if stream.startswith('mailbox.'):raise ValueError('mailbox streams are not agent inboxes')
             if stream=='agent.messages':forced={'payload.to':actor['execution'] if actor['ephemeral'] else identity['id']}
@@ -1021,12 +1043,12 @@ async def tool(service, actor, name, body):
             raise ValueError('external session is inactive')
         identity = {
             'id': '__interactive__', 'state': 'active', 'station': None,
-            'publish': ['*'], 'local_only': False,
+            'publish': ['*'],
             'backend_location': actor.get('locality', 'hosted'),
             'definition': {'tool_providers': []},
         }
         sender = actor['execution']
-        binding = {'directory': actor.get('directory', str(Path.home())), 'local_only': False}
+        binding = {'directory': actor.get('directory', str(Path.home()))}
         if service.get('config', {}).get('protected_roots'):
             denied = grants.forbidden_roots(['__interactive__'], service.get('config', {}))
             if denied:
@@ -1078,7 +1100,7 @@ async def tool(service, actor, name, body):
             prov = actor.get('provider')
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 return [s for s in dbs.objects(db, 'streams')
-                        if loc == 'local' or (s.get('allowed_providers') and prov in s['allowed_providers']) or not s.get('local_only')]
+                        if spawning.provider_permitted(loc, prov, spawning.effective_allowed_providers(s))]
         if name == 'inbox':
             after = body.get('after', 0) or 0
             loc = actor.get('locality', 'hosted')
@@ -1097,7 +1119,7 @@ async def tool(service, actor, name, body):
                 with dbs.transaction(service['root']) as db:
                     if not dbs.get(db, 'stations', station_id):
                         dbs.put(db, 'stations', station_id, {
-                            'id': station_id, 'directory': actor.get('directory', str(Path.home())), 'local_only': False,
+                            'id': station_id, 'directory': actor.get('directory', str(Path.home())),
                         })
             backends = await runtime(service, 'backends')
             backend_name = body.get('backend') or scheduled_ephemera._default_local_backend(service['config'], backends)
@@ -1126,8 +1148,8 @@ async def tool(service, actor, name, body):
                 if st and st.get('sandbox'):
                     raise ValueError('transcript is unavailable')
                 if actor.get('locality', 'hosted') != 'local':
-                    if (st or {}).get('local_only') and not ((st or {}).get('allowed_providers') and actor.get('provider') in st['allowed_providers']):
-                        raise ValueError('local_only transcript cannot be read from a hosted session')
+                    if not spawning.provider_permitted(actor.get('locality', 'hosted'), actor.get('provider'), spawning.effective_allowed_providers(st)):
+                        raise ValueError('restricted transcript cannot be read from an unauthorized hosted session')
             data = await runtime(service, f'instances/{jid}/transcript')
             messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
             fmt = body.get('format', 'log')
@@ -1326,18 +1348,21 @@ async def tool(service, actor, name, body):
         if len([key for key in ('at', 'daily', 'every_seconds','cron') if key in source]) != 1:
             raise ValueError('select one schedule: at, daily, cron or every_seconds')
         sources.timer(source, None, time.time())
-        local_only = bool(binding.get('local_only') or identity.get('local_only') or identity.get('disclosure_local_only'))
+        allowed_provs = spawning.effective_allowed_providers(binding, identity)
         if spawn_mode and body.get('backend'):
             backends = await runtime(service, 'backends')
             if body['backend'] not in backends:
                 raise ValueError('unknown backend: ' + str(body['backend']))
-            allowed_provs = spawning.effective_allowed_providers(binding, identity)
-            if not spawning.backend_permitted(body['backend'], backends[body['backend']], local_only=local_only, allowed_providers=allowed_provs):
-                raise ValueError('local_only or provider-restricted identity cannot schedule backend: ' + str(body['backend']))
+            if not spawning.backend_permitted(body['backend'], backends[body['backend']], allowed_providers=allowed_provs):
+                raise ValueError('provider-restricted identity cannot schedule backend: ' + str(body['backend']))
         with dbs.transaction(service['root']) as db:
             stream = source['stream']
-            existing_stream = dbs.get(db, 'streams', stream) or {'id': stream}
-            dbs.put(db, 'streams', stream, {**existing_stream, 'id': stream, 'owner': identity['id'], **({'local_only': True} if local_only or existing_stream.get('local_only') else {})})
+            existing_stream = spawning.normalize_providers(dbs.get(db, 'streams', stream) or {'id': stream})
+            stream_ap = spawning.intersect_allowed_providers(existing_stream, binding, identity)
+            dbs.put(db, 'streams', stream, {
+                **existing_stream, 'id': stream, 'owner': identity['id'],
+                **({'allowed_providers': stream_ap} if stream_ap is not None else {}),
+            })
             if spawn_mode:
                 sub = {
                     'id': stream, 'stream': stream, 'target': identity['id'], 'action': 'spawn',
@@ -1400,9 +1425,10 @@ async def tool(service, actor, name, body):
         if name=='subscribe_events' and body.get('condition'):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 parent,stations,_=parentage.resolve(db,actor['identity'],actor['execution'] if actor['ephemeral'] else None)
-                watched_local=any((dbs.get(db,'streams',s) or {}).get('local_only') for s in body.get('streams',[]) if isinstance(s,str))
-            if watched_local:
-                parent={**parent,'local_only':True}
+                watched_streams=[dbs.get(db,'streams',s) or {} for s in body.get('streams',[]) if isinstance(s,str)]
+            watched_ap = spawning.intersect_allowed_providers(parent, *watched_streams)
+            if watched_ap is not None:
+                parent={**spawning.normalize_providers(parent),'allowed_providers':watched_ap}
             spawning.resolve(service['config'],parent,stations,await runtime(service,'backends'),
                 backend=body.get('evaluator_backend'),station_id=body.get('evaluator_station'))
         subscriptions=event_subscriptions(service,actor,body,remove=name=='unsubscribe_events')
@@ -1471,7 +1497,10 @@ async def tool(service, actor, name, body):
     if name == 'list_streams':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             location = disclosure.execution_location(db, identity, actor['execution'] if actor['ephemeral'] else None)
-            return [stream for stream in dbs.objects(db, 'streams') if ('*' in identity['publish'] or stream['id'] in identity['publish']) and (not stream.get('local_only') or location == 'local')]
+            provider = disclosure.execution_provider(db, identity, actor['execution'] if actor['ephemeral'] else None)
+            return [stream for stream in dbs.objects(db, 'streams')
+                    if ('*' in identity['publish'] or stream['id'] in identity['publish'])
+                    and spawning.provider_permitted(location, provider, spawning.effective_allowed_providers(stream))]
     if name == 'session_info':
         return {
             'id': sender, 'identity': identity['id'], 'ephemeral': bool(actor['ephemeral']),
@@ -1506,14 +1535,8 @@ async def tool(service, actor, name, body):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
         parent_station = stations.get(parent['station'], {})
-        local_only = bool(
-            binding.get('local_only')
-            or parent_station.get('local_only')
-            or parent.get('local_only')
-            or parent.get('disclosure_local_only')
-        )
-        allowed_provs = spawning.effective_allowed_providers(binding, identity)
-        return spawning.public_backends(await runtime(service, 'backends'), local_only=local_only, allowed_providers=allowed_provs)
+        allowed_provs = spawning.effective_allowed_providers(binding, parent_station, parent, identity)
+        return spawning.public_backends(await runtime(service, 'backends'), allowed_providers=allowed_provs)
     if name=='revive_ephemeral':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             if not parentage.owns(actor, dbs.require(db,'ephemera',body['id']), db):
@@ -1830,8 +1853,14 @@ async def _apply_backend_change(service, existing, backends):
     with dbs.transaction(service['root']) as db:
         identity = dbs.require(db, 'identities', ident)
         final_state = identity['state'] if identity.get('state') in ('deleted', 'paused', 'stopped') else desired_state
+        identity = spawning.normalize_providers(identity)
+        eff_ap = spawning.intersect_allowed_providers(identity, station)
         identity.update(backend=existing['backend'], backend_location=backends[existing['backend']]['location'],
-                        station=station['id'], local_only=bool(station.get('local_only')), state=final_state)
+                        station=station['id'], state=final_state)
+        if eff_ap is not None:
+            identity['allowed_providers'] = eff_ap
+        else:
+            identity.pop('allowed_providers', None)
         identity.pop('runtime_config_error', None)
         identity['definition']['backend'] = existing['backend']
         identity['definition']['station'] = station['id']
@@ -1872,7 +1901,13 @@ async def sync_runtime_metadata(service, *, start_push=None):
                     identity['runtime_config_error'] = f'configured {missing} is unavailable: ' + str(identity[missing])
                     dbs.put(db, 'identities', identity['id'], identity)
                     continue
-                identity.update(backend_location=backend_info['location'], local_only=bool(station.get('local_only')))
+                identity = spawning.normalize_providers(identity)
+                eff_ap = spawning.intersect_allowed_providers(identity, station)
+                identity.update(backend_location=backend_info['location'])
+                if eff_ap is not None:
+                    identity['allowed_providers'] = eff_ap
+                else:
+                    identity.pop('allowed_providers', None)
                 identity.pop('runtime_config_error', None)
                 dbs.put(db, 'identities', identity['id'], identity)
         caps = await runtime(service, 'capabilities')
@@ -2585,8 +2620,35 @@ async def handle(request):
         return web.json_response({'error': detail}, status=status)
 
 
+def migrate_local_only(root):
+    """Strip legacy local_only/disclosure_local_only from stored agent-events objects, preserving allowed_providers."""
+    with dbs.transaction(root) as db:
+        rows = db.execute("SELECT kind, id, body FROM objects WHERE body LIKE '%local_only%'").fetchall()
+        for row in rows:
+            kind, ident = row['kind'], row['id']
+            obj = json.loads(row['body'])
+            changed = False
+            if isinstance(obj, dict):
+                if 'local_only' in obj or 'disclosure_local_only' in obj:
+                    obj = spawning.normalize_providers(obj)
+                    changed = True
+                if isinstance(obj.get('options'), dict) and isinstance(obj['options'].get('station'), dict):
+                    st = obj['options']['station']
+                    if 'local_only' in st or 'disclosure_local_only' in st:
+                        obj['options']['station'] = spawning.normalize_providers(st)
+                        changed = True
+                if isinstance(obj.get('definition'), dict):
+                    defn = obj['definition']
+                    if 'local_only' in defn or 'disclosure_local_only' in defn:
+                        obj['definition'] = spawning.normalize_providers(defn)
+                        changed = True
+            if changed:
+                dbs.put(db, kind, ident, obj)
+
+
 def application(root, config, url):
     root = dbs.initialize(root)
+    migrate_local_only(root)
     service = {'root': root, 'config': {'poll_seconds': 0.25, **config}, 'url': url,
                'runtime_token': Path(config['runtime_token_file']).expanduser().read_text().strip(),
                'token': secret(root), 'closing': False, 'source_locks': {}, 'source_tasks': {}, 'delivery_lock': asyncio.Lock(),'wake':asyncio.Event()}

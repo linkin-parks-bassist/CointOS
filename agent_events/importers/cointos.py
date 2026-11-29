@@ -67,7 +67,7 @@ def export(root, profile, instructions, transfer_work=False):
             'event_history':{'max_events':maximum,'trim_events':trim,'include':[{'stream':stream+'.history'},
                 {'stream':stream+'.inbox','equals':{'payload.route':'bound'}},{'stream':stream+'.receipts'},{'stream':'agent.messages','equals':{'payload.to':ident}},
                 {'stream':'agent.jobs','equals':{'payload.parent':ident}},{'stream':'agent.schedule.'+ident}]}},
-        'station':{'id':ident,'directory':station,'local_only':True,'tools':['shell','read','edit','write','glob','grep','webfetch']},
+        'station':{'id':ident,'directory':station,'allowed_providers':['local'],'tools':['shell','read','edit','write','glob','grep','webfetch']},
         'tool_providers':{'telegram':provider},
         'streams':[{'id':stream+suffix} for suffix in ('.history','.inbox','.receipts')],
         'sources':[source], 'sinks':[{'id':ident+'.telegram','module':'agent_events.telegram',**provider,
@@ -94,7 +94,7 @@ def export(root, profile, instructions, transfer_work=False):
         bundle['identity']['event_history']['include'].append({'stream':'agent.tasks','equals':{'payload.parent':ident}})
         bundle['streams'].append({'id':'agent.tasks'})
         bundle['subscriptions'].append({'id':'tasks.'+ident,'stream':'agent.tasks','target':ident,'equals':{'payload.parent':ident}})
-        for stream in bundle['streams']:stream['local_only']=True
+        for stream in bundle['streams']:stream['allowed_providers']=['local']
         if not settings.get('retain_diagnostics',True):
             bundle['identity']['privacy']={'diagnostics':False,'completed_turns':'retain'}
         # Scheduled legacy station scopes are explicit, narrowed descendants of the parent's station.

@@ -231,7 +231,7 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
                 })
 
             # Non-local_only result_stream on local_only watched stream must be rejected.
-            with self.assertRaisesRegex(ValueError, 'local-only result_stream'):
+            with self.assertRaisesRegex(ValueError, 'restricted result_stream'):
                 await service.tool(svc, actor, 'subscribe_events', {
                     'streams': ['private.local'],
                     'condition': 'detect alert',
@@ -305,7 +305,8 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             with dbs.transaction(self.state) as db:
                 stream_rec = dbs.require(db, 'streams', first['stream'])
                 self.assertEqual(stream_rec.get('owner'), 'priv')
-                self.assertTrue(stream_rec.get('local_only'))
+                self.assertNotIn('local_only', stream_rec)
+                self.assertEqual(stream_rec.get('allowed_providers'), ['local'])
                 dbs.put(db, 'cursors', first['id'], {'last_fired': time.time()})
                 dbs.put(db, 'source_status', first['id'], {'ok': True})
 
@@ -411,7 +412,8 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             dbs.put(db, 'stations', 'st', live_st)
 
             _, stations, _ = parentage.resolve(db, 'worker', 'job_v1')
-            self.assertTrue(stations['st'].get('local_only'))
+            self.assertNotIn('local_only', stations['st'])
+            self.assertEqual(stations['st'].get('allowed_providers'), ['local'])
             self.assertIn(str(self.personal), stations['st'].get('forbidden_roots', []))
 
 

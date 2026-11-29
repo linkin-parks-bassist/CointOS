@@ -140,11 +140,46 @@ def ensure_worker(service, instance):
         watch_worker(service,instance['id'],service['children'][instance['id']].pid)
 
 
+def normalize_station_providers(station):
+    """Normalize provider restriction to allowed_providers and never store local_only."""
+    station = dict(station)
+    local_only = station.pop('local_only', None)
+    if local_only is not None and type(local_only) is not bool:
+        raise ValueError('station local_only must be boolean')
+    ap = station.get('allowed_providers')
+    if ap is not None:
+        if not isinstance(ap, list) or any(not isinstance(p, str) or not p.strip() for p in ap):
+            raise ValueError('station allowed_providers must be a list of provider names')
+        station['allowed_providers'] = list(dict.fromkeys(p.strip() for p in ap))
+    elif local_only is True:
+        station['allowed_providers'] = ['local']
+    return station
+
+
+def station_backend_error(station, backend_name, backend_info):
+    ap = station.get('allowed_providers')
+    if ap is None:
+        if station.get('local_only') and backend_info.get('location') != 'local':
+            return 'station requires local inference'
+        return None
+    allowed = set(ap)
+    if backend_info.get('location') == 'local':
+        return None if 'local' in allowed else 'station provider policy refuses local backend'
+    provider = backend_info.get('provider') or (
+        backend_name.split('/', 1)[0] if isinstance(backend_name, str) and '/' in backend_name else None
+    )
+    if provider and provider in allowed:
+        return None
+    if allowed <= {'local'}:
+        return 'station requires local inference'
+    return f'station provider policy refuses backend: {backend_name}'
+
+
 def validate_station(station):
     directory = Path(station.get('directory', '')).expanduser().resolve(strict=True)
     if not directory.is_dir():
         raise ValueError('station directory must exist')
-    station = dict(station)
+    station = normalize_station_providers(station)
     for field in ('filesystem_roots', 'read_paths', 'knowledge_read', 'knowledge_write'):
         if field not in station:
             continue
@@ -186,8 +221,9 @@ def create(service, body):
         if driver!='external' or type(body['client_pid']) is not int or body['client_pid']<=0 or not isinstance(body.get('client_started'),str) or not isinstance(body.get('client_boot'),str):
             raise ValueError('client lifetime requires an external process PID, start time and boot ID')
     station = validate_station(body['station'])
-    if station.get('local_only') and service['config']['backends'][backend]['location'] != 'local':
-        raise ValueError('station requires local inference')
+    err = station_backend_error(station, backend, service['config']['backends'][backend])
+    if err:
+        raise ValueError(err)
     compaction = body.get('compaction', True)
     if not isinstance(compaction, bool):
         raise ValueError('compaction must be a boolean')
@@ -283,9 +319,10 @@ def rebind(service, ident, body):
         if instance['state'] != 'stopped' or process_alive(instance.get('pid'), instance.get('process_started')):
             raise ValueError('backend change requires a stopped worker')
         if instance.get('exhausted'):raise ValueError('exhausted execution needs replacement')
-        station=validate_station(body['station']) if 'station' in body else instance['station']
-        if station.get('local_only') and backend['location'] != 'local':
-            raise ValueError('station requires local inference')
+        station=validate_station(body['station']) if 'station' in body else normalize_station_providers(instance['station'])
+        err = station_backend_error(station, body['backend'], backend)
+        if err:
+            raise ValueError(err)
         if not instance.get('compaction', True) and backend['location'] != 'local':
             raise ValueError('hosted backend requires compaction')
         if body['backend'] != instance['backend'] and any(r['instance']==ident and r['state'] in ('queued','running','interrupted','failed')
@@ -1400,9 +1437,10 @@ def backend_error(service, instance):
     backend = service['config']['backends'].get(instance['backend'])
     if backend is None:
         return 'configured backend is unavailable'
+    err = station_backend_error(instance['station'], instance['backend'], backend)
+    if err:
+        return err
     if backend['location'] != 'local':
-        if instance['station'].get('local_only'):
-            return 'station requires local inference'
         if not instance.get('compaction', True):
             return 'hosted backend requires compaction'
 
@@ -1470,8 +1508,19 @@ async def reconcile_backend(service, instance):
     await asyncio.to_thread(_finish_backend_refresh,service,ident,changed,fault,backend)
 
 
+def migrate_local_only(root):
+    """Strip legacy local_only from stored runtime instances, converting local_only=True to allowed_providers=['local']."""
+    with store.transaction(root) as db:
+        for row in store.all_records(db, 'instances'):
+            st = row.get('station')
+            if isinstance(st, dict) and 'local_only' in st:
+                row['station'] = normalize_station_providers(st)
+                store.put(db, 'instances', row['id'], row)
+
+
 def application(root, config, url):
     root = store.initialize(root)
+    migrate_local_only(root)
     config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, **config}
     if config.get('opencode_discovery'):
         from . import discovery

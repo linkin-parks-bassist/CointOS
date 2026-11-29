@@ -1,5 +1,5 @@
 """One locality and provider-trust rule for publication, addressed routing, delivery and event reads."""
-from . import storage as dbs, grants
+from . import storage as dbs, grants, spawning
 
 
 def execution_location(db, identity, execution=None):
@@ -22,40 +22,27 @@ def execution_provider(db, identity, execution=None):
 
 def event_allowed_providers(db, event):
     label = dbs.get(db, 'event_labels', event['id'])
-    if label is not None and label.get('allowed_providers') is not None:
-        return list(label['allowed_providers'])
+    if label is not None:
+        return spawning.intersect_allowed_providers(label)
     stream = dbs.get(db, 'streams', event['stream']) or {}
     actor = dbs.get(db, 'actors', event['publisher'])
     owner = dbs.get(db, 'identities', (actor or {}).get('identity', event['publisher'])) or {}
     job = dbs.get(db, 'ephemera', event['publisher']) if actor and actor.get('ephemeral') else None
     station_id = (job or owner).get('station')
     station = dbs.get(db, 'stations', station_id) if station_id else {}
-    for src in (stream, owner, station or {}):
-        if src.get('allowed_providers') is not None:
-            return list(src['allowed_providers'])
-    return None
+    return spawning.intersect_allowed_providers(stream, owner, station or {})
 
 
 def local_event(db, event):
-    label = dbs.get(db, 'event_labels', event['id'])
-    if label is not None:
-        return bool(label.get('local_only'))
-    stream = dbs.get(db, 'streams', event['stream']) or {}
-    actor = dbs.get(db, 'actors', event['publisher'])
-    owner = dbs.get(db, 'identities', (actor or {}).get('identity', event['publisher'])) or {}
-    job = dbs.get(db, 'ephemera', event['publisher']) if actor and actor.get('ephemeral') else None
-    station_id = (job or owner).get('station')
-    station = dbs.get(db, 'stations', station_id) if station_id else {}
-    return bool(stream.get('local_only') or owner.get('local_only') or owner.get('disclosure_local_only') or (station or {}).get('local_only'))
+    allowed = event_allowed_providers(db, event)
+    return allowed is not None and set(allowed) <= {'local'}
 
 
 def readable(db, event, location, provider=None):
     if location == 'local':
         return True
     allowed = event_allowed_providers(db, event)
-    if allowed is not None:
-        return bool(provider and provider in allowed)
-    return not local_event(db, event)
+    return spawning.provider_permitted(location, provider, allowed)
 
 
 def require_route(db, event, target, execution=None):

@@ -1,5 +1,5 @@
 """Immediate job parentage, distinct from the owning persistent identity."""
-from . import storage as dbs, lifecycle, context
+from . import storage as dbs, lifecycle, context, spawning
 
 
 def owns(actor, child, db):
@@ -28,9 +28,10 @@ def resolve(db, identity, parent_job=None):
     # Use the actual delegated station/tool ceiling, never the broader owner's,
     # while preserving live tightening of station locality and protected roots.
     live_station = stations.get(job['station'], {})
-    delegated_station = dict(options['station'])
-    if live_station.get('local_only'):
-        delegated_station['local_only'] = True
+    delegated_station = spawning.normalize_providers(options['station'])
+    eff_ap = spawning.intersect_allowed_providers(delegated_station, live_station)
+    if eff_ap is not None:
+        delegated_station['allowed_providers'] = eff_ap
     if live_station.get('forbidden_roots'):
         delegated_station['forbidden_roots'] = list(dict.fromkeys([*delegated_station.get('forbidden_roots', []), *live_station['forbidden_roots']]))
     stations[job['station']] = delegated_station

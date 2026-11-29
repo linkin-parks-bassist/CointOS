@@ -16,11 +16,27 @@ def backend_provider(name, info):
     return None
 
 
-def effective_allowed_providers(*sources):
-    """Compute effective allowed provider set across parent/station records.
+def normalize_providers(record):
+    """Return a copy of record with allowed_providers as sole source of truth (never stores local_only)."""
+    out = dict(record)
+    legacy_local = bool(out.pop('local_only', False))
+    legacy_disc = bool(out.pop('disclosure_local_only', False))
+    ap = out.get('allowed_providers')
+    if ap is not None:
+        if not isinstance(ap, list) or any(not isinstance(p, str) or not p.strip() for p in ap):
+            raise ValueError('allowed_providers must be a list of provider names')
+        out['allowed_providers'] = list(dict.fromkeys(p.strip() for p in ap))
+    elif legacy_local or legacy_disc:
+        out['allowed_providers'] = ['local']
+    return out
 
-    - If any source is strictly local_only without an explicit allowed_providers list, return {'local'}.
+
+def effective_allowed_providers(*sources):
+    """Compute effective allowed provider set across parent/station/stream/label records.
+
     - If one or more sources declare allowed_providers, intersect them.
+    - Legacy in-memory dicts with local_only/disclosure_local_only (and no allowed_providers)
+      are treated as {'local'} so unmigrated callers remain safe.
     - Otherwise return None (unrestricted).
     """
     sets = []
@@ -38,6 +54,28 @@ def effective_allowed_providers(*sources):
     for s in sets[1:]:
         result &= s
     return result
+
+
+def intersect_allowed_providers(*sources):
+    """Return sorted list of effective allowed providers, or None if unrestricted."""
+    eff = effective_allowed_providers(*sources)
+    return sorted(eff) if eff is not None else None
+
+
+def is_local_only(*sources):
+    """Recompute local-only status from allowed_providers without reading a stored local_only flag."""
+    eff = effective_allowed_providers(*sources)
+    return eff is not None and eff <= {'local'}
+
+
+def provider_permitted(location, provider, allowed_providers):
+    """Return True if an execution with (location, provider) may access data restricted to allowed_providers."""
+    if allowed_providers is None:
+        return True
+    allowed = set(allowed_providers)
+    if location == 'local':
+        return 'local' in allowed
+    return bool(provider and provider in allowed)
 
 
 def backend_permitted(name, info, *, local_only=False, allowed_providers=None):

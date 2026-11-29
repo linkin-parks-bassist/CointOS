@@ -2,7 +2,7 @@
 import math
 from pathlib import Path
 import time
-from . import sources,storage as dbs
+from . import sources, spawning, storage as dbs
 
 KINDS={
     'filesystem':{'path','glob','file','initial'},
@@ -30,7 +30,7 @@ def forbidden_roots(binding):
 
 
 def _receipt(source):
-    return {key:source[key] for key in ('id','kind','stream','enabled','local_only') if key in source}
+    return {key:source[key] for key in ('id','kind','stream','enabled','allowed_providers') if key in source}
 
 
 def _configuration(service,binding,body):
@@ -90,14 +90,17 @@ def manage(service,actor,identity,binding,name,body):
     with dbs.transaction(service['root']) as db:
         identity=dbs.require(db,'identities',owner)
         if name=='create_stream':
-            if set(body)-{'id','local_only','delivery_mode'}:raise ValueError('unknown stream arguments')
+            if set(body)-{'id','local_only','allowed_providers','delivery_mode'}:raise ValueError('unknown stream arguments')
             ident=_named(body.get('id'));existing=dbs.get(db,'streams',ident)
-            local=body.get('local_only',False)
-            if type(local) is not bool:raise ValueError('local_only must be boolean')
-            local=local or binding.get('local_only',False) or identity.get('local_only',False) or identity.get('disclosure_local_only',False)
+            if 'local_only' in body and type(body['local_only']) is not bool:raise ValueError('local_only must be boolean')
+            req_norm = spawning.normalize_providers({k: body[k] for k in ('local_only', 'allowed_providers') if k in body})
             if existing and existing.get('owner')!=owner:raise ValueError('stream is not owned by this identity')
-            record=existing or {'id':ident,'owner':owner,'created_by':actor['execution']}
-            record['local_only']=bool(record.get('local_only') or local)
+            record=spawning.normalize_providers(existing) if existing else {'id':ident,'owner':owner,'created_by':actor['execution']}
+            eff_ap = spawning.intersect_allowed_providers(record, req_norm, binding, identity)
+            if eff_ap is not None:
+                record['allowed_providers'] = eff_ap
+            else:
+                record.pop('allowed_providers', None)
             if 'delivery_mode' in body:
                 from .context import validate_delivery_mode
                 record['delivery_mode']=validate_delivery_mode(body['delivery_mode'])
@@ -118,8 +121,10 @@ def manage(service,actor,identity,binding,name,body):
         stream=dbs.get(db,'streams',prepared['stream'])
         if stream is None:raise ValueError('stream does not exist; create_stream first')
         if '*' not in identity['publish'] and prepared['stream'] not in identity['publish']:raise ValueError('stream publication is not granted')
-        local=binding.get('local_only') or identity.get('local_only') or identity.get('disclosure_local_only')
-        if local and not stream.get('local_only'):raise ValueError('local-only observations require a local-only stream')
+        caller_ap = spawning.effective_allowed_providers(binding, identity)
+        stream_ap = spawning.effective_allowed_providers(stream)
+        if caller_ap is not None and (stream_ap is None or not (stream_ap <= caller_ap)):
+            raise ValueError('local-only observations require a matching restricted stream')
         ignored={'enabled','poll_seconds','id','owner','created_by','generation'}
         producer=lambda value:{key:item for key,item in value.items() if key not in ignored}
         changed=existing is not None and producer(existing)!=producer(prepared)

@@ -59,7 +59,8 @@ def validate(bundle, config, backends):
         raise ValueError('bundle station/backend binding is unavailable')
     if not Path(station['directory']).expanduser().is_dir():
         raise ValueError('bundle station directory is unavailable')
-    if station.get('local_only') and backends[identity['backend']]['location'] != 'local':
+    from . import spawning
+    if not spawning.backend_permitted(identity['backend'], backends[identity['backend']], allowed_providers=spawning.effective_allowed_providers(station)):
         raise ValueError('bundle requires local inference')
     context.policy(identity.get('event_history'))
     providers = config.get('tool_providers', {})

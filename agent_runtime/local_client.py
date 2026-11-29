@@ -32,7 +32,7 @@ def configure(url,root,path,*,backend='local',provider='runtime-local'):
             raise ValueError('existing client binding has different configuration or an explicit hold')
     else:
         client.call(url,key,'instances',{'id':ident,'backend':backend,'driver':'external',
-            'privacy':{'diagnostics':False},'station':{'directory':str(Path.home()),'tools':[],'local_only':True}})
+            'privacy':{'diagnostics':False},'station':{'directory':str(Path.home()),'tools':[],'allowed_providers':['local']}})
     settings=json.loads(path.read_text()) if path.exists() else {}
     plugin=path.parent/'plugins/agent-runtime-client';plugin.mkdir(parents=True,exist_ok=True)
     (plugin/'index.mjs').write_text(PLUGIN);(plugin/'package.json').write_text('{"type":"module"}')
