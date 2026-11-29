@@ -118,6 +118,28 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     return event
 
 
+def _notify_event(service):
+    service['event_gen'] = service.get('event_gen', 0) + 1
+    for waiter in list(service.get('event_waiters', ())):
+        waiter.set()
+
+
+async def _wait_for_event(service, seen_gen, timeout=15.0):
+    if service.get('event_gen', 0) != seen_gen or service.get('closing'):
+        return
+    waiter = asyncio.Event()
+    waiters = service.setdefault('event_waiters', set())
+    waiters.add(waiter)
+    try:
+        if service.get('event_gen', 0) == seen_gen and not service.get('closing'):
+            try:
+                await asyncio.wait_for(waiter.wait(), timeout=timeout)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        waiters.discard(waiter)
+
+
 def publish(service, body, publisher='system'):
     if not isinstance(body.get('type'), str) or not body['type']:
         raise ValueError('event type is required')
@@ -125,6 +147,7 @@ def publish(service, body, publisher='system'):
         event=publish_tx(db, body['stream'], body['type'], body.get('payload', {}), publisher,
                           body.get('id'), body.get('causation'), body.get('at'))
     if service.get('wake') is not None:service['wake'].set()
+    _notify_event(service)
     return event
 
 
@@ -580,6 +603,10 @@ async def deliver(service, row):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (row['event'],)).fetchone())
         return await lifecycle.respawn(service, row, event, configured, runtime, spawn, station_binding, execution)
+    if row['target'] == '__interactive__':
+        with dbs.transaction(service['root']) as db:
+            db.execute("UPDATE deliveries SET status='cancelled',error='external interactive session consumes inbox directly' WHERE id=?", (row['id'],))
+        return
     with contextlib.closing(dbs.connect(service['root'])) as db:
         subscription=dbs.require(db,'subscriptions',row['subscription'])
         standalone_target = (row['target'] == '__standalone__' and bool(subscription.get('execution')))
@@ -2218,6 +2245,11 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
             if (subs.get(row['subscription']) or {}).get('action') == 'respawn':
                 respawn_succeeded = True
                 _clear_delivery_backoff(service)
+        except KeyError as error:
+            failed.add(row['id'])
+            _clear_delivery_backoff(service, row['id'])
+            with dbs.transaction(service['root']) as db:
+                db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?", (str(error), row['id']))
         except Exception as error:
             failed.add(row['id'])
             _record_delivery_failure(service, row['id'], time.monotonic())
@@ -2229,8 +2261,11 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
 async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respect_backoff=False, raise_on_observation_error=False):
     if service.get('runtime_synced') is False:
         await sync_runtime_metadata(service)
-    with dbs.transaction(service['root']) as db:
-        db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        has_admitting = db.execute("SELECT 1 FROM deliveries WHERE status='admitting' LIMIT 1").fetchone() is not None
+    if has_admitting:
+        with dbs.transaction(service['root']) as db:
+            db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
     await reconcile_creating_identities(service)
     await reconcile_backend_changes(service)
     await execution_state.reconcile_controls(service,runtime)
@@ -2295,9 +2330,12 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
             if raise_on_observation_error:raise
             # Unavailable runtime state remains unknown, never guessed complete or alive.
 
-    with contextlib.closing(dbs.connect(service['root'])) as db:
-        completed={item['id'] for item in dbs.objects(db,'completed_inputs')}
-    await asyncio.to_thread(retention.prune,service,completed)
+    now_mono = time.monotonic()
+    if now_mono - service.get('last_prune_at', 0.0) >= 60.0:
+        service['last_prune_at'] = now_mono
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            completed={item['id'] for item in dbs.objects(db,'completed_inputs')}
+        await asyncio.to_thread(retention.prune,service,completed)
 
     # Deliver only newly created lifecycle notifications in this wake.
     with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -2433,13 +2471,14 @@ async def handle(request):
                 await response.prepare(request)
                 try:
                     while not service['closing'] and request.transport is not None and not request.transport.is_closing():
+                        gen = service.get('event_gen', 0)
                         events = _unread(after)
                         for ev in events:
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
                         if not events:
                             await response.write(b': keepalive\n\n')
-                        await asyncio.sleep(min(0.5, service['config']['poll_seconds']))
+                        await _wait_for_event(service, gen, timeout=15.0)
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 return response
@@ -2513,13 +2552,14 @@ async def handle(request):
                 await response.prepare(request)
                 try:
                     while not service['closing'] and request.transport is not None and not request.transport.is_closing():
+                        gen = service.get('event_gen', 0)
                         with contextlib.closing(dbs.connect(service['root'])) as db:
                             events = dbs.events(db, request.query.get('stream'), after)
                         for event in events:
                             await response.write(('id: ' + str(event['seq']) + '\ndata: ' + json.dumps(event) + '\n\n').encode())
                             after = event['seq']
                         if not events:await response.write(b': keepalive\n\n')
-                        await asyncio.sleep(min(1.0,service['config']['poll_seconds']))
+                        await _wait_for_event(service, gen, timeout=15.0)
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 return response

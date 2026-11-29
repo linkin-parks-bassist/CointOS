@@ -1406,6 +1406,8 @@ async def maintain(service):
             with contextlib.closing(store.connect(service['root'])) as db:
                 instances = store.all_records(db, 'instances')
             for instance in instances:
+                if instance.get('state') in ('deleted', 'complete', 'failed') and not instance.get('pid') and not instance.get('retire_pending'):
+                    continue
                 try:
                     if instance.get('driver')=='external' and instance.get('client_pid') and instance['state']!='deleted':
                         same_boot=instance['client_boot']==Path('/proc/sys/kernel/random/boot_id').read_text().strip()
@@ -1426,7 +1428,7 @@ async def maintain(service):
                     service['last_maintain_error'] = str(error)
         except Exception as error:
             service['last_maintain_error'] = str(error)
-        await asyncio.sleep(service['config']['poll_seconds'])
+        await asyncio.sleep(max(1.0, service['config']['poll_seconds']))
 
 
 def backend_signature(backend):
