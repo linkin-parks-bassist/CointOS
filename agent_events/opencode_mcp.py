@@ -40,10 +40,12 @@ def register_session(profile='cointel'):
         return None, url, admin_token
     session_id = os.environ.get('OPENCODE_SESSION_ID') or ('interactive_' + secrets.token_hex(4))
     locality = os.environ.get('COINTOS_SESSION_LOCALITY', 'hosted')
+    provider = os.environ.get('COINTOS_SESSION_PROVIDER', 'local' if locality == 'local' else 'github-copilot')
     body = {
         'id': session_id,
         'directory': os.getcwd(),
         'locality': locality,
+        'provider': provider,
         'client': 'opencode',
         'title': f'OpenCode ({Path(os.getcwd()).name})',
     }

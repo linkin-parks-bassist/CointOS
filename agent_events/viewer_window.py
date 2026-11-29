@@ -63,8 +63,8 @@ def popup(path,title,command,kind='tui',if_closed=False):
             else:raise RuntimeError('existing viewer did not close; no additional window opened')
         terminal=shutil.which('gnome-terminal')
         if not terminal:raise ValueError('gnome-terminal is unavailable')
-        # Match CointOS viewers: use the user's terminal profile and native defaults.
-        arguments=[terminal,'--',*command,'--viewer-registry',str(path),'--viewer-ticket',ticket]
+        # Open a dedicated viewer window without reusing old terminal tabs.
+        arguments=[terminal,'--window','--hide-menubar','--',*command,'--viewer-registry',str(path),'--viewer-ticket',ticket]
         subprocess.run(arguments,env=desktop_environment(os.environ),
                        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
                        start_new_session=True,check=True,timeout=10)

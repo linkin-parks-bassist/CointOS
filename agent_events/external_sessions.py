@@ -42,7 +42,8 @@ def register(service, body, tool_token_fn):
     locality = body.get('locality', 'hosted')
     if locality not in ('local', 'hosted'):
         locality = 'hosted'
-    backend = str(body.get('backend') or ('local' if locality == 'local' else 'external'))
+    provider = str(body.get('provider') or ('local' if locality == 'local' else 'github-copilot'))
+    backend = str(body.get('backend') or ('local' if locality == 'local' else f'{provider}/default'))
     title = str(body.get('title') or f'OpenCode session {ident}')
 
     folder = service['root'] / 'ephemera' / ident
@@ -61,6 +62,7 @@ def register(service, body, tool_token_fn):
         'admission': 'accepted',
         'backend': backend,
         'backend_location': locality,
+        'provider': provider,
         'directory': directory,
         'knowledge_tree': str(kt_dir),
         'title': title,
@@ -75,6 +77,7 @@ def register(service, body, tool_token_fn):
         'ephemeral': True,
         'external': True,
         'locality': locality,
+        'provider': provider,
         'directory': directory,
         'knowledge_tree': str(kt_dir),
     }

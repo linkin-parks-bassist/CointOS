@@ -1021,7 +1021,11 @@ async def tool(service, actor, name, body):
             return tool_catalog_revision(service)
         if name == 'catalog':
             from . import mcp as mcp_module
-            allowed = {'session_info', 'list_identities', 'list_backends', 'list_streams', 'send_message', 'inbox', 'emit_event'}
+            allowed = {
+                'session_info', 'list_identities', 'list_backends', 'list_streams',
+                'send_message', 'inbox', 'emit_event',
+                'spawn_ephemeral', 'ephemeral_status', 'control_ephemeral',
+            }
             return [item for item in mcp_module.TOOLS if item['name'] in allowed]
         if name == 'session_info':
             return {
@@ -1029,6 +1033,7 @@ async def tool(service, actor, name, body):
                 'knowledge_tree': ephemeral.get('knowledge_tree'),
                 'directory': ephemeral.get('directory'),
                 'locality': ephemeral.get('backend_location', 'hosted'),
+                'provider': ephemeral.get('provider'),
                 'state': ephemeral.get('state'),
             }
         if name == 'list_identities':
@@ -1050,14 +1055,54 @@ async def tool(service, actor, name, body):
             return spawning.public_backends(backends, local_only=False)
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
+            prov = actor.get('provider')
             with contextlib.closing(dbs.connect(service['root'])) as db:
-                return [s for s in dbs.objects(db, 'streams') if not s.get('local_only') or loc == 'local']
+                return [s for s in dbs.objects(db, 'streams')
+                        if loc == 'local' or (s.get('allowed_providers') and prov in s['allowed_providers']) or not s.get('local_only')]
         if name == 'inbox':
             after = body.get('after', 0) or 0
             loc = actor.get('locality', 'hosted')
+            prov = actor.get('provider')
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 return [ev for ev in dbs.events(db, 'agent.messages', after)
-                        if disclosure.readable(db, ev, loc) and ev['payload'].get('to') == sender]
+                        if disclosure.readable(db, ev, loc, prov) and ev['payload'].get('to') == sender]
+        if name == 'spawn_ephemeral':
+            from . import scheduled_ephemera
+            text = body.get('text', '')
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError('spawn_ephemeral requires text')
+            station_id = body.get('station')
+            if not station_id:
+                station_id = 'interactive_' + dbs.digest(actor.get('directory', str(Path.home())))[:12]
+                with dbs.transaction(service['root']) as db:
+                    if not dbs.get(db, 'stations', station_id):
+                        dbs.put(db, 'stations', station_id, {
+                            'id': station_id, 'directory': actor.get('directory', str(Path.home())), 'local_only': False,
+                        })
+            backends = await runtime(service, 'backends')
+            backend_name = body.get('backend') or scheduled_ephemera._default_local_backend(service['config'], backends)
+            cfg = body.get('configuration') or {}
+            job_spec = {
+                'name': body.get('id') or dbs.identifier('spawn'),
+                'brief': text,
+                'backend': backend_name,
+                'station_id': station_id,
+                'instructions': cfg.get('instructions'),
+                'notify_identity': None,
+            }
+            child = await scheduled_ephemera.spawn_standalone(service, job_spec, job_spec['name'], runtime, execution, station_binding)
+            return tool_views.job(child)
+        if name == 'ephemeral_status':
+            jid = named(body['id'])
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                job = dbs.require(db, 'ephemera', jid)
+            return execution_state.job_view(job, await execution_state.snapshot(service, jid, runtime))
+        if name == 'control_ephemeral':
+            jid = named(body['id'])
+            action = body['action']
+            if action not in ('pause', 'resume', 'stop', 'delete'):
+                raise ValueError('unsupported control action')
+            return await runtime(service, f'instances/{jid}/{action}', {})
         if name == 'send_message':
             if not isinstance(body.get('to'), str) or not body['to']:
                 raise ValueError('recipient is required')

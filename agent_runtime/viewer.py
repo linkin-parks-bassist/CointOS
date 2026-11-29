@@ -59,11 +59,15 @@ def attach(root, ident, resolve=None):
                     controller=json.loads((root/'controller.json').read_text())
                     directory=root/'instances'/selected
                     worker.native(instance['server_url'],(directory/'password').read_text(),'session/'+instance['session'])
-                    env=desktop_environment({**os.environ,'OPENCODE_PASSWORD':(directory/'password').read_text()})
+                    viewer_state = directory / 'viewer-state'
+                    viewer_state.mkdir(exist_ok=True, mode=0o700)
+                    env=desktop_environment({**os.environ,'OPENCODE_PASSWORD':(directory/'password').read_text(),
+                                             'XDG_STATE_HOME':str(viewer_state)})
                     preferences=json.loads(env.get('OPENCODE_CLI_CONFIG_CONTENT') or '{}')
                     # Native exploration groups can hide thoughts even when thinking is shown.
                     preferences['session']={**preferences.get('session',{}),
                                             'thinking':'show','grouping':'none','verbosity':'high'}
+                    preferences['tabs']={'mode':'off'}
                     env['OPENCODE_CLI_CONFIG_CONTENT']=json.dumps(preferences)
                     process=subprocess.Popen([executable,'--server',instance['server_url'],'--session',instance['session']],
                                              cwd=instance['station']['directory'],env=env)

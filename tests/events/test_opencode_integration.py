@@ -43,7 +43,9 @@ class OpenCodeIntegrationTests(unittest.TestCase):
 
             async def run_tools():
                 catalog = await service.tool(svc, actor, 'catalog', {})
-                self.assertIn('session_info', [t['name'] for t in catalog])
+                names = [t['name'] for t in catalog]
+                self.assertIn('session_info', names)
+                self.assertIn('spawn_ephemeral', names)
                 info = await service.tool(svc, actor, 'session_info', {})
                 self.assertEqual(info['id'], reg['id'])
                 self.assertTrue(info['temporary'])
@@ -70,6 +72,24 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             self.assertIn('knowledgetrees', updated['mcp']['servers'])
             self.assertIn('cointos', updated['mcp']['servers'])
             self.assertEqual(updated['mcp']['servers']['cointos']['command'][-2:], ['-m', 'agent_events.opencode_mcp'])
+
+
+    def test_provider_aware_disclosure_allows_copilot_for_work_but_blocks_personal(self):
+        from agent_events import disclosure
+        with tempfile.TemporaryDirectory() as tmp:
+            root = dbs.initialize(Path(tmp))
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'stations', 'work', {'id': 'work', 'directory': tmp, 'local_only': False, 'allowed_providers': ['local', 'github-copilot']})
+                dbs.put(db, 'stations', 'personal', {'id': 'personal', 'directory': tmp, 'local_only': True})
+                dbs.put(db, 'identities', 'cointelprofessional', {'id': 'cointelprofessional', 'state': 'active', 'station': 'work', 'allowed_providers': ['local', 'github-copilot']})
+                dbs.put(db, 'identities', 'cointelpersonal', {'id': 'cointelpersonal', 'state': 'active', 'station': 'personal', 'local_only': True})
+                work_ev = {'id': 'e_work', 'stream': 'agent.messages', 'publisher': 'cointelprofessional'}
+                pers_ev = {'id': 'e_pers', 'stream': 'agent.messages', 'publisher': 'cointelpersonal'}
+                self.assertTrue(disclosure.readable(db, work_ev, 'hosted', 'github-copilot'))
+                self.assertFalse(disclosure.readable(db, work_ev, 'hosted', 'opencode-go'))
+                self.assertTrue(disclosure.readable(db, work_ev, 'local', 'local'))
+                self.assertFalse(disclosure.readable(db, pers_ev, 'hosted', 'github-copilot'))
+                self.assertTrue(disclosure.readable(db, pers_ev, 'local', 'local'))
 
 
 if __name__ == '__main__':
