@@ -1051,7 +1051,7 @@ async def tool(service, actor, name, body):
                      'provider': item.get('provider'), 'locality': item.get('backend_location'),
                      'online': external_sessions.is_alive(item) if item.get('driver') == 'external' else True}
                     for item in dbs.objects(db, 'ephemera')
-                    if item.get('state') == 'active'
+                    if item.get('state') in ('active', 'running', 'idle', 'queued', 'waiting')
                     and (item.get('driver') != 'external' or external_sessions.is_alive(item) or item.get('id', '').startswith('opencode_ses_'))
                     and not (stations_map.get(item.get('station')) or {}).get('sandbox')
                 ]
@@ -1481,7 +1481,7 @@ async def tool(service, actor, name, body):
                  'title': item.get('title'), 'directory': item.get('directory'), 'created_at': item.get('created_at'),
                  'provider': item.get('provider'), 'locality': item.get('backend_location')}
                 for item in dbs.objects(db, 'ephemera')
-                if item.get('state') == 'active'
+                if item.get('state') in ('active', 'running', 'idle', 'queued', 'waiting')
                 and (item.get('driver') != 'external' or external_sessions.is_alive(item))
                 and not (stations_map.get(item.get('station')) or {}).get('sandbox')
             ]
