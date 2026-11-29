@@ -91,7 +91,7 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     if not subject and source_actor:subject=dbs.get(db,'identities',source_actor['identity'])
     inherited=dbs.get(db,'event_labels',causation) if causation else None
     publishing_job=dbs.get(db,'ephemera',publisher) if publisher_actor and publisher_actor.get('ephemeral') else None
-    publishing_station=dbs.get(db,'stations',publishing_job['station']) if publishing_job else {}
+    publishing_station=dbs.get(db,'stations',publishing_job['station']) if (publishing_job and publishing_job.get('station')) else {}
     local_only=bool((publishing_station or {}).get('local_only') or stream_config.get('local_only') or (owner or {}).get('local_only') or (owner or {}).get('disclosure_local_only') or (subject or {}).get('local_only') or (inherited or {}).get('local_only'))
     ident = dbs.identifier('evt')
     db.execute('INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)',
