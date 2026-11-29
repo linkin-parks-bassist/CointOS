@@ -128,10 +128,12 @@ export default {
                   if (ev.id) state.seen.add(ev.id);
                   const sender = ev.publisher || "cointos";
                   const text = ev.payload?.text ?? JSON.stringify(ev.payload);
+                  const preview = String(text).replace(/\s+/g, " ").trim();
+                  const snippet = preview.length > 200 ? preview.slice(0, 200) + "…" : preview;
                   await ctx.session.synthetic({
                     sessionID,
                     text: `[CointOS message from ${sender} (event ${ev.id})]:\n${text}`,
-                    description: `Message from ${sender}`,
+                    description: `Message from ${sender}: ${snippet}`,
                     resume: true,
                   });
                 } catch {}
