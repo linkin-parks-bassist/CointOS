@@ -218,12 +218,25 @@ def settings(instance, url, credential, config):
     else:
         permissions['external_directory'] = 'allow'
     compaction_auto = instance.get('compaction', True)
+    backend = config['backends'][instance['backend']]
+    if backend.get('mode') == 'opencode':
+        model_ref = f"{backend['provider']}/{backend['model']}"
+        value = {
+            'model': model_ref,
+            'mcp': {'servers': servers}, 'permission': permissions,
+            'tools': {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins},
+            'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled',
+            'agents': {'build': {'system': NATIVE_HARNESS}, 'compaction': {'model': model_ref}},
+        }
+        if isinstance(backend.get('provider_config'), dict):
+            value['providers'] = {backend['provider']: backend['provider_config']}
+        return value
     value = {'model': 'runtime/default', 'providers': {'runtime': {
         'package': '@opencode/ai/providers/openai-compatible',
         'settings': {'baseURL': url + '/v1', 'apiKey': credential, 'timeout': False, 'headerTimeout': False, 'chunkTimeout': False},
         'models': {'default': {'name': 'Selected runtime backend', 'limit': {
-            'context': config['backends'][instance['backend']].get('context', 131072),
-            'output': config['backends'][instance['backend']].get('output', 32768)}}}}},
+            'context': backend.get('context', 131072),
+            'output': backend.get('output', 32768)}}}}},
         'mcp': {'servers': servers}, 'permission': permissions,
         'tools': {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins},
         'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled'}
@@ -235,6 +248,13 @@ def settings(instance, url, credential, config):
     return value
 
 
+def session_model(config, instance):
+    backend = config['backends'][instance['backend']]
+    if backend.get('mode') == 'opencode':
+        return {'providerID': backend['provider'], 'id': backend['model']}
+    return {'providerID': 'runtime', 'id': 'default'}
+
+
 def environment(directory, instance, config):
     env = dict(os.environ)
     for backend in config['backends'].values():
@@ -242,11 +262,15 @@ def environment(directory, instance, config):
             env.pop(backend['api_key_env'], None)
     for name in ('COINTOS_AGENT', 'COINTOS_TASK_ID', 'COINTOS_CONFIG', 'COINTOS_STATE', 'OPENCODE_SERVER'):
         env.pop(name, None)
+    selected = config['backends'][instance['backend']]
     env.update(OPENCODE_CONFIG=str(directory / 'opencode.json'), OPENCODE_PASSWORD=(directory / 'password').read_text(),
         PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(directory / 'tmp'),
-        OPENCODE_DISABLE_MODELS_FETCH='1', OPENCODE_MODELS_PATH=str(directory / 'models.json'),
         OPENCODE_DISABLE_CLAUDE_CODE_SKILLS='1', OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER='1',
         OPENCODE_CONFIG_PROJECT_DISABLE='1')
+    if selected.get('mode') != 'opencode':
+        env.update(OPENCODE_DISABLE_MODELS_FETCH='1', OPENCODE_MODELS_PATH=str(directory / 'models.json'))
+    else:
+        env.pop('OPENCODE_MODELS_PATH', None)
     for variable, child in [('XDG_DATA_HOME', 'data'), ('XDG_CONFIG_HOME', 'config'), ('XDG_STATE_HOME', 'state'), ('XDG_CACHE_HOME', 'cache')]:
         env[variable] = str(directory / child)
         (directory / child).mkdir(exist_ok=True)
@@ -555,7 +579,12 @@ def recover_with_input_admission(root, ident, url, password, session, active_inj
         raise outcome[0]
 
 
-def _setup_native_session(root, ident, instance, server_url, password):
+def _setup_native_session(root, ident, instance, server_url, password, config=None):
+    if config is not None:
+        backend = config['backends'][instance['backend']]
+        if backend.get('mode') == 'opencode' and backend.get('source_db'):
+            from . import discovery
+            discovery.sync_credential(backend['source_db'], root / 'instances' / ident / 'data/opencode/opencode.db', backend['provider'])
     try:
         native(server_url, password, 'session/' + instance['session'], timeout=DEFAULT_CONTROL_TIMEOUT)
     except urllib.error.HTTPError as error:
@@ -576,8 +605,9 @@ def _setup_native_session(root, ident, instance, server_url, password):
             current = store.require(db, 'instances', ident)
             current['history_imported'] = store.digest(instance['history'])
             store.put(db, 'instances', ident, current)
+    target_model = session_model(config, instance) if config is not None else {'providerID': 'runtime', 'id': 'default'}
     native(server_url, password, 'session/' + instance['session'] + '/model', {
-        'model': {'providerID': 'runtime', 'id': 'default'}}, timeout=DEFAULT_CONTROL_TIMEOUT)
+        'model': target_model}, timeout=DEFAULT_CONTROL_TIMEOUT)
     with store.transaction(root) as db:
         current = store.require(db, 'instances', ident)
         current['compaction_applied'] = instance.get('compaction', True)
@@ -677,7 +707,7 @@ def work(root, ident):
                     store.put(db, 'instances', ident, current)
                     store.emit(db, ident, 'daemon.ready', {'pid': os.getpid(), 'session': instance['session']})
                 try:
-                    _setup_native_session(root, ident, instance, server_url, password)
+                    _setup_native_session(root, ident, instance, server_url, password, config)
                 except Exception as error:
                     boot_attempts += 1
                     delay = retry_delay(boot_attempts, poll_seconds, max_retry_seconds)
@@ -990,7 +1020,7 @@ def work(root, ident):
                                     privacy.compact_native(directory)
                                     new_session = 'ses_' + secrets.token_hex(16)
                                     native(server_url, password, 'session', {'id': new_session, 'title': instance.get('title', ident), 'directory': instance['station']['directory']})
-                                    native(server_url, password, 'session/' + new_session + '/model', {'model': {'providerID': 'runtime', 'id': 'default'}})
+                                    native(server_url, password, 'session/' + new_session + '/model', {'model': session_model(config, instance)})
                                     with store.transaction(root) as db:
                                         inst = store.require(db, 'instances', ident)
                                         inst['session'] = new_session

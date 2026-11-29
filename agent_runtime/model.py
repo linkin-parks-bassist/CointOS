@@ -61,8 +61,8 @@ def extract_error_message(data):
 
 
 def validate(backend):
-    if backend.get('mode') not in ('request', 'step'):
-        raise ValueError('backend mode must be request or step')
+    if backend.get('mode') not in ('request', 'step', 'opencode'):
+        raise ValueError('backend mode must be request, step or opencode')
     if backend.get('location') not in ('local', 'hosted'):
         raise ValueError('backend location must be explicit: local or hosted')
     if type(backend.get('upstream_scheduler',False)) is not bool:raise ValueError('upstream_scheduler must be boolean')
@@ -71,8 +71,10 @@ def validate(backend):
         parsed = urlparse(backend.get('url', ''))
         if parsed.scheme not in ('http', 'https') or parsed.username or parsed.password:
             raise ValueError('backend URL must be HTTP(S)')
-    elif not backend.get('adapter'):
+    elif backend['mode'] == 'step' and not backend.get('adapter'):
         raise ValueError('step mode requires a native adapter module')
+    elif backend['mode'] == 'opencode' and not backend.get('provider'):
+        raise ValueError('opencode mode requires a provider')
     if not isinstance(backend.get('body_defaults', {}), dict) or {'messages','tools','model','stream'} & backend.get('body_defaults', {}).keys():
         raise ValueError('body_defaults may add provider metadata, not replace execution payloads')
     if backend.get('message_prefix_field') in ('messages','tools','model','stream'):

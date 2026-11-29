@@ -1185,8 +1185,15 @@ async def handle(request):
         if parts == ['telemetry']:
             return web.json_response(inference_control.snapshot(service))
         if parts == ['backends']:
-            return web.json_response({key: {k: v for k, v in value.items() if 'key' not in k}
+            return web.json_response({key: {k: v for k, v in value.items() if 'key' not in k and k != 'provider_config'}
                                       for key, value in service['config']['backends'].items()})
+        if parts == ['backends', 'discover'] and request.method == 'POST':
+            from . import discovery
+            summary = await asyncio.to_thread(discovery.merge_discovered, service['config'])
+            for backend in service['config']['backends'].values():
+                model.validate(backend)
+            store.atomic_json(service['root'] / 'controller.json', {'url': service['url'], 'config': service['config']})
+            return web.json_response(summary)
         if parts == ['instances']:
             if request.method == 'POST':
                 result = create(service, body)
@@ -1443,6 +1450,9 @@ async def reconcile_backend(service, instance):
 def application(root, config, url):
     root = store.initialize(root)
     config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, **config}
+    if config.get('opencode_discovery'):
+        from . import discovery
+        discovery.merge_discovered(config)
     for name, backend in config['backends'].items():
         model.validate(backend)
         if backend['mode'] == 'step':
