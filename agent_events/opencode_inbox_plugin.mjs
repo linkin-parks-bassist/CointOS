@@ -1,7 +1,24 @@
 // OpenCode 2 plugin: pushes incoming CointOS messages into the active session as visible synthetic steers.
+import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+function latestSessionForDir(directory) {
+  const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share", "opencode2");
+  const dbPath = join(dataHome, "opencode", "opencode.db");
+  if (!existsSync(dbPath)) return null;
+  try {
+    const out = execFileSync(
+      "python3",
+      ["-c", "import sqlite3,sys; c=sqlite3.connect(f'file:{sys.argv[1]}?mode=ro',uri=True); r=c.execute('SELECT id FROM session_v2 WHERE directory=? ORDER BY time_updated DESC LIMIT 1',(sys.argv[2],)).fetchone(); print(r[0] if r else '')", dbPath, directory],
+      { encoding: "utf8", timeout: 2000 },
+    ).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
 
 function loadEventsConfig() {
   const profile = process.env.COINTOS_PROFILE || "cointel";
@@ -127,6 +144,12 @@ export default {
       })();
 
       return ephemeralId;
+    }
+
+    // Attach immediately at plugin startup so restarted sessions wake even before a user prompt.
+    const initialSession = latestSessionForDir(ctx.location.directory);
+    if (initialSession) {
+      ensureWatcher(initialSession).catch(() => {});
     }
 
     await ctx.session.hook("prompt", event => {

@@ -106,6 +106,7 @@ def register(service, body, tool_token_fn):
         'knowledge_tree': str(kt_dir),
         'title': title,
         'pid': body.get('pid') if isinstance(body.get('pid'), int) else None,
+        'ppid': ppid,
         'temporary': True,
         'created_at': now,
         'updated_at': now,

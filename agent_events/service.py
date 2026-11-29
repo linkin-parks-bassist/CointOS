@@ -2358,8 +2358,14 @@ async def handle(request):
                     eph = dbs.get(db, 'ephemera', ident) or {}
                     loc = eph.get('backend_location', 'hosted')
                     prov = eph.get('provider')
+                    target_ids = {ident}
+                    pid = eph.get('pid')
+                    if isinstance(pid, int) and pid > 0:
+                        for item in dbs.objects(db, 'ephemera'):
+                            if item.get('driver') == 'external' and item.get('ppid') == pid:
+                                target_ids.add(item['id'])
                     return [ev for ev in dbs.events(db, 'agent.messages', cursor)
-                            if ev['payload'].get('to') == ident and disclosure.readable(db, ev, loc, prov)]
+                            if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
             if request.query.get('follow') == '1':
                 response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'})
                 await response.prepare(request)
