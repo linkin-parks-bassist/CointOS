@@ -31,7 +31,16 @@ RECOVERY='''Read read_previous_transcript for the exhausted predecessor, includi
 '''
 
 
-def environment(directory, global_tree=None, *, project=None, forbidden=None):
+def _actor_name(identity=None):
+    if not identity or not isinstance(identity, str):
+        return 'managed-agent'
+    cleaned = re.sub(r'[^a-z0-9._-]+', '-', identity.lower()).strip('.-_')
+    if not cleaned or not cleaned[0].isalpha():
+        return 'managed-agent'
+    return cleaned[:64]
+
+
+def environment(directory, global_tree=None, *, project=None, forbidden=None, actor=None, on_demand_roots=None):
     directory=Path(directory).resolve()
     scope=directory/'knowledge-tools';scope.mkdir(parents=True,exist_ok=True,mode=0o700)
     global_root=Path(global_tree).expanduser().resolve() if global_tree else scope/'global'
@@ -60,11 +69,16 @@ def environment(directory, global_tree=None, *, project=None, forbidden=None):
         roots={name:binding for name,binding in roots.items() if not name.startswith('managed-deny-')}
         roots.update({f'managed-deny-{index}':{'path':str(Path(path).expanduser().resolve()),'access':'deny'}
                       for index,path in enumerate(forbidden)})
-    # The user's managed-agent policy authorizes ordinary tool access. This is
-    # a trusted launcher actor grant, not the KT permission bypass: denies and
-    # force-private policies still take precedence.
-    actor_changed=value.setdefault('actors',{}).get('managed-agent')!='allow'
-    value['actors']['managed-agent']='allow'
+    actor_id = _actor_name(actor)
+    if on_demand_roots:
+        actor_policy = {
+            'default': 'allow',
+            'roots': {str(Path(p).expanduser().resolve()): 'allow-on-demand' for p in on_demand_roots},
+        }
+    else:
+        actor_policy = 'allow'
+    actor_changed = value.setdefault('actors', {}).get(actor_id) != actor_policy
+    value['actors'][actor_id] = actor_policy
     if value['roots']!=roots or actor_changed:
 
         value['roots']=roots
@@ -72,7 +86,7 @@ def environment(directory, global_tree=None, *, project=None, forbidden=None):
         temporary.chmod(0o600);temporary.replace(registry)
     env={**os.environ,'KT_GLOBAL_ROOT':str(global_root),'KT_CONFIG':str(registry),
          'KT_ACCESS_STATE_DIR':str(scope/'access')}
-    env['KT_ACTOR']='managed-agent'
+    env['KT_ACTOR']=actor_id
     return env
 
 

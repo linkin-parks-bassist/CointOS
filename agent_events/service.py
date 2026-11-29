@@ -189,7 +189,9 @@ def station_binding(service, station, instance_id, private=None, *, lineage=None
         mcp['knowledgetrees'] = {'type': 'local', 'command': [str(Path.home() / '.knowledge/.tools/kt-mcp')],
             'environment': {**{key:value for key,value in knowledge.environment(private.parent,global_tree,
                                   project=station.get('knowledge_project',station.get('directory')),
-                                  forbidden=[*station.get('forbidden_roots',[]),*denied]).items()
+                                  forbidden=[*station.get('forbidden_roots',[]),*denied],
+                                  actor=(lineage[0] if lineage else None),
+                                  on_demand_roots=station.get('knowledge_on_demand')).items()
                               if key in ('KT_CONFIG','KT_GLOBAL_ROOT','KT_ACCESS_STATE_DIR','KT_ACTOR')},
                             'KT_MCP_PROJECT_DIR': str(private.parent)}}
         station['knowledge_read'] = list(dict.fromkeys([*station.get('knowledge_read', []), str(Path(station.get('knowledge_project', str(private.parent))) / '.knowledge'), str(private.parent), str(global_tree),
