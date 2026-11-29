@@ -1067,7 +1067,7 @@ async def tool(service, actor, name, body):
                 return [ev for ev in dbs.events(db, 'agent.messages', after)
                         if disclosure.readable(db, ev, loc, prov) and ev['payload'].get('to') == sender]
         if name == 'spawn_ephemeral':
-            from . import scheduled_ephemera
+            from . import scheduled_ephemera, tool_views as _tool_views
             text = body.get('text', '')
             if not isinstance(text, str) or not text.strip():
                 raise ValueError('spawn_ephemeral requires text')
@@ -1091,7 +1091,7 @@ async def tool(service, actor, name, body):
                 'notify_identity': None,
             }
             child = await scheduled_ephemera.spawn_standalone(service, job_spec, job_spec['name'], runtime, execution, station_binding)
-            return tool_views.job(child)
+            return _tool_views.job(child)
         if name == 'ephemeral_status':
             jid = named(body['id'])
             with contextlib.closing(dbs.connect(service['root'])) as db:
