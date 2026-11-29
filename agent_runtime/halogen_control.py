@@ -74,6 +74,7 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
     gate = asyncio.Lock()
     epoch = secrets.token_hex(16)
     cleanup_errors = 0
+    control_operation = {}
 
     def owner_tokens(state):
         return len(state.get('tokens', ())) + len(state.get('prompt_tokens', ()))
@@ -143,9 +144,14 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
                 'version': engine.info.get('version'), 'token_stream': True, 'prompt_guard':True, 'context': engine.info['ctx'],
                 'resident_state_bytes': max(1, engine.info.get('cache_mb', 58)) * 1024**2,
                 'owners':list(owners),'cache_cleanup_errors':cleanup_errors,
+                'control_operation': ({'op':control_operation['op'], 'phase':control_operation['phase'],
+                    'age_seconds':time.monotonic()-control_operation['started']} if control_operation else None),
                 'owner_cache_limit':owner_limit,'owner_cache_token_limit':token_limit, 'experimental_cache_switch': True}}
         async with gate:
+            control_operation.update(op=op,phase='dispatch',started=time.monotonic())
             try:
+                if op == 'health':
+                    return {'result': {'ok': True}}
                 if op == 'render':
                     return {'result': render(api, tok, body)}
                 if op == 'select':
@@ -233,7 +239,9 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
                             # previous pin before committing the replacement tail.
                             await engine.release(old_handle)
                             released = True
+                control_operation['phase']='waiting_slot'
                 await engine.slots.acquire()
+                control_operation['phase']='generating'
                 watcher = asyncio.create_task(watch())
                 new, done = [], None
                 started = time.monotonic()
@@ -251,6 +259,7 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
                         if result is not None:
                             done = result
                 finally:
+                    control_operation['phase']='releasing'
                     watcher.cancel()
                     await asyncio.gather(watcher, return_exceptions=True)
                     engine.slots.release()
@@ -288,6 +297,8 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
                     'call_seconds': time.monotonic() - started, **speculation}}
             except Exception as error:
                 return {'error': f'{type(error).__name__}: {error}'}
+            finally:
+                control_operation.clear()
 
     @app.post('/control')
     async def control(request: Request):

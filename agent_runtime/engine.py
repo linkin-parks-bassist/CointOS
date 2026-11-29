@@ -42,6 +42,30 @@ def info(config):
     with urllib.request.urlopen(request,timeout=3) as response:return json.load(response)['result']
 
 
+def control_health(config):
+    """Probe the same serialized gate as inference, without changing model state."""
+    request=urllib.request.Request(f"http://127.0.0.1:{config.get('port',8731)}/control",
+        b'{"op":"health"}',{'Content-Type':'application/json'})
+    with urllib.request.urlopen(request,timeout=config.get('control_health_timeout',30)) as response:
+        if json.load(response).get('result',{}).get('ok') is not True:
+            raise RuntimeError('native control health probe failed')
+
+
+def supervise(config, stop):
+    ensure(config)
+    status=info(config)  # Readiness may take several probes while model weights load.
+    try:
+        control_health(config)
+    except Exception as error:
+        if not stop.is_set():
+            # A responsive info endpoint cannot establish that native work runs.
+            # Only the inference container is replaced; agent sessions stay local.
+            subprocess.run(['podman','stop','--time','5',config['container']],
+                           check=True,stdout=subprocess.DEVNULL,timeout=15)
+        operation=status.get('control_operation')
+        raise RuntimeError(f'native control probe failed; active operation: {operation}') from error
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--config',type=Path,required=True)
     args=parser.parse_args();config=json.loads(args.config.expanduser().read_text());stop=threading.Event()
@@ -49,8 +73,7 @@ def main():
     try:
         while not stop.is_set():
             try:
-                ensure(config)
-                info(config)
+                supervise(config,stop)
             except Exception as error:
                 print(f'Inference service retrying: {type(error).__name__}: {error}',flush=True)
             stop.wait(3)

@@ -538,14 +538,11 @@ def observe(root, ident, url, password, session=None):
 
 def admit_and_inject(root, ident, url, password, session, active_injected):
     injected_count = 0
-    with store.transaction(root) as db:
+    with contextlib.closing(store.connect(root)) as db:
         instance = store.require(db, 'instances', ident)
         if instance['state'] == 'paused' or is_terminal_instance(instance):
             return 0
-        queued_injections = [item for item in store.all_records(db, 'requests')
-                             if item['instance'] == ident
-                             and (item.get('mode') == 'inject' or item.get('wakes_wait'))
-                             and item['state'] == 'queued']
+        queued_injections = store.queued_injections(db,ident)
     for injection in queued_injections:
         try:
             native(url, password, 'session/' + session + '/prompt', {

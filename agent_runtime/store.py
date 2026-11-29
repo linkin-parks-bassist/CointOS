@@ -28,6 +28,8 @@ def initialize(root):
     with connect(root) as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id));
+        CREATE INDEX IF NOT EXISTS requests_admission ON records(
+          json_extract(body,'$.instance'),json_extract(body,'$.state')) WHERE kind='requests';
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
           kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS events_owner ON events(owner,seq);
@@ -85,6 +87,15 @@ def request_metadata(db, ident):
     """Read lifecycle fields without copying retained prompts across status polls."""
     rows = db.execute("SELECT json_remove(body, '$.text', '$.context', '$.history') "
                       "FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? ORDER BY rowid", (ident,))
+    return [json.loads(row[0]) for row in rows]
+
+
+def queued_injections(db, ident):
+    """Read only the actor's pending native injections, excluding retained history."""
+    rows=db.execute("SELECT body FROM records WHERE kind='requests' "
+        "AND json_extract(body,'$.instance')=? AND json_extract(body,'$.state')='queued' "
+        "AND (json_extract(body,'$.mode')='inject' OR json_extract(body,'$.wakes_wait')=1) "
+        "ORDER BY rowid",(ident,))
     return [json.loads(row[0]) for row in rows]
 
 

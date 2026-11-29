@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-11-26T17:13:33+11:00"
+revised_at: "2026-11-30T08:25:07+11:00"
 ---
 
 agent-runtime owns local scheduling directly. A step backend uses adapter:agent_runtime.control_socket with either a compatible UNIX control socket or HTTP url; native_http.py transports the same token/cache operations over /control. There is no CointOS import, gateway, daemon or fallback. Arbitrary OpenAI-compatible hosted/local endpoints retain request mode; safe preemption requires the native step protocol.
 
-engine.py supervises an independently configured Podman Halogen engine through systemd/agent-inference.service. The config names image, weights, state, context and port. It installs the packaged halogen_control.py frontend hook, retries engine startup failures and stops its container on service termination. The service needs Delegate=yes for the container cgroup. Mounts contain runtime source and engine/model state, never CointOS state.
+engine.py supervises an independently configured Podman Halogen engine through systemd/agent-inference.service. The config names image, weights, state, context and port. It installs the packaged halogen_control.py frontend hook, retries engine startup failures and stops its container on service termination. The service needs Delegate=yes for the container cgroup. Control liveness uses [gated health recovery](how/does/inference/control/health/recover/from/stalls.md). Mounts contain runtime source and engine/model state, never CointOS state.
 
 halogen_control.py retains a safe prompt-prefix pin and generated-tail handle separately. control_socket splits preparation 32 tokens before the rendered prompt end. Incoming events can change final assistant-opening tokens; preserving only the complete prompt would reread thousands of stable tokens. Zero-token prefill uses KEEP at its input boundary; KEEPEND is reserved for accepted generation, because GEN0's argmax preview is not history. The frontend advertises optional prompt_guard capability; unsupported engines retain existing behavior. Prefix selection checks exact requested tokens, and cache loss clears only the caller's namespaced native owner before automatic re-prefill. It requires no manual resume and preserves logical history. Info requests avoid the generation gate. Context exhaustion maps to native compaction. Steps expose native decode/prefill counts and times independently of wall throughput.
 
