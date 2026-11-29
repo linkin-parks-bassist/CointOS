@@ -36,9 +36,9 @@ class NativePipeline(unittest.IsolatedAsyncioTestCase):
                 tool_replies = any(item.get('role') == 'tool' for item in messages)
                 code = None
                 if not tool_replies and 'emitter-fixture' in text:
-                    code = 'const memory = await tools["knowledgetrees"].read({address:"local:where/am/i.md"}); if (!JSON.stringify(memory).includes("publisher")) throw new Error("wrong personal tree"); return await tools["agent-events"].emit_event({stream:"candidates", type:"report.changed", payload:{path:' + json.dumps(str(workspace / 'report.txt')) + '}, id:"native-emission"})'
+                    code = 'const memory = await tools["knowledgetrees"].read({address:"local:where/am/i.md"}); if (!JSON.stringify(memory).includes("publisher")) throw new Error("wrong personal tree"); return await tools["cointos"].emit_event({stream:"candidates", type:"report.changed", payload:{path:' + json.dumps(str(workspace / 'report.txt')) + '}, id:"native-emission"})'
                 elif not tool_replies and 'Evaluate whether the following plain-English' in text:
-                    code = 'const parent = await tools["knowledgetrees"].read({address:"parent:where/am/i.md"}); if (!JSON.stringify(parent).includes("reviewer")) throw new Error("wrong parent tree"); return await tools["agent-events"].report_evaluation({outcome:"confirmed", evidence:[{path:' + json.dumps(str(workspace / 'report.txt')) + ',quote:"Review required"}], finding:"Generated fixture needs review"})'
+                    code = 'const parent = await tools["knowledgetrees"].read({address:"parent:where/am/i.md"}); if (!JSON.stringify(parent).includes("reviewer")) throw new Error("wrong parent tree"); return await tools["cointos"].report_evaluation({outcome:"confirmed", evidence:[{path:' + json.dumps(str(workspace / 'report.txt')) + ',quote:"Review required"}], finding:"Generated fixture needs review"})'
                 if code:
                     names = [tool['function']['name'] for tool in body.get('tools', [])]
                     if 'execute' not in names:

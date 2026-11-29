@@ -153,8 +153,9 @@ def station_binding(service, station, instance_id, private=None, *, lineage=None
         # Zero-awareness sandbox: never expose host repo, global knowledge, or system trees unless explicitly opted in.
         allow_mcp = set(sandbox_spec['allow_mcp'])
         mcp = station.setdefault('mcp', {})
-        if 'agent-events' in allow_mcp:
-            mcp['agent-events'] = {'type': 'local', 'command': [sys.executable, '-m', 'agent_events.mcp'],
+        if 'cointos' in allow_mcp or 'agent-events' in allow_mcp:
+            mcp.pop('agent-events', None)
+            mcp['cointos'] = {'type': 'local', 'command': [sys.executable, '-m', 'agent_events.mcp'],
                 'timeout': {'execution': 2147483647},
                 'environment': {'AGENT_EVENTS_URL': service['url'], 'AGENT_EVENTS_TOKEN': tool_token(service, instance_id)}}
         if sandbox_spec.get('expose_system_knowledge'):
@@ -170,7 +171,8 @@ def station_binding(service, station, instance_id, private=None, *, lineage=None
         lineage = [actor['identity']] if actor else []
     denied = grants.forbidden_roots(lineage, service.get('config', {}))
     mcp = station.setdefault('mcp', {})
-    mcp['agent-events'] = {'type': 'local', 'command': [sys.executable, '-m', 'agent_events.mcp'],
+    mcp.pop('agent-events', None)
+    mcp['cointos'] = {'type': 'local', 'command': [sys.executable, '-m', 'agent_events.mcp'],
         'timeout': {'execution': 2147483647},
         'environment': {'AGENT_EVENTS_URL': service['url'], 'AGENT_EVENTS_TOKEN': tool_token(service, instance_id)}}
     if private is not None:

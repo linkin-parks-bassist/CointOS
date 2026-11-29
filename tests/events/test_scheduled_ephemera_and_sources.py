@@ -83,6 +83,7 @@ class ScheduledEphemeraAndSandboxTests(unittest.TestCase):
                 'sandbox': {'mode': 'bwrap-airgap', 'network': 'none'},
             }, 'inst-sb', Path(tmp) / '.knowledge')
             self.assertNotIn('knowledgetrees', bound.get('mcp', {}))
+            self.assertNotIn('cointos', bound.get('mcp', {}))
             self.assertNotIn('agent-events', bound.get('mcp', {}))
             self.assertNotIn('knowledge_read', bound)
 

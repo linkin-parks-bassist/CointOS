@@ -360,7 +360,7 @@ class RealRuntimeEventsPushPipelineTest(unittest.IsolatedAsyncioTestCase):
                 provider_trace.append([item.get('role') for item in body['messages']])
                 last_user=max((i for i,item in enumerate(body['messages']) if item.get('role')=='user'),default=-1)
                 if not any(item.get('role')=='tool' for item in body['messages'][last_user+1:]):
-                    code='const own=await tools["knowledgetrees"].read({address:"local:where/am/i.md"}); if(JSON.stringify(own).includes("Your direct parent is ")) return await tools["agent-events"].complete_job({result:"Generated job complete."}); return "Generated parent notification observed";'
+                    code='const own=await tools["knowledgetrees"].read({address:"local:where/am/i.md"}); if(JSON.stringify(own).includes("Your direct parent is ")) return await tools["cointos"].complete_job({result:"Generated job complete."}); return "Generated parent notification observed";'
                     delta={'role':'assistant','tool_calls':[{'index':0,'id':'call_explicit_finish','type':'function','function':{'name':'execute','arguments':json.dumps({'code':code})}}]}
                     finish='tool_calls'
                 else:

@@ -88,7 +88,7 @@ def respond(request):
     method = request['method']
     if method == 'initialize':
         return {'protocolVersion': request.get('params', {}).get('protocolVersion', '2024-11-05'),
-                'capabilities': {'tools': {'listChanged': True}}, 'serverInfo': {'name': 'agent-events', 'version': '0.1.0'}}
+                'capabilities': {'tools': {'listChanged': True}}, 'serverInfo': {'name': 'cointos', 'version': '2.0.0'}}
     if method == 'tools/list':
         list_timeout = float(os.environ.get('AGENT_EVENTS_TIMEOUT', '30'))
         catalog = call(os.environ['AGENT_EVENTS_URL'], os.environ['AGENT_EVENTS_TOKEN'], 'tools/catalog', {}, timeout=list_timeout)
