@@ -930,8 +930,8 @@ def tool_catalog_revision(service):
             station_grants={f:station.get(f) for f in file_grant_fields if f in station}
             scope_grants['identity:'+identity['id']]=dbs.digest([definition.get('agent_tools',station.get('agent_tools',['*'])),definition.get('tool_providers',[]),station_grants])
         for job in dbs.objects(db,'ephemera'):
-            parent=identities.get(job['parent'],{})
-            definition=parent.get('definition',{});station=stations.get(job['station'],{})
+            parent=identities.get(job.get('parent'),{})
+            definition=parent.get('definition',{});station=stations.get(job.get('station'),{})
             station_grants={f:station.get(f) for f in file_grant_fields if f in station}
             scope_grants['job:'+job['id']]=dbs.digest([job.get('options',{}).get('agent_tools',definition.get('agent_tools',station.get('agent_tools',['*']))),definition.get('tool_providers',[]),station_grants])
         old=dbs.get(db,'service_status','tool_catalog')
@@ -2098,7 +2098,7 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
         pending,subscriptions=_pending_deliveries(db)
     attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        ephemera = [item for item in dbs.objects(db,'ephemera') if not item.get('successor') and (owners is None or item['id'] in owners)]
+        ephemera = [item for item in dbs.objects(db,'ephemera') if not item.get('successor') and item.get('driver') != 'external' and (owners is None or item['id'] in owners)]
     for ephemeral in ephemera:
         try:
             observed=await execution_state.snapshot(service,ephemeral['id'],runtime)
