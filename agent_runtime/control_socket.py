@@ -1,0 +1,325 @@
+"""Native Gufo control adapter extracted from CointOS's safe-step contract.
+
+Uses an explicitly configured, independently owned control socket. It never
+launches/kills engines or selects/releases another runtime's owner namespace.
+"""
+import base64
+import json
+from pathlib import Path
+import socket
+import os
+import hashlib
+import shutil
+import uuid
+import time
+from . import chat, store
+
+
+def call(config, op, **body):
+    if config.get('url'):
+        from .native_http import call as http_call
+        return http_call(config,op,**body)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(config.get('timeout') or 300)
+        connection.connect(str(Path(config['socket']).expanduser()))
+        connection.sendall(json.dumps({'op': op, **body}).encode() + b'\n')
+        streamed = []
+        with connection.makefile('rb') as response:
+            for line in response:
+                message = json.loads(line)
+                if 'stream' in message:
+                    frame = message['stream']
+                    tokens = frame.get('tokens')
+                    if not isinstance(tokens, list) or not tokens or any(type(t) is not int for t in tokens):
+                        raise RuntimeError('invalid native token frame')
+                    base64.b64decode(frame['pieces'], validate=True)
+                    streamed.extend(tokens)
+                    continue
+                if message.get('error'):
+                    raise RuntimeError('native control: ' + message['error'])
+                if 'result' not in message:
+                    raise RuntimeError('native result missing')
+                result = message['result']
+                if streamed and streamed != result.get('tokens'):
+                    raise RuntimeError('streamed and retained native tokens disagree')
+                return result
+    raise RuntimeError('native operation ended without a receipt')
+
+
+def owner(config, ident):
+    return config['namespace'] + ':' + ident
+
+
+def verify(tokens):
+    if not isinstance(tokens, list) or any(type(t) is not int or not 0 <= t <= 0xffffffff for t in tokens):
+        raise RuntimeError('native state has invalid token identities')
+    return tokens
+
+
+def manifest(config):
+    path = Path(config['cache_directory'])
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def checkpoint(config, lane, tokens, kind):
+    directory = manifest(config)
+    key = store.digest([config.get('cache_identity', config.get('identity')), tokens])
+    name = 'ar_' + store.digest(config['namespace'])[:16] + '_' + key
+    result = call(config, 'save', lane=lane, name=name)
+    store.atomic_json(directory / (key + '.json'), {'tokens': tokens, 'name': name,
+        'identity': config.get('cache_identity', config.get('identity')), 'kind': kind, 'receipt': result})
+
+
+def restore_prefix(config, lane, desired, native_owner):
+    choices = []
+    for path in manifest(config).glob('*.json'):
+        try:
+            entry = json.loads(path.read_text())
+            tokens = verify(entry['tokens'])
+        except (OSError, ValueError, KeyError, RuntimeError):
+            continue
+        if entry.get('identity') == config.get('cache_identity', config.get('identity')) and len(tokens) <= len(desired) and desired[:len(tokens)] == tokens:
+            choices.append(entry)
+    for entry in sorted(choices, key=lambda item: len(item['tokens']), reverse=True):
+        try:
+            if config.get('snapshot_directory') and config.get('spill_directory'):
+                memory, disk = snapshot_paths(config, entry['name'])
+                if not memory.exists() and disk.exists():
+                    unspill(config, entry['name'])
+            result = call(config, 'restore', lane=lane, name=entry['name'])
+            if result.get('restored') is False:
+                continue
+            # Native selection is the final authority, not a manifest claiming restoration.
+        except (OSError, ValueError, RuntimeError):
+            call(config, 'release_residents', owners=[native_owner])
+            call(config, 'select', lane=lane, owner=native_owner)
+            continue
+        return entry
+    return None
+
+
+def step(config, ident, body, state):
+    lane = config.get('lane', 0)
+    info = call(config, 'info')
+    if info.get('resident_switch') is not True:
+        raise RuntimeError('native adapter needs resident context selection')
+    if config.get('identity') and not info.get('identity', '').startswith(config['identity']):
+        raise RuntimeError('native engine identity changed')
+    if not info.get('identity'):
+        raise RuntimeError('native engine did not advertise its identity')
+    config = {**config, 'cache_identity': info['identity']}
+    if state is not None and state.get('engine_identity') != info['identity']:
+        raise RuntimeError('native engine changed during a retained request')
+    need = info.get('resident_state_bytes')
+    if type(need) is int and need > 0:
+        existing = call(config, 'residents').get('owners', [])
+        room=available_bytes()-config.get('weights_bytes',0)-config.get('reserve_bytes',0)
+        if owner(config, ident) not in existing and room < need:
+            return {'state': state, 'done': False, 'chunks': [], 'blocked': 'waiting for physical resident memory'}
+    if state is None:
+        conversation = {key: body[key] for key in ('messages', 'tools') if key in body}
+        template={**config.get('template',{}),**body.get('chat_template_kwargs',{})}
+        if body.get('reasoning_effort') is not None:template['reasoning_effort']=body['reasoning_effort']
+        if template:conversation['template']=template
+        prepared = chat.prepare(conversation)
+        rendered = call(config, 'render', **prepared)
+        tokenize = lambda text: call(config, 'tokenize', text=text)['tokens']
+        shared = 0
+        system = []
+        for message in conversation['messages']:
+            if message['role'] not in ('system', 'developer'):
+                break
+            system.append(message)
+        if system and config.get('snapshots'):
+            prefix = call(config, 'render', **chat.prepare({**conversation, 'messages': system + [{'role': 'user', 'content': ''}]}))['tokens']
+            alternate = call(config, 'render', **chat.prepare({**conversation, 'messages': system +
+                [{'role': 'assistant', 'content': ''}, {'role': 'user', 'content': ''}]}))['tokens']
+            for left, right, other in zip(prefix, rendered['tokens'], alternate):
+                if left != right or left != other:
+                    break
+                shared += 1
+        retained = 0
+        count = body.get('runtime_prefix_messages')
+        if count is not None:
+            if type(count) is not int or not 1 <= count < len(conversation['messages']):
+                raise ValueError('invalid retained message prefix boundary')
+            rendered_prefix = call(config, 'render', **chat.prepare({**conversation, 'messages':
+                conversation['messages'][:count] + [{'role': 'user', 'content': ''}]}))['tokens']
+            for left, right in zip(rendered_prefix, rendered['tokens']):
+                if left != right:
+                    break
+                retained += 1
+            if not shared < retained < len(rendered['tokens']):
+                retained = 0
+        state = {'engine_identity': info['identity'], 'shared': shared, 'retained': retained, 'prompt': verify(rendered['tokens']), 'generated': [], 'text': '', 'reasoning': '',
+                 'reader': chat.reader(conversation, rendered['prompt'], tokenize), 'started': int(time.time()),
+                 'prompt_guard':max(0,len(rendered['tokens'])-32) if info.get('prompt_guard') else 0,
+                 'decode_seconds':0,'prefill_seconds':0,'prefill_tokens':0}
+    tokens = state['prompt'] + state['generated']
+    selected = {'tokens':tokens} if config.get('prefix_selection') else {}
+    held = verify(call(config, 'select', lane=lane, owner=owner(config, ident), **selected)['tokens'])
+    if not (len(held) <= len(tokens) and tokens[:len(held)] == held):
+        # A changed prompt selects a fresh owner state; no token-count-only continuation.
+        call(config, 'release_residents', owners=[owner(config, ident)])
+        held = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
+    if not held and config.get('snapshots', False):
+        restored = restore_prefix(config, lane, tokens, owner(config, ident))
+        if restored:
+            held = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
+            if held != restored['tokens']:
+                raise RuntimeError('restored cache disagrees with its token identity')
+    reading = len(held) < len(tokens)
+    if reading:
+        end = min(len(tokens), len(held) + config.get('read_chunk_tokens', 1024))
+        boundaries = [value for value in (state.get('shared', 0), state.get('retained', 0), state.get('prompt_guard',0))
+            if len(held) < value < end]
+        if boundaries:
+            end = min(boundaries)
+        try:
+            progress=call(config, 'prefill', lane=lane, tokens=tokens[:end], held=len(held),
+                          max_input_tokens=config.get('read_chunk_tokens', 1024),
+                          **({'keep_prefix':end==state.get('prompt_guard')} if info.get('prompt_guard') else {}))
+        except RuntimeError as error:
+            from .native_http import CacheLost
+            if not isinstance(error,CacheLost):raise
+            release(config,ident)
+            return {'state':state,'done':False,'chunks':[],'cache_reset':True}
+        actual = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
+        if actual != tokens[:end]:
+            raise RuntimeError('native prefill retained an unexpected context')
+        for key in ('prefill_seconds','prefill_tokens'):
+            state[key]=state.get(key,0)+progress.get(key,0)
+        if config.get('snapshots') and end in (state.get('shared'), state.get('retained'), len(tokens)):
+            try:
+                checkpoint(config, lane, actual, 'shared' if end == state.get('shared') else 'history' if end == state.get('retained') else 'prefix')
+            except (OSError, ValueError, RuntimeError) as error:
+                state['cache_error'] = str(error)
+        return {'state': state, 'done': False, 'chunks': [],'native_metrics':progress}
+    limit = body.get('max_completion_tokens', body.get('max_tokens', config.get('output', 32768)))
+    remaining = limit - len(state['generated'])
+    if remaining <= 0:
+        result = {'tokens': [], 'done': True}
+    else:
+        try:
+            result = call(config, 'think', lane=lane, tokens=tokens, held=len(held),
+                max_new=min(config.get('chunk_tokens', 32), remaining),
+                sampling={key: body[key] for key in ('temperature', 'top_p','top_k','min_p','seed','presence_penalty','frequency_penalty','repeat_penalty') if key in body},
+                max_input_tokens=config.get('read_chunk_tokens', 1024), stream=True)
+        except RuntimeError as error:
+            from .native_http import CacheLost
+            if not isinstance(error,CacheLost):raise
+            release(config,ident)
+            return {'state':state,'done':False,'chunks':[],'cache_reset':True}
+        new = verify(result.get('tokens'))
+        if len(new) > min(config.get('chunk_tokens', 32), remaining):
+            raise RuntimeError('native step exceeded its requested token boundary')
+        if result.get('held') != len(tokens) + len(new) or (not new and not result.get('done')):
+            raise RuntimeError('native step receipt does not establish retained state')
+        state['generated'].extend(new)
+        state['decode_seconds']=state.get('decode_seconds',0)+result.get('generation_seconds',0)
+        for key in ('prefill_seconds','prefill_tokens'):
+            state[key]=state.get(key,0)+result.get(key,0)
+    done = result['done'] or len(state['generated']) >= limit
+    text = call(config, 'text', tokens=state['generated'])['content'] if state['generated'] else ''
+    parsed = chat.read(state['reader'], text, done)
+    delta = {}
+    for source, target in [('content', 'content'), ('reasoning', 'reasoning_content')]:
+        previous = state['text' if source == 'content' else 'reasoning']
+        current = parsed.get(source, '')
+        if not current.startswith(previous):
+            raise RuntimeError('native decoding rewrote previously emitted output')
+        if current[len(previous):]:
+            delta[target] = current[len(previous):]
+        state['text' if source == 'content' else 'reasoning'] = current
+    calls = parsed.get('tool_calls', [])
+    if done and calls:
+        delta['tool_calls'] = [{**item, 'index': index} for index, item in enumerate(calls)]
+    finish = ('tool_calls' if calls else 'length' if len(state['generated']) >= limit else 'stop') if done else None
+    response = {'id': 'chatcmpl-' + store.digest([ident, state['started']])[:24], 'object': 'chat.completion.chunk',
+                'created': state['started'], 'model': config['model'],
+                'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+    if done:
+        prompt=len(state['prompt']);completion=len(state['generated'])
+        response['usage']={'prompt_tokens':prompt,'completion_tokens':completion,'total_tokens':prompt+completion,
+            'prompt_tokens_details':{'cached_tokens':max(0,prompt-state.get('prefill_tokens',0))}}
+        response['timings']={'predicted_n':completion,'predicted_ms':state.get('decode_seconds',0)*1000,
+                            'prompt_ms':state.get('prefill_seconds',0)*1000,'prompt_n':state.get('prefill_tokens',0)}
+    chunks = ['data: ' + json.dumps(response) + '\n\n']
+    if done:
+        chunks.append('data: [DONE]\n\n')
+    if not body.get('stream'):
+        chunks = [json.dumps({**response, 'object': 'chat.completion', 'choices': [{
+            'index': 0, 'message': {'role': 'assistant', 'content': parsed.get('content', ''),
+                **({'reasoning_content':parsed['reasoning']} if parsed.get('reasoning') else {}),
+                **({'tool_calls': calls} if calls else {})}, 'finish_reason': finish}]})] if done else []
+    return {'state': state, 'done': done, 'chunks': chunks,'native_metrics':result}
+
+
+def release(config, ident):
+    call(config, 'release_residents', owners=[owner(config, ident)])
+
+
+def copy_snapshot(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = target.with_name('.' + target.name + '.' + uuid.uuid4().hex)
+    try:
+        with source.open('rb') as incoming, temporary.open('xb') as outgoing:
+            os.chmod(temporary, 0o600)
+            shutil.copyfileobj(incoming, outgoing)
+            outgoing.flush()
+            os.fsync(outgoing.fileno())
+        with source.open('rb') as incoming, temporary.open('rb') as outgoing:
+            if hashlib.file_digest(incoming, 'sha256').digest() != hashlib.file_digest(outgoing, 'sha256').digest():
+                raise RuntimeError('snapshot copy checksum mismatch; original retained')
+        os.replace(temporary, target)
+        descriptor = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def snapshot_paths(config, name):
+    prefix = 'ar_' + store.digest(config['namespace'])[:16] + '_'
+    if not name.startswith(prefix) or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in name):
+        raise ValueError('snapshot does not belong to this runtime namespace')
+    return Path(config['snapshot_directory']) / (name + '.bin'), Path(config['spill_directory']) / (name + '.bin')
+
+
+def spill(config, name):
+    memory, disk = snapshot_paths(config, name)
+    copy_snapshot(memory, disk)
+    memory.unlink()
+
+
+def unspill(config, name):
+    memory, disk = snapshot_paths(config, name)
+    copy_snapshot(disk, memory)
+    disk.unlink()
+
+
+def available_bytes():
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemAvailable:'):
+            return int(line.split()[1]) * 1024
+    raise RuntimeError('physical memory availability is unknown')
+
+
+def retire(config, ident):
+    lane = config.get('lane', 0)
+    native_owner = owner(config, ident)
+    owners = [native_owner]
+    try:
+        existing = call(config, 'residents').get('owners', [])
+        owners += [item for item in existing if item.startswith(native_owner+':client:')]
+        if native_owner not in existing or not config.get('snapshots'):
+            return
+        tokens = verify(call(config, 'select', lane=lane, owner=native_owner)['tokens'])
+        if tokens and config.get('snapshots'):
+            info = call(config, 'info')
+            checkpoint({**config, 'cache_identity': info['identity']}, lane, tokens, 'retired')
+    finally:
+        call(config, 'release_residents', owners=owners)

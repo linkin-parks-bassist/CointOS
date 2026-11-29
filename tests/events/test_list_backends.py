@@ -1,0 +1,286 @@
+import asyncio
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from aiohttp import ClientSession, web
+
+from agent_events import context as event_context, knowledge, mcp, service, spawning, storage as dbs
+
+
+GENERATED_BACKENDS = {
+    'hosted-primary': {
+        'mode': 'request',
+        'location': 'hosted',
+        'model': 'generated-hosted-v1',
+        'context': 131072,
+        'output': 16384,
+        'url': 'https://provider.invalid/v1',
+        'api_key_env': 'HOSTED_SECRET_ENV',
+        'api_key': 'sk-generated-secret',
+        'headers': {'Authorization': 'Bearer generated-header-secret'},
+        'body_defaults': {'tenant': 'internal-fixture'},
+        'session_header': 'x-session-id',
+        'message_prefix_field': 'cache_prefix_messages',
+        'timeout': 60,
+    },
+    'local-step': {
+        'mode': 'step',
+        'location': 'local',
+        'model': 'generated-local-step',
+        'context': 65536,
+        'output': 8192,
+        'default': True,
+        'url': 'http://127.0.0.1:8731',
+        'adapter': 'agent_runtime.control_socket',
+        'cache_directory': '/var/tmp/generated-cache',
+        'namespace': 'generated-ns',
+        'pool': 'local-gpu',
+        'weights_bytes': 1024,
+        'reserve_bytes': 256,
+    },
+    'local-minimal': {
+        'mode': 'request',
+        'location': 'local',
+        'model': 'generated-local-min',
+        'url': 'http://127.0.0.1:13305/v1',
+    },
+}
+
+FORBIDDEN_FIELDS = {
+    'url', 'api_key', 'api_key_env', 'headers', 'adapter', 'cache_directory',
+    'namespace', 'pool', 'body_defaults', 'session_header', 'message_prefix_field',
+    'timeout', 'weights_bytes', 'reserve_bytes',
+}
+
+
+async def start(app):
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, '127.0.0.1', 0)
+    await site.start()
+    return runner, 'http://127.0.0.1:' + str(site._server.sockets[0].getsockname()[1])
+
+
+class ListBackendsUnit(unittest.TestCase):
+    def test_public_backends_sanitizes_and_filters(self):
+        all_visible = spawning.public_backends(GENERATED_BACKENDS, local_only=False)
+        self.assertEqual([item['id'] for item in all_visible], ['hosted-primary', 'local-minimal', 'local-step'])
+        for item in all_visible:
+            self.assertFalse(FORBIDDEN_FIELDS & set(item))
+        self.assertEqual(all_visible[0], {
+            'id': 'hosted-primary', 'location': 'hosted', 'model': 'generated-hosted-v1',
+            'mode': 'request', 'context': 131072, 'output': 16384,
+        })
+        self.assertEqual(all_visible[1], {
+            'id': 'local-minimal', 'location': 'local', 'model': 'generated-local-min', 'mode': 'request',
+        })
+        self.assertEqual(all_visible[2], {
+            'id': 'local-step', 'location': 'local', 'model': 'generated-local-step',
+            'mode': 'step', 'context': 65536, 'output': 8192, 'default': True,
+        })
+
+        local_visible = spawning.public_backends(GENERATED_BACKENDS, local_only=True)
+        self.assertEqual([item['id'] for item in local_visible], ['local-minimal', 'local-step'])
+        self.assertTrue(all(item['location'] == 'local' for item in local_visible))
+
+    def test_mcp_schema_and_dispatch(self):
+        schema = next((item for item in mcp.TOOLS if item['name'] == 'list_backends'), None)
+        self.assertIsNotNone(schema)
+        self.assertEqual(schema['inputSchema'], {
+            'type': 'object', 'properties': {}, 'required': [], 'additionalProperties': False,
+        })
+        expected = spawning.public_backends(GENERATED_BACKENDS, local_only=True)
+        with patch.dict(os.environ, {'AGENT_EVENTS_URL': 'http://fixture', 'AGENT_EVENTS_TOKEN': 'tok'}), \
+             patch.object(mcp, 'call', return_value=expected) as mocked:
+            response = mcp.respond({'method': 'tools/call', 'params': {'name': 'list_backends', 'arguments': {}}})
+        mocked.assert_called_once_with('http://fixture', 'tok', 'tools/list_backends', {}, timeout=None)
+        self.assertFalse(response.get('isError', False))
+        self.assertEqual(json.loads(response['content'][0]['text']), expected)
+
+
+class ListBackendsService(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.work_open = self.root / 'open'
+        self.work_local = self.root / 'local'
+        self.work_open.mkdir()
+        self.work_local.mkdir()
+        global_tree = self.root / 'global' / '.knowledge'
+        global_tree.mkdir(parents=True)
+        self.instances = {}
+        self.requests = {}
+        self.runtime_calls = []
+        # Mirror agent-runtime GET /backends (which strips only *key* fields, leaving url/headers/etc.).
+        self.runtime_backends = {
+            name: {k: v for k, v in value.items() if 'key' not in k}
+            for name, value in GENERATED_BACKENDS.items()
+        }
+
+        async def runtime(request):
+            path = request.path.strip('/').split('/')
+            body = await request.json() if request.can_read_body else None
+            self.runtime_calls.append((request.method, path, body))
+            if path == ['backends']:
+                return web.json_response(self.runtime_backends)
+            if path == ['capabilities']:
+                return web.json_response({
+                    'context_versions': [1], 'execution_protocol': 2, 'input_modes': ['inject', 'queue'],
+                    'execution_status_versions': [1], 'control_protocol': 1,
+                })
+            if path == ['instances']:
+                self.instances[body['id']] = body
+                return web.json_response(body)
+            if len(path) == 2 and path[0] == 'instances':
+                return web.json_response(self.instances[path[1]])
+            if len(path) == 3 and path[2] == 'status':
+                if path[1] not in self.instances:
+                    return web.json_response({'error': 'not found'}, status=404)
+                instance = self.instances[path[1]]
+                return web.json_response({
+                    'instance': instance, 'requests': [], 'revision': len(self.runtime_calls), 'phase': 'idle',
+                })
+            if len(path) == 3 and path[2] in ('requests', 'inputs'):
+                if body is None:
+                    return web.json_response(list(self.requests.get(path[1], {}).values()))
+                records = self.requests.setdefault(path[1], {})
+                records.setdefault(body['id'], {**body, 'state': 'queued'})
+                return web.json_response(records[body['id']])
+            return web.json_response({'ok': True})
+
+        runtime_app = web.Application()
+        runtime_app.router.add_route('*', '/{tail:.*}', runtime)
+        self.runtime_runner, runtime_url = await start(runtime_app)
+        self.addAsyncCleanup(self.runtime_runner.cleanup)
+        token_path = self.root / 'runtime-token'
+        token_path.write_text('runtime-fixture')
+        self.app = service.application(
+            self.root / 'state',
+            {'runtime_url': runtime_url, 'runtime_token_file': str(token_path), 'global_tree': str(global_tree), 'poll_seconds': 999},
+            'http://placeholder',
+        )
+        self.runner, self.url = await start(self.app)
+        self.app['service']['url'] = self.url
+        self.app['service']['task'].cancel()
+        await asyncio.gather(self.app['service']['task'], return_exceptions=True)
+        self.addAsyncCleanup(self.runner.cleanup)
+        self.http = ClientSession()
+        self.addAsyncCleanup(self.http.close)
+        self.headers = {'Authorization': 'Bearer ' + self.app['service']['token']}
+
+        def fake_private(directory):
+            path = Path(directory) / '.knowledge'
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
+        self.patch_init = patch.object(service, 'init_knowledge', side_effect=fake_private)
+        self.patch_bootstrap = patch.object(knowledge, 'bootstrap', side_effect=lambda directory, persona, global_tree=None: fake_private(directory))
+        self.patch_startup = patch.object(knowledge, 'startup', return_value='fixture startup')
+        self.patch_init.start()
+        self.patch_bootstrap.start()
+        self.patch_startup.start()
+        self.addCleanup(self.patch_init.stop)
+        self.addCleanup(self.patch_bootstrap.stop)
+        self.addCleanup(self.patch_startup.stop)
+
+        await self.post('/stations', {'id': 'open-desk', 'directory': str(self.work_open), 'tools': ['read']})
+        await self.post('/stations', {'id': 'local-desk', 'directory': str(self.work_local), 'local_only': True, 'tools': ['read']})
+        await self.post('/identities', {
+            'id': 'open-agent', 'station': 'open-desk', 'backend': 'local-step',
+            'spawn_stations': ['local-desk'], 'context': 'open fixture',
+        })
+        await self.post('/identities', {
+            'id': 'local-agent', 'station': 'local-desk', 'backend': 'local-step',
+            'spawn_stations': ['open-desk'], 'context': 'local fixture',
+        })
+        await self.post('/identities', {
+            'id': 'restricted-agent', 'station': 'open-desk', 'backend': 'local-step',
+            'agent_tools': ['list_streams'], 'context': 'restricted fixture',
+        })
+
+    async def post(self, path, body, headers=None, status=200):
+        async with self.http.post(self.url + path, json=body, headers=headers or self.headers) as response:
+            result = await response.json()
+            self.assertEqual(response.status, status, result)
+            return result
+
+    def actor_headers(self, identity_id):
+        with dbs.connect(self.app['service']['root']) as db:
+            identity = dbs.require(db, 'identities', identity_id)
+        return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], identity['instance'])}
+
+    def child_headers(self, job):
+        return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], job['id'])}
+
+    async def test_admin_can_update_existing_station_without_recreating_identity(self):
+        original = await self.post('/stations', {'id': 'open-desk', 'directory': str(self.work_open), 'tools': ['*']})
+        self.assertEqual(original['tools'], ['*'])
+        with dbs.connect(self.app['service']['root']) as db:
+            station = dbs.require(db, 'stations', 'open-desk')
+            identity = dbs.require(db, 'identities', 'open-agent')
+        self.assertEqual(station['tools'], ['*'])
+        self.assertEqual(identity['station'], 'open-desk')
+
+    async def test_subscription_listing_is_an_array_scoped_to_the_caller(self):
+        with dbs.transaction(self.app['service']['root']) as db:
+            parent = dbs.require(db,'identities','open-agent')
+            dbs.put(db,'subscriptions','mine',{'id':'mine','stream':'generated','target':'open-agent','enabled':True})
+            dbs.put(db,'subscriptions','automatic',{'id':'automatic','stream':'generated','target':'open-agent','execution':parent['instance'],'enabled':True})
+            dbs.put(db,'subscriptions','other',{'id':'other','stream':'private','target':'local-agent'})
+            dbs.put(db,'subscriptions','child',{'id':'child','stream':'private','target':'open-agent','execution':'child-run'})
+        rows=await self.post('/tools/list_subscriptions',{},self.actor_headers('open-agent'))
+        self.assertIsInstance(rows,list)
+        ids={row['id'] for row in rows}
+        self.assertIn('mine',ids)
+        self.assertIn('automatic',ids)
+        self.assertNotIn('other',ids)
+        self.assertNotIn('child',ids)
+
+    async def test_visibility_sanitization_local_only_and_ceilings(self):
+        # 1. Unrestricted persistent identity sees all sanitized backends, no URL/headers/secrets.
+        open_headers = self.actor_headers('open-agent')
+        result = await self.post('/tools/list_backends', {}, open_headers)
+        self.assertEqual([item['id'] for item in result], ['hosted-primary', 'local-minimal', 'local-step'])
+        for item in result:
+            self.assertFalse(FORBIDDEN_FIELDS & set(item))
+
+        # Unexpected arguments are rejected.
+        await self.post('/tools/list_backends', {'unexpected': True}, open_headers, status=400)
+
+        # 2. local_only station identity sees only local backends.
+        local_headers = self.actor_headers('local-agent')
+        local_result = await self.post('/tools/list_backends', {}, local_headers)
+        self.assertEqual([item['id'] for item in local_result], ['local-minimal', 'local-step'])
+
+        # 3. Ephemeral child spawned on local_only station by open parent sees only local backends.
+        local_child = await self.post('/tools/spawn_ephemeral', {'text': 'local work', 'station': 'local-desk'}, open_headers)
+        child_result = await self.post('/tools/list_backends', {}, self.child_headers(local_child))
+        self.assertEqual([item['id'] for item in child_result], ['local-minimal', 'local-step'])
+
+        # 4. Ephemeral child spawned by local_only parent onto open-desk still inherits local_only restriction.
+        inherited_child = await self.post('/tools/spawn_ephemeral', {'text': 'inherited local work', 'station': 'open-desk'}, local_headers)
+        inherited_result = await self.post('/tools/list_backends', {}, self.child_headers(inherited_child))
+        self.assertEqual([item['id'] for item in inherited_result], ['local-minimal', 'local-step'])
+
+        # 5. disclosure_local_only taint restricts previously unrestricted identity to local backends.
+        with dbs.transaction(self.app['service']['root']) as db:
+            record = dbs.require(db, 'identities', 'open-agent')
+            record['disclosure_local_only'] = True
+            dbs.put(db, 'identities', 'open-agent', record)
+        tainted_result = await self.post('/tools/list_backends', {}, open_headers)
+        self.assertEqual([item['id'] for item in tainted_result], ['local-minimal', 'local-step'])
+
+        # 6. agent_tools ceiling hides list_backends from catalog and denies direct calls.
+        restricted_headers = self.actor_headers('restricted-agent')
+        catalog = await self.post('/tools/catalog', {}, restricted_headers)
+        self.assertNotIn('list_backends', {item['name'] for item in catalog})
+        await self.post('/tools/list_backends', {}, restricted_headers, status=400)
+
+
+if __name__ == '__main__':
+    unittest.main()

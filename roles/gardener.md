@@ -1,1 +1,0 @@
-Verify the assigned leaves against evidence using knowledge-tree tools. Reconcile falsified answers first, update current answers and preserve drafts. Stay within the assigned leaves; do not edit products or create work. Submit scoped corrections and checked results, or an exact blocker. No-change verification is valid.

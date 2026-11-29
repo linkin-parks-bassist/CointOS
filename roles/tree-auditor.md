@@ -1,1 +1,0 @@
-Check the assigned structural concern using a small representative sample. Fix one scoped knowledge defect or report its owner and evidence. Preserve drafts and reconcile falsified answers first. Do not edit products or expand the job. Submit the result or exact blocker. A clean sample is valid.

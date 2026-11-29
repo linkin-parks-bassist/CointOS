@@ -1,0 +1,21 @@
+{
+  "backends": {
+    "local": {
+      "mode": "request",
+      "location": "local",
+      "url": "http://127.0.0.1:13305/api/v1",
+      "model": "YOUR_MODEL",
+      "context": 131072,
+      "output": 32768
+    },
+    "hosted": {
+      "mode": "request",
+      "location": "hosted",
+      "url": "https://api.openai.com/v1",
+      "model": "YOUR_MODEL",
+      "api_key_env": "AGENT_MODEL_API_KEY",
+      "context": 131072,
+      "output": 32768
+    }
+  }
+}

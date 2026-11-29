@@ -1,0 +1,131 @@
+"""Transactional file-backed records and append-only output cursors."""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+import uuid
+
+
+def identifier(prefix):
+    return prefix + '_' + uuid.uuid4().hex
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def initialize(root):
+    root = Path(root).expanduser().resolve()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
+    with connect(root) as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id));
+        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
+          kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS events_owner ON events(owner,seq);
+        CREATE INDEX IF NOT EXISTS events_kind ON events(kind,seq);
+        ''')
+    os.chmod(root / 'state.sqlite3', 0o600)
+    return root
+
+
+def connect(root):
+    db = sqlite3.connect(Path(root) / 'state.sqlite3', timeout=30)
+    db.execute('PRAGMA journal_mode=WAL')
+    db.execute('PRAGMA synchronous=FULL')
+    db.row_factory = sqlite3.Row
+    return db
+
+
+@contextlib.contextmanager
+def transaction(root):
+    db = connect(root)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        yield db
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def get(db, kind, key, default=None):
+    row = db.execute('SELECT body FROM records WHERE kind=? AND id=?', (kind, key)).fetchone()
+    return json.loads(row['body']) if row else default
+
+
+def require(db, kind, key):
+    value = get(db, kind, key)
+    if value is None:
+        raise KeyError(f'{kind} {key} not found')
+    return value
+
+
+def put(db, kind, key, value):
+    db.execute('INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body',
+               (kind, key, canonical(value)))
+    return value
+
+
+def all_records(db, kind):
+    return [json.loads(row['body']) for row in db.execute('SELECT body FROM records WHERE kind=? ORDER BY rowid', (kind,))]
+
+
+def request_metadata(db, ident):
+    """Read lifecycle fields without copying retained prompts across status polls."""
+    rows = db.execute("SELECT json_remove(body, '$.text', '$.context', '$.history') "
+                      "FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? ORDER BY rowid", (ident,))
+    return [json.loads(row[0]) for row in rows]
+
+
+def emit(db, owner, kind, body):
+    cursor = db.execute('INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)', (owner, kind, canonical(body), time.time()))
+    return cursor.lastrowid
+
+
+def events(db, owner=None, after=0, kind=None):
+    sql, args = ('SELECT * FROM events WHERE seq>?', [after])
+    if owner is not None:
+        sql += ' AND owner=?'
+        args.append(owner)
+    if kind is not None:
+        sql += ' AND kind=?'
+        args.append(kind)
+    return [{'seq': row['seq'], 'owner': row['owner'], 'kind': row['kind'], 'data': json.loads(row['body']), 'at': row['at']}
+            for row in db.execute(sql + ' ORDER BY seq', args)]
+
+
+def replay(db, kind, key, request):
+    old = get(db, kind, key)
+    if old is not None and old.get('fingerprint') != digest(request):
+        raise ValueError('request ID reused with different arguments')
+    return old
+
+
+def atomic_json(path, value):
+    path = Path(path)
+    temporary = path.with_name('.' + path.name + '.' + uuid.uuid4().hex)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(canonical(value) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)

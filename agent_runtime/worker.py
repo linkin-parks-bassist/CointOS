@@ -1,0 +1,1045 @@
+"""One persistent agent daemon, independent of controller lifetime.
+
+OpenCode owns the authoritative transcript/tool records. This process owns its
+private server, request admission and durable execution receipts.
+"""
+import argparse
+import contextlib
+import threading
+import urllib.error
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
+import urllib.parse
+
+from . import confinement, processes
+from . import history as retained_history, store, model, privacy, lifecycle_push
+
+NATIVE_HARNESS = """Carry out the assigned task within granted scope and preserve existing work.
+Your identity, goals and event-handling policy come from the supplied startup context.
+Use tools when they help; a tool call is optional, and ordinary replies are allowed.
+Do not block on interactive user questions or prompts; if clarification or external input
+is genuinely needed, send an event message using the messaging tools instead.
+Inside execute, tools and search are already available as globals; do not import them.
+Discover tools with search({query: "what you need"}) inside execute. Read the returned
+signature and call its exact tool path with its declared fields. Do not guess names
+or argument shapes. Inspect each result: a completed execute may contain a refused
+operation, which is neither success nor permission to bypass a restriction.
+"""
+
+
+TERMINAL_INSTANCE_STATES = ('stopped', 'deleted', 'exhausted', 'complete')
+DEFAULT_CONTROL_TIMEOUT = 15
+INCOMPLETE_FINISH_REASONS = (None, 'tool-calls', 'unknown', 'error', 'abort', 'cancelled')
+
+
+def is_terminal_instance(instance):
+    return instance['state'] in TERMINAL_INSTANCE_STATES or bool(instance.get('exhausted'))
+
+
+def request_message_id(request_id):
+    return 'msg_' + store.digest(request_id)[:32]
+
+
+def retry_delay(attempts, poll_seconds, max_retry_seconds=30.0):
+    base = max(0.01, float(poll_seconds))
+    cap = max(base, float(max_retry_seconds))
+    return min(cap, base * (2 ** min(max(int(attempts) - 1, 0), 10)))
+
+
+def _sleep_paced(root, ident, delay, poll_seconds):
+    deadline = time.monotonic() + max(0.0, delay)
+    step = max(0.01, float(poll_seconds))
+    while True:
+        with contextlib.closing(store.connect(root)) as db:
+            current = store.require(db, 'instances', ident)
+            if is_terminal_instance(current):
+                return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(step, remaining))
+
+
+def _wait_for_commit(fd, database, version, timeout, process_fd=-1):
+    deadline=None if timeout is None else time.monotonic()+timeout
+    while True:
+        remaining=None if deadline is None else max(0,deadline-time.monotonic())
+        ready=select.select([fd]+([process_fd] if process_fd>=0 else []),[],[],remaining)[0]
+        if not ready or process_fd in ready:return version
+        with contextlib.suppress(BlockingIOError):
+            while os.read(fd,65536):pass
+        current=database.execute('PRAGMA data_version').fetchone()[0]
+        if current!=version:return current
+        if deadline is not None and time.monotonic()>=deadline:return version
+
+
+def binary(config):
+    configured = config.get('opencode_binary') or os.environ.get('AGENT_RUNTIME_OPENCODE')
+    target = Path(configured).expanduser() if configured else Path.home() / '.opencode/bin/opencode'
+    if not target.is_file():
+        raise ValueError('configure opencode_binary with the actual OpenCode 2 executable')
+    return str(target.resolve())
+
+
+def native(url, password, action, body=None, method=None, *, timeout=None):
+    authorization = base64.b64encode(('opencode:' + password).encode()).decode()
+    request = urllib.request.Request(url + '/api/' + action,
+        None if body is None else json.dumps(body).encode(),
+        {'Authorization': 'Basic ' + authorization, 'Content-Type': 'application/json'}, method=method)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read()
+        return json.loads(raw) if raw else None
+
+
+def reconcile_mcp(url, password, station):
+    """Restore missing configured registrations in this station's native location."""
+    configured=station.get('mcp',{})
+    if not configured:return []
+    query='?'+urllib.parse.urlencode({'location[directory]':station['directory']})
+    catalog=native(url,password,'mcp'+query,timeout=3)
+    present={item['name']:item.get('status',{}).get('status') for item in catalog['data']}
+    restored=[]
+    errors=[]
+    for name,config in configured.items():
+        if config.get('enabled') is False or config.get('disabled') is True:continue
+        server=urllib.parse.quote(name,safe='')
+        try:
+            if name not in present:
+                native(url,password,'experimental/mcp/'+server+query,{'config':config},method='PUT',timeout=3)
+            elif present[name] not in ('disconnected','failed','disabled'):continue
+            native(url,password,'experimental/mcp/'+server+'/connect'+query,{},timeout=3)
+            restored.append(name)
+        except (OSError,ValueError,KeyError) as error:
+            errors.append((name,error))
+    if restored:
+        refreshed=native(url,password,'mcp'+query,timeout=3)
+        present={item['name']:item.get('status',{}).get('status') for item in refreshed['data']}
+    if errors or any(present.get(name)!='connected' for name,config in configured.items()
+           if config.get('enabled') is not False and config.get('disabled') is not True):
+        raise ValueError('configured MCP connection is not ready')
+    return restored
+
+
+def initialize_mcp(url, password, station, startup_seconds=30):
+    """Await native startup connections before the first prompt captures tools."""
+    query='?'+urllib.parse.urlencode({'location[directory]':station['directory']})
+    enabled={name for name,config in station.get('mcp',{}).items()
+             if config.get('enabled') is not False and config.get('disabled') is not True}
+    deadline=time.monotonic()+startup_seconds
+    while time.monotonic()<deadline:
+        statuses=native(url,password,'mcp'+query,timeout=3)['data']
+        states={item['name']:item.get('status',{}).get('status') for item in statuses}
+        if enabled<=states.keys() and all(states[name] not in (None,'connecting','pending') for name in enabled):return
+        time.sleep(.025)
+
+
+def monitor_mcp(process, url, password, station, stop, root, ident, interval=15):
+    # Metadata-only checks must not block admission or inference on a slow server.
+    previous=None
+    while process.poll() is None and not stop.is_set():
+        try:
+            reconcile_mcp(url,password,station)
+            health={'state':'healthy'}
+        except (OSError,ValueError,KeyError) as error:
+            health={'state':'retrying','error_type':type(error).__name__}
+            if isinstance(error,urllib.error.HTTPError):health['status']=error.code
+        if health!=previous:
+            try:
+                with store.transaction(root) as db:
+                    instance=store.require(db,'instances',ident)
+                    instance['mcp_health']=health
+                    store.put(db,'instances',ident,instance)
+                    store.emit(db,ident,'mcp.health',health)
+                previous=health
+            except (sqlite3.Error,OSError,ValueError):
+                pass  # Retry publishing the same transition after transient store failure.
+        stop.wait(interval)
+
+
+def filesystem_roots(station):
+    return station.get('filesystem_roots', [station['directory']])
+
+
+def relocate_native_session(directory, instance):
+    """Update only this retained session's cwd while its private server is stopped."""
+    database = directory / 'data/opencode/opencode.db'
+    if database.exists():
+        with sqlite3.connect(database, timeout=30) as db:
+            db.execute('UPDATE session_v2 SET directory=? WHERE id=? AND directory<>?',
+                       (instance['station']['directory'], instance['session'], instance['station']['directory']))
+
+
+def settings(instance, url, credential, config):
+    station = instance['station']
+    servers={name:{**{key:value for key,value in item.items() if key!='enabled'},
+                   **({'disabled':not item['enabled']} if 'enabled' in item else {})}
+             for name,item in station.get('mcp',{}).items()}
+    grant = set(station.get('tools', ['*']))
+    builtins = ('shell', 'read', 'edit', 'write', 'glob', 'grep', 'webfetch', 'websearch', 'question', 'subagent', 'skill', 'todowrite')
+    permissions = {'*': 'deny', **{name: 'allow' for name in grant if not name.startswith('mcp:')}}
+    if station.get('mcp'):
+        permissions['execute'] = 'allow'
+        for name in station['mcp']:
+            permissions[name + '_*'] = 'allow'
+    if '*' in grant:
+        permissions['*'] = 'allow'
+    permissions['question'] = 'deny'
+    raw_forbidden = station.get('forbidden_roots', [])
+    forbidden = []
+    for root in raw_forbidden:
+        resolved = str(Path(root).expanduser().resolve())
+        for candidate in (resolved, str(root)):
+            if candidate not in forbidden:
+                forbidden.append(candidate)
+    if 'filesystem_roots' in station:
+        external = [*station['filesystem_roots'], *station.get('read_paths', []),
+                    *station.get('knowledge_read', []), *station.get('knowledge_write', [])]
+        ext_rules = {pattern: 'allow' for root in external
+                     for pattern in (root, str(Path(root) / '**'))}
+        for root in forbidden:
+            ext_rules[root] = 'deny'
+            ext_rules[str(Path(root) / '**')] = 'deny'
+        if ext_rules:
+            permissions['external_directory'] = ext_rules
+    elif forbidden:
+        permissions['external_directory'] = {'*': 'allow', **{pattern: 'deny' for root in forbidden
+            for pattern in (root, str(Path(root) / '**'))}}
+    else:
+        permissions['external_directory'] = 'allow'
+    compaction_auto = instance.get('compaction', True)
+    value = {'model': 'runtime/default', 'providers': {'runtime': {
+        'package': '@opencode/ai/providers/openai-compatible',
+        'settings': {'baseURL': url + '/v1', 'apiKey': credential, 'timeout': False, 'headerTimeout': False, 'chunkTimeout': False},
+        'models': {'default': {'name': 'Selected runtime backend', 'limit': {
+            'context': config['backends'][instance['backend']].get('context', 131072),
+            'output': config['backends'][instance['backend']].get('output', 32768)}}}}},
+        'mcp': {'servers': servers}, 'permission': permissions,
+        'tools': {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins},
+        'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled'}
+    models = value['providers']['runtime']['models']
+    models['compaction'] = {**models['default'], 'name': 'Runtime compaction',
+                            'body': {'runtime_purpose': 'compaction'}}
+    value['agents'] = {'build': {'system': NATIVE_HARNESS},
+                       'compaction': {'model': 'runtime/compaction'}}
+    return value
+
+
+def environment(directory, instance, config):
+    env = dict(os.environ)
+    for backend in config['backends'].values():
+        if backend.get('api_key_env'):
+            env.pop(backend['api_key_env'], None)
+    for name in ('COINTOS_AGENT', 'COINTOS_TASK_ID', 'COINTOS_CONFIG', 'COINTOS_STATE', 'OPENCODE_SERVER'):
+        env.pop(name, None)
+    env.update(OPENCODE_CONFIG=str(directory / 'opencode.json'), OPENCODE_PASSWORD=(directory / 'password').read_text(),
+        PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(directory / 'tmp'),
+        OPENCODE_DISABLE_MODELS_FETCH='1', OPENCODE_MODELS_PATH=str(directory / 'models.json'),
+        OPENCODE_DISABLE_CLAUDE_CODE_SKILLS='1', OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER='1',
+        OPENCODE_CONFIG_PROJECT_DISABLE='1')
+    for variable, child in [('XDG_DATA_HOME', 'data'), ('XDG_CONFIG_HOME', 'config'), ('XDG_STATE_HOME', 'state'), ('XDG_CACHE_HOME', 'cache')]:
+        env[variable] = str(directory / child)
+        (directory / child).mkdir(exist_ok=True)
+    return env
+
+
+def launch(directory, instance, config, url, credential):
+    (directory / 'tmp').mkdir(exist_ok=True)
+    if not (directory / 'password').exists():
+        store.atomic_json(directory / 'models.json', {})
+        fd = os.open(directory / 'password', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(secrets.token_urlsafe(32))
+    if instance.get('session'):
+        relocate_native_session(directory, instance)
+    store.atomic_json(directory / 'opencode.json', settings(instance, url, credential, config))
+    env = environment(directory, instance, config)
+    executable = binary(config)
+    station = instance['station']
+    base_command = [executable, 'serve', '--hostname', '127.0.0.1', '--port', '0']
+    forbidden = station.get('forbidden_roots', [])
+    if 'filesystem_roots' in station:
+        roots = station['filesystem_roots']
+        writes = [*roots, str(directory), '/dev/null', *station.get('knowledge_write', [])]
+        read_trees = [*roots, str(directory), str(Path(executable).parent),
+                      str(Path(__file__).resolve().parents[1]), sys.prefix,
+                      *station.get('knowledge_read', []), *station.get('read_paths', []),
+                      *[p for p in ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/sys', '/dev') if Path(p).exists()]]
+        proc_files = [path for path in ('/proc/meminfo', '/proc/cpuinfo', '/proc/self/stat', '/proc/self/status', '/proc/self/maps', '/proc/self/smaps_rollup', '/proc/self/cgroup', '/proc/sys/kernel/random/boot_id') if Path(path).exists()]
+        env['AGENT_RUNTIME_READ_PATHS'] = json.dumps({'trees': read_trees, 'files': proc_files})
+        command = [sys.executable, '-m', 'agent_runtime.confinement', json.dumps(writes), *base_command]
+        if forbidden:
+            command = confinement.bwrap_command(forbidden, command, cwd=station['directory'])
+    else:
+        env.pop('AGENT_RUNTIME_READ_PATHS', None)
+        command = confinement.bwrap_command(forbidden, base_command, cwd=station['directory']) if forbidden else base_command
+    private_log = not privacy.diagnostics(instance)
+    log_path = directory / 'server.log'
+    log = log_path.open('ab') if not private_log else subprocess.PIPE
+    offset = log_path.stat().st_size if not private_log else 0
+    process = subprocess.Popen(command, cwd=station['directory'], env=env, stdout=log, stderr=subprocess.STDOUT if private_log else log)
+    if not private_log:
+        log.close()
+    buffer = []
+    if private_log:
+        def drain():
+            for line in iter(process.stdout.readline, b''):
+                text = line.decode(errors='replace')
+                if 'server listening on ' in text:
+                    buffer.append(text)
+        threading.Thread(target=drain, daemon=True).start()
+    deadline = time.monotonic() + config.get('startup_seconds', 30)
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError('private OpenCode server exited; inspect its isolated server.log')
+        text = ''.join(buffer) if private_log else log_path.read_bytes()[offset:].decode(errors='replace')
+        matches = re.findall(r'(?:opencode )?server listening on (http://127\.0\.0\.1:\d+)', text)
+        if matches:
+            return process, matches[-1], env
+        time.sleep(0.05)
+    processes.stop(process.pid,process=process)
+    raise RuntimeError('private OpenCode server startup timed out')
+
+
+def process_start_time():
+    try:
+        return Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19]
+    except (OSError, IndexError):
+        return '0'
+
+
+def interrupted(history):
+    users = [index for index, item in enumerate(history) if item.get('type') == 'user']
+    if not users:
+        return False
+    assistants = [item for item in history[users[-1] + 1:] if item.get('type') == 'assistant']
+    return not assistants or assistants[-1].get('finish') in INCOMPLETE_FINISH_REASONS or bool(assistants[-1].get('error'))
+
+
+def is_terminal_context_exhausted(assistant):
+    if not assistant or not isinstance(assistant, dict):
+        return False
+    error = assistant.get('error')
+    if not error:
+        return False
+    return model.is_context_error(error)
+
+
+def reconcile_native_request(messages, request):
+    """Classify a request against canonical native session history.
+
+    Returns (status, tail_messages) where status is one of:
+    - 'complete': prompt is in native history and its turn already finished cleanly
+    - 'exhausted': prompt is in native history and hit terminal context exhaustion
+    - 'interrupted': prompt is in native history and needs explicit native resume
+    - 'missing': prompt never reached native history and must be submitted via /prompt
+    """
+    msg_id = request_message_id(request['id'])
+    idx = next((i for i, item in enumerate(messages)
+                if item.get('type') == 'user' and item.get('id') == msg_id), None)
+    if idx is not None:
+        next_user = next((i for i in range(idx + 1, len(messages))
+                          if messages[i].get('type') == 'user'), None)
+        if next_user is not None:
+            segment = messages[idx + 1:next_user]
+            seg_assistants = [item for item in segment if item.get('type') == 'assistant']
+            if seg_assistants:
+                last_seg = seg_assistants[-1]
+                if is_terminal_context_exhausted(last_seg):
+                    return 'exhausted', segment
+                if not (last_seg.get('finish') in INCOMPLETE_FINISH_REASONS or bool(last_seg.get('error'))):
+                    return 'complete', segment
+        sub = messages[idx:]
+        last_user = max(i for i, item in enumerate(sub) if item.get('type') == 'user')
+        tail = sub[last_user + 1:]
+        assistants = [item for item in tail if item.get('type') == 'assistant']
+        last_assistant = assistants[-1] if assistants else None
+        if is_terminal_context_exhausted(last_assistant):
+            return 'exhausted', tail
+        if interrupted(sub):
+            return 'interrupted', tail
+        return 'complete', tail
+
+    # Fallback only when recovering against minimal histories without message IDs.
+    if request.get('recovery') and not any(item.get('id') for item in messages if item.get('type') == 'user'):
+        users = [i for i, item in enumerate(messages) if item.get('type') == 'user']
+        if users:
+            tail = messages[users[-1] + 1:]
+            assistants = [item for item in tail if item.get('type') == 'assistant']
+            last_assistant = assistants[-1] if assistants else None
+            if is_terminal_context_exhausted(last_assistant):
+                return 'exhausted', tail
+            if interrupted(messages):
+                return 'interrupted', tail
+            last_msg = messages[users[-1]]
+            if (last_msg.get('text') or last_msg.get('content')) == request.get('text'):
+                return 'complete', tail
+    return 'missing', []
+
+
+def persist_transcript(root, ident, server_url, password, session):
+    try:
+        data = native(server_url, password, 'experimental/session/' + session + '/export')
+        transcript = {'format': 'opencode.projected.v1', 'data': data['data']}
+        store.atomic_json(root / 'instances' / ident / 'transcript.json', transcript)
+        with store.transaction(root) as db:
+            store.put(db, 'transcripts', ident, transcript)
+        return transcript
+    except Exception:
+        return None
+
+
+def export_retained(root, instance, config, url, credential):
+    """Read canonical stopped native state without creating a transcript snapshot."""
+    directory = Path(root) / 'instances' / instance['id']
+    with (directory / 'owner.lock').open('a+') as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        process, server_url, _ = launch(directory, instance, config, url, credential)
+        try:
+            password = (directory / 'password').read_text()
+            data = native(server_url, password, 'experimental/session/' + instance['session'] + '/export')
+            return {'format': 'opencode.projected.v1', 'data': data['data']}
+        finally:
+            processes.stop(process.pid,process=process)
+
+
+def history(url, password, session):
+    return native(url, password, 'experimental/session/' + session + '/export', timeout=DEFAULT_CONTROL_TIMEOUT)['data']['messages']
+
+
+def record_native_admission(root, ident, request_id):
+    with store.transaction(root) as db:
+        request=store.require(db,'requests',request_id)
+        request.setdefault('admitted_at',time.time())
+        store.put(db,'requests',request_id,request)
+        instance=store.require(db,'instances',ident)
+        if request_id not in instance.get('wait_after_requests',[]):
+            for key in ('awaiting_event','blocking_wait','wait_after_requests'):
+                instance.pop(key,None)
+            store.put(db,'instances',ident,instance)
+
+
+def cancel_unattended_forms(url, password, session):
+    """Return native tool calls to the agent instead of awaiting an absent human."""
+    path='session/'+urllib.parse.quote(session,safe='')+'/form'
+    forms=native(url,password,path,timeout=3)['data']
+    cancelled=[]
+    for form in forms:
+        if form.get('state',{}).get('status','pending')!='pending':continue
+        native(url,password,path+'/'+urllib.parse.quote(form['id'],safe='')+'?'+urllib.parse.urlencode({
+            'message':'This agent runs unattended. Use event messaging for needed clarification; do not wait on terminal input.'}),
+            method='DELETE',timeout=3)
+        cancelled.append(form['id'])
+    return cancelled
+
+
+def recover(url, password, session):
+    if not interrupted(history(url,password,session)):
+        return
+    authorization=base64.b64encode(('opencode:'+password).encode()).decode()
+    request=urllib.request.Request(url+'/api/event',headers={'Authorization':'Basic '+authorization})
+    # Follow this execution's terminal event, not a snapshot of the previous failed turn.
+    with urllib.request.urlopen(request,timeout=None) as stream:
+        for line in stream:
+            if line.startswith(b'data:'):break
+        native(url,password,'session/'+session+'/synthetic',{
+            'text':'Continue the interrupted turn.','description':'Runtime recovery','resume':True},
+            timeout=DEFAULT_CONTROL_TIMEOUT)
+        for line in stream:
+            if not line.startswith(b'data:'):continue
+            event=json.loads(line[5:])
+            if event.get('data',{}).get('sessionID')!=session:continue
+            if event['type']=='session.execution.succeeded':return
+            if event['type'] in ('session.execution.failed','session.execution.interrupted'):
+                raise RuntimeError('native recovery did not finish; retained work will retry')
+    raise RuntimeError('native recovery connection ended before completion')
+
+
+def observe(root, ident, url, password, session=None):
+    authorization = base64.b64encode(('opencode:' + password).encode()).decode()
+    request = urllib.request.Request(url + '/api/event', headers={'Authorization': 'Basic ' + authorization})
+    try:
+        with urllib.request.urlopen(request, timeout=None) as response:
+            for line in response:
+                if not line.startswith(b'data:'):
+                    continue
+                event = json.loads(line[5:])
+                event_session = event.get('data', {}).get('sessionID')
+                if not event_session:
+                    continue
+                with store.transaction(root) as db:
+                    current = store.get(db, 'instances', ident)
+                    if not current:
+                        return
+                    if event_session != (current.get('session') or session):
+                        continue
+                    key = event.get('id')
+                    if key and store.get(db, 'native_events', key):
+                        continue
+                    if key:
+                        store.put(db, 'native_events', key, {'seen': True})
+                    store.emit(db, ident, 'output', {'request': current.get('active_request'), 'output': event})
+    except (OSError, ValueError):
+        # Completion is reconciled against the native session export, never this observer alone.
+        return
+
+
+def admit_and_inject(root, ident, url, password, session, active_injected):
+    injected_count = 0
+    with store.transaction(root) as db:
+        instance = store.require(db, 'instances', ident)
+        if instance['state'] == 'paused' or is_terminal_instance(instance):
+            return 0
+        queued_injections = [item for item in store.all_records(db, 'requests')
+                             if item['instance'] == ident
+                             and (item.get('mode') == 'inject' or item.get('wakes_wait'))
+                             and item['state'] == 'queued']
+    for injection in queued_injections:
+        try:
+            native(url, password, 'session/' + session + '/prompt', {
+                'id': request_message_id(injection['id']),
+                'text': injection['text'],
+                'resume': True,
+                'delivery': 'steer'
+            }, timeout=DEFAULT_CONTROL_TIMEOUT)
+        except Exception:
+            # Leave queued in durable store so it is retried on the next poll or turn.
+            break
+        with store.transaction(root) as db:
+            current = store.require(db, 'requests', injection['id'])
+            if current['state'] == 'queued':
+                current['state'] = 'running'
+                current['admitted_at'] = time.time()
+                store.put(db, 'requests', injection['id'], current)
+                instance=store.require(db,'instances',ident)
+                if instance.pop('awaiting_event',False):
+                    instance.pop('blocking_wait',None)
+                    store.put(db,'instances',ident,instance)
+                store.emit(db, ident, 'request.running', {'id': injection['id']})
+                active_injected.append(injection['id'])
+                injected_count += 1
+    return injected_count
+
+
+def recover_with_input_admission(root, ident, url, password, session, active_injected, process, poll_seconds):
+    """Keep incoming events admissible while native recovery waits for completion."""
+    outcome = []
+    def run():
+        try:
+            recover(url, password, session)
+            outcome.append(None)
+        except Exception as error:
+            outcome.append(error)
+    recovery = threading.Thread(target=run, daemon=True)
+    recovery.start()
+    next_form_check=0
+    while recovery.is_alive() and process.poll() is None:
+        if time.monotonic()>=next_form_check:
+            next_form_check=time.monotonic()+1
+            with contextlib.suppress(OSError,ValueError,KeyError):cancel_unattended_forms(url,password,session)
+        admit_and_inject(root, ident, url, password, session, active_injected)
+        recovery.join(poll_seconds)
+    if not outcome:
+        raise RuntimeError('native recovery interrupted before completion')
+    if outcome[0] is not None:
+        raise outcome[0]
+
+
+def _setup_native_session(root, ident, instance, server_url, password):
+    try:
+        native(server_url, password, 'session/' + instance['session'], timeout=DEFAULT_CONTROL_TIMEOUT)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        if instance.get('history'):
+            projected = retained_history.projection(instance['history'], instance)
+            native(server_url, password, 'experimental/session/import', projected, timeout=DEFAULT_CONTROL_TIMEOUT)
+        else:
+            native(server_url, password, 'session', {'id': instance['session'], 'title': instance.get('title', ident),
+                                                 'directory': instance['station']['directory']}, timeout=DEFAULT_CONTROL_TIMEOUT)
+    if instance.get('history') and not instance.get('history_imported'):
+        expected = retained_history.projection(instance['history'], instance)['messages']
+        actual = history(server_url, password, instance['session'])
+        if actual[:len(expected)] != expected:
+            raise ValueError('native history import changed retained messages')
+        with store.transaction(root) as db:
+            current = store.require(db, 'instances', ident)
+            current['history_imported'] = store.digest(instance['history'])
+            store.put(db, 'instances', ident, current)
+    native(server_url, password, 'session/' + instance['session'] + '/model', {
+        'model': {'providerID': 'runtime', 'id': 'default'}}, timeout=DEFAULT_CONTROL_TIMEOUT)
+    with store.transaction(root) as db:
+        current = store.require(db, 'instances', ident)
+        current['compaction_applied'] = instance.get('compaction', True)
+        store.put(db, 'instances', ident, current)
+
+
+def work(root, ident):
+    directory = root / 'instances' / ident
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    owner = (directory / 'owner.lock').open('a+')
+    try:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        owner.close()
+        return
+
+    wake_fd = -1
+    wake_database=None
+    try:
+        # Subscribe before reading retained input state, so idle admission cannot be lost.
+        libc = lifecycle_push._libc()
+        wake_fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if wake_fd >= 0 and libc.inotify_add_watch(wake_fd, os.fsencode(root), lifecycle_push._WATCH_MASK) < 0:
+            os.close(wake_fd);wake_fd = -1
+        wake_database=sqlite3.connect((root/'state.sqlite3').resolve().as_uri()+'?mode=ro',uri=True)
+        wake_version=wake_database.execute('PRAGMA data_version').fetchone()[0]
+        with store.transaction(root) as db:
+            instance = store.require(db, 'instances', ident)
+            if is_terminal_instance(instance):
+                return
+            if instance['state'] == 'failed':
+                instance['state'] = 'idle'
+            instance.pop('active_request', None)
+            instance.update(worker_protocol=2, pid=os.getpid(), process_started=process_start_time())
+            store.put(db, 'instances', ident, instance)
+            for request in store.all_records(db, 'requests'):
+                if request['instance'] == ident and request['state'] == 'running':
+                    request.update(state='interrupted', recovery=True)
+                    request.pop('completed_at', None)
+                    request.pop('retry_at', None)
+                    store.put(db, 'requests', request['id'], request)
+                    store.emit(db, ident, 'request.interrupted', {'id': request['id'], 'reason': 'worker-restart'})
+
+        boot_attempts = 0
+        while True:
+            with contextlib.closing(store.connect(root)) as db:
+                instance = store.require(db, 'instances', ident)
+            if is_terminal_instance(instance):
+                return
+            try:
+                controller = json.loads((root / 'controller.json').read_text())
+                config = controller['config']
+                poll_seconds = float(config.get('poll_seconds', 0.1))
+                max_retry_seconds = float(config.get('max_retry_seconds', 30.0))
+                url = controller.get('url') or os.environ.get('AGENT_RUNTIME_URL')
+                credential = os.environ['AGENT_RUNTIME_INSTANCE_TOKEN']
+                process, server_url, env = launch(directory, instance, config, url, credential)
+            except Exception as error:
+                boot_attempts += 1
+                poll_seconds = 0.1
+                max_retry_seconds = 30.0
+                try:
+                    cfg = json.loads((root / 'controller.json').read_text()).get('config', {})
+                    poll_seconds = float(cfg.get('poll_seconds', 0.1))
+                    max_retry_seconds = float(cfg.get('max_retry_seconds', 30.0))
+                except Exception:
+                    pass
+                delay = retry_delay(boot_attempts, poll_seconds, max_retry_seconds)
+                with store.transaction(root) as db:
+                    current = store.require(db, 'instances', ident)
+                    if is_terminal_instance(current):
+                        return
+                    if current['state'] == 'failed':
+                        current['state'] = 'idle'
+                    current['last_error'] = str(error)
+                    store.put(db, 'instances', ident, current)
+                    store.emit(db, ident, 'daemon.failed', {'error': str(error), 'retrying': True, 'retry_in': delay})
+                if not _sleep_paced(root, ident, delay, poll_seconds):
+                    return
+                continue
+
+            relaunch = False
+            mcp_stop=threading.Event()
+            process_fd=-1
+            with contextlib.suppress(OSError,AttributeError,TypeError):
+                process_fd=os.pidfd_open(process.pid)
+            try:
+                password = (directory / 'password').read_text()
+                with store.transaction(root) as db:
+                    current = store.require(db, 'instances', ident)
+                    if is_terminal_instance(current):
+                        return
+                    if current['state'] == 'failed':
+                        current['state'] = 'idle'
+                    current.pop('last_error', None)
+                    current.update(server_url=server_url, server_pid=process.pid)
+                    store.put(db, 'instances', ident, current)
+                    store.emit(db, ident, 'daemon.ready', {'pid': os.getpid(), 'session': instance['session']})
+                try:
+                    _setup_native_session(root, ident, instance, server_url, password)
+                except Exception as error:
+                    boot_attempts += 1
+                    delay = retry_delay(boot_attempts, poll_seconds, max_retry_seconds)
+                    with store.transaction(root) as db:
+                        current = store.require(db, 'instances', ident)
+                        if is_terminal_instance(current):
+                            return
+                        current['last_error'] = str(error)
+                        store.put(db, 'instances', ident, current)
+                        store.emit(db, ident, 'daemon.failed', {'error': str(error), 'retrying': True, 'retry_in': delay})
+                    if process.poll() is None:
+                        processes.stop(process.pid, process=process)
+                    if not _sleep_paced(root, ident, delay, poll_seconds):
+                        return
+                    relaunch = True
+                    continue
+
+                boot_attempts = 0
+                if instance['station'].get('mcp'):
+                    try:
+                        initialize_mcp(server_url,password,instance['station'],config.get('startup_seconds',30))
+                    except (OSError,ValueError,KeyError):
+                        # Unavailable optional servers must not stop execution;
+                        # the monitor immediately publishes health and retries.
+                        pass
+                    threading.Thread(target=monitor_mcp,args=(process,server_url,password,instance['station'],mcp_stop,root,ident),daemon=True).start()
+
+                def configuration_changed():
+                    with contextlib.closing(store.connect(root)) as db:
+                        current = store.require(db, 'instances', ident)
+                    return current.get('compaction', True) != instance.get('compaction', True)
+
+                if privacy.diagnostics(instance):
+                    threading.Thread(target=observe, args=(root, ident, server_url, password, instance['session']), daemon=True).start()
+
+                while process.poll() is None:
+                    if wake_fd >= 0:
+                        with contextlib.suppress(BlockingIOError):
+                            while os.read(wake_fd, 65536):
+                                pass
+                    if configuration_changed():
+                        return
+                    now = time.time()
+                    request = None
+                    # Idle inspection never competes for SQLite's sole writer.
+                    # Recheck transactionally below only when an admission/state change is due.
+                    with contextlib.closing(store.connect(root)) as db:
+                        idle_instance=store.require(db,'instances',ident)
+                        idle_requests=store.request_metadata(db,ident)
+                    if is_terminal_instance(idle_instance):return
+                    recoverable=[item for item in idle_requests if item['state'] in ('interrupted','failed')]
+                    queued=any(item['state']=='queued' for item in idle_requests)
+                    due=(bool(recoverable) and now>=recoverable[0].get('retry_at',0)) or (not recoverable and queued)
+                    settles=(idle_instance.get('lifetime')=='job' and idle_instance.get('completion','turn')!='explicit'
+                             and idle_requests and all(item['state'] in ('complete','cancelled') for item in idle_requests))
+                    if idle_instance['state']!='failed' and (idle_instance['state']=='paused' or
+                            (not due and not settles and not idle_instance.get('active_request'))):
+                        retry_wait = (max(0.0, recoverable[0].get('retry_at', 0) - now)
+                                      if idle_instance['state'] != 'paused' and recoverable and now < recoverable[0].get('retry_at', 0) else None)
+                        wait_timeout = (retry_wait if process_fd >= 0 else min(poll_seconds, retry_wait)) if retry_wait is not None else (None if process_fd >= 0 else poll_seconds)
+                        if wake_fd>=0:wake_version=_wait_for_commit(wake_fd,wake_database,wake_version,wait_timeout,process_fd)
+                        else:time.sleep(min(poll_seconds,.1) if retry_wait is None else min(poll_seconds,.1,retry_wait))
+                        continue
+                    with store.transaction(root) as db:
+                        instance = store.require(db, 'instances', ident)
+                        if is_terminal_instance(instance):
+                            return
+                        if instance['state'] == 'failed':
+                            instance['state'] = 'idle'
+                            store.put(db, 'instances', ident, instance)
+                        all_requests = [item for item in store.all_records(db, 'requests') if item['instance'] == ident]
+                        if instance['state'] != 'paused':
+                            recoverable = [item for item in all_requests if item['state'] in ('interrupted', 'failed')]
+                            queued = [item for item in all_requests if item['state'] == 'queued']
+                            if recoverable:
+                                candidate = recoverable[0]
+                                if now >= candidate.get('retry_at', 0):
+                                    request = candidate
+                                    request['state'] = 'running'
+                                    request['recovery'] = True
+                                    request.pop('retry_at', None)
+                                    request.pop('completed_at', None)
+                                    instance['active_request'] = request['id']
+                                    store.put(db, 'requests', request['id'], request)
+                                    store.put(db, 'instances', ident, instance)
+                                    store.emit(db, ident, 'request.running', {'id': request['id'], 'recovery': True})
+                            elif queued:
+                                request = queued[0]
+                                request['state'] = 'running'
+                                request.pop('retry_at', None)
+                                request.pop('completed_at', None)
+                                instance['active_request'] = request['id']
+                                store.put(db, 'requests', request['id'], request)
+                                store.put(db, 'instances', ident, instance)
+                                store.emit(db, ident, 'request.running', {'id': request['id']})
+                            else:
+                                changed_inst = False
+                                if instance.pop('active_request', None) is not None:
+                                    changed_inst = True
+                                if (instance.get('lifetime') == 'job' and instance.get('completion', 'turn') != 'explicit' and all_requests
+                                        and all(r['state'] in ('complete', 'cancelled') for r in all_requests)):
+                                    instance['state'] = 'complete'
+                                    store.put(db, 'instances', ident, instance)
+                                    store.emit(db, ident, 'instance.complete', {})
+                                    return
+                                if changed_inst:
+                                    store.put(db, 'instances', ident, instance)
+                    if not request:
+                        retry_wait = (max(0.0, recoverable[0].get('retry_at', 0) - time.time())
+                                      if instance['state'] != 'paused' and recoverable and time.time() < recoverable[0].get('retry_at', 0) else None)
+                        wait_timeout = (retry_wait if process_fd >= 0 else min(poll_seconds, retry_wait)) if retry_wait is not None else (None if process_fd >= 0 else poll_seconds)
+                        if wake_fd >= 0:
+                            wake_version=_wait_for_commit(wake_fd,wake_database,wake_version,wait_timeout,process_fd)
+                        else:
+                            time.sleep(min(poll_seconds, .1) if retry_wait is None else min(poll_seconds, .1, retry_wait))
+                        continue
+
+                    def output(value):
+                        with store.transaction(root) as db:
+                            if privacy.diagnostics(instance):
+                                store.emit(db, ident, 'output', {'request': request['id'], 'output': value})
+
+                    active_injected = []
+                    last_error = None
+                    try:
+                        need_wait = True
+                        if request.get('recovery'):
+                            current_history = history(server_url, password, instance['session'])
+                            reconciled, tail = reconcile_native_request(current_history, request)
+                            if reconciled == 'complete':
+                                output({'type': 'session.result', 'session': instance['session'], 'messages': tail})
+                                state = 'complete'
+                                need_wait = False
+                            elif reconciled == 'exhausted':
+                                output({'type': 'session.result', 'session': instance['session'], 'messages': tail})
+                                state = 'exhausted'
+                                need_wait = False
+                            elif reconciled == 'interrupted':
+                                recover_with_input_admission(root, ident, server_url, password,
+                                    instance['session'], active_injected, process, poll_seconds)
+                            else:
+                                native(server_url, password, 'session/' + instance['session'] + '/prompt', {
+                                    'id': request_message_id(request['id']), 'text': request['text'], 'resume': True},
+                                    timeout=DEFAULT_CONTROL_TIMEOUT)
+                        else:
+                            native(server_url, password, 'session/' + instance['session'] + '/prompt', {
+                                'id': request_message_id(request['id']), 'text': request['text'], 'resume': True},
+                                timeout=DEFAULT_CONTROL_TIMEOUT)
+
+                        record_native_admission(root,ident,request['id'])
+
+                        if need_wait:
+                            # The waiter runs separately so inbox admission remains independent of inference/tools.
+                            completed = []
+                            def wait():
+                                try:
+                                    completed.append(native(server_url, password, 'experimental/session/' + instance['session'] + '/wait', {}))
+                                except Exception as error:
+                                    completed.append(error)
+                            waiter = threading.Thread(target=wait, daemon=True)
+                            waiter.start()
+                            waited_injections = 0
+                            next_form_check = 0
+                            while process.poll() is None:
+                                while waiter.is_alive() and process.poll() is None:
+                                    if time.monotonic()>=next_form_check:
+                                        next_form_check=time.monotonic()+1
+                                        with contextlib.suppress(OSError,ValueError,KeyError):
+                                            cancel_unattended_forms(server_url,password,instance['session'])
+                                    admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
+                                    waiter.join(poll_seconds)
+                                admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
+                                if len(active_injected) > waited_injections:
+                                    waited_injections = len(active_injected)
+                                    completed.clear()
+                                    waiter = threading.Thread(target=wait, daemon=True)
+                                    waiter.start()
+                                    continue
+                                break
+                            if not completed or isinstance(completed[0], Exception):
+                                cause = completed[0] if completed and isinstance(completed[0], Exception) else 'native execution wait interrupted'
+                                raise RuntimeError(str(cause))
+                            final = history(server_url, password, instance['session'])
+                            last_user = max((i for i, item in enumerate(final) if item.get('type') == 'user'), default=-1)
+                            output({'type': 'session.result', 'session': instance['session'], 'messages': final[last_user + 1:]})
+
+                            assistants = [item for item in final[last_user + 1:] if item.get('type') == 'assistant']
+                            last_assistant = assistants[-1] if assistants else None
+                            if is_terminal_context_exhausted(last_assistant):
+                                state = 'exhausted'
+                            elif interrupted(final):
+                                state = 'interrupted'
+                                last_error = str(last_assistant.get('error')) if last_assistant and last_assistant.get('error') else 'turn interrupted before completion'
+                            else:
+                                state = 'complete'
+                    except Exception as error:
+                        state = 'interrupted'
+                        last_error = type(error).__name__ + ': ' + str(error)
+                        output({'type': 'error', 'message': last_error})
+
+                    with contextlib.closing(store.connect(root)) as db:
+                        if store.require(db, 'instances', ident)['state'] == 'complete':
+                            return
+                    if state == 'exhausted':
+                        transcript = persist_transcript(root, ident, server_url, password, instance['session']) if privacy.diagnostics(instance) else {'native_session': instance['session']}
+                        with store.transaction(root) as db:
+                            if store.require(db, 'instances', ident)['state'] == 'complete':
+                                return
+                            current = store.require(db, 'requests', request['id'])
+                            current.update(state='exhausted', completed_at=time.time())
+                            current.pop('retry_at', None)
+                            store.put(db, 'requests', request['id'], current)
+
+                            inst = store.require(db, 'instances', ident)
+                            inst['exhausted'] = True
+                            if inst['state'] not in ('paused', 'stopped', 'deleted'):
+                                inst['state'] = 'exhausted'
+                            inst.pop('active_request', None)
+                            store.put(db, 'instances', ident, inst)
+
+                            store.emit(db, ident, 'context.exhausted', {
+                                'session': instance['session'],
+                                'request': request['id'],
+                                'transcript_available': transcript is not None,
+                            })
+                            store.emit(db, ident, 'request.exhausted', {'id': request['id']})
+                            store.emit(db, ident, 'instance.exhausted', {'id': ident})
+
+                            for inj_id in active_injected:
+                                inj_req = store.get(db, 'requests', inj_id)
+                                if inj_req and inj_req['state'] != 'cancelled':
+                                    inj_req.update(state='exhausted', completed_at=time.time())
+                                    inj_req.pop('retry_at', None)
+                                    store.put(db, 'requests', inj_id, inj_req)
+                                    store.emit(db, ident, 'request.exhausted', {'id': inj_id})
+                        return
+                    elif state == 'interrupted':
+                        with store.transaction(root) as db:
+                            current = store.require(db, 'requests', request['id'])
+                            if current['state'] != 'cancelled':
+                                attempts = int(current.get('attempts', 0)) + 1
+                                delay = retry_delay(attempts, poll_seconds, max_retry_seconds)
+                                current.update(state='interrupted', recovery=True, attempts=attempts,
+                                               last_error=last_error or 'turn interrupted',
+                                               retry_at=time.time() + delay)
+                                current.pop('completed_at', None)
+                                store.put(db, 'requests', request['id'], current)
+                                store.emit(db, ident, 'request.interrupted', {
+                                    'id': request['id'], 'error': current['last_error'],
+                                    'retrying': True, 'retry_in': delay
+                                })
+                            else:
+                                delay = poll_seconds
+                                store.emit(db, ident, 'request.cancelled', {'id': request['id']})
+                            for inj_id in active_injected:
+                                inj_req = store.get(db, 'requests', inj_id)
+                                if inj_req and inj_req['state'] != 'cancelled':
+                                    inj_attempts = int(inj_req.get('attempts', 0)) + 1
+                                    inj_req.update(state='interrupted', recovery=True, attempts=inj_attempts,
+                                                   last_error=last_error or 'turn interrupted',
+                                                   retry_at=time.time() + delay)
+                                    inj_req.pop('completed_at', None)
+                                    store.put(db, 'requests', inj_id, inj_req)
+                                    store.emit(db, ident, 'request.interrupted', {
+                                        'id': inj_id, 'error': inj_req['last_error'],
+                                        'retrying': True, 'retry_in': delay
+                                    })
+                            inst = store.require(db, 'instances', ident)
+                            inst.pop('active_request', None)
+                            store.put(db, 'instances', ident, inst)
+                    else:
+                        with store.transaction(root) as db:
+                            current = store.require(db, 'requests', request['id'])
+                            if current['state'] != 'cancelled':
+                                current.update(state='complete', completed_at=time.time())
+                                for transient in ('recovery', 'retry_at', 'last_error', 'attempts'):
+                                    current.pop(transient, None)
+                                store.put(db, 'requests', request['id'], current)
+                            store.emit(db, ident, 'request.' + current['state'], {'id': request['id']})
+                            for inj_id in active_injected:
+                                inj_req = store.get(db, 'requests', inj_id)
+                                if inj_req and inj_req['state'] != 'cancelled':
+                                    inj_req.update(state='complete', completed_at=time.time())
+                                    for transient in ('recovery', 'retry_at', 'last_error', 'attempts'):
+                                        inj_req.pop(transient, None)
+                                    store.put(db, 'requests', inj_id, inj_req)
+                                    store.emit(db, ident, 'request.' + inj_req['state'], {'id': inj_id})
+                            # Clear backoff on any sibling interrupted requests so they reconcile immediately.
+                            for sibling in store.all_records(db, 'requests'):
+                                if sibling['instance'] == ident and sibling['state'] in ('interrupted', 'failed') and 'retry_at' in sibling:
+                                    sibling.pop('retry_at', None)
+                                    store.put(db, 'requests', sibling['id'], sibling)
+                            inst = store.require(db, 'instances', ident)
+                            inst.pop('active_request', None)
+                            if inst.get('lifetime') == 'job' and inst.get('completion', 'turn') != 'explicit' and inst['state'] not in ('stopped', 'deleted') and not any(
+                                r['instance'] == ident and r['state'] in ('queued', 'running', 'interrupted', 'failed')
+                                for r in store.all_records(db, 'requests')
+                            ):
+                                inst['state'] = 'complete'
+                                store.emit(db, ident, 'instance.complete', {})
+                            store.put(db, 'instances', ident, inst)
+                        privacy.scrub_completed(root, ident)
+                        if privacy.policy(instance.get('privacy'))['completed_turns'] == 'discard':
+                            with contextlib.closing(store.connect(root)) as db:
+                                pending = any(r['instance'] == ident and r['state'] in ('queued', 'running', 'interrupted', 'failed')
+                                              for r in store.all_records(db, 'requests'))
+                            if not pending:
+                                try:
+                                    native(server_url, password, 'session/' + instance['session'], method='DELETE')
+                                    privacy.compact_native(directory)
+                                    new_session = 'ses_' + secrets.token_hex(16)
+                                    native(server_url, password, 'session', {'id': new_session, 'title': instance.get('title', ident), 'directory': instance['station']['directory']})
+                                    native(server_url, password, 'session/' + new_session + '/model', {'model': {'providerID': 'runtime', 'id': 'default'}})
+                                    with store.transaction(root) as db:
+                                        inst = store.require(db, 'instances', ident)
+                                        inst['session'] = new_session
+                                        store.put(db, 'instances', ident, inst)
+                                        store.emit(db, ident, 'session.rotated', {'privacy': 'completed-turn-discarded'})
+                                except Exception as error:
+                                    with store.transaction(root) as db:
+                                        store.emit(db, ident, 'daemon.failed', {'error': 'session rotation failed: ' + str(error), 'retrying': True})
+                                    relaunch = True
+                                    break
+
+                rc = process.poll()
+                if not relaunch and rc is not None and rc != 0:
+                    boot_attempts += 1
+                    delay = retry_delay(boot_attempts, poll_seconds, max_retry_seconds)
+                    with store.transaction(root) as db:
+                        current = store.require(db, 'instances', ident)
+                        current.pop('active_request', None)
+                        if not is_terminal_instance(current):
+                            current['last_error'] = f'private OpenCode server exited with status {rc}'
+                            store.put(db, 'instances', ident, current)
+                            store.emit(db, ident, 'daemon.failed', {
+                                'error': current['last_error'], 'retrying': True, 'retry_in': delay
+                            })
+                            relaunch = True
+            finally:
+                mcp_stop.set()
+                if process_fd>=0:os.close(process_fd)
+                if process.poll() is None:
+                    processes.stop(process.pid,process=process)
+
+            if not relaunch:
+                return
+            if not _sleep_paced(root, ident, retry_delay(boot_attempts, poll_seconds, max_retry_seconds), poll_seconds):
+                return
+    finally:
+        if wake_fd >= 0:
+            os.close(wake_fd)
+        if wake_database is not None:wake_database.close()
+        owner.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--id', required=True)
+    args = parser.parse_args()
+    work(args.root, args.id)
+
+
+if __name__ == '__main__':
+    main()

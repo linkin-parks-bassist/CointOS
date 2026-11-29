@@ -1,0 +1,145 @@
+"""Small numeric projections and live controls for the runtime-owned scheduler."""
+import math
+from pathlib import Path
+import time
+from . import store
+
+FIELDS=('chunk_tokens','read_chunk_tokens','slice_seconds')
+_NATIVE_METRIC_KEYS=('generation_seconds','prefill_seconds','prefill_tokens','cache_tokens','kept_tokens')
+
+
+def _num(value):
+    return value if type(value) in (int,float) and math.isfinite(value) and value>=0 else None
+
+
+def _sum_opt(values):
+    items=[v for v in values if v is not None]
+    return sum(items) if items else None
+
+
+def settings(service):
+    config=service['config'];backends=[b for b in config['backends'].values() if b['mode']=='step' and b['location']=='local']
+    first=backends[0] if backends else {}
+    return {'chunk_tokens':config.get('chunk_tokens',first.get('chunk_tokens',32)),
+            'read_chunk_tokens':config.get('read_chunk_tokens',first.get('read_chunk_tokens',1024)),
+            'slice_seconds':config['slice_seconds'],'available':bool(backends),'can_control':bool(backends)}
+
+
+def apply(service,body,*,persist=True):
+    if not isinstance(body,dict) or not body or set(body)-set(FIELDS):raise ValueError('scheduler accepts chunk_tokens, read_chunk_tokens and slice_seconds')
+    for key,value in body.items():
+        if type(value) not in (int,float) or not math.isfinite(value) or value<=0 or (key!='slice_seconds' and type(value) is not int):
+            raise ValueError('scheduler values must be positive; token batches must be integers')
+    service['config'].update(body)
+    for backend in service['config']['backends'].values():
+        if backend['mode']=='step' and backend['location']=='local':backend.update({key:value for key,value in body.items() if key!='slice_seconds'})
+    if persist:
+        with store.transaction(service['root']) as db:
+            saved=store.get(db,'settings','scheduler') or {}
+            store.put(db,'settings','scheduler',{**saved,**body})
+            store.emit(db,'controller','scheduler.updated',body)
+    return settings(service)
+
+
+def progress(service,job,result):
+    native=result.get('native_metrics') if isinstance(result,dict) and isinstance(result.get('native_metrics'),dict) else {}
+    tokens=native.get('tokens')
+    count=len(tokens) if isinstance(tokens,list) else 0
+    seconds=_num(native.get('generation_seconds'))
+    now=time.time()
+    step_rate=count/seconds if count>0 and seconds and seconds>0 else None
+    if count>=16 and step_rate is not None:
+        previous=service.get('native_performance',{}).get('generation_tps')
+        service['native_performance']={'native_chunk_tps':step_rate,'generation_tps':step_rate if previous is None else .2*step_rate+.8*previous,'at':now}
+    prev_job=job.get('native_metrics') if isinstance(job.get('native_metrics'),dict) else {}
+    cleaned={key:_num(native.get(key)) for key in _NATIVE_METRIC_KEYS if _num(native.get(key)) is not None}
+    chunk_tps=step_rate if step_rate is not None else _num(prev_job.get('native_chunk_tps'))
+    if chunk_tps is not None:
+        cleaned['native_chunk_tps']=chunk_tps
+    cleaned['updated_at']=now
+    job['native_metrics']=cleaned
+    owner=job.get('owner')
+    if isinstance(owner,str) and owner:
+        cache=service.setdefault('instance_performance',{})
+        prev=cache.get(owner) or {}
+        prev_ewma=_num(prev.get('live_ewma_tps'))
+        entry={'native_chunk_tps':step_rate if step_rate is not None else _num(prev.get('native_chunk_tps')),
+               'live_ewma_tps':(step_rate if prev_ewma is None else .2*step_rate+.8*prev_ewma) if step_rate is not None else prev_ewma,
+               'cache_tokens':cleaned.get('cache_tokens',_num(prev.get('cache_tokens'))),
+               'kept_tokens':cleaned.get('kept_tokens',_num(prev.get('kept_tokens'))),
+               'prefill_tokens':cleaned.get('prefill_tokens',_num(prev.get('prefill_tokens'))),
+               'updated_at':now}
+        cache[owner]=entry
+
+
+def snapshot(service):
+    jobs=[]
+    by_owner={}
+    for pool in service.get('pools',{}).values():
+        for job in pool.values():
+            owner=job.get('owner')
+            if not isinstance(owner,str) or not owner:continue
+            state=job.get('native') if isinstance(job.get('native'),dict) else {}
+            native=job.get('native_metrics') if isinstance(job.get('native_metrics'),dict) else {}
+            prompt_tokens=len(state['prompt']) if isinstance(state.get('prompt'),list) else 0
+            generated_tokens=len(state['generated']) if isinstance(state.get('generated'),list) else 0
+            reading=prompt_tokens>0 and not generated_tokens
+            prefill_tokens=_num(state.get('prefill_tokens'))
+            if prefill_tokens is None:prefill_tokens=_num(native.get('prefill_tokens'))
+            cache_tokens=_num(native.get('cache_tokens'))
+            kept_tokens=_num(native.get('kept_tokens'))
+            decode_seconds=_num(state.get('decode_seconds'))
+            active_decode_tps=generated_tokens/decode_seconds if generated_tokens>0 and decode_seconds and decode_seconds>0 else None
+            chunk_tps=_num(native.get('native_chunk_tps'))
+            item={'instance':owner,'purpose':job.get('purpose','generation'),'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,'reading':reading,
+                  'message_shapes':job.get('message_shapes',[]),
+                  'prefill_tokens':prefill_tokens if prefill_tokens is not None else 0,'cache_tokens':cache_tokens,
+                  'kept_tokens':kept_tokens,'decode_seconds':decode_seconds if decode_seconds is not None else 0,
+                  'active_decode_tps':active_decode_tps,'native_chunk_tps':chunk_tps}
+            jobs.append(item)
+            by_owner.setdefault(owner,[]).append(item)
+    cached_perf=service.get('instance_performance') or {}
+    instances={}
+    for owner in sorted(set(by_owner)|set(k for k in cached_perf if isinstance(k,str) and k)):
+        owner_jobs=by_owner.get(owner,[])
+        perf=cached_perf.get(owner) if isinstance(cached_perf.get(owner),dict) else {}
+        active=bool(owner_jobs)
+        queued=sum(not j['prompt_tokens'] for j in owner_jobs)
+        running=sum(bool(j['prompt_tokens']) for j in owner_jobs)
+        reading=sum(bool(j['reading']) for j in owner_jobs)
+        prompt_tokens=sum(j['prompt_tokens'] for j in owner_jobs if j['prompt_tokens']) if running else None
+        generated_tokens=sum(j['generated_tokens'] for j in owner_jobs) if running else None
+        prefill_tokens=_sum_opt(j['prefill_tokens'] for j in owner_jobs if j['prefill_tokens']>0) if active else None
+        cache_tokens=_sum_opt(j['cache_tokens'] for j in owner_jobs)
+        kept_tokens=_sum_opt(j['kept_tokens'] for j in owner_jobs)
+        decode_seconds=_sum_opt(j['decode_seconds'] for j in owner_jobs if j['decode_seconds']>0)
+        active_decode_tps=(generated_tokens/decode_seconds) if (generated_tokens and decode_seconds and decode_seconds>0) else None
+        chunk_rates=[j['native_chunk_tps'] for j in owner_jobs if j['native_chunk_tps'] is not None]
+        instances[owner]={'active':active,'queued':queued,'running':running,'reading':reading,
+                          'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,
+                          'prefill_tokens':prefill_tokens,'cache_tokens':cache_tokens,'kept_tokens':kept_tokens,
+                          'decode_seconds':decode_seconds,'active_decode_tps':active_decode_tps,
+                          'native_chunk_tps':chunk_rates[-1] if chunk_rates else _num(perf.get('native_chunk_tps')),
+                          'live_ewma_tps':_num(perf.get('live_ewma_tps')),
+                          'last_cache_tokens':_num(perf.get('cache_tokens')),
+                          'last_kept_tokens':_num(perf.get('kept_tokens')),
+                          'last_prefill_tokens':_num(perf.get('prefill_tokens')),
+                          'updated_at':_num(perf.get('updated_at'))}
+    weights={b['model']:b.get('weights_bytes') for b in service['config']['backends'].values() if b['mode']=='step' and b['location']=='local'}
+    reserved=max((b.get('reserve_bytes',0) for b in service['config']['backends'].values() if b['location']=='local'),default=0)
+    available=None
+    try:
+        available=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
+    except (OSError,ValueError,StopIteration):pass
+    performance=service.get('native_performance',{})
+    return {'sampled_at':time.time(),'scheduler':settings(service),'instances':instances,
+        'generation':{'available':True,'native_chunk_tps':performance.get('native_chunk_tps'),
+            'native_chunk_label':'Last completed native chunk','live_ewma_tps':performance.get('generation_tps'),
+            'live_ewma_label':'Runtime native-chunk EWMA','queued':sum(not j['prompt_tokens'] for j in jobs),
+            'running':sum(bool(j['prompt_tokens']) for j in jobs),'prompt_tokens':sum(j['prompt_tokens'] for j in jobs),
+            'generated_tokens':sum(j['generated_tokens'] for j in jobs)},
+        'memory':{'available':available is not None,'headroom_bytes':None if available is None else available-sum(v or 0 for v in weights.values())-reserved,
+            'server_used_bytes':None,'server_limit_bytes':None,
+            'models':[{'id':name,'weights_bytes':value,'memory_bytes':None,'weights_reclaimable':True} for name,value in weights.items()],
+            'accounting':'OS MemAvailable minus configured file-backed model weights and host reserve; VRAM counters exclude shared/SVM memory.'},
+        'requests':jobs}

@@ -1,0 +1,169 @@
+"""Numeric inference timings and usage; model text exists only in a transient parser buffer."""
+from collections import Counter, defaultdict
+import contextlib
+import json
+import math
+from pathlib import Path
+import time
+
+from . import store
+
+TOKENS = ('prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens')
+
+
+def _number(value):
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return float(value)
+    return None
+
+
+def _integer(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _summary(raw):
+    """Whitelist persisted fields, including when reading older or externally written records."""
+    result = {key: raw.get(key) if isinstance(raw.get(key), str) else None
+              for key in ('id', 'instance', 'backend', 'state')}
+    result['state'] = result['state'] or 'unknown'
+    result['location'] = raw.get('location') if raw.get('location') in ('local', 'hosted') else None
+    result.update({key: _integer(raw.get(key)) for key in TOKENS})
+    result.update({key: _number(raw.get(key)) for key in
+                   ('wall_seconds', 'first_output_seconds', 'recorded_at','native_decode_seconds','native_prefill_seconds')})
+    result['native_decode_tokens']=_integer(raw.get('native_decode_tokens'))
+    result['native_prefill_tokens']=_integer(raw.get('native_prefill_tokens'))
+    seconds=result['native_decode_seconds'];count=result['native_decode_tokens']
+    result['native_decode_tps']=count/seconds if count is not None and seconds else None
+    prompt, cached = result['prompt_tokens'], result['cached_tokens']
+    result['cache_reuse_ratio'] = cached / prompt if cached is not None and prompt else None
+    output, wall = result['completion_tokens'], result['wall_seconds']
+    result['tokens_per_second'] = (output / wall if result['state'] == 'complete'
+                                   and output is not None and wall else None)
+    return result
+
+
+def new(inference_id=None, instance=None, backend=None, location=None):
+    return {'id': inference_id, 'instance': instance, 'backend': backend, 'location': location,
+            'first_output_seconds': None, 'usage': dict.fromkeys(TOKENS), '_buffer': bytearray()}
+
+
+def _payload(metric, raw, elapsed):
+    try:
+        message = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return False
+    if not isinstance(message, dict):
+        return True
+
+    if metric['first_output_seconds'] is None:
+        choices = message.get('choices') or []
+        for choice in choices if isinstance(choices, list) else []:
+            if not isinstance(choice, dict):
+                continue
+            for key in ('delta', 'message'):
+                part = choice.get(key)
+                if isinstance(part, dict) and any(part.get(field) for field in
+                        ('content', 'reasoning', 'reasoning_content', 'tool_calls')):
+                    metric['first_output_seconds'] = elapsed
+                    break
+
+    usage = message.get('usage')
+    timings=message.get('timings')
+    if isinstance(timings,dict):
+        metric['native_decode_tokens']=_integer(timings.get('predicted_n'))
+        metric['native_prefill_tokens']=_integer(timings.get('prompt_n'))
+        for target,source in [('native_decode_seconds','predicted_ms'),('native_prefill_seconds','prompt_ms')]:
+            value=_number(timings.get(source))
+            if value is not None:metric[target]=value/1000
+    if not isinstance(usage, dict):
+        return True
+    for key in TOKENS[:-1]:
+        value = _integer(usage.get(key))
+        if value is not None:
+            metric['usage'][key] = value
+    details = usage.get('prompt_tokens_details') or {}
+    cached = details.get('cached_tokens') if isinstance(details, dict) else None
+    for value in (cached, usage.get('cached_prompt_tokens'), usage.get('cache_read_tokens')):
+        value = _integer(value)
+        if value is not None:
+            metric['usage']['cached_tokens'] = value
+            break
+    return True
+
+
+def observe(metric, chunk, elapsed_seconds):
+    """Consume complete SSE lines or nonstream JSON, retaining only unfinished bytes."""
+    elapsed = _number(elapsed_seconds)
+    if elapsed is None:
+        raise ValueError('elapsed_seconds must be finite and nonnegative')
+    if chunk is None:
+        return metric
+    if isinstance(chunk, str):
+        chunk = chunk.encode()
+    buffer = metric['_buffer']
+    buffer.extend(chunk)
+    while b'\n' in buffer:
+        line, _, remaining = buffer.partition(b'\n')
+        buffer[:] = remaining
+        if line.startswith(b'data:'):
+            _payload(metric, line[5:].strip(), elapsed)
+        elif line.lstrip().startswith(b'{'):
+            _payload(metric, line, elapsed)
+    if buffer.lstrip().startswith(b'{') and _payload(metric, bytes(buffer), elapsed):
+        buffer.clear()
+    return metric
+
+
+def finish(metric, elapsed_seconds, state):
+    wall = _number(elapsed_seconds)
+    if wall is None:
+        raise ValueError('elapsed_seconds must be finite and nonnegative')
+    observe(metric, b'\n', wall)
+    metric['_buffer'].clear()
+    return _summary({**metric, **metric['usage'], 'wall_seconds': wall,
+                     'state': state, 'recorded_at': time.time()})
+
+
+def _average(items, key):
+    values = [item[key] for item in items if item[key] is not None]
+    return sum(values) / len(values) if values else None
+
+
+def _aggregate(items):
+    states = Counter(item['state'] for item in items)
+    latest = max(items, key=lambda item: item['recorded_at'] or 0, default={})
+    with_usage = [item for item in items if any(item[key] is not None for key in TOKENS)]
+    latest_usage = max(with_usage, key=lambda item: item['recorded_at'] or 0, default={})
+    totals = {}
+    for key in TOKENS:
+        values = [item[key] for item in items if item[key] is not None]
+        totals[key] = sum(values) if values else None
+    paired = [item for item in items if item['prompt_tokens'] and item['cached_tokens'] is not None]
+    return {
+        'requests': len(items),
+        'completed': states['complete'], 'failed': states['failed'],
+        'uncertain': states['uncertain'], 'queued': states['queued'], 'states': dict(states),
+        'tokens': {'total': totals, 'latest': {key: latest_usage.get(key) for key in TOKENS}},
+        'cache_reuse_ratio': (sum(item['cached_tokens'] for item in paired) /
+                              sum(item['prompt_tokens'] for item in paired)) if paired else None,
+        'wall_seconds_avg': _average(items, 'wall_seconds'),
+        'first_output_seconds_avg': _average(items, 'first_output_seconds'),
+        'native_decode_tps_avg':_average(items,'native_decode_tps'),
+        'backend': latest.get('backend'), 'location': latest.get('location'),
+    }
+
+
+def snapshot(root):
+    """Read metric records only; transcripts, inputs and raw output events are never queried."""
+    records = []
+    if (Path(root).expanduser() / 'state.sqlite3').is_file():
+        with contextlib.closing(store.connect(root)) as db:
+            records = [_summary(raw) for raw in store.all_records(db, 'metrics') if isinstance(raw, dict)]
+    groups = defaultdict(list)
+    for item in records:
+        groups[item['instance'] or 'unknown'].append(item)
+    totals = _aggregate(records)
+    totals.pop('backend')
+    totals.pop('location')
+    return {'totals': totals, 'instances': {
+        ident: {'instance': ident, **_aggregate(items)} for ident, items in sorted(groups.items())}}

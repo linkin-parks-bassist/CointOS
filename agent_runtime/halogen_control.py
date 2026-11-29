@@ -1,0 +1,322 @@
+"""Bounded token control for the independent Halogen inference service.
+
+All conversation data is volatile. Attention KV stays in the engine pool; its
+retained cache copies recurrent state. No checkpoint or request recording is used.
+"""
+import asyncio
+import base64
+from collections import OrderedDict
+import json
+import os
+import secrets
+import sys
+import time
+
+# Conservative cache-only default for volatile Python owner metadata.
+# Bounds exited-client retention without imposing a job/session limit.
+DEFAULT_MAX_OWNERS = 64
+
+
+def _positive_int(value, name, default=None):
+    if value is None or value == '':
+        return default
+    if isinstance(value, bool):
+        raise ValueError(f'{name} must be >= 1')
+    parsed = int(value)
+    if parsed < 1:
+        raise ValueError(f'{name} must be >= 1')
+    return parsed
+
+
+def render(api, tok, body):
+    """Render a conversation whose message text stays text.
+
+    Chat markers written inside messages or tool output (a file quoting
+    `<|im_end|>`, an engine error naming `<|image_pad|>`) must not become control
+    tokens: the engine refuses an uncovered image pad, and a forged turn marker
+    rewrites the conversation. The pinned frontend's own chat path shields them;
+    this applies the same shielding, tokenization and pad textification.
+    """
+    kw = dict(body.get('chat_template_kwargs') or {})
+    if body.get('tools'):
+        kw['tools'] = body['tools']
+    continuation = body.get('continue_final_message', False)
+    prompt = tok.apply_chat_template(api.shield_messages(body['messages']), tokenize=False,
+        add_generation_prompt=body.get('add_generation_prompt', not continuation),
+        continue_final_message=continuation, **api.shield_kwargs(kw))
+    tokens, _ = api.tokenize_offsets(tok, prompt)
+    tokens = api.textify_pad_mentions(list(tokens))[0]
+    if api._UNMARK_RE is not None:
+        prompt = api._UNMARK_RE.sub(lambda m: api._UNMARK[m.group(0)], prompt)
+    return {'prompt': prompt, 'tokens': tokens}
+
+
+def install(app, tok, engine, max_owners=None, max_tokens=None):
+    # The pinned frontend runs as __main__ and calls install() after
+    # client_markers_setup(); its helpers own marker shielding for this tokenizer.
+    api = sys.modules['__main__']
+    if not all(hasattr(api, name) for name in
+               ('shield_messages', 'shield_kwargs', 'tokenize_offsets', 'textify_pad_mentions', 'token_bytes')):
+        raise RuntimeError('Pinned Halogen frontend lacks client-marker shielding')
+    from fastapi import Request  # present only inside the pinned frontend image
+    owner_limit = _positive_int(
+        os.environ.get('HALOGEN_CONTROL_MAX_OWNERS') if max_owners is None else max_owners,
+        'max_owners',
+        DEFAULT_MAX_OWNERS,
+    )
+    token_limit = _positive_int(
+        os.environ.get('HALOGEN_CONTROL_MAX_TOKENS') if max_tokens is None else max_tokens,
+        'max_tokens',
+        None,
+    )
+    owners = OrderedDict()
+    active = {}
+    gate = asyncio.Lock()
+    epoch = secrets.token_hex(16)
+    cleanup_errors = 0
+
+    def owner_tokens(state):
+        return len(state.get('tokens', ())) + len(state.get('prompt_tokens', ()))
+
+    async def release_state(state):
+        if not state:
+            return
+        first_error = None
+        for field in ('handle', 'prompt_handle'):
+            handle = state.get(field)
+            if handle:
+                try:
+                    await engine.release(handle)
+                except Exception as error:
+                    if first_error is None:
+                        first_error = error
+                else:
+                    state[field] = None
+        if first_error is not None:
+            raise first_error
+
+    async def release_owner(owner):
+        state = owners.get(owner)
+        if state is None:
+            return
+        state['tokens'] = []
+        state.pop('prompt_tokens', None)
+        state['releasing'] = True
+        await release_state(state)
+        owners.pop(owner, None)
+
+    async def evict_owners(protected=()):
+        nonlocal cleanup_errors
+        pinned = set(active.values())
+        pinned.update(protected)
+        live_owners = 0
+        total_tokens = 0
+        for state in owners.values():
+            if not state.get('releasing'):
+                live_owners += 1
+                if token_limit is not None:
+                    total_tokens += owner_tokens(state)
+        for candidate in list(owners):
+            if candidate in pinned:
+                continue
+            state = owners.get(candidate)
+            if state is None:
+                continue
+            retrying = bool(state.get('releasing'))
+            if not retrying:
+                if live_owners <= owner_limit and (token_limit is None or total_tokens <= token_limit):
+                    continue
+                live_owners -= 1
+                if token_limit is not None:
+                    total_tokens -= owner_tokens(state)
+            try:
+                await release_owner(candidate)
+            except Exception:
+                # Housekeeping cannot discard a successfully accepted generation.
+                cleanup_errors += 1
+
+    async def operate(body, emit=None):
+        op = body['op']
+        if op == 'info':
+            await engine._ensure()
+            return {'result': {'protocol': 1, 'epoch': epoch,
+                'version': engine.info.get('version'), 'token_stream': True, 'prompt_guard':True, 'context': engine.info['ctx'],
+                'resident_state_bytes': max(1, engine.info.get('cache_mb', 58)) * 1024**2,
+                'owners':list(owners),'cache_cleanup_errors':cleanup_errors,
+                'owner_cache_limit':owner_limit,'owner_cache_token_limit':token_limit, 'experimental_cache_switch': True}}
+        async with gate:
+            try:
+                if op == 'render':
+                    return {'result': render(api, tok, body)}
+                if op == 'select':
+                    owner = body['owner']
+                    active[body['lane']] = owner
+                    state = owners.get(owner)
+                    if state is None:
+                        state = {'tokens': [], 'handle': None}
+                        owners[owner] = state
+                    else:
+                        owners.move_to_end(owner)
+                        if state.get('releasing'):
+                            await release_state(state)
+                            state.pop('releasing', None)
+                    await evict_owners(protected=(owner,))
+                    selected = state['tokens']
+                    if 'tokens' in body:
+                        target = body['tokens']
+                        candidates = (selected, state.get('prompt_tokens', []))
+                        selected = max((ids for ids in candidates if ids == target[:len(ids)]), key=len, default=[])
+                    return {'result': {'tokens': selected}}
+                if op == 'release_residents':
+                    released_owners = set(body['owners'])
+                    for lane, current in list(active.items()):
+                        if current in released_owners:
+                            active.pop(lane, None)
+                    first_error = None
+                    for owner in body['owners']:
+                        try:
+                            await release_owner(owner)
+                        except Exception as error:
+                            if first_error is None:
+                                first_error = error
+                    if first_error is not None:
+                        raise first_error
+                    return {'result': {}}
+                if op not in ('prefill', 'think'):
+                    raise ValueError('unsupported control operation')
+                lane_owner = active[body['lane']]
+                state = owners[lane_owner]
+                owners.move_to_end(lane_owner)
+                ids = body['tokens']
+                if len(ids)>engine.info['ctx'] or (op=='think' and len(ids)>=engine.info['ctx']):
+                    return {'error':'context_length_exceeded: native context is full'}
+                held = body.get('held', 0)
+                if held and (len(state['tokens']) < held or state['tokens'][:held] != ids[:held]):
+                    return {'error': 'lost: retained token history changed'}
+                sampling = body.get('sampling') or {}
+                temp = sampling.get('temperature', 0)
+                sample = (temp, sampling.get('top_k', 20), sampling.get('top_p', .95),
+                          sampling.get('min_p', 0), sampling.get('seed', secrets.randbits(31))) if temp > 0 else None
+                penalty = ''
+                pp, fp = sampling.get('presence_penalty', 0), sampling.get('frequency_penalty', 0)
+                if pp or fp:
+                    penalty += f' PENALTY {pp} {fp}'
+                rp = sampling.get('repeat_penalty', sampling.get('repetition_penalty', 1))
+                if rp != 1:
+                    penalty += f' REPEAT {rp}'
+                progress = asyncio.Queue()
+                ctl = {}
+                lost = False
+                cache_seen = None
+                # Keep the prompt boundary independently of the generated tail:
+                # a re-rendered reply can invalidate the latter on the next call.
+                handle_field = 'prompt_handle' if op == 'prefill' and body.get('keep_prefix',True) else 'handle'
+                old_handle = state.get(handle_field)
+                next_handle = secrets.randbits(62) + 1
+                released = False
+                async def watch():
+                    nonlocal lost, cache_seen, released
+                    while True:
+                        event = await progress.get()
+                        cache_seen = event['cache']
+                        # A retained-cache miss may replay a bounded tail. Do not
+                        # discard a 44k prefix merely because its latest 64 tokens
+                        # were not pinned by the engine's kept-state budget.
+                        if max(0, held - event['cache']) > body['max_input_tokens']:
+                            lost = True
+                            ctl['stop'] = True
+                            if 'req' in ctl and engine.w is not None:
+                                engine.w.write(f"X {ctl['req']}\n".encode())
+                                await engine.w.drain()
+                        elif old_handle and not released:
+                            # The request now owns the active KV region. Retire its
+                            # previous pin before committing the replacement tail.
+                            await engine.release(old_handle)
+                            released = True
+                await engine.slots.acquire()
+                watcher = asyncio.create_task(watch())
+                new, done = [], None
+                started = time.monotonic()
+                try:
+                    async for tid, result, lp in engine.generate(ids,
+                            min(body.get('max_new', 0),engine.info['ctx']-len(ids)), sorted({tok.eos_token_id, tok.convert_tokens_to_ids('<|im_end|>')}),
+                            drafter=1, sample=sample, penalty=penalty,
+                            keep=next_handle, keep_end=op == 'think',
+                            progress=progress, ctl=ctl):
+                        if tid is not None:
+                            new.append(tid)
+                            if emit is not None and op == 'think':
+                                emit({'stream': {'tokens': [tid], 'pieces':
+                                    base64.b64encode(api.token_bytes(tok, tid)).decode('ascii')}})
+                        if result is not None:
+                            done = result
+                finally:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
+                    engine.slots.release()
+                    if old_handle and not released:
+                        await engine.release(old_handle)
+                    # Older native DONE receipts omit kept; we must still release
+                    # the requested handle later, even if keeping was refused.
+                    state[handle_field] = next_handle if done else None
+                if lost:
+                    state['tokens'] = []
+                    return {'error': f'lost: engine retained {cache_seen} of {held} prefix tokens'}
+                if done is None or done.get('reason') not in ('length', 'eos', 'stop'):
+                    state['tokens'] = []
+                    raise RuntimeError(f'incomplete native step: {done}')
+                if op == 'prefill':
+                    new = []  # GEN 0 returns a preview without an accepted decode token.
+                state['tokens'] = ids + new
+                if handle_field == 'prompt_handle':state['prompt_tokens'] = ids
+                await evict_owners(protected=(lane_owner,))
+                speculation = {}
+                timing_helper = getattr(api, 'timings_of', None)
+                if 'rounds' in done and callable(timing_helper):
+                    timings = timing_helper(done, engine.info)
+                    if 'draft_n' in timings and 'draft_n_accepted' in timings:
+                        speculation = {'draft_rounds': done['rounds'],
+                            'draft_tokens': timings['draft_n'],
+                            'draft_accepted_tokens': timings['draft_n_accepted']}
+                return {'result': {'tokens': new, 'held': len(state['tokens']),
+                    'done': done['reason'] != 'length',
+                    'generation_seconds': done['decode_ms'] / 1000,
+                    'prefill_seconds': done['prefill_ms'] / 1000,
+                    'prefill_tokens': max(0, len(ids) - (cache_seen or 0)),
+                    'cache_tokens': cache_seen or 0,
+                    'kept_tokens': done.get('kept'),
+                    'call_seconds': time.monotonic() - started, **speculation}}
+            except Exception as error:
+                return {'error': f'{type(error).__name__}: {error}'}
+
+    @app.post('/control')
+    async def control(request: Request):
+        body = await request.json()
+        if body.get('op') != 'think' or not body.get('stream'):
+            return await operate(body)
+        from fastapi.responses import StreamingResponse
+
+        async def events():
+            queue = asyncio.Queue()
+
+            async def produce():
+                try:
+                    queue.put_nowait(await operate(body, queue.put_nowait))
+                except Exception as error:
+                    queue.put_nowait({'error': f'{type(error).__name__}: {error}'})
+                finally:
+                    queue.put_nowait(None)
+
+            # Drain the bounded native step even if the HTTP reader disconnects.
+            # The operation retains the gate and slot until its terminal event.
+            producer = asyncio.create_task(produce())
+            try:
+                while True:
+                    event = await queue.get()
+                    if event is None:
+                        break
+                    yield (json.dumps(event) + '\n').encode()
+            finally:
+                await asyncio.shield(producer)
+
+        return StreamingResponse(events(), media_type='application/x-ndjson')

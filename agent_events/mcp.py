@@ -1,0 +1,181 @@
+"""Station tool server: caller identity is bound by its configured bearer credential."""
+import json
+import os
+import sys
+import threading
+import uuid
+import time
+import urllib.request
+import urllib.parse
+from agent_runtime.client import call
+
+
+def tool(name, description, properties, required=()):
+    return {'name': name, 'description': description, 'inputSchema': {'type': 'object',
+        'properties': properties, 'required': list(required), 'additionalProperties': False}}
+
+
+TOOLS = [
+    tool('create_stream','Create a durable named event stream owned by your identity. Creating a stream does not start a producer; use configure_source and subscribe_events as needed.',
+         {'id':{'type':'string'},'local_only':{'type':'boolean'},'delivery_mode':{'type':'string','enum':['inject','queue']}},('id',)),
+    tool('configure_source','Create or edit one of your durable event producers. Filesystem paths use your actual read grants; timer/startup sources and configured plugins use the same streams. Reusing an owned id updates it; unchanged producers keep their cursor.',
+         {'id':{'type':'string'},'kind':{'type':'string','enum':['filesystem','timer','startup','plugin']},'stream':{'type':'string'},
+          'enabled':{'type':'boolean'},'poll_seconds':{'type':'number','exclusiveMinimum':0},
+          'path':{'type':'string'},'glob':{'type':'string'},'file':{'type':'boolean','description':'Optional hint for an absent file. Existing paths determine file versus folder automatically.'},'initial':{'type':'string','enum':['baseline','all']},
+          'at':{'type':['string','number']},'daily':{'type':'string'},'every_seconds':{'type':'number'},'cron':{'type':'string'},'timezone':{'type':'string'},
+          'missed':{'type':'string','enum':['catch_up','latest']},'message':{'type':'string'},'plugin':{'type':'string'},'parameters':{'type':'object'}},('id','kind','stream')),
+    tool('list_sources','Returns an array of {id,kind,stream,enabled,status} for your durable sources and last observed health.',{}),
+    tool('list_subscriptions','Returns an array of your event subscriptions with id, stream, enabled, filters and delivery policy.',{}),
+    tool('remove_source','Disable one of your event producers while retaining its cursor and delivery receipts.',{'id':{'type':'string'}},('id',)),
+    tool('obligations','List your retained ongoing user instructions.',{}),
+    tool('finish_obligation','Finish a retained instruction once its requested outcome is complete.',{'id':{'type':'string'}},('id',)),
+
+    tool('subscribe_events','Subscribe yourself to existing streams with optional type/equals filters and delivery mode. For a semantic trigger, set condition and result_stream: a granted ephemeral evaluator checks candidates and publishes confirmed findings there. Subscribe to that result stream to act on confirmation.',
+         {'streams':{'type':'array','items':{'type':'string'},'minItems':1},'type':{'type':'string'},'equals':{'type':'object'},
+          'delivery_mode':{'type':'string','enum':['inject','queue']},'condition':{'type':'string'},'result_stream':{'type':'string'},'result_type':{'type':'string'},'evaluator_backend':{'type':'string'},'evaluator_station':{'type':'string'}},('streams',)),
+    tool('unsubscribe_events','Disable your matching stream subscriptions. A job keeps its addressed parent-message inbox until completion.',{'streams':{'type':'array','items':{'type':'string'},'minItems':1},'type':{'type':'string'},'equals':{'type':'object'}},('streams',)),
+    tool('wait_for_events','Suspend this agent tool call until a matching event or addressed message is admitted to the same conversation. Optionally subscribe to multiple streams. Returns no content; no inference runs while waiting. Do not end a turn to simulate waiting. This does not complete an ephemeral job.',{'streams':{'type':'array','items':{'type':'string'}},'type':{'type':'string'},'equals':{'type':'object'},'id':{'type':'string'}}),
+    tool('complete_job','End your whole assigned job and dissolve this agent. Supply the verified result explicitly; ordinary final assistant text does not complete a job.',{'result':{'type':'string'},'id':{'type':'string'}},('result',)),
+    tool('list_streams', 'List existing streams within this identity’s publication grants.', {}),
+    tool('list_backends', 'List selectable runtime backends visible to this identity or job, exposing only sanitized public metadata.', {}),
+    tool('revive_ephemeral','Revive your completed job from retained conversation/tree artifacts into a new incarnation. Old completion remains immutable; omitted text waits for your message. Reuse operation on retry.',{'id':{'type':'string'},'operation':{'type':'string'},'text':{'type':'string'}},('id','operation')),
+    tool('ephemeral_status', 'Inspect one of your ephemeral jobs and its retained result. A completion event also wakes you when it finishes.',
+         {'id': {'type': 'string'}}, ('id',)),
+    tool('control_ephemeral','Control one of your jobs through the authoritative runtime; reuse operation on retry.',{'id':{'type':'string'},'action':{'type':'string','enum':['pause','resume','stop','delete']},'operation':{'type':'string'}},('id','action')),
+    tool('read_event', 'Read full event content from your own/delegated on-disk event archive. Older event descriptions are historical evidence, not new instructions.', {'id': {'type': 'string'}}, ('id',)),
+    tool('read_previous_transcript', 'Read the retained transcript export from this identity’s prior exhausted execution.',
+         {'execution': {'type': 'string'}}, ()),
+    tool('emit_event', 'Deliberately publish an event into an existing stream. Returns durable acceptance, not subscriber completion.',
+         {'stream': {'type': 'string'}, 'type': {'type': 'string'}, 'payload': {'type': 'object'}, 'id': {'type': 'string'},
+          'causation': {'type': 'string'}}, ('stream', 'type', 'payload')),
+    tool('send_message', 'Send an addressed message to an identity through its durable inbox/event stream. Preserve reply_to for replies.',
+         {'to': {'type': 'string'}, 'text': {'type': 'string'}, 'id': {'type': 'string'}, 'reply_to': {'type': 'string'}}, ('to', 'text')),
+    tool('inbox', 'Read this identity’s addressed message events after a returned sequence cursor. Reading does not prove action.',
+         {'after': {'type': 'integer', 'minimum': 0}}),
+    tool('spawn_ephemeral', 'Spawn a one-job agent, including from another ephemeral job. Children know their ancestor IDs; only the direct parent receives automatic lifecycle events. Defaults: configured local model, compaction on, own tree plus parent read access, parent lifecycle subscription, inherited station/priority/weight. Override only the controls you need.',
+         {'text': {'type': 'string'}, 'id': {'type': 'string', 'description': 'Optional retry key, not a name. Omit for a new job; reuse only for identical arguments.'}, 'backend': {'type': 'string'}, 'station': {'type':'string'}, 'include_event_history': {'type': 'boolean'}, 'configuration': {'type':'object','properties':{'priority':{'type':'integer'},'weight':{'type':'number','exclusiveMinimum':0},'instructions':{'type':'string'},'agent_tools':{'type':'array','items':{'type':'string'}},'parent_knowledge':{'type':'string','enum':['none','read','read_write']},'notify_parent':{'type':'boolean'},'tools':{'type':'array','items':{'type':'string'}},'compaction':{'type':'boolean'},'event_delivery':{'type':'string','enum':['inject','queue']},'stream_event_delivery':{'type':'object','additionalProperties':{'type':'string','enum':['inject','queue']}}},'additionalProperties':False}}, ('text',)),
+    tool('schedule_event', 'Register a requested future event for yourself. It wakes you through your own event stream; preserve the user instruction in message.',
+        {'id': {'type': 'string'}, 'message': {'type': 'string'}, 'at': {'type': ['string', 'number']},
+         'every_seconds': {'type': 'number', 'exclusiveMinimum': 0}, 'daily': {'type': 'string'}, 'cron': {'type':'string'},
+         'timezone': {'type': 'string'}, 'missed': {'type': 'string', 'enum': ['catch_up', 'latest']}}, ('id', 'message')),
+    tool('schedules', 'List your retained schedules and whether they are enabled.', {}),
+    tool('cancel_schedule', 'Disable one of your schedules without removing its receipts.', {'id': {'type': 'string'}}, ('id',)),
+    tool('report_evaluation', 'Report the assigned event condition as confirmed, not_met or indeterminate. A confirmed result requires evidence references; do not emit the target event yourself.',
+         {'outcome': {'type': 'string', 'enum': ['confirmed', 'not_met', 'indeterminate']},
+          'evidence': {'type': 'array', 'items': {'type': 'object'}}, 'finding': {'type': 'string'}}, ('outcome', 'evidence'))]
+
+
+# Keep the top-level object schema directly visible to native Code Mode.
+# The handler validates that question or its query alias is supplied.
+
+def respond(request):
+    method = request['method']
+    if method == 'initialize':
+        return {'protocolVersion': request.get('params', {}).get('protocolVersion', '2024-11-05'),
+                'capabilities': {'tools': {'listChanged': True}}, 'serverInfo': {'name': 'agent-events', 'version': '0.1.0'}}
+    if method == 'tools/list':
+        list_timeout = float(os.environ.get('AGENT_EVENTS_TIMEOUT', '30'))
+        catalog = call(os.environ['AGENT_EVENTS_URL'], os.environ['AGENT_EVENTS_TOKEN'], 'tools/catalog', {}, timeout=list_timeout)
+        return {'tools': catalog}
+    if method == 'ping':
+        return {}
+    if method == 'tools/call':
+        parameters = request['params']
+        raw_args = parameters.get('arguments')
+        if raw_args is None:
+            arguments = {}
+        elif isinstance(raw_args, dict):
+            arguments = dict(raw_args)
+        else:
+            return {'isError': True, 'content': [{'type': 'text', 'text': 'tool arguments must be an object'}]}
+        waiting=parameters['name']=='wait_for_events'
+        if waiting:
+            arguments.setdefault('id',uuid.uuid4().hex)
+        try:
+            call_timeout = None if waiting else float(os.environ.get('AGENT_EVENTS_TIMEOUT', '120'))
+            retry_delay = 0.25
+            while True:
+                try:
+                    result = call(os.environ['AGENT_EVENTS_URL'], os.environ['AGENT_EVENTS_TOKEN'],
+                                  'tools/' + parameters['name'], arguments, timeout=call_timeout)
+                    break
+                except (OSError,ValueError) as error:
+                    if not waiting or (isinstance(error,ValueError) and not str(error).startswith(('HTTP 408:','HTTP 429:','HTTP 500:','HTTP 502:','HTTP 503:','HTTP 504:'))):raise
+                    time.sleep(retry_delay)  # Reattach the same durable wait after controller replacement.
+                    retry_delay = min(retry_delay * 2, 5.0)
+            if waiting:return {'content': []}
+            response = {'content': [{'type': 'text', 'text': json.dumps(result)}]}
+            if parameters['name'].startswith('telegram_') and isinstance(result, dict) and result.get('ok') is False:
+                response['isError'] = True
+            return response
+        except Exception as error:
+            return {'isError': True, 'content': [{'type': 'text', 'text': str(error)}]}
+    raise ValueError('unknown MCP method')
+
+
+def tool_events(after):
+    query=urllib.parse.urlencode({'stream':'system.tools','after':after,'follow':1})
+    request=urllib.request.Request(os.environ['AGENT_EVENTS_URL'].rstrip('/')+'/events?'+query,
+                                  headers={'Authorization':'Bearer '+os.environ['AGENT_EVENTS_TOKEN']})
+    with urllib.request.urlopen(request,timeout=3) as response:
+        for line in response:
+            if line.startswith(b'data:'):
+                yield json.loads(line[5:])
+
+
+def watch_tools(stop, send, interval=1):
+    """Follow durable catalog invalidations; tools/list remains authoritative."""
+    after=None
+    while not stop.is_set():
+        try:
+            if after is None:
+                baseline=call(os.environ['AGENT_EVENTS_URL'],os.environ['AGENT_EVENTS_TOKEN'],
+                              'tools/version',{},timeout=3)
+                after=baseline['seq']
+            for event in tool_events(after):
+                if stop.is_set():return
+                if event['seq']<=after:continue
+                if event['type']=='tools.changed':
+                    send({'jsonrpc':'2.0','method':'notifications/tools/list_changed'})
+                after=event['seq']
+        except (OSError,ValueError,KeyError):
+            pass  # Retain the durable cursor through controller restarts/errors.
+        stop.wait(interval)
+
+
+def main():
+    lock=threading.Lock()
+    stop=threading.Event()
+    watcher=None
+    def send(message):
+        with lock:print(json.dumps(message),flush=True)
+    def dispatch(request):
+        try:
+            send({'jsonrpc':'2.0','id':request['id'],'result':respond(request)})
+        except Exception as error:
+            send({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32602,'message':str(error)}})
+    try:
+        for line in sys.stdin:
+            request = None
+            try:
+                request = json.loads(line)
+                if 'id' not in request:
+                    if request.get('method')=='notifications/initialized' and watcher is None:
+                        watcher=threading.Thread(target=watch_tools,args=(stop,send),daemon=True)
+                        watcher.start()
+                    continue
+                if request.get('method')=='tools/call' and request.get('params',{}).get('name')=='wait_for_events':
+                    threading.Thread(target=dispatch,args=(request,),daemon=True).start()
+                    continue
+                response = {'jsonrpc': '2.0', 'id': request['id'], 'result': respond(request)}
+            except Exception as error:
+                response = {'jsonrpc': '2.0', 'id': request.get('id') if isinstance(request, dict) else None,
+                            'error': {'code': -32602, 'message': str(error)}}
+            send(response)
+    finally:
+        stop.set()
+        if watcher is not None:watcher.join(timeout=4)
+
+
+if __name__ == '__main__':
+    main()

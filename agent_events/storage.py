@@ -1,0 +1,94 @@
+"""Upper-layer durable state. Runtime persistence is behind its public client."""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+import uuid
+
+
+def identifier(prefix):
+    return prefix + '_' + uuid.uuid4().hex
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def initialize(root):
+    root = Path(root).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(root, 0o700)
+    with connect(root) as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS objects(kind TEXT,id TEXT,body TEXT NOT NULL,PRIMARY KEY(kind,id));
+        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,stream TEXT,
+          type TEXT,payload TEXT,publisher TEXT,at REAL,causation TEXT,operation TEXT UNIQUE,fingerprint TEXT);
+        CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,event TEXT,target TEXT,subscription TEXT,
+          status TEXT,request TEXT,error TEXT);
+        ''')
+    os.chmod(root / 'events.sqlite3', 0o600)
+    return root
+
+
+def connect(root):
+    db = sqlite3.connect(Path(root) / 'events.sqlite3', timeout=30)
+    db.execute('PRAGMA journal_mode=WAL')
+    db.execute('PRAGMA synchronous=FULL')
+    db.row_factory = sqlite3.Row
+    return db
+
+
+@contextlib.contextmanager
+def transaction(root):
+    db = connect(root)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        yield db
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def get(db, kind, key):
+    row = db.execute('SELECT body FROM objects WHERE kind=? AND id=?', (kind, key)).fetchone()
+    return json.loads(row['body']) if row else None
+
+
+def require(db, kind, key):
+    value = get(db, kind, key)
+    if value is None:
+        raise KeyError(f'{kind} {key} not found')
+    return value
+
+
+def put(db, kind, key, value):
+    db.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', (kind,key,canonical(value)))
+    return value
+
+
+def objects(db, kind):
+    return [json.loads(row['body']) for row in db.execute('SELECT body FROM objects WHERE kind=? ORDER BY rowid', (kind,))]
+
+
+def event(row):
+    return {'id': row['id'], 'seq': row['seq'], 'stream': row['stream'], 'type': row['type'],
+            'payload': json.loads(row['payload']), 'publisher': row['publisher'],
+            'at': row['at'], 'causation': row['causation']}
+
+
+def events(db, stream=None, after=0):
+    sql, args = 'SELECT * FROM events WHERE seq>?', [after]
+    if stream:
+        sql += ' AND stream=?'
+        args.append(stream)
+    return [event(row) for row in db.execute(sql + ' ORDER BY seq', args)]

@@ -1,0 +1,18 @@
+---
+status: green
+revised_at: "2026-11-26T11:18:32+11:00"
+---
+
+The direct independent Halogen path works with CointOS stopped. Qualification separates logical continuation, prefix reuse, native decode and wall latency; it does not establish the requested sustained floor of about 84 tokens/s across representative contexts.
+
+The protected prompt-tail regression is fixed: two cold-start scheduler probes subsequently reused all but 56 tokens on three incoming-event edits, reducing roughly 4-second cold calls to 0.4 seconds warm. A 37k-token generated-context probe reused 37,344 tokens on its follow-up, prefilling 67 in 0.35 seconds. This establishes warm-prefix reuse at that size, not decode parity.
+
+Observed native decode varies materially by workload/context. Bounded short public-code probes measured 85.3 tokens/s for 256 tokens and 125.3 for a warm 128. Generated native event/tool rounds around 10k–12.6k context measured roughly 97–107 tokens/s after startup; their prefill tails were 125–556 tokens. A 37k-context 512-token probe measured about 56 cold and 66 warm, below the user's floor; an earlier sampled run measured 53. The nonstream long-context fixture did not ensure visible code before its token limit, so these are not validated code-output benchmarks. A matched 37k-context visible-code probe with enable_thinking:false measured 102.36 tokens/s cold and 104.21 warm across 512 generated tokens. Its warm follow-up reused 37,851 tokens, prefilling only 36 in 0.231 seconds (5.59 seconds wall versus 35.37 cold). This clears the expected floor for that code workload; it does not convert the slower reasoning probe into a code benchmark or establish a universal floor.
+
+An assisted synthetic Cointelamateur Telegram test acknowledged before its shell date call, then sent the result; both outbound effects were accepted with no tool errors. Cold acknowledgement took 25.64 seconds with 26,510 uncached input tokens; subsequent rounds reused 26k tokens. A recent follow-up acknowledged in 2.23 seconds using only send_message. Evidence: cia-ack.json and cia-warm.json under the qualification directory. These are spoofed ingress checks, not observations of an unsolicited real user conversation.
+
+Managed seed/recall retained its native session and reused 741/772 tokens. A real generated nested parent/child handshake completed in 100 seconds, but model self-recovery/overthinking and 60–90 decode on some turns prevent presenting it as latency acceptance. Its functional scope belongs to the event-layer parentage owner.
+
+Standard OpenCode's private launcher and ordinary provider each returned their expected generated QFN marker through the standalone scheduler in about 9 seconds. The private binding was deleted and its tmpfs directory removed. Generated protocol, private-canary and native-client fixtures supplement those bounded live checks; they do not certify every private workflow.
+
+Evidence: generated guard, long-context, coin2os-code-context-result, ordinary-client and private-client reports retained under ~/.local/state/coin2os-qualification; runtime numeric metric receipts for those generated instances; tests/test_halogen_prompt_guard.py, test_native_http.py, test_external_client.py, test_private_client.py and test_local_client.py. test_native_completion.py verifies that nonstream replies retain reasoning alongside content; dropping that field previously made the limited long-context probe appear empty. The assisted two-hour event-source/wait/revival soak completed functionally with one recovered model tool-name error; the sibling event tree's what/is/the/event/soak/qualification.md owns its evidence and limits. No Personal interactions or private transcript inspection are part of qualification.

@@ -1,0 +1,12 @@
+{
+  "id": "observer",
+  "name": "Workspace observer",
+  "station": "desk",
+  "backend": "local",
+  "context": "Observe relevant workspace events. Read each current event in full and report useful findings to user.",
+  "event_history": {
+    "max_events": 20,
+    "trim_events": 7,
+    "include": [{"stream": "workspace"}, {"stream": "user.messages", "equals": {"publisher": "observer"}}]
+  }
+}

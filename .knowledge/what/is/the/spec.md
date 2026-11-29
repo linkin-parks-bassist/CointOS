@@ -1,29 +1,46 @@
 ---
 status: green
-revised_at: "2026-11-25T15:42:33+11:00"
+revised_at: "2026-11-29T21:37:31+11:00"
 ---
 
-Current mode: Coin and requested Operators, with responsive Telegram and preemptive scheduling. `factory_enabled: false` suspends project construction, discovery, maintenance and their supervision/recovery chains; current project enrollments are disabled and the runtime-review schedule is paused. Preserve all work. Idle capacity stays idle. Automatic supervision/recovery also stays off for Operators. Only explicit Coin/user/tool or timer/reminder dispatch starts additional agents. Keep gateway, memory guard, reminders and requested schedules online. how/to/disable/the/cointos/factory.md owns controls. Factory-specific requirements below are suspended until explicit re-enablement.
+![[what/are/the/requirements/for/the/standalone/scheduler.md]]
 
-Developers change the system, never inhabitants without specific user instruction. Preserve workstation/user authority.
+![[what/is/the/client/contract.md]]
 
-1. Sizeable/long-running requested work needs verified completion and usable-milestone updates with result locations, deduplicated across task changes/history rollover. Completion needs current deliverable evidence, not completed planning or unrelated green tests. Expected mistakes stay local; requested results are distinct from failure alerts. Explicit send/report_result and Telegram tools deliver content; output/done stays internal. Deliver direct replies/qualifying updates within fifteen seconds; no canned replies or metadata headers. Do not add engagement questions; consequential decisions require a clear contextual question, otherwise take the recommended option. Each model round receives current time/date/timezone; evidence retains source timestamps and unknown dates. Distinguish history from current decisions. History uses configured threshold/front-trim counts, currently 50/20. Personal keeps context only; ordinary profiles retain archives and reusable prefixes. All incoming text/captions and accepted outgoing messages, including notices and partial sends, enter that history. Preserve reply-to references across rollover and correlate answers with the current owning work before scoped action and verified completion. Retain unfinished user instructions independently until verified completion or cancellation. Use bot-identity tree grants. Inspect/queue work, manage projects/services and request scouts/Operators. Explain behavior, files, owner, cause and next action plainly; personal decisions require context, actors, actions, consequences, trade-offs and a recommendation for a technical user unfamiliar with this code.
-2. Keep the desktop responsive and stream accepted model tokens to OpenCode during generation steps, preserving speculative decoding. Coin preempts at completed backend steps. Other contenders share local priority-weighted random draws without usage history or debt. Reading counts toward slices.
-3. CointOS uniformly schedules all clients on one 128k lane. Lemonade owns llama; Gufo must become a Lemonade choice. CointOS owns the user-authorized experimental Halogen container.
-4. Urgent/queued work, commands and discovery progress without the user. Resolve test placement, ordering and implementation sequencing within engineering recovery, preserving every requirement and later witness. Escalate consequential product changes or missing authority. Durable enrollment/priorities and runtime queues expose scheduling; accepted results become repository commits.
-5. Preserve sessions, branches, files and outward evidence through interruption/exhaustion. Retain token budgets and explicit overrides; elapsed time never automatically ends a run. Construction and recovery default to zero fresh budget refills. One First Responder owns each canonical assignment/version. Controllers run serially per project; unrelated work progresses. Identical revisions cannot refill budgets.
-6. Detect stopped/stuck/looping agents and idle lanes within a minute. Every unexpected unreceipted death triggers a First Responder regardless of role, including pre-model/restart losses, Supervisors and First Responders. Explicit cancellation withdraws work, never holds or revives it. Expose ownerless blockage/continuations. Recoverable mistakes stay local; unsolicited failure updates require unfixable problems/concrete workflow deficiencies. Persist evidence/explanation requests independently of inference; substantive delivery requires the model, Coin priority and retry. Queue acceptance is not Telegram delivery. No canned notices/placeholders.
-7. Scheduling remains pre-emptive throughout generation. Displaced agents resume without semantic loss; no agent retains a lane beyond the scheduler's decision. Normal agent switching must atomically swap the active reference to resident per-agent inference state at a completed execution boundary. It must not copy, serialize, checksum or reload bulk state as part of the switch. Checkpoint persistence is separate from scheduling. David authorized experimental Halogen retained-cache copies; how/to/integrate/halogen/with/cointos.md owns its limits.
-8. One API serves CLI, Coin and dashboard at localhost:4200. Unfinished work stays visible; history cleanup preserves its dependency frontier.
-9. Use minimal prompts; retrieve details on demand. Hide version-control concepts and prevent contradictory instructions across agent prompts/tools; how/should/cointos/insulate/agents/from/version/control.md owns the boundary. Omit dependency/history/skill dumps. Retain knowledge lookup and integrator upkeep. Disable automatic compaction; retain128k context. Roles produce checked handoffs. At 5k-output-token or 30-GPU-minute milestones, Supervisors inspect live GPU/token counts and evidence, intervene on repetition/stagnation, then finish. Tasks should finish or hand off within 30 GPU minutes. Activity alone never justifies no action. Supervisors have no token cap; the40k Supervisor splits implementers only. Managers size small work; integrators review/tests/smoke then land/return. Managers publish reviewed test maps and skeleton/test/code/integration plans, retaining remaining requirements. Atomic handoff completes planning with children; recovery replacement completes its controller with an existing-work handoff. Typed metadata, preflight and completion reject malformed/dead/circular handoffs. Plain construction replies receive one real validation call. Checked idempotent receipts alone complete work. Planning publishes knowledge only. Scouts inspect every enabled plan and queue one approved unowned concern; empty queues do not prove completion. Nonworkers may fund distinct Operators without granting extra abilities; integrators may propose one scoped follow-up.
-10. Code and independently authored/reviewed tests share a contract. Reviewed red packets remain hidden until submission; the first product-test failure blocks into First Responder diagnosis with the exact candidate, bindings and failing evidence preserved. Diagnosis distinguishes code, test and prerequisite defects. Only canonical recovery or user may revise failed workers; reviewed test corrections retain resumption authority. Passing packets land after review; code/tests land together after suite validation. Reviewed returns reset worker sessions/budgets/supervision, preserving artifacts/contracts/history. Do not advertise hidden tests to implementers. Their normal task view omits acceptance metadata. Implementers cannot edit protected tests/harnesses or discard accepted dependencies. Known counterexamples passing behavioral tests block semantic acceptance; preserve the original obligation and evidence through recovery, never narrow it into structural coverage. Invalid accepted tests need independent correction. Pending corrections also block running consumers at completion/acceptance. Retain old acceptance until a reviewed replacement refreshes bindings with implementations preserved. Candidate-caused failures return; existing main failures do not. Confinement permits assigned files/tools and authorized knowledge, keeping version-control metadata private. Native qualification remains pending. Audits queue one coverage concern. Already-main incorporation requires exact receipts and landed tests. Preserve editor work and recover published verified intents automatically.
-11. Garden bounded batches across source/enabled project trees; audit structure separately.
-12. Preserve agents/models during compatible live replacement. Slice/chunk settings reload live; incompatible identity/shape changes require paused installation.
-13. Coin may use tools before replying; acknowledgement is optional. Fresh input requires an accepted nonempty reply before silent completion. Starts and continuations preserve ordered original wording, IDs and timestamps independently of model summaries. Continuations reach the existing owner's durable inbox without process restarts. Receipt, reply, dispatch, consumption and completion are distinct. Defer substantive searches, record updates, product supervision and detailed verification to Operators. Service observation tracks factory handoffs; Coin relays exact returned evidence, without queue supervision or continuation wakes. For unclear requests, dispatch an Operator to determine how to dispatch execution. Keep the conversation responsive to concurrent messages. Filesystem/Bash tools remain available mechanisms; automatic attachment saving remains a service responsibility. Put-incoming-photos-in-folder requests establish durable standing rules: process captionless batches without model turns, expected-total quotas or repeated recounting. Preserve the rule outside history until changed/stopped; text/captions still reach the model. Recording claims require successful on-disk updates. Transfers need normal completion; explicit requests/conflicts warrant stronger checks. Persist descriptors before advancing the cursor, retry safely and preserve organised files. Image understanding is not required.
-14. Durable Coin wakes cover deadlines, task/service states and exact processes across restart/reboot. Honour the requested clock label and explicit offset. Observe independently, retain unknown outcomes/missed-transition limits, run ordinary wakes as background turns and requested completion/explanation turns at Coin priority, retrying failures. Check current OS state before acting.
+![[how/must/event/windows/preserve/cache/reuse.md]]
 
-15. Provide a dashboard chooser for disk and Lemonade models. One shared default covers Coin, agents and ordinary/private sessions. Drain replies, preserve work and unload the old model before loading its replacement; failures visibly restore the previous choice. User inference outranks background work.
+![[how/do/unattended/workers/avoid/interactive/prompts.md]]
 
-16. Cointel preserves three independent identities: Cointel Professional stationed in `~/Work`, Cointel Amateur in `~`, Cointel Personal in `~/Personal`. Each has independent credentials, name, slug, archive, intake, notifications, receipts and conversation owner; resident state must never cross identities. Professional and Personal retain the CointOS daemon; Amateur's standalone runtime/event layer supports explicit local/hosted bindings. Personal content never reaches a hosted model. Telegram is one input transport, not the interface: other sources must deliver to the same identity through one durable intake. Requirement owner: what/are/the/cointel/identities.md.
+![[how/do/inference/transports/bound/silent/peers.md]]
 
-how/to/keep/cointos/simple.md governs truthful reporting: never claim CointOS is fixed. what/is/the/cointos/acceptance/contract.md owns measurable scenarios. Failure of local execution may require personal intervention or a stronger remote agent; Sole Survivor is excluded unless revisited. Dynamic lane shapes, multiple work models and deeper review hierarchies remain later work. Requirements do not certify acceptance.
+![[what/are/the/requirements/for/the/identity/and/event/layer.md]]
+
+![[what/are/the/requirements/for/event/sources.md]]
+
+![[how/do/agentic/event/triggers/work.md]]
+
+![[how/does/agent/messaging/work.md]]
+
+![[what/is/a/station.md]]
+
+![[what/is/the/runtime/integration/contract.md]]
+
+![[how/does/event/history/enter/agent/context.md]]
+
+![[how/do/agents/handle/live/events/and/context/exhaustion.md]]
+
+![[how/does/agent/startup/load/personal/knowledge/tree/instructions.md]]
+
+![[how/do/spawned/agents/choose/defaults/and/report/lifecycle.md]]
+
+![[what/must/default/handoffs/guarantee.md]]
+
+![[how/do/ephemeral/jobs/wait/for/events/and/complete.md]]
+
+![[how/do/completed/ephemeral/jobs/revive.md]]
+
+![[how/do/agents/receive/tool/changes.md]]
+
+![[how/do/agents/access/installed/system/knowledge.md]]
+
+![[when/should/persistent/agents/reuse/working/context.md]]

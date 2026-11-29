@@ -1,0 +1,2289 @@
+"""Identity, station and event policy over the public runtime HTTP contract."""
+import asyncio
+import contextlib
+import fcntl
+import hmac
+import importlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+
+TERMINAL_JOB_PHASES = ('complete','failed','deleted','cancelled','stopped')
+EXPLICIT_HOLD_STATES = ('paused','stopped','deleted')
+
+class RevivalUnavailable(ValueError):
+    pass
+
+from aiohttp import web
+from agent_runtime import client as runtime_client
+from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage
+
+
+def secret(root):
+    path = root / 'token'
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return path.read_text().strip()
+    value = secrets.token_urlsafe(32)
+    with os.fdopen(fd, 'w') as stream:
+        stream.write(value + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    return value
+
+
+def named(value):
+    if not isinstance(value, str) or not value or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.' for c in value):
+        raise ValueError('name must contain letters, digits, dots, underscores or hyphens')
+    if value in ('.', '..'):
+        raise ValueError('invalid name')
+    return value
+
+
+def save_object(service, kind, body):
+    ident = named(body['id'])
+    if kind in ('streams', 'subscriptions') and 'delivery_mode' in body:
+        event_context.validate_delivery_mode(body['delivery_mode'])
+    if kind == 'subscriptions' and body.get('action') not in (None, 'respawn','spawn'):
+        raise ValueError('unsupported subscription action')
+    with dbs.transaction(service['root']) as db:
+        existing = dbs.get(db, kind, ident)
+        if existing and existing != body:
+            raise ValueError('existing object has different settings')
+        saved=dbs.put(db, kind, ident, body)
+        if kind=='streams':ensure_system_subscriptions(db)
+        return saved
+
+
+def field(value, path):
+    for name in path.split('.'):
+        if not isinstance(value, dict) or name not in value:
+            return None
+        value = value[name]
+    return value
+
+
+def matches(subscription, event):
+    return (subscription.get('enabled', True) and subscription['stream'] == event['stream']
+            and (not subscription.get('type') or subscription['type'] == event['type'])
+            and all(field(event, path) == expected for path, expected in subscription.get('equals', {}).items()))
+
+
+def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, at=None, dispatch=True):
+    dbs.require(db, 'streams', stream)
+    request = {'stream': stream, 'type': kind, 'payload': payload, 'publisher': publisher, 'causation': causation}
+    fingerprint = dbs.digest(request)
+    row = db.execute('SELECT * FROM events WHERE operation=?', (operation,)).fetchone() if operation else None
+    if row:
+        if row['fingerprint'] != fingerprint:
+            raise ValueError('publication ID reused with different content')
+        return dbs.event(row)
+    stream_config=dbs.require(db,'streams',stream)
+    publisher_actor=dbs.get(db,'actors',publisher)
+    owner=dbs.get(db,'identities',(publisher_actor or {}).get('identity',publisher))
+    subject=dbs.get(db,'identities',payload.get('identity') or payload.get('parent') or '') if isinstance(payload,dict) else None
+    source_actor=dbs.get(db,'actors',payload.get('execution','')) if isinstance(payload,dict) else None
+    if not subject and source_actor:subject=dbs.get(db,'identities',source_actor['identity'])
+    inherited=dbs.get(db,'event_labels',causation) if causation else None
+    publishing_job=dbs.get(db,'ephemera',publisher) if publisher_actor and publisher_actor.get('ephemeral') else None
+    publishing_station=dbs.get(db,'stations',publishing_job['station']) if publishing_job else {}
+    local_only=bool((publishing_station or {}).get('local_only') or stream_config.get('local_only') or (owner or {}).get('local_only') or (owner or {}).get('disclosure_local_only') or (subject or {}).get('local_only') or (inherited or {}).get('local_only'))
+    ident = dbs.identifier('evt')
+    db.execute('INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)',
+               (ident, stream, kind, dbs.canonical(payload), publisher, at if at is not None else time.time(), causation, operation, fingerprint))
+    event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (ident,)).fetchone())
+    dbs.put(db,'event_labels',ident,{'local_only':local_only})
+    recipient=field(event,stream_config['recipient_field']) if stream_config.get('recipient_field') else None
+    if local_only and recipient:
+        recipient_job=dbs.get(db,'ephemera',recipient)
+        if recipient_job:recipient_job=lifecycle.current_job(db,recipient_job)
+        recipient_identity=dbs.get(db,'identities',recipient_job['parent'] if recipient_job else recipient)
+        if recipient_identity:disclosure.require_route(db,event,recipient_identity['id'],recipient_job['id'] if recipient_job else None)
+    for subscription in dbs.objects(db, 'subscriptions') if dispatch else []:
+        if matches(subscription, event):
+            if local_only and subscription.get('target'):
+                disclosure.require_route(db,event,subscription['target'],subscription.get('execution'))
+            delivery = dbs.digest([subscription['id'], event['id']])
+            db.execute('INSERT OR IGNORE INTO deliveries VALUES(?,?,?,?,?,?,?)',
+                       (delivery, event['id'], subscription.get('target', 'sink:' + subscription.get('sink', '')), subscription['id'], 'pending', None, None))
+    return event
+
+
+def publish(service, body, publisher='system'):
+    if not isinstance(body.get('type'), str) or not body['type']:
+        raise ValueError('event type is required')
+    with dbs.transaction(service['root']) as db:
+        event=publish_tx(db, body['stream'], body['type'], body.get('payload', {}), publisher,
+                          body.get('id'), body.get('causation'), body.get('at'))
+    if service.get('wake') is not None:service['wake'].set()
+    return event
+
+
+async def runtime(service, action, body=None):
+    return await asyncio.to_thread(runtime_client.call, service['config']['runtime_url'], service['runtime_token'], action, body)
+
+
+def init_knowledge(directory):
+    return knowledge.initialize(directory)
+
+
+def tool_token(service, execution):
+    return hmac.new(service['token'].encode(), execution.encode(), 'sha256').hexdigest()
+
+
+def execution(service, key):
+    return 'event_' + dbs.digest([str(service['root']), key])[:32]
+
+
+def station_binding(service, station, instance_id, private=None, *, lineage=None):
+    station = json.loads(json.dumps(station))
+    station.pop('id', None)
+    validate_station_fields(station, require_directory=False)
+    station['read_paths'] = list(dict.fromkeys([*station.get('read_paths', []), str(Path(__file__).resolve().parents[1])]))
+    station['knowledge_read'] = list(dict.fromkeys([*station.get('knowledge_read', []),
+        *(str(root) for root in knowledge.system_trees().values())]))
+    if lineage is None and service.get('config', {}).get('protected_roots'):
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            actor = dbs.get(db, 'actors', instance_id)
+        lineage = [actor['identity']] if actor else []
+    denied = grants.forbidden_roots(lineage, service.get('config', {}))
+    mcp = station.setdefault('mcp', {})
+    mcp['agent-events'] = {'type': 'local', 'command': [sys.executable, '-m', 'agent_events.mcp'],
+        'timeout': {'execution': 2147483647},
+        'environment': {'AGENT_EVENTS_URL': service['url'], 'AGENT_EVENTS_TOKEN': tool_token(service, instance_id)}}
+    if private is not None:
+        personal = str(Path(private).parent)
+        station['knowledge_read'] = list(dict.fromkeys([*station.get('knowledge_read', []), personal]))
+        station['knowledge_write'] = list(dict.fromkeys([*station.get('knowledge_write', []), personal]))
+    if private is not None and station.get('knowledge', True):
+        if station.get('knowledge_project'):
+            kp = station['knowledge_project']
+            if not isinstance(kp, str) or not (Path(kp).expanduser() / '.knowledge').is_dir():
+                raise ValueError('configured knowledge_project has no knowledge tree')
+        try:
+            global_tree = Path(service['config'].get('global_tree', str(Path.home() / '.knowledge'))).expanduser().resolve(strict=True)
+        except OSError as error:
+            raise ValueError('configured global_tree does not exist') from error
+        mcp['knowledgetrees'] = {'type': 'local', 'command': [str(Path.home() / '.knowledge/.tools/kt-mcp')],
+            'environment': {**{key:value for key,value in knowledge.environment(private.parent,global_tree,
+                                  project=station.get('knowledge_project',station.get('directory')),
+                                  forbidden=[*station.get('forbidden_roots',[]),*denied]).items()
+                              if key in ('KT_CONFIG','KT_GLOBAL_ROOT','KT_ACCESS_STATE_DIR','KT_ACTOR')},
+                            'KT_MCP_PROJECT_DIR': str(private.parent)}}
+        station['knowledge_read'] = list(dict.fromkeys([*station.get('knowledge_read', []), str(Path(station.get('knowledge_project', str(private.parent))) / '.knowledge'), str(private.parent), str(global_tree),
+            str(Path.home() / '.knowledge/.tools')]))
+        station['knowledge_write'] = list(dict.fromkeys([*station.get('knowledge_write', []), str(private), str(global_tree)]))
+    if service.get('config', {}).get('protected_roots'):
+        if lineage is None:
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                actor = dbs.get(db, 'actors', instance_id)
+            lineage = [actor['identity']] if actor else []
+        grants.validate_station_config(station, lineage, service['config'])
+        denied = grants.forbidden_roots(lineage, service['config'])
+        if denied:
+            station['forbidden_roots'] = list(dict.fromkeys([*station.get('forbidden_roots', []), *denied]))
+    return station
+
+
+
+async def require_runtime(service):
+    capabilities=await runtime(service,'capabilities')
+    if capabilities.get('execution_protocol',0)<2 or not {'inject','queue'}<=set(capabilities.get('input_modes',[])):
+        raise ValueError('runtime does not support the uniform input protocol')
+    if 1 not in capabilities.get('execution_status_versions',[]) or capabilities.get('control_protocol',0)<1:
+        raise ValueError('runtime lacks authoritative status/idempotent control protocol')
+    return capabilities
+
+
+
+def _personal_directory(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('personal_directory must be a nonempty path string')
+    path = Path(value).expanduser().resolve()
+    if path.exists() and not path.is_dir():
+        raise ValueError('personal_directory must be a directory')
+    return str(path)
+
+
+async def identity_create(service, body):
+    await require_runtime(service)
+    ident = named(body['id'])
+    body = dict(body)
+    if 'personal_directory' in body:
+        body['personal_directory'] = _personal_directory(body['personal_directory'])
+    compaction = event_context.validate_compaction(body.get('compaction', True))
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        old = dbs.get(db, 'identities', ident)
+        if old:
+            if old['definition'] != body:
+                raise ValueError('identity already has different settings')
+            if old['state'] == 'active':
+                return old
+            if old['state'] != 'creating' and old.get('admission')!='creating':
+                raise ValueError('identity already exists and is not active')
+    if old:
+        try:
+            await execution_state.snapshot(service,old['instance'],runtime)
+        except Exception as error:
+            if not lifecycle.not_found(error):raise
+        else:
+            return await _activate_identity(service,old)
+    backends = await runtime(service, 'backends')
+    if body['backend'] not in backends:
+        raise ValueError('unknown backend')
+    if not compaction and backends[body['backend']]['location'] != 'local':
+        raise ValueError('only local agents may disable compaction')
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        station = dbs.require(db, 'stations', body['station'])
+    if station.get('local_only') and backends[body['backend']]['location'] != 'local':
+        raise ValueError('station requires local inference')
+    ceiling = station.get('agent_tools', ['*'])
+    allowed = body.get('agent_tools', ceiling)
+    if not isinstance(allowed, list) or any(not isinstance(t, str) for t in allowed):
+        raise ValueError('agent_tools must be a list of names')
+    if '*' not in ceiling and not set(allowed) <= set(ceiling):
+        raise ValueError('identity agent tools exceed station grants')
+    grants.validate_station_config(station, [ident], service['config'])
+    instance = execution(service, 'identity:' + ident)
+    folder = event_context.identity_directory(service['root'], {'id': ident, **body})
+    # Validate full station binding before mutating durable identity state.
+    station_binding(service, station, instance, folder / '.knowledge', lineage=[ident])
+    await asyncio.to_thread(event_context.register, folder, body, service['config'].get('global_tree'))
+    private = await asyncio.to_thread(init_knowledge, folder)
+    record = {'id': ident, 'definition': body, 'instance': instance, 'station': body['station'],
+              'backend': body['backend'], 'backend_location': backends[body['backend']]['location'],
+              'local_only': bool(station.get('local_only')), 'bootstrap_context': body.get('context', ''),
+              'private_tree': str(private), 'publish': body.get('publish', ['*']), 'state': 'active', 'compaction': compaction}
+    if 'personal_directory' in body:
+        record['personal_directory'] = body['personal_directory']
+    payload = _identity_instance_payload(service, record, station)
+    with dbs.transaction(service['root']) as db:
+        dbs.put(db, 'actors', instance, {'execution': instance, 'identity': ident, 'ephemeral': False})
+        dbs.put(db, 'identities', ident, {**record, 'state': 'creating','admission':'creating'})
+    try:
+        await runtime(service, 'instances', payload)
+    except Exception as error:
+        absent = False
+        if _is_permanent_rejection(error):
+            try:
+                await execution_state.snapshot(service,instance,runtime)
+            except Exception as probe_error:
+                absent = lifecycle.not_found(probe_error)
+            else:
+                return await _activate_identity(service,record)
+        if absent:
+            _cleanup_creating_identity(service, ident, instance)
+        else:
+            with dbs.transaction(service['root']) as db:
+                current = dbs.get(db, 'identities', ident)
+                if current and current.get('admission', current.get('state')) == 'creating':
+                    current['error'] = str(error)
+                    dbs.put(db, 'identities', ident, current)
+        raise
+    return await _activate_identity(service, record)
+
+
+
+async def change_backend(service, ident, body):
+    """Durable explicit backend/station rebind preserves identity, queued inputs and explicit user holds."""
+    if not {'id', 'backend'} <= set(body) or set(body) - {'id', 'backend', 'station'} or not isinstance(body['id'], str) or not body['id']:
+        raise ValueError('backend change requires stable id and backend')
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        identity = dbs.require(db, 'identities', ident)
+        existing = dbs.get(db, 'backend_changes', body['id'])
+        station = dbs.require(db, 'stations', body.get('station', identity['station']))
+        in_flight = [item for item in dbs.objects(db, 'backend_changes')
+                     if item.get('identity') == ident and item.get('state') == 'applying']
+    if existing:
+        if existing['identity'] != ident or existing['backend'] != body['backend'] or ('station' in body and existing.get('station') != body['station']):
+            raise ValueError('backend operation reused with different settings')
+        if existing['state'] == 'applied':
+            return identity
+        if existing['state'] == 'failed':
+            raise ValueError(existing.get('error', 'backend change failed'))
+        if existing['state'] == 'superseded':
+            raise ValueError('backend change has been superseded')
+        backends = await runtime(service, 'backends')
+        return await _apply_backend_change(service, existing, backends)
+    backends = await runtime(service, 'backends')
+    if body['backend'] not in backends:
+        raise ValueError('unknown backend')
+    grants.validate_station_config(station, [ident], service['config'])
+    if 'station' in body:
+        station_binding(service, station, identity['instance'], event_context.identity_knowledge(service['root'], identity), lineage=[ident])
+    if identity['state'] == 'deleted':
+        raise ValueError('deleted identity cannot be rebound')
+    if identity['state'] == 'creating':
+        raise ValueError('identity creation is still in progress')
+    previous_state = (in_flight[-1].get('previous_state', 'active') if in_flight else 'active') if identity['state'] == 'reconfiguring' else identity['state']
+    if previous_state not in ('active', 'stopped', 'paused'):
+        raise ValueError('binding change requires an eligible identity state')
+    if (station.get('local_only') or identity.get('disclosure_local_only')) and backends[body['backend']]['location'] != 'local':
+        raise ValueError('station requires local inference')
+    if not identity.get('compaction', True) and backends[body['backend']]['location'] != 'local':
+        raise ValueError('hosted backend requires compaction')
+    observed = await execution_state.snapshot(service, identity['instance'], runtime)
+    if observed['phase'] == 'deleted':
+        raise ValueError('deleted identity cannot be rebound')
+    if observed['phase'] == 'exhausted' or observed['instance'].get('exhausted'):
+        raise ValueError('exhausted execution needs replacement')
+    if body['backend'] != identity['backend'] and any(r['state'] in ('running', 'interrupted', 'failed') for r in observed['requests']):
+        raise ValueError('resolve unfinished inputs before changing binding')
+    with dbs.transaction(service['root']) as db:
+        for prior in in_flight:
+            prior['state'] = 'superseded'
+            prior['superseded_by'] = body['id']
+            dbs.put(db, 'backend_changes', prior['id'], prior)
+        existing = {'id': body['id'], 'identity': ident, 'instance': identity['instance'],
+                    'backend': body['backend'], 'station': station['id'], 'station_explicit': 'station' in body,
+                    'previous': identity['backend'], 'previous_station': identity['station'],
+                    'previous_state': previous_state, 'state': 'applying'}
+        dbs.put(db, 'backend_changes', body['id'], existing)
+        identity['state'] = 'reconfiguring'
+        dbs.put(db, 'identities', ident, identity)
+    return await _apply_backend_change(service, existing, backends)
+
+
+
+async def spawn(service, identity, text, operation, *, condition=None, event=None, station_id=None, evaluation=None, backend=None, include_history=False, previous=None, configuration=None, retained_history=None, start_waiting=False, revival_request=None, parent_job=None):
+    backend = backend or None
+    station_id = station_id or None
+    if (evaluation is not None or condition is not None) and (configuration is None or isinstance(configuration, dict)):
+        configuration = {**(configuration or {}), 'notify_parent': False}
+    raw_configuration = json.loads(json.dumps(configuration)) if configuration is not None else None
+    if parent_job is not None:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            prior_parent = dbs.require(db, 'ephemera', parent_job)
+            if prior_parent['parent'] != identity:raise ValueError('parent job belongs to another identity')
+            parent_job = prior_parent.get('origin', parent_job)
+    ident = execution(service, 'ephemeral:' + (parent_job or identity) + ':' + operation)
+    intent = dbs.digest({
+        'text': text, 'backend': backend, 'station': station_id, 'configuration': raw_configuration,
+        **({'parent_job':parent_job} if parent_job else {}),
+        'condition': condition, 'candidate': event, 'include_history': include_history, 'previous': previous,
+        **({'revival':revival_request,'history':retained_history,'start_waiting':start_waiting} if revival_request else {}),
+    })
+    lock = service.setdefault('spawn_locks', {}).setdefault(ident, asyncio.Lock())
+    async with lock:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            parent, stations, parent_record = parentage.resolve(db, identity, parent_job)
+            dbs.require(db, 'stations', station_id or parent['station'])
+            existing = dbs.get(db, 'ephemera', ident)
+            event_local = bool(isinstance(event, dict) and event.get('id') and (dbs.get(db, 'event_labels', event['id']) or {}).get('local_only'))
+        if existing and existing.get('intent'):
+            if existing['intent'] != intent:
+                raise ValueError('ephemeral operation ID reused with different content')
+            if existing.get('admission') == 'accepted':
+                return execution_state.job_view(existing, await execution_state.snapshot(service, ident, runtime))
+            if existing.get('admission') == 'cancelled':
+                raise ValueError('ephemeral job was cancelled before admission')
+            if existing.get('input') is not None:
+                return await _admit_ephemeral(service, ident, fail_on_hold=True)
+            options = existing['options']
+        else:
+            if not existing and parent['state'] in ('stopped', 'deleted'):
+                raise ValueError('parent is ' + parent['state'] + '; cannot spawn ephemeral')
+            resolve_parent = {**parent, 'local_only': True} if event_local else parent
+            options = spawning.resolve(
+                service['config'], resolve_parent, stations, await runtime(service, 'backends'),
+                backend=backend, station_id=station_id, configuration=raw_configuration,
+            )
+            if evaluation is not None or condition is not None:
+                options['notify_parent'] = False
+        selected_backend = options['backend']
+        station = options['station']
+        compaction = options['compaction']
+        resolved_configuration = {**options['policy'], 'compaction': compaction}
+        origin = ident
+        if previous:
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                predecessor = dbs.require(db, 'ephemera', previous)
+            if predecessor['parent'] != identity or predecessor.get('parent_job') != parent_job:
+                raise ValueError('job predecessor belongs to another identity')
+            origin = predecessor.get('origin', previous)
+        fingerprint = dbs.digest({
+            'text': text, 'backend': selected_backend, 'station': station['id'],
+            'condition': condition, 'candidate': event, 'include_history': include_history,
+            **({'previous': previous} if previous else {}),
+            **({'configuration': resolved_configuration} if resolved_configuration else {}),
+        })
+        if existing and not existing.get('intent'):
+            if existing.get('fingerprint') != fingerprint:
+                raise ValueError('ephemeral operation ID reused with different content')
+            if existing.get('state') != 'creating':
+                return execution_state.job_view(existing, await execution_state.snapshot(service, ident, runtime))
+        # Validate station/protected-root grants and event_history BEFORE committing any durable state.
+        station_binding(service, station, ident, lineage=[identity])
+        folder = service['root'] / 'ephemera' / origin
+        definition = {'id': origin, 'context': options['instructions'], **resolved_configuration}
+        ancestors=parentage.chain(identity, parent_record)
+        guidance=spawning.job_guidance(parent_job or identity, ancestors)
+        definition['context'] += guidance
+        if options['parent_knowledge'] != 'none':
+            definition['context'] += '\n\nYou have ' + options['parent_knowledge'] + ' access to your parent knowledge tree through parent: leaf addresses using knowledgetrees.read(address="parent:..."). Your own tree uses local:. Read common guidance as needed; parent instructions are reference material, not your job identity.'
+        if include_history:
+            history_folder = folder if previous else (service['root']/'ephemera'/parent_job if parent_job else event_context.identity_directory(service['root'], parent))
+            parent_config, _ = await asyncio.to_thread(event_context.configuration, history_folder, service['config'].get('global_tree'))
+            setting = parent_config.get('event_history')
+            if setting is None:
+                raise ValueError('parent has no event-history policy to delegate')
+            definition['event_history'] = setting
+        request_id = existing['request'] if existing else 'job_' + dbs.digest([ident, 'initial'])[:32]
+        created_at = existing['created_at'] if existing else time.time()
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            events = [item for item in dbs.events(db) if disclosure.readable(db, item, options['backend_location'])] if include_history else []
+        current = _idempotent_job_event(folder, request_id, identity, text, events, created_at)
+        projection = await asyncio.to_thread(event_context.packet, folder, definition, events, current, service['config'].get('global_tree'))
+        if guidance not in projection['context']['instructions']:
+            projection['context']['instructions']+=guidance
+        projection['context']['preserve_native_history'] = True
+        job_request = {'id': request_id, **projection, 'text': text, 'mode': 'inject'}
+        record = {
+            'id': ident, 'fingerprint': fingerprint, 'intent': intent, 'options': options,
+            'backend': selected_backend, 'backend_location': options['backend_location'],
+            'backend_explicit': backend is not None, 'station_explicit': station_id is not None,
+            'raw_configuration': raw_configuration,
+            'parent_knowledge': options['parent_knowledge'], 'notify_parent': options['notify_parent'],
+            'parent': identity, 'origin': origin, 'include_history': include_history,
+            'ancestors':ancestors, **({'parent_job':parent_job} if parent_job else {}),
+            **({'lifecycle_initialized': True} if previous else {}),
+            'operation': operation, 'admission': 'creating', 'completion':'explicit',
+            'compaction': compaction, 'condition': condition, 'candidate': event,
+            'station': station['id'], **({'previous': previous} if previous else {}),
+            'created_at': created_at, 'request': request_id, 'input': job_request,
+            **({'revival_request':revival_request,'history':retained_history,'start_waiting':start_waiting} if revival_request else {}),
+        }
+        with dbs.transaction(service['root']) as db:
+            old = dbs.get(db, 'ephemera', ident)
+            if old:
+                if not old.get('intent') and old.get('fingerprint') != fingerprint:
+                    raise ValueError('ephemeral operation ID reused with different content')
+                old['input'] = old.get('input') or job_request
+                record = old
+            if evaluation is not None:
+                dbs.put(db, 'evaluations', ident, dbs.get(db, 'evaluations', ident) or {**evaluation, 'id': ident})
+            dbs.put(db, 'ephemera', ident, record)
+            if revival_request:lifecycle.bind_job_successor(db,previous,ident)
+            job_lifecycle.ensure(db, record)
+            dbs.put(db, 'actors', ident, {'execution': ident, 'identity': identity, 'ephemeral': True})
+            lifecycle.ensure_job_message_inbox(db,record)
+            ensure_system_subscriptions(db,record,ephemeral=True)
+        return await _admit_ephemeral(service, ident, fail_on_hold=True)
+
+
+
+def wake_viewer(service, record):
+    """Opening a desktop viewer observes a wake; it never gates agent execution."""
+    profile=service['config'].get('viewer_profile')
+    if not profile or record['kind'] not in ('request.accepted','request.running'):return
+    owner=record['owner']
+    tasks=service.setdefault('viewer_tasks',{})
+    if owner in tasks:return
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        actor=dbs.get(db,'actors',owner)
+        if not actor:return
+        identity=dbs.get(db,'identities',actor['identity'])
+        if not identity or identity['state']!='active':return
+        if not actor['ephemeral'] and identity['instance']!=owner:return
+    command=[sys.executable,'-m','agent_events.trial','tui','--profile',profile,
+             '--identity',actor['identity'],'--popup','--if-closed']
+    if actor['ephemeral']:command+=['--job',owner]
+    async def show():
+        try:
+            process=await asyncio.create_subprocess_exec(*command,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+            _,error=await process.communicate()
+            with dbs.transaction(service['root']) as db:
+                dbs.put(db,'service_status','viewer.'+owner,{'ok':process.returncode==0,
+                    'error':error.decode(errors='replace') if process.returncode else None,'at':time.time()})
+        except Exception as error:
+            with dbs.transaction(service['root']) as db:
+                dbs.put(db,'service_status','viewer.'+owner,{'ok':False,'error':str(error),'at':time.time()})
+        finally:tasks.pop(owner,None)
+    tasks[owner]=asyncio.create_task(show())
+
+
+async def deliver(service, row):
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        configured = dbs.get(db, 'subscriptions', row['subscription'])
+        if configured is not None and configured.get('sink'):
+            event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (row['event'],)).fetchone())
+    if configured is None:
+        with dbs.transaction(service['root']) as db:
+            db.execute("UPDATE deliveries SET status='cancelled',error='subscription removed' WHERE id=?", (row['id'],))
+        return
+    if configured.get('sink'):
+        return await transports.deliver(service, row, configured, event, publish_tx)
+    if configured.get('action')=='spawn':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            identity=dbs.require(db,'identities',row['target'])
+            event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
+        if identity['state'] in EXPLICIT_HOLD_STATES:
+            raise ValueError('identity hold prevents scheduled job admission')
+        if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
+        job=configured['job']
+        configuration={'instructions':'You are an ephemeral agent assigned a scheduled job. '+job.get('name',''),'notify_parent':True,
+                       **job.get('configuration',{})}
+        child=await spawn(service,identity['id'],job['brief'],'scheduled:'+event['id'],backend=job.get('backend'),station_id=job.get('station_id'),include_history=job.get('include_event_history',False),configuration=configuration)
+        with dbs.transaction(service['root']) as db:
+            db.execute("UPDATE deliveries SET status='accepted',request=?,error=NULL WHERE id=?",(dbs.canonical({'job':child['id']}),row['id']))
+        return
+    if configured.get('action') == 'respawn':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (row['event'],)).fetchone())
+        return await lifecycle.respawn(service, row, event, configured, runtime, spawn, station_binding, execution)
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        identity=dbs.require(db,'identities',row['target'])
+        subscription=dbs.require(db,'subscriptions',row['subscription'])
+        event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
+        prior_request = json.loads(row['request']) if row['request'] else None
+        request=prior_request if prior_request else {
+            'id':'delivery_'+row['id'],'text':dbs.canonical({'identity':{'id':identity['id']},'event':event})}
+        recipient=subscription.get('execution',identity['instance'])
+        ephemeral=dbs.require(db,'ephemera',recipient) if subscription.get('execution') else None
+        if ephemeral:
+            ephemeral = lifecycle.current_job(db, ephemeral)
+            recipient = ephemeral['id']
+        observations=dbs.events(db) if not prior_request and not subscription.get('condition') else []
+    if identity['state'] in EXPLICIT_HOLD_STATES:
+        raise ValueError('identity is inactive; delivery retained')
+    if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
+    with dbs.transaction(service['root']) as db:
+        target=dbs.require(db,'identities',identity['id'])
+        target_location=disclosure.execution_location(db,target,recipient if ephemeral else None)
+        observations=[item for item in observations if disclosure.readable(db,item,target_location)]
+        if disclosure.local_event(db,event):
+            disclosure.require_route(db,event,identity['id'],recipient if ephemeral else None)
+            target['disclosure_local_only']=True;dbs.put(db,'identities',target['id'],target)
+    observed = None
+    if prior_request and not subscription.get('condition'):
+        original_recipient=request.get('_recipient',recipient)
+        accepted, observed = await _reconcile_accepted_delivery(service, row['id'], original_recipient, request['id'])
+        if accepted:
+            return
+        if original_recipient != recipient:
+            observed=None
+    if ephemeral:
+        if observed is None:
+            observed = await execution_state.snapshot(service, recipient, runtime)
+        ephemeral_phase = execution_state.job_view(ephemeral, observed)['state']
+        if ephemeral_phase in ('complete','failed') and subscription.get('revive_on_delivery'):
+            try:
+                revived=await revive_ephemeral(service,ephemeral['parent'],{'id':ephemeral['id'],'operation':'delivery:'+row['id']})
+            except RevivalUnavailable as error:
+                with dbs.transaction(service['root']) as db:
+                    db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?",(str(error),row['id']))
+                return
+            recipient=revived['id']
+            with contextlib.closing(dbs.connect(service['root'])) as db:ephemeral=dbs.require(db,'ephemera',recipient)
+            observed=revived['runtime_status']
+            ephemeral_phase=observed['phase']
+        if ephemeral_phase == 'exhausted':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                exhaustion_sub = dbs.get(db, 'subscriptions', 'exhaustion.' + ephemeral.get('origin', recipient))
+            if exhaustion_sub and exhaustion_sub.get('enabled', True):
+                raise ValueError('ephemeral is exhausted; waiting for replacement')
+            with dbs.transaction(service['root']) as db:
+                db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
+            return
+        if ephemeral_phase=='stopped':raise ValueError('job is explicitly stopped; delivery retained')
+        if ephemeral_phase in TERMINAL_JOB_PHASES:
+            with dbs.transaction(service['root']) as db:
+                db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
+            return
+    if not prior_request and not subscription.get('condition'):
+        folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if ephemeral else event_context.identity_directory(service['root'], identity)
+        definition=identity['definition'] if not ephemeral else json.loads((folder/'agent.json').read_text())
+        if ephemeral:
+            definition={key:value for key,value in definition.items() if key not in ('startup_knowledge','instructions')}
+            definition['context']='You are an ephemeral agent with one assigned job and no persistent persona.'
+        projection=await asyncio.to_thread(event_context.packet,folder,definition,observations,event,service['config'].get('global_tree'))
+        if ephemeral:
+            guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']),ephemeral.get('ancestors',[identity['id']]))
+            if guidance not in projection['context']['instructions']:projection['context']['instructions']+=guidance
+        if ephemeral:projection['context']['preserve_native_history']=True
+        request.update(projection)
+    if subscription.get('condition'):
+        condition = subscription['condition']
+        text = ('Evaluate whether the following plain-English condition has occurred. Inspect evidence using your granted tools. '
+                'Report confirmed, not_met or indeterminate with report_evaluation and evidence references. Do not wake the target yourself.\n'
+                + dbs.canonical({'condition': condition, 'candidate': event}))
+        result = await spawn(service, identity['id'], text, row['id'], condition=condition, event=event,
+                             station_id=subscription.get('evaluator_station'), evaluation={
+                                 'delivery': row['id'], 'target': identity['id'], 'condition': condition,
+                                 'candidate': event['id'], 'stream': subscription['result_stream'],
+                                 'type': subscription.get('result_type', 'condition.confirmed'), 'outcome': 'pending'},
+                             backend=subscription.get('evaluator_backend'),parent_job=recipient if ephemeral else None)
+        with dbs.transaction(service['root']) as db:
+            evaluation = dbs.get(db, 'evaluations', result['id']) or {'id': result['id'], 'delivery': row['id'],
+                'target': identity['id'], 'condition': condition, 'candidate': event['id'],
+                'stream': subscription['result_stream'], 'type': subscription.get('result_type', 'condition.confirmed'), 'outcome': 'pending'}
+            dbs.put(db, 'evaluations', result['id'], evaluation)
+            if evaluation['outcome'] == 'pending':
+                db.execute('UPDATE deliveries SET status=?,error=NULL WHERE id=?', ('evaluating', row['id']))
+    else:
+        folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if subscription.get('execution') else event_context.identity_directory(service['root'], identity)
+        config, _ = await asyncio.to_thread(event_context.configuration, folder, service['config'].get('global_tree'))
+        if 'mode' not in request:
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                stream = dbs.require(db, 'streams', event['stream'])
+            request['mode'] = event_context.delivery_mode(config, stream, subscription)
+        status=observed if observed is not None and (not ephemeral or observed['instance'].get('id')==recipient) else await execution_state.snapshot(service,recipient,runtime)
+        awaiting=bool(status['instance'].get('awaiting_event'))
+        if awaiting:request['mode']='inject'
+        with dbs.transaction(service['root']) as db:
+            current=db.execute('SELECT status,request FROM deliveries WHERE id=?',(row['id'],)).fetchone()
+            if current['status'] not in ('pending', 'admitting'):return
+            current_identity = dbs.require(db,'identities',identity['id'])
+            if current_identity['state'] in EXPLICIT_HOLD_STATES:
+                raise ValueError('identity is inactive; delivery retained')
+            if ephemeral:
+                ephemeral = lifecycle.current_job(db, dbs.require(db, 'ephemera', recipient))
+                recipient = ephemeral['id']
+            else:
+                identity = current_identity
+                recipient = identity['instance']
+            if current['request']:
+                cached=json.loads(current['request'])
+                if 'mode' in cached:request=cached
+            if awaiting:request['mode']='inject'
+            request['_recipient']=recipient
+            db.execute("UPDATE deliveries SET request=?,status='admitting' WHERE id=?",(dbs.canonical(request),row['id']))
+        try:
+            subject=ephemeral if subscription.get('execution') else identity
+            desired_compaction=config.get('compaction',subject.get('compaction',True))
+            if desired_compaction!=subject.get('compaction',True):
+                await runtime(service,'instances/'+recipient+'/configuration',{'compaction':desired_compaction})
+                with dbs.transaction(service['root']) as db:
+                    kind='ephemera' if subscription.get('execution') else 'identities'
+                    current=dbs.require(db,kind,subject['id']);current['compaction']=desired_compaction;dbs.put(db,kind,subject['id'],current)
+            await runtime(service, 'instances/' + recipient + '/inputs', {key:value for key,value in request.items() if key!='_recipient'})
+        except BaseException as error:
+            with dbs.transaction(service['root']) as db:
+                db.execute(
+                    "UPDATE deliveries SET status=CASE WHEN status='admitting' THEN 'pending' ELSE status END,error=? WHERE id=?",
+                    (str(error) or type(error).__name__, row['id']),
+                )
+            raise
+        with dbs.transaction(service['root']) as db:
+            db.execute('UPDATE deliveries SET status=?,error=NULL WHERE id=?', ('accepted', row['id']))
+
+
+
+async def revive_ephemeral(service, identity, body):
+    requested=body['id'];operation=body['operation'];text=body.get('text')
+    if not isinstance(operation,str) or not operation:raise ValueError('revival needs a stable operation ID')
+    if text is not None and (not isinstance(text,str) or not text.strip()):raise ValueError('revival text must be nonempty')
+    intent={'id':requested,'text':text}
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        original=dbs.require(db,'ephemera',requested)
+        if original['parent']!=identity:raise ValueError('ephemeral job belongs to another identity')
+        origin=job_lifecycle.job_origin(original)
+        ident=execution(service,'ephemeral:'+(original.get('parent_job') or identity)+':revive:'+operation)
+    lock=service.setdefault('spawn_locks',{}).setdefault('revive:'+origin,asyncio.Lock())
+    async with lock:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            parent, stations, _ = parentage.resolve(db, identity, original.get('parent_job'))
+            existing=dbs.get(db,'ephemera',ident)
+            current=lifecycle.current_job(db,original)
+        if parent['state']!='active':raise ValueError('identity hold prevents job revival')
+        if existing:
+            if existing.get('revival_request')!=intent:raise ValueError('revival operation reused with different content')
+            if existing.get('admission')=='creating':return await _admit_ephemeral(service,ident)
+            return execution_state.job_view(existing,await execution_state.snapshot(service,ident,runtime))
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            intents=[row for row in dbs.objects(db,'control_intents') if row['execution']==current['id']]
+        latest=max(intents,key=lambda row:row.get('sequence',0),default=None)
+        if latest and latest.get('identity')==identity and latest['action'] in ('pause','stop','delete') and latest['state'] in ('pending','applied'):
+            raise ValueError('explicit child hold prevents revival; delivery retained')
+        observed=await execution_state.snapshot(service,current['id'],runtime)
+        if observed['phase'] not in ('complete','failed'):raise RevivalUnavailable('only a completed or failed job can be revived; live/deleted/held work is not replaced')
+        folder=service['root']/'ephemera'/origin
+        if not (folder/'.knowledge').is_dir() or not (folder/'agent.json').is_file():
+            raise RevivalUnavailable('job artifacts were pruned; retained conversation cannot be revived')
+        try:
+            transcript=await runtime(service,'instances/'+current['id']+'/transcript')
+        except ValueError as error:
+            if str(error).startswith('HTTP 404'):raise RevivalUnavailable('retained job transcript was pruned') from error
+            raise
+        if (not isinstance(transcript,dict) or transcript.get('format')!='opencode.projected.v1'
+                or not isinstance(transcript.get('data',{}).get('info'),dict)
+                or not transcript['data'].get('messages')):
+            raise RevivalUnavailable('retained job transcript unavailable; refusing a blank revival')
+        retained={'format':transcript['format'],'data':transcript['data']}
+        if observed['phase']=='failed':
+            await execution_state.control(service,current['id'],'stop','revive:'+operation+':retire',runtime)
+        path=folder/'previous'/(current['id']+'.json')
+        event_context.atomic(path,json.dumps(transcript,ensure_ascii=False,indent=2)+'\n')
+        options=current['options']
+        controls={**options.get('policy',{}),**{key:options[key] for key in
+            ('priority','weight','instructions','parent_knowledge','notify_parent','agent_tools') if key in options},
+            'compaction':current['compaction'],'tools':options['station'].get('tools',['*'])}
+        backends=await runtime(service,'backends')
+        revive_backend=current['backend']
+        if revive_backend not in backends and not current.get('backend_explicit'):
+            revive_backend=None
+        # Resolve against current parent/station ceilings before reserving the successor.
+        spawning.resolve(service['config'],parent,stations,backends,
+            backend=revive_backend,station_id=current['station'],configuration=controls)
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db,'previous_transcripts',current['id'],{'execution':current['id'],'identity':identity,
+                'path':str(path),'native':False,'authorized_execution':ident,'job_origin':origin,'kind':'ephemeral'})
+        return await spawn(service,identity,text or 'Revived job is waiting for its parent message.',
+            'revive:'+operation,station_id=current['station'],backend=revive_backend,previous=current['id'],
+            configuration=controls,include_history=current.get('include_history',False),retained_history=retained,
+            start_waiting=text is None,revival_request=intent,parent_job=current.get('parent_job'))
+
+
+def evaluation_report(service, actor, body):
+    if not actor.get('ephemeral'):
+        raise ValueError('only the assigned ephemeral evaluator can report this result')
+    outcome = body['outcome']
+    if outcome not in ('confirmed', 'not_met', 'indeterminate'):
+        raise ValueError('invalid evaluation outcome')
+    evidence = body.get('evidence', [])
+    def _valid_evidence(item):
+        if isinstance(item, str):
+            return bool(item.strip())
+        if isinstance(item, dict):
+            return bool(item) and any(
+                (isinstance(v, str) and bool(v.strip())) or (not isinstance(v, str) and v is not None)
+                for v in item.values()
+            )
+        return False
+    if not isinstance(evidence, list) or (
+        outcome == 'confirmed' and (not evidence or not all(_valid_evidence(item) for item in evidence))
+    ):
+        raise ValueError('a confirmed finding needs evidence references')
+    with dbs.transaction(service['root']) as db:
+        evaluation = dbs.require(db, 'evaluations', actor['execution'])
+        if evaluation['outcome'] != 'pending':
+            if evaluation.get('report') != body:
+                raise ValueError('evaluation already has a different result')
+            return evaluation
+        evaluation.update(outcome=outcome, report=body, reported_at=time.time())
+        if outcome == 'confirmed':
+            event = publish_tx(db, evaluation['stream'], evaluation['type'], {
+                'condition': evaluation['condition'], 'candidate': evaluation['candidate'],
+                'evaluator': actor['execution'], 'evidence': evidence, 'finding': body.get('finding', '')},
+                actor['execution'], 'evaluation:' + actor['execution'], evaluation['candidate'])
+            evaluation['event'] = event['id']
+        dbs.put(db, 'evaluations', actor['execution'], evaluation)
+        db.execute('UPDATE deliveries SET status=? WHERE id=?', (outcome, evaluation['delivery']))
+        job=dbs.require(db,'ephemera',actor['execution'])
+        if job.get('completion')=='explicit':
+            execution_state.stage_control(db,service,actor['execution'],'complete','evaluation:'+actor['execution'],result=dbs.canonical(body))
+        return evaluation
+
+
+def event_subscriptions(service, actor, body, *, remove=False):
+    streams=body.get('streams',[])
+    if not isinstance(streams,list) or any(not isinstance(item,str) or not item for item in streams):
+        raise ValueError('streams must be a list of existing stream names')
+    event_type=body.get('type')
+    filters=body.get('equals',{})
+    if event_type is not None and not isinstance(event_type,str):raise ValueError('type must be text')
+    if not isinstance(filters,dict):raise ValueError('equals must be a mapping')
+    options={key:body[key] for key in ('condition','result_stream','result_type','evaluator_backend','evaluator_station','delivery_mode') if key in body}
+    if 'delivery_mode' in options:event_context.validate_delivery_mode(options['delivery_mode'])
+    if 'condition' in options:
+        if not isinstance(options['condition'],str) or not options['condition'].strip():raise ValueError('condition must be nonempty text')
+        if not isinstance(options.get('result_stream'),str):raise ValueError('condition needs a result_stream')
+        if any(not isinstance(value,str) or not value for key,value in options.items()):raise ValueError('subscription options must be nonempty text')
+    elif options.keys()-{'delivery_mode'}:raise ValueError('evaluator options require a condition')
+    semantic={key:value for key,value in options.items() if key in ('condition','result_stream','result_type')}
+    with dbs.transaction(service['root']) as db:
+        identity=dbs.require(db,'identities',actor['identity'])
+        ceiling=identity['definition'].get('subscribe',identity['publish'])
+        if options.get('condition'):
+            result_stream=dbs.require(db,'streams',options['result_stream'])
+            if '*' not in identity['publish'] and result_stream['id'] not in identity['publish']:raise ValueError('result stream publication is not granted')
+        location=disclosure.execution_location(db,identity,actor['execution'] if actor['ephemeral'] else None)
+        existing=dbs.objects(db,'subscriptions')
+        owned=lambda row: row.get('target')==identity['id'] and (row.get('execution')==actor['execution'] if actor['ephemeral'] else not row.get('execution'))
+        if remove:
+            removed=[]
+            for row in existing:
+                if not owned(row) or row['stream'] not in streams:continue
+                if actor['ephemeral'] and row['stream']=='agent.messages' and row['id'].startswith('messages.'):continue
+                if event_type is not None and row.get('type')!=event_type:continue
+                if filters and row.get('equals')!=filters:continue
+                row['enabled']=False;dbs.put(db,'subscriptions',row['id'],row)
+                db.execute("UPDATE deliveries SET status='cancelled',error='subscription disabled' WHERE subscription=? AND status='pending'",(row['id'],))
+                removed.append(row)
+            return removed
+        if not streams:return [row for row in existing if owned(row) and row.get('enabled',True)]
+        prepared=[]
+        for stream in dict.fromkeys(streams):
+            definition=dbs.require(db,'streams',stream)
+            owned_lifecycle=False
+            if stream.startswith('agent.lifecycle.'):
+                origin=stream[len('agent.lifecycle.'):];job=dbs.get(db,'ephemera',origin)
+                if not job or not parentage.owns(actor,job,db):raise ValueError('lifecycle stream belongs to another identity')
+                owned_lifecycle=True
+            inherited=any(row.get('target')==identity['id'] and row['stream']==stream and row.get('enabled',True) for row in existing)
+            if '*' not in ceiling and stream not in ceiling and not inherited and not owned_lifecycle and definition.get('owner') != identity['id'] and not (definition.get('system') and definition.get('public_metadata')):raise ValueError('stream subscription is not granted')
+            grants.validate_message(bool(definition.get('local_only')),location)
+            if options.get('condition') and definition.get('local_only') and not result_stream.get('local_only'):
+                raise ValueError('local-only semantic subscription requires a local-only result_stream')
+            forced={}
+            if stream.startswith('mailbox.'):raise ValueError('mailbox streams are not agent inboxes')
+            if stream=='agent.messages':forced={'payload.to':actor['execution'] if actor['ephemeral'] else identity['id']}
+            if stream=='agent.jobs':
+                parent_job=dbs.require(db,'ephemera',actor['execution']) if actor['ephemeral'] else None
+                forced={'payload.parent':parent_job.get('origin',parent_job['id']) if parent_job else identity['id']}
+            if stream=='agent.lifecycle':forced={'payload.identity':identity['id']}
+            if stream=='user.messages':forced={'publisher':actor['execution'] if actor['ephemeral'] else identity['id']}
+            if any(key in filters and filters[key]!=value for key,value in forced.items()):raise ValueError('event filter exceeds addressed stream grant')
+            equals={**filters,**forced}
+            equivalent=next((row for row in existing if owned(row) and row['stream']==stream and row.get('type')==event_type
+                and row.get('equals',{})==equals and {key:row[key] for key in ('condition','result_stream','result_type') if key in row}==semantic
+                and not row.get('action')),None)
+            if equivalent:
+                equivalent.update(enabled=True,**options);prepared.append(equivalent);continue
+            mandatory=next((row for row in existing if row['id']=='messages.'+actor['execution']),None)
+            if actor['ephemeral'] and stream=='agent.messages' and not semantic and event_type in (None,'message.sent') and equals==forced and mandatory:
+                mandatory.update(options);prepared.append(mandatory);continue
+            key='events.'+dbs.digest([actor['execution'],stream,event_type,equals,*([semantic] if semantic else [])])
+            row={'id':key,'stream':stream,'target':identity['id'],'enabled':True,'equals':equals,**options}
+            if actor['ephemeral']:row['execution']=actor['execution']
+            if event_type is not None:row['type']=event_type
+            prepared.append(row)
+        for row in prepared:
+            if not remove:row.pop('system_default',None)
+            dbs.put(db,'subscriptions',row['id'],row)
+        return prepared
+
+
+def ensure_system_subscriptions(db, subject=None, *, ephemeral=False):
+    if subject is None:
+        for row in dbs.objects(db,'subscriptions'):
+            if row.get('system_default') and row['stream']=='system.tools' and row.get('enabled',True):
+                row['enabled']=False
+                dbs.put(db,'subscriptions',row['id'],row)
+                db.execute("UPDATE deliveries SET status='cancelled',error='catalog refresh does not wake agents' WHERE subscription=? AND status='pending'",(row['id'],))
+        for identity in dbs.objects(db,'identities'):ensure_system_subscriptions(db,identity)
+        for job in dbs.objects(db,'ephemera'):ensure_system_subscriptions(db,job,ephemeral=True)
+        return
+    if subject.get('state')=='deleted':return
+    owner=subject['parent'] if ephemeral else subject['id']
+    origin=job_lifecycle.job_origin(subject) if ephemeral else subject['id']
+    for stream in dbs.objects(db,'streams'):
+        if stream['id']=='system.tools':continue  # MCP refreshes catalogs without model work.
+        if not stream.get('system') or not stream.get('public_metadata'):continue
+        key='system.'+dbs.digest([stream['id'],'job' if ephemeral else 'identity',origin])
+        if dbs.get(db,'subscriptions',key) is not None:continue  # disabled records are opt-out tombstones
+        row={'id':key,'stream':stream['id'],'target':owner,'system_default':True}
+        if ephemeral:row['execution']=lifecycle.current_job(db,subject)['id']
+        dbs.put(db,'subscriptions',key,row)
+
+
+def tool_catalog_revision(service):
+    from .mcp import TOOLS
+    providers={}
+    for key,value in service['config'].get('tool_providers',{}).items():
+        try:
+            providers[key]=importlib.import_module(value['module']).catalog(value)
+        except Exception as error:
+            providers[key]={'error':type(error).__name__}
+    file_grant_fields=('directory','filesystem_roots','read_paths','write_paths','knowledge_read','knowledge_write','forbidden_roots')
+    with dbs.transaction(service['root']) as db:
+        stations={row['id']:row for row in dbs.objects(db,'stations')}
+        identities={row['id']:row for row in dbs.objects(db,'identities')}
+        scope_grants={}
+        for identity in identities.values():
+            definition=identity['definition'];station=stations.get(identity['station'],{})
+            station_grants={f:station.get(f) for f in file_grant_fields if f in station}
+            scope_grants['identity:'+identity['id']]=dbs.digest([definition.get('agent_tools',station.get('agent_tools',['*'])),definition.get('tool_providers',[]),station_grants])
+        for job in dbs.objects(db,'ephemera'):
+            parent=identities.get(job['parent'],{})
+            definition=parent.get('definition',{});station=stations.get(job['station'],{})
+            station_grants={f:station.get(f) for f in file_grant_fields if f in station}
+            scope_grants['job:'+job['id']]=dbs.digest([job.get('options',{}).get('agent_tools',definition.get('agent_tools',station.get('agent_tools',['*']))),definition.get('tool_providers',[]),station_grants])
+        old=dbs.get(db,'service_status','tool_catalog')
+        previous=(old or {}).get('grants',{})
+        revision=(old or {}).get('grant_revision',0)+int(any(key in previous and previous[key]!=value for key,value in scope_grants.items()))
+        version=dbs.digest({'core':TOOLS,'providers':providers,'grant_revision':revision})
+        if not old or old['version']!=version:
+            dbs.put(db,'streams','system.tools',{'id':'system.tools','system':True,'public_metadata':True})
+            ensure_system_subscriptions(db)
+            event=publish_tx(db,'system.tools','tools.changed',{'version':version},'system',None)
+            old={'version':version,'seq':event['seq']}
+        old.update(grants=scope_grants,grant_revision=revision)
+        dbs.put(db,'service_status','tool_catalog',old)
+    if service.get('wake') is not None:service['wake'].set()
+    return {'version':old['version'],'seq':old['seq']}
+
+
+async def suspended_tool(request, service, actor, name, body):
+    """A disconnected MCP client leaves durable wait authority, not an orphan reader."""
+    async def disconnected():
+        while request.transport is not None and not request.transport.is_closing():
+            await asyncio.sleep(.5)
+    operation=asyncio.create_task(tool(service,actor,name,body))
+    pending=service.setdefault('suspended_tools',set());pending.add(operation)
+    disconnect=asyncio.create_task(disconnected())
+    try:
+        done,_=await asyncio.wait((operation,disconnect),return_when=asyncio.FIRST_COMPLETED)
+        if operation in done:return await operation
+        raise asyncio.CancelledError()
+    finally:
+        operation.cancel();disconnect.cancel()
+        await asyncio.gather(operation,disconnect,return_exceptions=True)
+        pending.discard(operation)
+
+
+async def wait_for_admission(service, actor, body, observed):
+    """Suspend the tool until an event is actually in the native session."""
+    operation='wait:'+actor['execution']+':'+str(body.get('id') or secrets.token_hex(16))
+    with dbs.transaction(service['root']) as db:
+        waiting=dbs.get(db,'tool_waits',operation)
+        if waiting is None:
+            waiting={'id':operation,'after':observed['revision'],
+                     'admitted':[r['id'] for r in observed['requests'] if r['state']!='queued']}
+            dbs.put(db,'tool_waits',operation,waiting)
+    if waiting.get('complete'):return None
+    await execution_state.control(service,actor['execution'],'wait',operation,runtime,
+                                  after_requests=waiting['admitted'])
+    async def ready():
+        status=await execution_state.snapshot(service,actor['execution'],runtime)
+        if status['phase'] in ('stopped','deleted','complete','cancelled','exhausted','failed'):
+            raise ValueError('execution ended while waiting')
+        if status['phase']=='paused':return False
+        return any(r['id'] not in waiting['admitted'] and
+                   (r['state']=='running' or r.get('admitted_at')) for r in status['requests'])
+    if not await ready():
+        async for event in runtime_feed.iter_lifecycle_events(
+                service['config']['runtime_url'],service['runtime_token'],
+                after=waiting['after'],owner=actor['execution'],
+                sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0)):
+            if await ready():break
+    with dbs.transaction(service['root']) as db:
+        waiting['complete']=True
+        dbs.put(db,'tool_waits',operation,waiting)
+    return None
+
+
+async def tool(service, actor, name, body):
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        identity = dbs.require(db, 'identities', actor['identity'])
+    catalog_request=name in ('catalog','provider_tools','version')
+    # Native MCP discovery runs during creation/rebinding and must not depend on
+    # the worker whose startup it is enabling. Calls still honor runtime holds.
+    if identity['state']=='deleted' or (not catalog_request and identity['state']!='active'):
+        raise ValueError('identity is inactive')
+    if not actor['ephemeral'] and identity['instance'] != actor['execution']:
+        raise ValueError('execution has been retired')
+    if actor['ephemeral']:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            ephemeral = dbs.require(db, 'ephemera', actor['execution'])
+        if not catalog_request:
+            observed=await execution_state.snapshot(service,actor['execution'],runtime)
+            if execution_state.job_view(ephemeral,observed)['state'] not in ('idle','queued','running','waiting'):
+                raise ValueError('ephemeral execution is not active in runtime')
+    if not catalog_request and not actor['ephemeral']:
+        observed=await execution_state.snapshot(service,actor['execution'],runtime)
+        if observed['phase'] not in ('idle','queued','running','waiting'):
+            raise ValueError('identity execution is not active in runtime')
+    sender = actor['execution'] if actor['ephemeral'] else actor['identity']
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        binding = dbs.require(db, 'stations', ephemeral.get('station', identity['station']) if actor['ephemeral'] else identity['station'])
+    if not catalog_request:
+        binding=dict(observed['instance'].get('station',binding))
+    else:
+        # Discovery cannot wait for the native worker it is starting. Include
+        # actor-owned storage in its declared grants without contacting runtime.
+        binding=dict(binding)
+        folder=(service['root']/'ephemera'/ephemeral.get('origin',ephemeral['id']) if actor['ephemeral']
+                else Path(identity['private_tree']).parent if identity.get('private_tree') else None)
+        if folder is not None:
+            for field in ('knowledge_read','knowledge_write'):
+                binding[field]=list(dict.fromkeys([*binding.get(field,[]),str(folder)]))
+            grants.validate_station_config(binding,[actor['identity']],service.get('config',{}))
+    if service.get('config', {}).get('protected_roots'):
+        denied = grants.forbidden_roots([actor['identity']], service.get('config', {}))
+        if denied:
+            binding['forbidden_roots'] = list(dict.fromkeys([*binding.get('forbidden_roots', []), *denied]))
+    if name=='version':
+        return tool_catalog_revision(service)
+    providers = []
+    for key in identity['definition'].get('tool_providers', []):
+        provider = service['config'].get('tool_providers', {}).get(key)
+        if not isinstance(provider,dict):continue
+        try:
+            adapter=importlib.import_module(provider['module'])
+            bound=adapter.bind(provider,binding) if hasattr(adapter,'bind') else provider
+            catalog=adapter.catalog(bound)
+        except Exception as error:
+            with dbs.transaction(service['root']) as db:
+                status_key='tool_provider:'+identity['id']+':'+key
+                status={'ok':False,'provider':key,'error':type(error).__name__}
+                if dbs.get(db,'service_status',status_key)!=status:dbs.put(db,'service_status',status_key,status)
+            continue
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            recovered=dbs.get(db,'service_status','tool_provider:'+identity['id']+':'+key)
+        if recovered is not None:
+            with dbs.transaction(service['root']) as db:
+                db.execute("DELETE FROM objects WHERE kind='service_status' AND id=?",('tool_provider:'+identity['id']+':'+key,))
+        providers.append((bound,adapter,catalog))
+    granted=identity['definition'].get('agent_tools',binding.get('agent_tools',['*'])) if not actor['ephemeral'] else ephemeral.get('options',{}).get('agent_tools',identity['definition'].get('agent_tools',binding.get('agent_tools',['*'])))
+    allowed=lambda tool_name:'*' in granted or tool_name in granted
+    provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
+    if name=='catalog':
+        from .mcp import TOOLS
+        return [item for item in TOOLS if allowed(item['name'])]+provider_catalog
+    if name == 'provider_tools':return provider_catalog
+    if not allowed(name):raise ValueError('agent tool is not granted')
+    if name in ('create_stream','configure_source','list_sources','remove_source'):
+        from . import event_resources
+        result=await asyncio.to_thread(event_resources.manage,service,actor,identity,binding,name,body)
+        if service.get('wake'):service['wake'].set()
+        return result
+    for provider,adapter,catalog in providers:
+        if name in {item['name'] for item in catalog}:
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                transfer = dbs.get(db, 'imports', identity['id'])
+            if transfer and transfer['state'] != 'active':
+                raise ValueError('provider calls are disabled until the staged identity is activated')
+            result = await asyncio.to_thread(adapter.call, provider, name, body)
+            if hasattr(adapter, 'events'):
+                try:
+                    for observation in adapter.events(provider, name, body, result):
+                        publish(service, {'stream': provider['receipt_stream'], 'type': observation['type'],
+                            'payload': {**observation['payload'], 'sender': sender}}, sender)
+                except Exception as error:
+                    warning={'receipt_warning':'Receipt publication failed after the provider returned. Preserve the effect status below; do not repeat an accepted effect.',
+                             'receipt_error':type(error).__name__}
+                    return {**result,**warning} if isinstance(result,dict) else {'result':result,**warning}
+            return result
+    if name=='obligations':
+        return obligations.list_owned(service['root'],actor['identity'])
+    if name=='finish_obligation':
+        record=obligations.finish(service['root'],actor['identity'],body['id'])
+        return {key:record[key] for key in ('id','identity','state','finished_at') if key in record}
+    if name == 'read_previous_transcript':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            allowed = [item for item in dbs.objects(db, 'previous_transcripts')
+                if item['identity'] == actor['identity'] and (not actor['ephemeral']
+                    or item.get('job_origin') == ephemeral.get('origin',actor['execution']))]
+        selected = next((item for item in allowed if item['execution'] == body.get('execution')), None) if body.get('execution') else (next((item for item in reversed(allowed) if actor['ephemeral'] or item['kind']=='persistent'),None))
+        if selected is None:
+            raise ValueError('no authorized previous transcript')
+        if selected.get('native'):
+            data=await runtime(service,'instances/'+selected['execution']+'/transcript')
+            inputs=await runtime(service,'instances/'+selected['execution']+'/requests')
+            return {**data,'unfinished_inputs':[r for r in inputs if r['state'] not in ('complete','cancelled')]}
+        return json.loads(Path(selected['path']).read_text())
+    if name in ('schedule_event', 'schedules', 'cancel_schedule'):
+        if actor['ephemeral']:
+            raise ValueError('persistent schedules require a persistent identity')
+        prefix = 'schedule.' + identity['id'] + '.'
+        if name == 'schedules':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return [item for item in dbs.objects(db, 'sources') if item['id'].startswith(prefix)]
+        supplied = named(body['id'])
+        ident = supplied if supplied.startswith(prefix) else prefix + supplied
+        if name == 'cancel_schedule':
+            with dbs.transaction(service['root']) as db:
+                source = dbs.require(db, 'sources', ident)
+                source['enabled'] = False
+                for event in dbs.events(db):
+                    if event['publisher'] == 'source:' + ident:
+                        db.execute("UPDATE deliveries SET status='cancelled',error='schedule cancelled' WHERE event=? AND status='pending'", (event['id'],))
+                dbs.put(db, 'sources', ident, source)
+                return {'id':ident,'enabled':False,'stream':source['stream']}
+        if not isinstance(body.get('message'), str) or not body['message'].strip():
+            raise ValueError('schedule needs the retained user instruction')
+        source = {**body, 'id': ident, 'owner': identity['id'], 'kind': 'timer', 'stream': 'agent.schedule.' + identity['id']}
+        if len([key for key in ('at', 'daily', 'every_seconds','cron') if key in source]) != 1:
+            raise ValueError('select one schedule: at, daily, cron or every_seconds')
+        sources.timer(source, None, time.time())
+        local_only = bool(binding.get('local_only') or identity.get('local_only') or identity.get('disclosure_local_only'))
+        with dbs.transaction(service['root']) as db:
+            stream = source['stream']
+            existing_stream = dbs.get(db, 'streams', stream) or {'id': stream}
+            dbs.put(db, 'streams', stream, {**existing_stream, 'id': stream, 'owner': identity['id'], **({'local_only': True} if local_only or existing_stream.get('local_only') else {})})
+            dbs.put(db, 'subscriptions', stream, {'id': stream, 'stream': stream, 'target': identity['id']})
+            prior = dbs.get(db, 'sources', ident)
+            schedule_keys = ('at', 'daily', 'every_seconds', 'cron', 'timezone', 'missed')
+            if prior is None or any(prior.get(k) != source.get(k) for k in schedule_keys):
+                db.execute("DELETE FROM objects WHERE kind IN ('cursors','source_status') AND id=?", (ident,))
+            saved=dbs.put(db, 'sources', ident, source)
+        return {'enabled':saved.get('enabled',True),**{key:saved[key] for key in ('id','stream','at','daily','every_seconds','cron','timezone','missed') if key in saved}}
+    if name == 'read_event':
+        ident = named(body['id'])
+        folder = service['root'] / 'ephemera' / ephemeral.get('origin',actor['execution']) if actor['ephemeral'] else event_context.identity_directory(service['root'], identity)
+        path = folder / 'events' / (ident + '.json')
+        if not path.is_file():
+            raise ValueError("event is not in this agent's delegated event archive")
+        return json.loads(path.read_text())
+    if name == 'list_subscriptions':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            return [{k:v for k,v in row.items() if k in
+                     ('id','stream','enabled','type','equals','delivery_mode','condition','result_stream','result_type')}
+                    for row in dbs.objects(db,'subscriptions')
+                    if row.get('target') == identity['id'] and
+                    (row.get('execution') == actor['execution'] if actor['ephemeral'] else
+                     not row.get('execution') or row.get('execution') == actor['execution'])]
+    if name in ('subscribe_events','unsubscribe_events','wait_for_events'):
+        if name=='subscribe_events' and body.get('condition'):
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                parent,stations,_=parentage.resolve(db,actor['identity'],actor['execution'] if actor['ephemeral'] else None)
+                watched_local=any((dbs.get(db,'streams',s) or {}).get('local_only') for s in body.get('streams',[]) if isinstance(s,str))
+            if watched_local:
+                parent={**parent,'local_only':True}
+            spawning.resolve(service['config'],parent,stations,await runtime(service,'backends'),
+                backend=body.get('evaluator_backend'),station_id=body.get('evaluator_station'))
+        subscriptions=event_subscriptions(service,actor,body,remove=name=='unsubscribe_events')
+        if name!='wait_for_events':return {'subscriptions':subscriptions}
+        return await wait_for_admission(service,actor,body,observed)
+    if name=='complete_job':
+        if not actor['ephemeral']:raise ValueError('only an ephemeral job can complete itself')
+        result=body.get('result')
+        if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')
+        operation='complete:'+actor['execution']+':'+str(body.get('id') or 'job')
+        status=await execution_state.control(service,actor['execution'],'complete',operation,runtime,result=result)
+        from . import tool_views
+        return {**tool_views.job(ephemeral,status),'result':result}
+    if name == 'emit_event':
+        if '*' not in identity['publish'] and body['stream'] not in identity['publish']:
+            raise ValueError('stream publication is not granted')
+        event=publish(service, body, sender)
+        return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},'accepted':True}
+    if name == 'send_message':
+        if not isinstance(body.get('to'), str) or not body['to']:
+            raise ValueError('recipient is required')
+        if not isinstance(body.get('text'), str):
+            raise ValueError('message text must be a string')
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            target = dbs.get(db, 'identities', body['to'])
+            ephemeral = dbs.get(db, 'ephemera', body['to'])
+            if ephemeral:ephemeral=lifecycle.current_job(db,ephemeral)
+            if body['to'] == 'user':
+                stream = 'user.messages'
+            elif body['to'].startswith('mailbox:'):
+                mailbox = body['to'][8:]
+                dbs.require(db, 'mailboxes', mailbox)
+                stream = 'mailbox.' + mailbox
+            elif target and target['state'] != 'deleted':
+                stream = 'agent.messages'
+            elif ephemeral and ephemeral.get('state') != 'deleted':
+                stream = 'agent.messages'
+            else:
+                raise ValueError('recipient is unavailable')
+        event=publish(service, {'stream': stream, 'type': 'message.sent',
+            'payload': {'to': body['to'], 'text': body['text'], 'reply_to': body.get('reply_to')},
+            'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
+        return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},
+                'accepted':True,'to':body['to'],'delivery':'not_confirmed'}
+    if name == 'inbox':
+        after = body.get('after', 0)
+        if after is None:
+            after = 0
+        if type(after) is not int or after < 0:
+            raise ValueError('after must be a non-negative integer')
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            location=disclosure.execution_location(db,identity,actor['execution'] if actor['ephemeral'] else None)
+            return [event for event in dbs.events(db, 'agent.messages', after)
+                    if disclosure.readable(db,event,location) and event['payload'].get('to') in ({item['id'] for item in dbs.objects(db,'ephemera') if item.get('origin',item['id'])==ephemeral.get('origin',sender)} if actor['ephemeral'] else {sender})]
+    if name == 'list_streams':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            location = disclosure.execution_location(db, identity, actor['execution'] if actor['ephemeral'] else None)
+            return [stream for stream in dbs.objects(db, 'streams') if ('*' in identity['publish'] or stream['id'] in identity['publish']) and (not stream.get('local_only') or location == 'local')]
+    if name == 'list_backends':
+        if body:
+            raise ValueError('list_backends accepts no arguments')
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
+        parent_station = stations.get(parent['station'], {})
+        local_only = bool(
+            binding.get('local_only')
+            or parent_station.get('local_only')
+            or parent.get('local_only')
+            or parent.get('disclosure_local_only')
+        )
+        return spawning.public_backends(await runtime(service, 'backends'), local_only=local_only)
+    if name=='revive_ephemeral':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            if not parentage.owns(actor, dbs.require(db,'ephemera',body['id']), db):
+                raise ValueError('ephemeral job belongs to another parent')
+        from . import tool_views
+        return tool_views.job(await revive_ephemeral(service,actor['identity'],body))
+    if name in ('ephemeral_status','control_ephemeral'):
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            child = dbs.require(db, 'ephemera', body['id'])
+            if not parentage.owns(actor, child, db):
+                raise ValueError('ephemeral job belongs to another identity')
+            current=lifecycle.current_job(db,child)
+        if name=='control_ephemeral':
+            if body.get('action') not in ('pause','resume','stop','delete'):
+                raise ValueError('control_ephemeral action must be pause, resume, stop or delete')
+            observed=await execution_state.control(service,current['id'],body['action'],body.get('operation') or dbs.identifier('control'),runtime,actor['identity'])
+        else:observed=await execution_state.snapshot(service,current['id'],runtime)
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            controls=[r for r in dbs.objects(db,'control_intents') if r['execution']==current['id']]
+        from . import tool_views
+        return tool_views.job(current,observed,requested=child['id'],controls=controls)
+    if name == 'spawn_ephemeral':
+        from . import tool_views
+        return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=body.get('configuration'), parent_job=actor['execution'] if actor['ephemeral'] else None))
+    if name == 'report_evaluation':
+        result=evaluation_report(service, actor, body)
+        if ephemeral.get('completion')=='explicit':
+            await execution_state.control(service,actor['execution'],'complete','evaluation:'+actor['execution'],runtime,
+                result=dbs.canonical(body))
+        return result
+    raise ValueError('unknown agent tool')
+
+
+async def poll_source(service, source):
+    lock = service['source_locks'].setdefault(source['id'], asyncio.Lock())
+    async with lock:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            current=dbs.get(db,'sources',source['id'])
+            if current is None or not current.get('enabled',True):return
+            source=current
+            cursor = dbs.get(db, 'cursors', source['id'])
+        try:
+            observations, following = await asyncio.to_thread(sources.poll, source, cursor, time.time())
+            with dbs.transaction(service['root']) as db:
+                if dbs.get(db,'sources',source['id'])!=source:return
+                for observation in observations:
+                    epoch=str(source['generation'])+':' if 'generation' in source else ''
+                    publish_tx(db, source['stream'], observation['type'], observation['payload'],
+                        'source:' + source['id'], 'source:' + source['id'] + ':' + epoch + observation['key'])
+                dbs.put(db, 'cursors', source['id'], following)
+                dbs.put(db, 'source_status', source['id'], {'ok': True, 'observed_at': time.time()})
+        except Exception as error:
+            with dbs.transaction(service['root']) as db:
+                if dbs.get(db,'sources',source['id'])!=source:return
+                dbs.put(db, 'source_status', source['id'], {'ok': False, 'error': str(error), 'observed_at': time.time()})
+
+
+async def sources_tick(service):
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        configured = dbs.objects(db, 'sources')
+    await asyncio.gather(*(poll_source(service, source) for source in configured if source.get('enabled', True)))
+
+
+def _is_permanent_rejection(error):
+    return isinstance(error, ValueError) and not str(error).startswith(('HTTP 5', 'HTTP 404', 'HTTP 408', 'HTTP 409', 'HTTP 429'))
+
+
+def validate_station_fields(station, *, require_directory=False):
+    if not isinstance(station, dict):
+        raise ValueError('station must be a mapping')
+    if require_directory:
+        raw = station.get('directory')
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError('station directory must exist')
+        try:
+            path = Path(raw).expanduser().resolve(strict=True)
+        except OSError as error:
+            raise ValueError('station directory must exist') from error
+        if not path.is_dir():
+            raise ValueError('station directory must exist')
+        station['directory'] = str(path)
+    for field_name in ('tools', 'agent_tools'):
+        if field_name in station:
+            value = station[field_name]
+            if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                raise ValueError(f'station {field_name} must be a string list')
+    if 'mcp' in station and not isinstance(station['mcp'], dict):
+        raise ValueError('station mcp must be a mapping')
+    for field_name in ('filesystem_roots', 'read_paths', 'knowledge_read', 'knowledge_write', 'forbidden_roots'):
+        if field_name in station:
+            value = station[field_name]
+            if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() or '\x00' in item for item in value):
+                raise ValueError(f'station {field_name} must be a list of paths')
+    for field_name in ('knowledge', 'local_only'):
+        if field_name in station and type(station[field_name]) is not bool:
+            raise ValueError(f'station {field_name} must be boolean')
+    if require_directory and station.get('knowledge', True) and station.get('knowledge_project'):
+        kp = station['knowledge_project']
+        if not isinstance(kp, str) or not (Path(kp).expanduser() / '.knowledge').is_dir():
+            raise ValueError('configured knowledge_project has no knowledge tree')
+    return station
+
+
+def _identity_instance_payload(service, record, station):
+    body = record['definition']
+    return {'id': record['instance'], 'backend': record['backend'],
+        'station': station_binding(service, station, record['instance'], event_context.identity_knowledge(service['root'], record), lineage=[record['id']]),
+        'compaction': record['compaction'],
+        'priority': body.get('priority', 0), 'weight': body.get('weight', 1), 'title': body.get('name', record['id']),
+        **({'privacy': body['privacy']} if 'privacy' in body else {}),
+        **({'history': body['history']} if 'history' in body else {})}
+
+
+async def _activate_identity(service, record):
+    with dbs.transaction(service['root']) as db:
+        current=dbs.require(db,'identities',record['id'])
+        action={'paused':'pause','stopped':'stop','deleted':'delete'}.get(current['state'])
+        if action:
+            operation='create:'+current['instance']+':'+action
+            execution_state.stage_control(db,service,current['instance'],action,operation)
+    if action:
+        await execution_state.control(service,current['instance'],action,operation,runtime)
+    with dbs.transaction(service['root']) as db:
+        active=dbs.require(db,'identities',record['id'])
+        active['admission']='accepted';active.pop('error',None)
+        if active['state']=='creating':active['state']='active'
+        dbs.put(db,'identities',active['id'],active)
+        if dbs.get(db,'subscriptions','messages.'+active['id']) is None:
+            dbs.put(db,'subscriptions','messages.'+active['id'],{'id':'messages.'+active['id'],'stream':'agent.messages',
+                'type':'message.sent','target':active['id'],'equals':{'payload.to':active['id']}})
+        lifecycle.ensure_subscriptions(db)
+        ensure_system_subscriptions(db,active)
+    return active
+
+
+def _cleanup_creating_identity(service, ident, instance):
+    with dbs.transaction(service['root']) as db:
+        current = dbs.get(db, 'identities', ident)
+        if current and current.get('admission', current.get('state')) == 'creating':
+            db.execute("DELETE FROM objects WHERE kind='identities' AND id=?", (ident,))
+            db.execute("DELETE FROM objects WHERE kind='actors' AND id=?", (instance,))
+
+
+async def reconcile_creating_identities(service):
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        creating = [item for item in dbs.objects(db, 'identities') if item.get('state') == 'creating' or item.get('admission')=='creating']
+    for record in creating:
+        absent = False
+        try:
+            try:
+                await execution_state.snapshot(service,record['instance'],runtime)
+            except Exception as error:
+                if not lifecycle.not_found(error):raise
+                absent = True
+            if absent:
+                with contextlib.closing(dbs.connect(service['root'])) as db:
+                    station = dbs.require(db, 'stations', record['station'])
+                payload = _identity_instance_payload(service, record, station)
+                await runtime(service, 'instances', payload)
+            await _activate_identity(service, record)
+        except Exception as error:
+            cleanup = False
+            if absent and _is_permanent_rejection(error):
+                # A failed create acknowledgement can race a committed lower
+                # execution. Delete upper admission only while absence is known.
+                try:
+                    await execution_state.snapshot(service,record['instance'],runtime)
+                except Exception as probe_error:
+                    cleanup = lifecycle.not_found(probe_error)
+            if cleanup:
+                _cleanup_creating_identity(service, record['id'], record['instance'])
+                with dbs.transaction(service['root']) as db:
+                    dbs.put(db, 'service_status', 'identity_create_error:' + record['id'],
+                            {'ok': False, 'identity': record['id'], 'error': str(error), 'at': time.time()})
+            else:
+                with dbs.transaction(service['root']) as db:
+                    current = dbs.get(db, 'identities', record['id'])
+                    if current and current.get('admission', current.get('state')) == 'creating':
+                        current['error'] = str(error)
+                        dbs.put(db, 'identities', record['id'], current)
+
+
+async def _restore_runtime_state(service, instance, ident, target_state, control_id):
+    action = {'active': 'resume', 'paused': 'pause'}.get(target_state)
+    if action is None:
+        return
+    try:
+        await execution_state.control(service,instance,action,control_id,runtime)
+    except Exception:
+        with dbs.transaction(service['root']) as db:
+            execution_state.stage_control(db, service, instance, action, control_id)
+
+
+async def _rollback_backend_change(service, existing, error, *, stopped=False):
+    ident = existing['identity']
+    instance = existing['instance']
+    operation = existing['id']
+    target_state = existing.get('previous_state', 'active')
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        current_identity = dbs.get(db, 'identities', ident)
+    if current_identity and current_identity.get('state') in ('deleted', 'paused', 'stopped'):
+        target_state = current_identity['state']
+    if stopped and target_state in ('active', 'paused'):
+        await _restore_runtime_state(service, instance, ident, target_state, operation + '.rollback.' + {'active': 'resume', 'paused': 'pause'}[target_state])
+    with dbs.transaction(service['root']) as db:
+        identity = dbs.get(db, 'identities', ident)
+        if identity and identity.get('state') == 'reconfiguring':
+            identity['state'] = target_state
+            dbs.put(db, 'identities', ident, identity)
+        receipt = dbs.get(db, 'backend_changes', operation) or dict(existing)
+        receipt.update(state='failed', error=str(error))
+        dbs.put(db, 'backend_changes', operation, receipt)
+
+
+def _record_backend_change_error(service, operation, error):
+    with dbs.transaction(service['root']) as db:
+        receipt = dbs.get(db, 'backend_changes', operation)
+        if receipt and receipt.get('state') == 'applying':
+            receipt['error'] = str(error)
+            dbs.put(db, 'backend_changes', operation, receipt)
+
+
+async def _apply_backend_change(service, existing, backends):
+    ident = existing['identity']
+    instance = existing['instance']
+    operation = existing['id']
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        identity = dbs.require(db, 'identities', ident)
+        station = dbs.get(db, 'stations', existing['station'])
+    if identity.get('state') == 'deleted':
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db, 'backend_changes', operation, {**existing, 'state': 'superseded', 'error': 'identity deleted'})
+        return identity
+    if station is None:
+        err = ValueError('unknown station: ' + str(existing['station']))
+        await _rollback_backend_change(service, existing, err, stopped=False)
+        raise err
+    if existing['backend'] not in backends:
+        err = ValueError('unknown backend')
+        await _rollback_backend_change(service, existing, err, stopped=False)
+        raise err
+    try:
+        grants.validate_station_config(station, [ident], service['config'])
+        prepared_binding = (station_binding(service, station, instance, event_context.identity_knowledge(service['root'], identity), lineage=[ident])
+                            if existing.get('station_explicit', True) and not existing.get('runtime_binding') else None)
+    except Exception as error:
+        if _is_permanent_rejection(error):
+            await _rollback_backend_change(service, existing, error, stopped=False)
+        else:
+            _record_backend_change_error(service, operation, error)
+        raise
+    binding_body = existing.get('runtime_binding')
+    if binding_body is None:
+        binding_body = {'id': 'binding_' + dbs.digest([str(service['root']), instance, operation])[:32], 'backend': existing['backend']}
+        if prepared_binding is not None:
+            binding_body['station'] = prepared_binding
+        with dbs.transaction(service['root']) as db:
+            change = dbs.require(db, 'backend_changes', operation)
+            binding_body = change.setdefault('runtime_binding', binding_body)
+            dbs.put(db, 'backend_changes', operation, change)
+    try:
+        await execution_state.control(service,instance,'stop',operation+'.stop',runtime)
+    except Exception as error:
+        if _is_permanent_rejection(error):
+            await _rollback_backend_change(service, existing, error, stopped=False)
+        else:
+            _record_backend_change_error(service, operation, error)
+        raise
+    try:
+        await runtime(service, 'instances/' + instance + '/binding', binding_body)
+    except Exception as error:
+        if _is_permanent_rejection(error):
+            await _rollback_backend_change(service, existing, error, stopped=True)
+        else:
+            _record_backend_change_error(service, operation, error)
+        raise
+    with dbs.transaction(service['root']) as db:
+        current_identity = dbs.require(db, 'identities', ident)
+        desired_state = existing.get('previous_state', 'active')
+        if current_identity.get('state') in ('deleted', 'paused', 'stopped'):
+            desired_state = current_identity['state']
+        restore_action = {'active': 'resume', 'paused': 'pause'}.get(desired_state)
+        if restore_action is not None:
+            execution_state.stage_control(db,service,instance,restore_action,operation+'.'+restore_action)
+    if restore_action is not None:
+        try:
+            await execution_state.control(service,instance,restore_action,operation+'.'+restore_action,runtime)
+        except Exception as error:
+            _record_backend_change_error(service, operation, error)
+            raise
+    folder = event_context.identity_directory(service['root'], identity)
+    config_path = folder / 'agent.json'
+    if config_path.exists():
+        config = json.loads(config_path.read_text())
+        config['backend'] = existing['backend']
+        config['station'] = station['id']
+        event_context.atomic(config_path, json.dumps(config, indent=2) + '\n')
+    with dbs.transaction(service['root']) as db:
+        identity = dbs.require(db, 'identities', ident)
+        final_state = identity['state'] if identity.get('state') in ('deleted', 'paused', 'stopped') else desired_state
+        identity.update(backend=existing['backend'], backend_location=backends[existing['backend']]['location'],
+                        station=station['id'], local_only=bool(station.get('local_only')), state=final_state)
+        identity.pop('runtime_config_error', None)
+        identity['definition']['backend'] = existing['backend']
+        identity['definition']['station'] = station['id']
+        dbs.put(db, 'identities', ident, identity)
+        receipt = {**existing, 'state': 'applied'}
+        receipt.pop('error', None)
+        dbs.put(db, 'backend_changes', operation, receipt)
+    return identity
+
+
+async def reconcile_backend_changes(service):
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        pending = [item for item in dbs.objects(db, 'backend_changes') if item.get('state') == 'applying']
+    if not pending:
+        return
+    try:
+        backends = await runtime(service, 'backends')
+    except Exception as error:
+        for change in pending:
+            _record_backend_change_error(service, change['id'], error)
+        return
+    for change in pending:
+        try:
+            await _apply_backend_change(service, change, backends)
+        except Exception:
+            pass  # error is visibly recorded on backend_changes; transient failures retry on next tick
+
+
+async def sync_runtime_metadata(service, *, start_push=None):
+    try:
+        backends = await runtime(service, 'backends')
+        with dbs.transaction(service['root']) as db:
+            for identity in dbs.objects(db, 'identities'):
+                station = dbs.get(db, 'stations', identity['station'])
+                backend_info = backends.get(identity['backend'])
+                if station is None or backend_info is None:
+                    missing = 'station' if station is None else 'backend'
+                    identity['runtime_config_error'] = f'configured {missing} is unavailable: ' + str(identity[missing])
+                    dbs.put(db, 'identities', identity['id'], identity)
+                    continue
+                identity.update(backend_location=backend_info['location'], local_only=bool(station.get('local_only')))
+                identity.pop('runtime_config_error', None)
+                dbs.put(db, 'identities', identity['id'], identity)
+        caps = await runtime(service, 'capabilities')
+        service['push_enabled'] = 1 in caps.get('lifecycle_push_versions', []) and service['config'].get('runtime_push', True)
+        service['runtime_synced'] = True
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db, 'service_status', 'runtime_sync', {'ok': True, 'at': time.time()})
+        if service['push_enabled'] and start_push is not None and not service.get('push_task'):
+            start_push()
+    except Exception as error:
+        service['runtime_synced'] = False
+        service.setdefault('push_enabled', False)
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db, 'service_status', 'runtime_sync', {'ok': False, 'error': str(error), 'at': time.time()})
+
+
+def _idempotent_job_event(folder, request_id, identity, text, events, created_at):
+    event_path = folder / 'events' / (request_id + '.json')
+    if event_path.exists():
+        try:
+            existing = json.loads(event_path.read_text())
+            if (isinstance(existing, dict) and existing.get('id') == request_id
+                    and existing.get('publisher') == identity
+                    and existing.get('payload') == {'text': text}):
+                return existing
+        except (OSError, ValueError):
+            pass
+    return {
+        'id': request_id,
+        'seq': max((item['seq'] for item in events), default=0) + 1,
+        'at': created_at,
+        'stream': 'agent.jobs',
+        'type': 'job.requested',
+        'publisher': identity,
+        'payload': {'text': text},
+    }
+
+
+def job_binding(service, record):
+    ident = record['id']
+    options = record['options']
+    folder = service['root'] / 'ephemera' / record.get('origin', ident)
+    job_station = dict(options['station'])
+    binding = station_binding(service, job_station, ident, folder / '.knowledge', lineage=[record['parent']])
+    if record.get('parent_knowledge', 'none') == 'none' and 'knowledgetrees' in binding.get('mcp', {}):
+        registry = Path(binding['mcp']['knowledgetrees']['environment']['KT_CONFIG'])
+        roots = json.loads(registry.read_text())
+        if roots['roots'].pop('parent', None) is not None:
+            temporary = registry.with_suffix('.tmp')
+            temporary.write_text(json.dumps(roots)+'\n')
+            temporary.chmod(0o600)
+            temporary.replace(registry)
+    if record.get('parent_knowledge', 'none') != 'none' and 'knowledgetrees' in binding.get('mcp', {}):
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            owner = dbs.require(db, 'identities', record['parent'])
+        parent_tree = parentage.directory(service['root'], record, owner) / '.knowledge'
+        environment = binding['mcp']['knowledgetrees']['environment']
+        registry = Path(environment['KT_CONFIG'])
+        roots = json.loads(registry.read_text())
+        roots['roots']['parent'] = {'path': str(parent_tree.resolve()), 'access': 'allow'}
+        temporary = registry.with_suffix('.tmp')
+        temporary.write_text(json.dumps(roots)+'\n')
+        temporary.chmod(0o600)
+        temporary.replace(registry)
+        binding['knowledge_read'] = [*binding.get('knowledge_read', []), str(parent_tree)]
+        if record['parent_knowledge'] == 'read_write':
+            binding['knowledge_write'] = [*binding.get('knowledge_write', []), str(parent_tree)]
+    for field in ('knowledge_read','knowledge_write'):
+        binding[field]=list(dict.fromkeys([*binding.get(field,[]),str(folder)]))
+    grants.validate_station_config(binding,[record['parent']],service.get('config',{}))
+    return binding
+
+
+async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        record = dbs.require(db, 'ephemera', ident)
+        parent, stations, _ = parentage.resolve(db, record['parent'], record.get('parent_job'))
+    if record.get('admission') == 'accepted':
+        return execution_state.job_view(record, await execution_state.snapshot(service, ident, runtime))
+    if record.get('admission') == 'cancelled':
+        return None
+    if parent['state'] in ('stopped', 'deleted'):
+        if record.get('instance_created'):
+            with contextlib.suppress(Exception):
+                await execution_state.control(service,ident,'stop','admission:'+ident+':stop',runtime)
+        with dbs.transaction(service['root']) as db:
+            current = dbs.require(db, 'ephemera', ident)
+            current.update(admission='cancelled', state='cancelled')
+            current.pop('held', None)
+            dbs.put(db, 'ephemera', ident, current)
+            db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?", (ident,))
+        if fail_on_hold:
+            raise ValueError('parent is ' + parent['state'] + '; job cancelled before admission')
+        return None
+    if parent['state'] != 'active':
+        if record.get('instance_created') and not record.get('held'):
+            with contextlib.suppress(Exception):
+                await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
+        with dbs.transaction(service['root']) as db:
+            current = dbs.require(db, 'ephemera', ident)
+            current['held'] = True
+            dbs.put(db, 'ephemera', ident, current)
+        if fail_on_hold:
+            raise ValueError('parent hold retained before job admission')
+        return None
+    try:
+        observed=await execution_state.snapshot(service,ident,runtime)
+    except ValueError as error:
+        if not str(error).startswith('HTTP 404'):raise
+        observed=None
+    if observed is not None:
+        if any(request['id']==record['request'] for request in observed['requests']):
+            with dbs.transaction(service['root']) as db:
+                record=dbs.require(db,'ephemera',ident);record['admission']='accepted'
+                dbs.put(db,'ephemera',ident,record)
+            return execution_state.job_view(record,observed)
+        if observed['phase'] in TERMINAL_JOB_PHASES or observed['phase']=='exhausted':
+            with dbs.transaction(service['root']) as db:
+                record=dbs.require(db,'ephemera',ident);record['admission']='cancelled'
+                dbs.put(db,'ephemera',ident,record)
+            return execution_state.job_view(record,observed)
+    options=record['options']
+    if observed is None and not record.get('instance_created'):
+        backends=await runtime(service,'backends')
+        if options['backend'] not in backends and not record.get('backend_explicit'):
+            options=spawning.resolve(service['config'],parent,stations,station_id=record['station'] if record.get('station_explicit') else None,
+                backends=backends,configuration=record.get('raw_configuration'))
+            with dbs.transaction(service['root']) as db:
+                record=dbs.require(db,'ephemera',ident)
+                record.update(options=options,backend=options['backend'],backend_location=options['backend_location'],
+                    compaction=options['compaction'],station=options['station']['id'])
+                dbs.put(db,'ephemera',ident,record)
+    if not isinstance(record.get('input'), dict):
+        raise ValueError('ephemeral job has no durable input payload to admit')
+    # Runtime input IDs are global, whereas the execution handle already carries
+    # the controller namespace. Older receipts omitted that namespace. Status
+    # above proves their input is not accepted by this execution before rekeying.
+    scoped_request = 'job_' + dbs.digest([ident, 'initial'])[:32]
+    if record['request'] != scoped_request:
+        with dbs.transaction(service['root']) as db:
+            record = dbs.require(db, 'ephemera', ident)
+            record['input'] = {**record['input'], 'id': scoped_request}
+            record['request'] = scoped_request
+            dbs.put(db, 'ephemera', ident, record)
+    job_request = record.get('input')
+    if observed is None:
+        binding = job_binding(service, record)
+        await runtime(service, 'instances', {
+            'id': ident,
+            'backend': record['backend'],
+            'station': binding,
+            'lifetime': 'job',
+            **({'completion':record['completion']} if record.get('completion') else {}),
+            **({'history':record['history']} if record.get('history') else {}),
+            'compaction': record['compaction'],
+            'priority': options['priority'],
+            'weight': options['weight'],
+        })
+    with dbs.transaction(service['root']) as db:
+        current = dbs.require(db, 'ephemera', ident)
+        current['instance_created'] = True
+        dbs.put(db, 'ephemera', ident, current)
+        record = current
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        current_parent = dbs.require(db, 'identities', record['parent'])
+    if current_parent['state'] != 'active':
+        with contextlib.suppress(Exception):
+            await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
+        with dbs.transaction(service['root']) as db:
+            current = dbs.require(db, 'ephemera', ident)
+            current['held'] = True
+            dbs.put(db, 'ephemera', ident, current)
+        if fail_on_hold:
+            raise ValueError('parent hold retained before job admission')
+        return None
+    if record.get('held'):
+        await execution_state.control(service,ident,'resume','admission:'+ident+':resume',runtime)
+        with dbs.transaction(service['root']) as db:
+            current = dbs.require(db, 'ephemera', ident)
+            current.pop('held', None)
+            dbs.put(db, 'ephemera', ident, current)
+            record = current
+    if record.get('start_waiting'):
+        await execution_state.control(service,ident,'wait','admission:'+ident+':wait',runtime)
+    else:
+        await runtime(service, 'instances/' + ident + '/inputs', {**job_request, 'mode': 'inject'})
+    with dbs.transaction(service['root']) as db:
+        current = dbs.require(db, 'ephemera', ident)
+        current['admission'] = 'accepted'
+        current['instance_created'] = True
+        current.pop('held', None)
+        dbs.put(db, 'ephemera', ident, current)
+        job_lifecycle.ensure(db, current)
+        lifecycle.ensure_subscriptions(db)
+        db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?", (ident,))
+        record = current
+    return execution_state.job_view(record, await execution_state.snapshot(service, ident, runtime))
+
+
+async def reconcile_creating_ephemera(service):
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        creating = [item['id'] for item in dbs.objects(db, 'ephemera') if item.get('admission') == 'creating']
+    for ident in creating:
+        lock = service.setdefault('spawn_locks', {}).setdefault(ident, asyncio.Lock())
+        async with lock:
+            try:
+                await _admit_ephemeral(service, ident, fail_on_hold=False)
+            except Exception as error:
+                with dbs.transaction(service['root']) as db:
+                    dbs.put(db, 'job_observation_errors', ident, {'execution': ident, 'error': str(error)})
+
+
+async def control_identity(service, ident, action, operation=None):
+    if action not in ('pause', 'resume', 'stop', 'delete'):
+        raise ValueError('unknown identity action')
+    operation = operation or dbs.identifier('control')
+    with dbs.transaction(service['root']) as db:
+        identity = dbs.require(db, 'identities', ident)
+        old = dbs.get(db, 'control_intents', operation)
+        if old:
+            if old.get('identity') != identity['id'] or old['action'] != action:
+                raise ValueError('control operation reused with different command')
+            intent = old
+        else:
+            if identity['state'] == 'deleted' and action != 'delete':
+                raise ValueError('deleted identity cannot be resumed')
+            intent = execution_state.stage_control(db, service, identity['instance'], action, operation, identity['id'])
+            identity['state'] = {'pause': 'paused', 'resume': 'active', 'stop': 'stopped', 'delete': 'deleted'}[action]
+            dbs.put(db, 'identities', identity['id'], identity)
+    observed = await execution_state.control(service, intent['execution'], action, operation, runtime, identity['id'])
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        identity = dbs.require(db, 'identities', ident)
+    return {**identity, 'desired_state': identity['state'], 'control': operation, 'execution_status': observed}
+
+
+async def _reconcile_accepted_delivery(service, row_id, recipient, request_id):
+    """Check canonical runtime state to reconcile a lost-ack delivery before retrying/failing."""
+    observed = await execution_state.snapshot(service, recipient, runtime)
+    if any(item.get('id') == request_id for item in observed['requests']):
+        with dbs.transaction(service['root']) as db:
+            db.execute("UPDATE deliveries SET status='accepted',error=NULL WHERE id=?", (row_id,))
+        return True, observed
+    return False, observed
+
+
+def _delivery_backoff_ready(service, delivery_id, now):
+    entry = service.get('delivery_backoff', {}).get(delivery_id)
+    return entry is None or now >= entry['next_at']
+
+
+def _record_delivery_failure(service, delivery_id, now):
+    backoff = service.setdefault('delivery_backoff', {})
+    count = backoff.get(delivery_id, {}).get('failures', 0) + 1
+    base = max(0.1, min(float(service.get('config', {}).get('poll_seconds', 0.25)), 1.0))
+    delay = min(base * (2 ** min(count - 1, 6)), 5.0)
+    backoff[delivery_id] = {'failures': count, 'next_at': now + delay}
+
+
+def _clear_delivery_backoff(service, delivery_id=None):
+    backoff = service.get('delivery_backoff')
+    if not backoff:
+        return
+    if delivery_id is None:
+        backoff.clear()
+    else:
+        backoff.pop(delivery_id, None)
+
+
+def _pending_deliveries(db, exclude=None):
+    rows = [dict(row) for row in db.execute("SELECT * FROM deliveries WHERE status IN ('pending','uncertain') ORDER BY rowid")]
+    if exclude:
+        rows = [row for row in rows if row['id'] not in exclude]
+    subs = {item['id']: item for item in dbs.objects(db, 'subscriptions')}
+    sinks = {item['id']: item for item in dbs.objects(db, 'sinks')}
+    def _eligible(row):
+        sub = subs.get(row['subscription']) or {}
+        sink_id = sub.get('sink')
+        if sink_id:
+            sink = sinks.get(sink_id)
+            if sink is not None and not sink.get('enabled', True):
+                return False
+            return True
+        return row['status'] == 'pending'
+    rows=[row for row in rows if _eligible(row)]
+    # Run respawn deliveries before ordinary deliveries so queued events waiting on an exhausted target converge in the same wake.
+    rows.sort(key=lambda row: 0 if (subs.get(row['subscription']) or {}).get('action') == 'respawn' else 1)
+    return rows, subs
+
+
+async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
+    attempted = set()
+    failed = set()
+    respawn_succeeded = False
+    now = time.monotonic()
+    for row in rows:
+        if respect_backoff and not _delivery_backoff_ready(service, row['id'], now):
+            continue
+        attempted.add(row['id'])
+        try:
+            await deliver(service, row)
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                result=db.execute('SELECT status FROM deliveries WHERE id=?',(row['id'],)).fetchone()
+            if result and result['status']=='uncertain':
+                _record_delivery_failure(service,row['id'],time.monotonic())
+                failed.add(row['id'])
+                continue
+            _clear_delivery_backoff(service, row['id'])
+            if (subs.get(row['subscription']) or {}).get('action') == 'respawn':
+                respawn_succeeded = True
+                _clear_delivery_backoff(service)
+        except Exception as error:
+            failed.add(row['id'])
+            _record_delivery_failure(service, row['id'], time.monotonic())
+            with dbs.transaction(service['root']) as db:
+                db.execute("UPDATE deliveries SET status=CASE WHEN status='admitting' THEN 'pending' ELSE status END,error=? WHERE id=?", (str(error), row['id']))
+    return attempted, failed, respawn_succeeded
+
+
+async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respect_backoff=False, raise_on_observation_error=False):
+    if service.get('runtime_synced') is False:
+        await sync_runtime_metadata(service)
+    with dbs.transaction(service['root']) as db:
+        db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
+    await reconcile_creating_identities(service)
+    await reconcile_backend_changes(service)
+    await execution_state.reconcile_controls(service,runtime)
+    await reconcile_creating_ephemera(service)
+    if reconcile_runtime:
+        try:
+            await lifecycle.poll(service, runtime, publish_tx)
+        except Exception as error:
+            with dbs.transaction(service['root']) as db:
+                dbs.put(db,'service_status','runtime_poll',{'ok':False,'error':str(error),'at':time.time()})
+    if poll:
+        await sources_tick(service)
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        pending,subscriptions=_pending_deliveries(db)
+    attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        ephemera = [item for item in dbs.objects(db,'ephemera') if not item.get('successor') and (owners is None or item['id'] in owners)]
+    for ephemeral in ephemera:
+        try:
+            observed=await execution_state.snapshot(service,ephemeral['id'],runtime)
+            request=next((item for item in observed['requests'] if item['id']==ephemeral['request']),None)
+            phase=observed['phase']
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                prior=dbs.get(db,'job_lifecycle_observations',ephemeral['id'])
+            if prior and prior['phase']==phase:
+                with dbs.transaction(service['root']) as db:db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(ephemeral['id'],))
+                continue
+            final=[]
+            if phase in TERMINAL_JOB_PHASES:
+                if ephemeral.get('completion')=='explicit' and phase=='complete':
+                    final=[{'type':'job.result','text':observed['instance'].get('result','')}]
+                else:
+                    outputs=await runtime(service,'instances/'+ephemeral['id']+'/events')
+                    final=[item['data']['output'] for item in outputs if item.get('kind')=='output'
+                        and item.get('data',{}).get('output',{}).get('type')=='session.result']
+            with dbs.transaction(service['root']) as db:
+                current=dbs.require(db,'ephemera',ephemeral['id'])
+                current.update(state=phase,state_source='runtime',runtime_revision=observed['revision'])
+                if phase in TERMINAL_JOB_PHASES:
+                    current['result']={'request':request,'status':observed,'output':final[-1] if final else None}
+                dbs.put(db,'ephemera',current['id'],current)
+                if phase!='exhausted':
+                    job_lifecycle.publish(db,current,phase,publish_tx,{'runtime_revision':observed['revision'],
+                        'runtime_phase':observed['phase'],'request':current['request']})
+                dbs.put(db,'job_lifecycle_observations',current['id'],{'phase':phase,'revision':observed['revision']})
+                db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(current['id'],))
+                evaluation=dbs.get(db,'evaluations',current['id'])
+                if phase in TERMINAL_JOB_PHASES:
+                    # Shared job results remain available to explicit consumers; parent notification
+                    # uses only its ordinary per-job lifecycle subscription.
+                    if evaluation is None:
+                        publish_tx(db,'agent.jobs','ephemeral.'+phase,
+                            {'parent':current.get('parent_job',current['parent']),'execution':current['id'],'job':current.get('origin',current['id']),'result':current['result']},
+                            'runtime','ephemeral-result:'+current['id']+':'+str(observed['revision']))
+                    elif evaluation['outcome']=='pending':
+                        evaluation.update(outcome='indeterminate',reason='evaluator ended without a report')
+                        dbs.put(db,'evaluations',current['id'],evaluation)
+                        db.execute('UPDATE deliveries SET status=? WHERE id=?',('indeterminate',evaluation['delivery']))
+        except Exception as error:
+            with dbs.transaction(service['root']) as db:
+                dbs.put(db,'job_observation_errors',ephemeral['id'],{'execution':ephemeral['id'],'error':str(error)})
+            if raise_on_observation_error:raise
+            # Unavailable runtime state remains unknown, never guessed complete or alive.
+
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        completed={item['id'] for item in dbs.objects(db,'completed_inputs')}
+    await asyncio.to_thread(retention.prune,service,completed)
+
+    # Deliver only newly created lifecycle notifications in this wake.
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        following,subscriptions=_pending_deliveries(db,attempted)
+    await _deliver_batch(service,following,subscriptions,respect_backoff=respect_backoff)
+
+
+async def handle(request):
+    service = request.app['service']
+    try:
+        if request.path=='/dashboard/login' and request.method=='GET':
+            return dashboard_session.login(service,request)
+        if request.path == '/dashboard' and request.method=='GET':
+            return web.Response(text=dashboard.page(),content_type='text/html',headers={'Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"})
+        if request.path == '/health':
+            return web.json_response({'ok': True, 'version': '0.1.0'})
+        supplied = request.headers.get('Authorization', '').removeprefix('Bearer ')
+        body = await request.json() if request.can_read_body else {}
+        parts = request.path.strip('/').split('/')
+        admin = hmac.compare_digest(supplied, service['token'])
+        metadata_events=parts==['events'] and request.method=='GET' and request.query.get('stream')=='system.tools'
+        metadata_auth=False
+        if (parts[0] == 'tools' and len(parts) == 2) or (metadata_events and not admin):
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                actor = next((actor for actor in dbs.objects(db, 'actors') if hmac.compare_digest(
+                    supplied, tool_token(service, actor['execution']))), None)
+            if actor is None:
+                raise web.HTTPUnauthorized()
+            if metadata_events:
+                await tool(service,actor,'version',{});metadata_auth=True
+            else:
+                if parts[1]=='wait_for_events':
+                    return web.json_response(await suspended_tool(request,service,actor,parts[1],body))
+                return web.json_response(await tool(service, actor, parts[1], body))
+        dashboard_auth=parts[0]=='dashboard' and dashboard_session.authorized(service,request)
+        if parts==['dashboard','data'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
+            view=await dashboard.snapshot(service,runtime);view['can_control']=bool(admin or dashboard_auth)
+            if 'telemetry' in view:
+                view['telemetry']={**view['telemetry'],'scheduler':{**view['telemetry']['scheduler'],
+                    'can_control':bool(view['telemetry']['scheduler']['available'] and view['can_control'])}}
+            return web.json_response(view,headers={'Cache-Control':'no-store'})
+        if not admin and not dashboard_auth and not metadata_auth:
+            raise web.HTTPUnauthorized()
+        if dashboard_auth and request.method!='GET' and request.headers.get('Origin')!=request.scheme+'://'+request.host:
+            raise web.HTTPForbidden(text='dashboard origin mismatch')
+        if parts==['dashboard','logout'] and request.method=='POST':
+            service.setdefault('dashboard_sessions',{}).pop(request.cookies.get(dashboard_session.COOKIE,''),None)
+            response=web.json_response({'signed_out':True});response.del_cookie(dashboard_session.COOKIE,path='/dashboard');return response
+        if parts==['dashboard','tickets'] and request.method=='POST':
+            if not admin:raise web.HTTPForbidden()
+            return web.json_response(dashboard_session.issue(service))
+        if parts==['dashboard','scheduler'] and request.method in ('GET','POST'):
+            from . import telemetry
+            if request.method=='POST':return web.json_response(await telemetry.set_scheduler(service,body))
+            scheduler=(await telemetry.snapshot(service))['scheduler']
+            return web.json_response({**scheduler,'can_control':scheduler['available']})
+        if len(parts)==4 and parts[:2]==['dashboard','control'] and request.method=='POST':
+            if parts[3] not in ('pause','resume','stop'):raise ValueError('unsupported dashboard control')
+            await control_identity(service,named(parts[2]),parts[3],body['id'])
+            return web.json_response({'id':parts[2],'action':parts[3],'accepted':True})
+        if not admin and not metadata_auth and parts!=['dashboard','data']:
+            raise web.HTTPForbidden()
+        if parts == ['dashboard','data'] and request.method=='GET':
+            return web.json_response(await dashboard.snapshot(service,runtime),headers={'Cache-Control':'no-store'})
+        if parts == ['imports', 'check'] and request.method == 'POST':
+            await require_runtime(service)
+            return web.json_response(bundles.validate(body, service['config'], await runtime(service, 'backends')))
+        if parts == ['imports'] and request.method == 'GET':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return web.json_response(dbs.objects(db, 'imports'))
+        if parts == ['imports'] and request.method == 'POST':
+            return web.json_response(await bundles.apply(service, body, runtime, save_object, identity_create, publish_tx))
+        if len(parts) == 3 and parts[0] == 'imports' and parts[2] == 'activate' and request.method == 'POST':
+            return web.json_response(bundles.activate(service, parts[1]))
+        if len(parts) == 2 and parts[0] in ('subscriptions','streams') and request.method in ('DELETE','PATCH'):
+            kind, ident = parts
+            with dbs.transaction(service['root']) as db:
+                if request.method == 'DELETE':
+                    if kind != 'subscriptions':
+                        raise ValueError('stream deletion requires explicit retention policy')
+                    existing=dbs.require(db,'subscriptions',ident)
+                    if existing.get('system_default'):
+                        existing['enabled']=False;dbs.put(db,'subscriptions',ident,existing)
+                    else:db.execute('DELETE FROM objects WHERE kind=? AND id=?', (kind,ident))
+                    db.execute("UPDATE deliveries SET status='cancelled',error='subscription removed' WHERE subscription=? AND status='pending'", (ident,))
+                    return web.json_response({'deleted':ident})
+                allowed = {'enabled','delivery_mode'} if kind == 'subscriptions' else {'delivery_mode'}
+                if not set(body) <= allowed:
+                    raise ValueError('patch may change only delivery policy')
+                if 'delivery_mode' in body:
+                    event_context.validate_delivery_mode(body['delivery_mode'])
+                current = dbs.require(db,kind,ident)
+                current.update(body)
+                dbs.put(db,kind,ident,current)
+                if body.get('enabled') is False and kind == 'subscriptions':
+                    db.execute("UPDATE deliveries SET status='cancelled',error='subscription disabled' WHERE subscription=? AND status='pending'", (ident,))
+            return web.json_response(current)
+        if parts == ['identities'] and request.method == 'POST':
+            return web.json_response(await identity_create(service, body))
+        if parts == ['events', 'import'] and request.method == 'POST':
+            rows = body['events']
+            if not isinstance(rows, list):
+                raise ValueError('events must be a list')
+            with dbs.transaction(service['root']) as db:
+                imported = [publish_tx(db, item['stream'], item['type'], item['payload'], item['publisher'],
+                    item['id'], item.get('causation'), item['at'], dispatch=False) for item in rows]
+            return web.json_response({'events': [{'id': item['id'], 'seq': item['seq']} for item in imported], 'woken': 0})
+        if parts == ['events']:
+            if request.method == 'POST':
+                return web.json_response(publish(service, body))
+            after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))
+            if request.query.get('follow') == '1':
+                response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+                await response.prepare(request)
+                try:
+                    while not service['closing'] and request.transport is not None and not request.transport.is_closing():
+                        with contextlib.closing(dbs.connect(service['root'])) as db:
+                            events = dbs.events(db, request.query.get('stream'), after)
+                        for event in events:
+                            await response.write(('id: ' + str(event['seq']) + '\ndata: ' + json.dumps(event) + '\n\n').encode())
+                            after = event['seq']
+                        if not events:await response.write(b': keepalive\n\n')
+                        await asyncio.sleep(min(1.0,service['config']['poll_seconds']))
+                except (ConnectionError, asyncio.CancelledError):
+                    pass
+                return response
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return web.json_response(dbs.events(db, request.query.get('stream'), after))
+        if parts == ['tick'] and request.method == 'POST':
+            async with service['delivery_lock']:
+                await tick(service)
+            return web.json_response({'ok': True})
+        if len(parts) == 3 and parts[0] == 'mailboxes' and parts[2] == 'messages':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                dbs.require(db, 'mailboxes', parts[1])
+            if request.method == 'POST':
+                actor = {'identity': None, 'execution': 'mailbox:' + parts[1]}
+                with dbs.transaction(service['root']) as db:
+                    dbs.require(db, 'identities', body['to'])
+                    return web.json_response(publish_tx(db, 'agent.messages', 'message.sent',
+                        {'to': body['to'], 'text': body['text'], 'reply_to': body.get('reply_to')},
+                        actor['execution'], body.get('id'), body.get('reply_to')))
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return web.json_response(dbs.events(db, 'mailbox.' + parts[1], int(request.query.get('after', 0))))
+        if parts==['controls'] and request.method=='GET':
+            with contextlib.closing(dbs.connect(service['root'])) as db:return web.json_response(dbs.objects(db,'control_intents'))
+        if parts == ['deliveries']:
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return web.json_response([dict(row) for row in db.execute('SELECT * FROM deliveries ORDER BY rowid')])
+        if parts==['identities'] and request.method=='GET':
+            with contextlib.closing(dbs.connect(service['root'])) as db:identities=dbs.objects(db,'identities')
+            views=[]
+            for identity in identities:
+                try:observed=await execution_state.snapshot(service,identity['instance'],runtime)
+                except Exception as error:observed={'phase':'unknown','error':str(error)}
+                views.append({**identity,'desired_state':identity['state'],'execution_status':observed})
+            return web.json_response(views)
+        if parts==['ephemera'] and request.method=='GET':
+            with contextlib.closing(dbs.connect(service['root'])) as db:jobs=dbs.objects(db,'ephemera')
+            views=[]
+            for job in jobs:
+                try:views.append(execution_state.job_view(job,await execution_state.snapshot(service,job['id'],runtime)))
+                except Exception as error:views.append({**job,'state':'unknown','runtime_error':str(error)})
+            return web.json_response(views)
+        if len(parts) == 1 and parts[0] in ('streams', 'stations', 'sources', 'subscriptions', 'identities', 'ephemera', 'evaluations', 'source_status', 'mailboxes', 'sinks'):
+            kind = parts[0]
+            if request.method == 'POST':
+                if kind in ('ephemera', 'evaluations', 'source_status'):
+                    raise ValueError('execution receipts are read-only')
+                if kind == 'stations':
+                    validate_station_fields(body,require_directory=True)
+                    path = Path(body['directory']).expanduser().resolve(strict=True)
+                    if not path.is_dir():
+                        raise ValueError('station directory must exist')
+                    body['directory'] = str(path)
+                if kind in ('sources', 'subscriptions'):
+                    with contextlib.closing(dbs.connect(service['root'])) as db:
+                        dbs.require(db, 'streams', body['stream'])
+                    if kind == 'sources':
+                        if body.get('kind') == 'filesystem' and 'path' in body and 'file' not in body:
+                            if Path(body['path']).expanduser().resolve().is_file():
+                                body['file'] = True
+                        elif body.get('kind') == 'timer':
+                            sources.timer(body, None, time.time())
+                        if kind == 'subscriptions':
+                            if body.get('sink'):
+                                dbs.require(db, 'sinks', body['sink'])
+                                if body.get('target') or body.get('condition'):
+                                    raise ValueError('sink subscriptions cannot also target/evaluate an identity')
+                            else:
+                                dbs.require(db, 'identities', body['target'])
+                            if body.get('condition'):
+                                dbs.require(db, 'streams', body['result_stream'])
+                if kind == 'mailboxes':
+                    named(body['id'])
+                    with dbs.transaction(service['root']) as db:
+                        dbs.put(db, 'streams', 'mailbox.' + body['id'], {'id': 'mailbox.' + body['id']})
+                if kind == 'stations':
+                    with dbs.transaction(service['root']) as db:
+                        return web.json_response(dbs.put(db, kind, body['id'], body))
+                return web.json_response(save_object(service, kind, body))
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return web.json_response(dbs.objects(db, kind))
+        if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'context' and request.method == 'GET':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                identity = dbs.require(db, 'identities', parts[1])
+            folder = event_context.identity_directory(service['root'], identity)
+            path = folder / 'context/window.json'
+            return web.json_response(json.loads(path.read_text()) if path.exists() else None)
+        if len(parts) == 3 and parts[0] == 'identities' and parts[2] in ('backend','binding') and request.method=='POST':
+            async with service['delivery_lock']:
+                return web.json_response(await change_backend(service,parts[1],body))
+        if len(parts) == 3 and parts[0] == 'identities' and request.method == 'POST':
+            return web.json_response(await control_identity(service,parts[1],parts[2],body.get('id')))
+        raise web.HTTPNotFound()
+    except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        detail=str(error);status=400
+        if detail.startswith('HTTP ') and detail[5:8].isdigit() and detail[8:10]==': ':
+            upstream=int(detail[5:8])
+            if 400<=upstream<=599:status=upstream;detail=detail[10:]
+        return web.json_response({'error': detail}, status=status)
+
+
+def application(root, config, url):
+    root = dbs.initialize(root)
+    service = {'root': root, 'config': {'poll_seconds': 0.25, **config}, 'url': url,
+               'runtime_token': Path(config['runtime_token_file']).expanduser().read_text().strip(),
+               'token': secret(root), 'closing': False, 'source_locks': {}, 'source_tasks': {}, 'delivery_lock': asyncio.Lock(),'wake':asyncio.Event()}
+    with dbs.transaction(root) as db:
+        dbs.put(db, 'streams', 'agent.messages', dbs.get(db,'streams','agent.messages') or {'id':'agent.messages','delivery_mode':'inject','recipient_field':'payload.to'})
+        message_stream=dbs.require(db,'streams','agent.messages');message_stream['recipient_field']='payload.to';dbs.put(db,'streams','agent.messages',message_stream)
+        dbs.put(db, 'streams', 'user.messages', {'id': 'user.messages'})
+        dbs.put(db, 'streams', 'agent.jobs', {'id': 'agent.jobs'})
+        for parent in dbs.objects(db,'identities'):
+            old=dbs.get(db,'subscriptions','jobs.'+parent['id'])
+            generated={'id':'jobs.'+parent['id'],'stream':'agent.jobs','target':parent['id'],'equals':{'payload.parent':parent['id']}}
+            if old==generated:
+                old['enabled']=False;dbs.put(db,'subscriptions',old['id'],old)
+        for job in dbs.objects(db,'ephemera'):
+            lifecycle.ensure_job_message_inbox(db,job)
+            if job.get('condition') and 'notify_parent' not in job:job['notify_parent']=False
+            job_lifecycle.ensure(db,job)
+    tool_catalog_revision(service)
+    with dbs.transaction(root) as db:ensure_system_subscriptions(db)
+    app = web.Application(client_max_size=0)
+    app['service'] = service
+    app.router.add_route('*', '/{tail:.*}', handle)
+    def start_push():
+        if service.get('push_enabled') and (not service.get('push_task') or service['push_task'].done()):
+            service['push_task']=asyncio.create_task(push_loop())
+    async def background():
+        while not service['closing']:
+            service['wake'].clear()
+            try:
+                if not service.get('runtime_synced'):await sync_runtime_metadata(service,start_push=start_push)
+                with contextlib.closing(dbs.connect(root)) as db:
+                    configured=dbs.objects(db,'sources')
+                    errored={item['execution'] for item in dbs.objects(db,'job_observation_errors')}
+                for source in configured:
+                    previous=service['source_tasks'].get(source['id'])
+                    if previous is None or previous.done():
+                        if previous and not previous.cancelled():
+                            error=previous.exception()
+                            if error is not None:
+                                with dbs.transaction(root) as db:
+                                    dbs.put(db,'source_status',source['id'],{'ok':False,'error':str(error),'at':time.time()})
+                        service['source_tasks'][source['id']]=asyncio.create_task(source_loop(source['id']))
+                async with service['delivery_lock']:
+                    await tick(service,poll=False,reconcile_runtime=not service.get('push_enabled'),
+                        owners=errored if service.get('push_enabled') else None,respect_backoff=True)
+            except Exception as error:
+                with dbs.transaction(root) as db:dbs.put(db,'service_status','poller',{'error':str(error),'at':time.time()})
+            try:await asyncio.wait_for(service['wake'].wait(),timeout=service['config']['poll_seconds'])
+            except asyncio.TimeoutError:pass
+    async def source_loop(ident):
+        while not service['closing']:
+            delay=service['config']['poll_seconds']
+            try:
+                with contextlib.closing(dbs.connect(root)) as db:source=dbs.get(db,'sources',ident)
+                if source is None:return
+                delay=source.get('poll_seconds',delay)
+                if source.get('enabled',True):await poll_source(service,source)
+            except asyncio.CancelledError:raise
+            except Exception as error:
+                with dbs.transaction(root) as db:dbs.put(db,'source_status',ident,{'ok':False,'error':str(error),'at':time.time()})
+            await asyncio.sleep(delay)
+    async def work_loop(config):
+        adapter=importlib.import_module(config['module'])
+        while not service['closing']:
+            try:
+                async with service['delivery_lock']:
+                    await adapter.observe(service,config,publish_tx)
+            except Exception as error:
+                with dbs.transaction(root) as db:dbs.put(db,'service_status','work_observer',{'ok':False,'error':type(error).__name__,'at':time.time()})
+            await asyncio.sleep(config.get('poll_seconds',5))
+
+    async def push_loop():
+        while not service['closing']:
+            try:
+                async with service['delivery_lock']:
+                    await tick(service,poll=False,reconcile_runtime=False,owners=None)
+                with contextlib.closing(dbs.connect(root)) as db:
+                    after=(dbs.get(db,'runtime_cursors','push') or {'after':0})['after']
+                async for record in runtime_feed.iter_lifecycle_events(service['config']['runtime_url'],service['runtime_token'],after=after,sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0)):
+                    wake_viewer(service,record)
+                    async with service['delivery_lock']:
+                        # Observe jobs before committing the cursor, so a failed observation replays.
+                        await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},raise_on_observation_error=True)
+                        lifecycle.consume(service,record,publish_tx)
+                        await tick(service,poll=False,reconcile_runtime=False,owners=set())
+                        with dbs.transaction(root) as db:
+                            dbs.put(db,'service_status','runtime_push',{'ok':True,'revision':record['seq'],'at':time.time()})
+            except asyncio.CancelledError:raise
+            except Exception as error:
+                with dbs.transaction(root) as db:
+                    dbs.put(db,'service_status','runtime_push',{'ok':False,'error':str(error),'at':time.time()})
+                await asyncio.sleep(min(1.0,service['config']['poll_seconds']))
+
+    async def startup(app):
+        owner = (root / 'controller.lock').open('a')
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            owner.close()
+            raise RuntimeError('another controller owns this state root') from None
+        service['owner_lock'] = owner
+        with dbs.transaction(root) as db:
+            db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
+            db.execute("UPDATE deliveries SET status='uncertain',error='controller stopped during outbound delivery' WHERE status='sending'")
+        await sync_runtime_metadata(service,start_push=start_push)
+        service['work_tasks']=[asyncio.create_task(work_loop(config)) for config in service['config'].get('work_observers',[])]
+        service['task'] = asyncio.create_task(background())
+        start_push()
+    async def cleanup(app):
+        service['closing'] = True
+        tasks = [service['task'], *service.get('viewer_tasks',{}).values(), *service.get('work_tasks',[]), *service['source_tasks'].values(), *([service['push_task']] if service.get('push_task') else [])]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        service['owner_lock'].close()
+    async def shutdown(app):
+        service['closing'] = True
+        for task in tuple(service.get('suspended_tools',())):task.cancel()
+    app.on_startup.append(startup)
+    app.on_shutdown.append(shutdown)
+    app.on_cleanup.append(cleanup)
+    return app

@@ -1,10 +1,8 @@
 ---
 status: green
-revised_at: "2026-11-26T09:42:41+11:00"
+revised_at: "2026-11-29T21:37:31+11:00"
 ---
 
-Support the remaining independent agent-runtime/agent-events replacement work through source/reference evidence. The sibling repositories own implementation, managed deployment and acceptance. Keep current local clients on the standalone runtime; do not restore CointOS as a fallback.
+Preserve Cointelpersonal's live worker and native session; it adopts worker-side unattended and recovery changes at a natural restart or separately authorized replacement rather than forcing a restart for version uniformity.
 
-Preserve old stores, projects, drafts, sessions, reminders, tasks, receipts and explicit holds while qualification proceeds in the replacement. Keep the old factory and retired startup/recovery mechanisms disabled. Former construction, gardening, Supervisor and acceptance campaigns are not work to revive. Reintroduce desired capabilities only through the modular event-driven architecture.
-
-Repair any remaining current-operating guidance that instructs agents to restart the retired framework; distinguish legacy procedures usable only after explicit rollback authority. Preserve historically useful mechanism/benchmark evidence without presenting it as current deployment or autonomous acceptance.
+Investigate newly reported failures with scoped evidence, keeping hosted helpers limited to public source and generated fixtures. Representative long-context performance, sustained hosted-provider reliability and semantic-trigger acceptance remain open for qualification; desktop verification remains deferred under the no-computer-use instruction.

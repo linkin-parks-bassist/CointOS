@@ -1,0 +1,67 @@
+"""Numeric telemetry and official scheduler controls use generated files and fake gateways."""
+import asyncio
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from aiohttp import ClientSession, web
+from agent_events import telemetry, service, storage
+
+
+class HostTelemetry(unittest.TestCase):
+    def test_whitelisted_host_files_and_gateway_values_do_not_leak_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);proc=root/'proc';proc.mkdir();(proc/'meminfo').write_text('MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\nSwapFree: 50 kB\nPrivateField: 999 kB\n')
+            device=root/'sys/class/drm/card0/device';sensors=device/'hwmon/hwmon0';sensors.mkdir(parents=True)
+            for name,value in [('gpu_busy_percent','72'),('mem_info_vram_total','10000'),('mem_info_vram_used','4000')]: (device/name).write_text(value)
+            for name,value in [('temp1_input','65000'),('power1_average','90000000'),('freq1_input','2500000000')]: (sensors/name).write_text(value)
+            view=telemetry.host(proc,root/'sys')
+            self.assertEqual(view['ram_used_bytes'],600*1024);self.assertEqual(view['swap_used_bytes'],150*1024)
+            self.assertEqual(view['gpu_busy_percent'],72);self.assertEqual(view['gpu_temp_c'],65)
+            self.assertEqual(view['gpu_power_w'],90);self.assertEqual(view['gpu_clock_mhz'],2500)
+            self.assertNotIn('PrivateField',view)
+
+    def test_runtime_projection_omits_unrelated_fields(self):
+        raw={'available':True,'native_chunk_tps':94.5,'live_ewma_tps':88,'secret':'PRIVATE_PROMPT'}
+        self.assertEqual(telemetry.generation(raw)['native_chunk_tps'],94.5)
+        self.assertNotIn('PRIVATE',json.dumps(telemetry.generation(raw)))
+        self.assertFalse(telemetry.scheduler_view(None)['available'])
+        self.assertIsNone(telemetry.generation(None)['native_chunk_tps'])
+
+
+class SchedulerControls(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_dashboard_controls_use_the_runtime_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state={'root':storage.initialize(Path(temp)/'events'),'token':'generated-admin','config':{'runtime_url':'http://runtime.invalid'},'runtime_token':'generated','dashboard_sessions':{}}
+            calls=[];settings={'chunk_tokens':128,'read_chunk_tokens':1024,'slice_seconds':5,'available':True,'can_control':True}
+            def runtime(svc,action,body=None):
+                calls.append((action,body))
+                if action=='telemetry':return {'scheduler':dict(settings),'generation':{},'memory':{}}
+                self.assertEqual(action,'scheduler');settings.update(body);return {**settings,'secret':'NEVER_EXPOSE'}
+            app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+            runner=web.AppRunner(app);await runner.setup();site=web.TCPSite(runner,'127.0.0.1',0);await site.start();url='http://127.0.0.1:'+str(site._server.sockets[0].getsockname()[1])
+            try:
+                with patch.object(telemetry,'runtime_call',side_effect=runtime),patch.object(telemetry,'host',return_value={}):
+                    async with ClientSession() as http:
+                        async with http.post(url+'/dashboard/scheduler',json={'chunk_tokens':512,'slice_seconds':2,'read_chunk_tokens':2048},headers={'Authorization':'Bearer generated-admin'}) as response:
+                            self.assertEqual(response.status,200);value=await response.json()
+                            self.assertEqual(value['chunk_tokens'],512);self.assertEqual(value['read_chunk_tokens'],2048)
+                            self.assertNotIn('secret',value)
+                        state['dashboard_sessions']['generated-session']=time.time()+60
+                        async with http.post(url+'/dashboard/scheduler',json={'chunk_tokens':128,'slice_seconds':5},headers={'Cookie':'agent_dashboard=generated-session','Origin':url}) as response:self.assertEqual(response.status,200)
+                        async with http.post(url+'/dashboard/scheduler',json={'chunk_tokens':1},headers={'Cookie':'agent_dashboard=generated-session','Origin':'http://unrelated.invalid'}) as response:self.assertEqual(response.status,403)
+                        for body in ({'chunk_tokens':True},{'slice_seconds':-1},{'unknown':1}):
+                            async with http.post(url+'/dashboard/scheduler',json=body,headers={'Authorization':'Bearer generated-admin'}) as response:self.assertEqual(response.status,400)
+                        async with http.post(url+'/dashboard/scheduler',json={'chunk_tokens':1}) as response:self.assertEqual(response.status,401)
+                self.assertEqual(sum(action=='scheduler' for action,_ in calls),2)
+            finally:await runner.cleanup()
+
+    async def test_unavailable_runtime_has_no_gateway_fallback_and_cache_is_shared(self):
+        state={'config':{'runtime_url':'http://runtime.invalid'},'runtime_token':'generated'}
+        with patch.object(telemetry,'runtime_call',side_effect=RuntimeError('SECRET_PRIVATE_ERROR')) as call,patch.object(telemetry,'host',return_value={}):
+            one,two=await asyncio.gather(telemetry.snapshot(state),telemetry.snapshot(state))
+            self.assertEqual(call.call_count,1);self.assertFalse(one['scheduler']['available'])
+            self.assertIsNone(one['generation']['native_chunk_tps']);self.assertNotIn('SECRET',json.dumps(two))
+            self.assertEqual(call.call_args.args[1],'telemetry')

@@ -1,0 +1,71 @@
+"""The production step scheduler talks directly to a generated native HTTP engine."""
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import json
+import tempfile
+import threading
+import unittest
+from agent_runtime import control_socket
+
+
+class NativeHttp(unittest.TestCase):
+    def test_prompt_pin_survives_tail_change_and_cache_loss_recovers(self):
+        owners={};active=None;prefills=[];lost=[False];released=[]
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                nonlocal active
+                body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if self.path=='/tokenize':result={'tokens':list(body['content'].encode())}
+                elif self.path=='/detokenize':result={'content':bytes(body['tokens']).decode()}
+                else:
+                    op=body['op']
+                    if op=='info':result={'epoch':'generated','experimental_cache_switch':True,'prompt_guard':True,'owners':list(owners),'resident_state_bytes':1}
+                    elif op=='render':
+                        text=''.join('<|im_start|>'+m['role']+'\n'+m.get('content','')+'<|im_end|>\n' for m in body['messages'])+'<|im_start|>assistant\nWXYZ'
+                        result={'prompt':text,'tokens':list(text.encode())}
+                    elif op=='select':
+                        active=body['owner'];row=owners.setdefault(active,{'tokens':[],'prompt':[]});wanted=body.get('tokens')
+                        candidates=[row['tokens'],row['prompt']]
+                        result={'tokens':row['tokens'] if wanted is None else max((x for x in candidates if wanted[:len(x)]==x),key=len,default=[])}
+                    elif op=='release_residents':
+                        for owner in body['owners']:owners.pop(owner,None);released.append(owner)
+                        result={}
+                    elif op in ('prefill','think'):
+                        if lost[0]:
+                            lost[0]=False;self.send({'error':'lost: generated cache eviction'});return
+                        row=owners[active];tokens=body['tokens'];new=[] if op=='prefill' else [111,107]
+                        if op=='prefill':
+                            if body.get('keep_prefix',True):row['prompt']=tokens
+                            prefills.append((len(tokens),body['held']))
+                        row['tokens']=tokens+new
+                        result={'tokens':new,'held':len(row['tokens']),'done':op=='think','prefill_tokens':len(tokens)-body['held'],
+                            'cache_tokens':body['held'],'generation_seconds':.02,'prefill_seconds':.01}
+                    else:raise AssertionError(op)
+                    result={'result':result}
+                self.send(result)
+            def send(self,value):
+                raw=json.dumps(value).encode();self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+        server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as temp:
+            cfg={'url':'http://127.0.0.1:'+str(server.server_port),'model':'generated','namespace':'test','prefix_selection':True,
+                 'read_chunk_tokens':64,'chunk_tokens':128,'cache_directory':temp}
+            body={'messages':[{'role':'user','content':'Generated task'}],'stream':True};state=None
+            for _ in range(20):
+                result=control_socket.step(cfg,'one',body,state);state=result['state']
+                if result['done']:break
+            self.assertTrue(result['done']);self.assertIn('"content": "ok"',''.join(result['chunks']))
+            prompt=len(state['prompt']);prefills.clear()
+            # A different rendering of the completed tail must retain the old prompt pin.
+            follow={**body,'messages':[*body['messages'],{'role':'assistant','content':'OK'},{'role':'user','content':'Follow up'}]}
+            result=control_socket.step(cfg,'one',follow,None)
+            self.assertGreaterEqual(prefills[0][1],prompt-32);self.assertEqual(released,[])
+            self.assertLessEqual(prefills[0][0]-prefills[0][1],64)
+            lost[0]=True
+            reset=control_socket.step(cfg,'one',follow,result['state'])
+            self.assertTrue(reset['cache_reset']);self.assertEqual(reset['state']['prompt'],result['state']['prompt'])
+            self.assertEqual(released,['test:one'])
+            for _ in range(20):
+                reset=control_socket.step(cfg,'one',follow,reset['state'])
+                if reset['done']:break
+            self.assertTrue(reset['done'])

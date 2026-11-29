@@ -1,0 +1,43 @@
+"""Standard MCP invalidation, with generated catalogs and no model execution."""
+import io
+import json
+import os
+import threading
+import unittest
+from unittest.mock import patch
+from agent_events import mcp
+
+
+class ToolRefresh(unittest.TestCase):
+    def test_durable_event_cursor_survives_transient_gap_and_duplicate(self):
+        stop=threading.Event();messages=[]
+        def broken_stream(after):
+            yield {'seq':11,'type':'unrelated'}
+            raise OSError('controller restarting')
+        streams=iter([broken_stream(10),iter([{'seq':11,'type':'tools.changed'},{'seq':12,'type':'tools.changed'}])])
+        def send(message):messages.append(message);stop.set()
+        with patch.dict(os.environ,{'AGENT_EVENTS_URL':'http://generated','AGENT_EVENTS_TOKEN':'generated'}),patch.object(mcp,'call',return_value={'version':'one','seq':10}) as call,patch.object(mcp,'tool_events',side_effect=lambda after:next(streams)) as events:
+            mcp.watch_tools(stop,send,interval=0)
+        self.assertEqual(messages,[{'jsonrpc':'2.0','method':'notifications/tools/list_changed'}])
+        call.assert_called_once()
+        self.assertEqual([item.args[0] for item in events.call_args_list],[10,11])
+
+    def test_initialize_advertises_capability_and_lists_fresh_canonical_catalog(self):
+        result=mcp.respond({'method':'initialize'})
+        self.assertTrue(result['capabilities']['tools']['listChanged'])
+        with patch.dict(os.environ,{'AGENT_EVENTS_URL':'http://generated','AGENT_EVENTS_TOKEN':'generated'}),patch.object(mcp,'call',side_effect=[[{'name':'old'}],[{'name':'old'},{'name':'new'}]]):
+            self.assertEqual(len(mcp.respond({'method':'tools/list'})['tools']),1)
+            self.assertEqual(len(mcp.respond({'method':'tools/list'})['tools']),2)
+
+    def test_stdio_stops_watcher_on_eof_and_writes_atomic_lines(self):
+        source='\n'.join(json.dumps(item) for item in [{'id':1,'method':'initialize'},{'method':'notifications/initialized'},{'id':2,'method':'ping'}])+'\n'
+        output=io.StringIO();finished=threading.Event()
+        def watch(stop,send):
+            send({'jsonrpc':'2.0','method':'notifications/tools/list_changed'})
+            stop.wait(2);finished.set()
+        with patch.object(mcp.sys,'stdin',io.StringIO(source)),patch.object(mcp.sys,'stdout',output),patch.object(mcp,'watch_tools',side_effect=watch):
+            mcp.main()
+        self.assertTrue(finished.is_set())
+        messages=[json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(messages),3)
+        self.assertEqual({item['id'] for item in messages if 'id' in item},{1,2})

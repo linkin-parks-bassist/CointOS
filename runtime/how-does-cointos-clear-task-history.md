@@ -1,1 +1,0 @@
-**Task history.** The dashboard's Clear finished history control (pressed twice) removes only unreferenced terminal task and queue records. It retains evidence, sessions and preserved work for the unfinished queue frontier and its transitive prerequisites, recovery work and workers of waiting integrators. Conversation history and stored work have separate retention.

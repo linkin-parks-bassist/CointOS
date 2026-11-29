@@ -1,0 +1,302 @@
+"""Tests for agent_events.retention privacy pruning."""
+import contextlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from agent_events import retention, service as svc, storage as dbs
+
+
+def _make_identity(ident, *, diagnostics=False, event_history=None, instance=None):
+    definition = {
+        'id': ident,
+        'backend': 'local-mock',
+        'station': 'st1',
+    }
+    if diagnostics is not None:
+        definition['privacy'] = {'diagnostics': diagnostics}
+    if event_history is not None:
+        definition['event_history'] = event_history
+    return {
+        'id': ident,
+        'definition': definition,
+        'instance': instance or f'exec_{ident}',
+        'station': 'st1',
+        'backend': 'local-mock',
+        'state': 'active',
+        'compaction': True,
+    }
+
+
+def _write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + '\n')
+
+
+class RetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = dbs.initialize(Path(self.tmp.name) / 'state')
+        self.service = {'root': self.root}
+        with dbs.transaction(self.root) as db:
+            for stream in ('agent.messages', 'user.messages', 'agent.jobs', 'agent.lifecycle', 'telegram.in'):
+                dbs.put(db, 'streams', stream, {'id': stream})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _event_row(self, event_id):
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            return dict(db.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone())
+
+    def _delivery_row(self, delivery_id):
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            return dict(db.execute('SELECT * FROM deliveries WHERE id=?', (delivery_id,)).fetchone())
+
+    def test_tombstone_publication_idempotency_preserves_fingerprint(self):
+        secret_text = 'TOP_SECRET_IDEMPOTENCY_PAYLOAD_9991'
+        with dbs.transaction(self.root) as db:
+            ident = _make_identity('alice', diagnostics=False)
+            dbs.put(db, 'identities', 'alice', ident)
+            dbs.put(db, 'subscriptions', 'sub.alice', {
+                'id': 'sub.alice', 'stream': 'agent.messages', 'target': 'alice',
+                'equals': {'payload.to': 'alice'},
+            })
+            ev = svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'alice', 'text': secret_text},
+                'bob', 'op-unique-1', at=100.0,
+            )
+            delivery_id = db.execute('SELECT id FROM deliveries WHERE event=?', (ev['id'],)).fetchone()['id']
+            req_body = dbs.canonical({'id': 'req_done_1', 'text': secret_text, 'mode': 'inject'})
+            db.execute("UPDATE deliveries SET status='accepted', request=? WHERE id=?", (req_body, delivery_id))
+
+        _write_json(self.root/'identities/alice/context/window.json',{'events':[]})
+        before = self._event_row(ev['id'])
+        result = retention.prune(self.service, completed_requests={'req_done_1'})
+
+        self.assertEqual(result['events_tombstoned'], 1)
+        self.assertEqual(result['delivery_requests_scrubbed'], 1)
+        self.assertTrue(result['vacuumed'])
+
+        after = self._event_row(ev['id'])
+        self.assertEqual(json.loads(after['payload']), {'content_retained': False})
+        self.assertEqual(after['id'], before['id'])
+        self.assertEqual(after['seq'], before['seq'])
+        self.assertEqual(after['operation'], before['operation'])
+        self.assertEqual(after['fingerprint'], before['fingerprint'])
+        self.assertIsNone(self._delivery_row(delivery_id)['request'])
+
+        # Retrying publication with identical operation and original payload succeeds idempotently
+        # without inserting a new event or creating new deliveries.
+        with dbs.transaction(self.root) as db:
+            replayed = svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'alice', 'text': secret_text},
+                'bob', 'op-unique-1', at=100.0,
+            )
+            event_count = db.execute('SELECT COUNT(*) FROM events').fetchone()[0]
+            delivery_count = db.execute('SELECT COUNT(*) FROM deliveries').fetchone()[0]
+
+        self.assertEqual(replayed['id'], ev['id'])
+        self.assertEqual(replayed['seq'], before['seq'])
+        self.assertEqual(replayed['payload'], {'content_retained': False})
+        self.assertEqual(event_count, 1)
+        self.assertEqual(delivery_count, 1)
+
+        # Reusing the same operation with different content still fails fingerprint verification.
+        with self.assertRaises(ValueError):
+            with dbs.transaction(self.root) as db:
+                svc.publish_tx(
+                    db, 'agent.messages', 'message.sent',
+                    {'to': 'alice', 'text': 'DIFFERENT_CONTENT'},
+                    'bob', 'op-unique-1', at=100.0,
+                )
+
+        # Verify VACUUM + WAL checkpoint removed plaintext from SQLite files on disk.
+        db_bytes = (self.root / 'events.sqlite3').read_bytes()
+        wal_path = self.root / 'events.sqlite3-wal'
+        wal_bytes = wal_path.read_bytes() if wal_path.exists() else b''
+        self.assertNotIn(secret_text.encode(), db_bytes)
+        self.assertNotIn(secret_text.encode(), wal_bytes)
+
+        # Second prune is a no-op and does not VACUUM.
+        with mock.patch.object(retention, '_vacuum_and_checkpoint') as vacuum_mock:
+            second = retention.prune(self.service, completed_requests={'req_done_1'})
+        self.assertEqual(second, {
+            'events_tombstoned': 0,
+            'delivery_requests_scrubbed': 0,
+            'event_files_deleted': 0,
+            'obligations_scrubbed': 0,
+            'sources_scrubbed': 0,
+            'vacuumed': False,
+        })
+        vacuum_mock.assert_not_called()
+
+    def test_active_work_protected_across_deliveries_requests_obligations_and_timers(self):
+        with dbs.transaction(self.root) as db:
+            ident = _make_identity('alice', diagnostics=False)
+            dbs.put(db, 'identities', 'alice', ident)
+            dbs.put(db, 'streams', 'agent.schedule.alice', {'id': 'agent.schedule.alice'})
+
+            # Events for every active delivery state plus incomplete accepted request.
+            ev_window = svc.publish_tx(db, 'agent.messages', 'message.sent', {'to': 'alice', 'text': 'in window'}, 'bob', 'op-win', at=1.0)
+            ev_pending = svc.publish_tx(db, 'agent.messages', 'message.sent', {'to': 'alice', 'text': 'pending'}, 'bob', 'op-pend', at=2.0)
+            ev_admitting = svc.publish_tx(db, 'agent.messages', 'message.sent', {'to': 'alice', 'text': 'admitting'}, 'bob', 'op-adm', at=3.0)
+            ev_sending = svc.publish_tx(db, 'agent.messages', 'message.sent', {'to': 'alice', 'text': 'sending'}, 'bob', 'op-snd', at=4.0)
+            ev_uncertain = svc.publish_tx(db, 'agent.messages', 'message.sent', {'to': 'alice', 'text': 'uncertain'}, 'bob', 'op-unc', at=5.0)
+            ev_incomplete = svc.publish_tx(db, 'agent.messages', 'message.sent', {'to': 'alice', 'text': 'incomplete req'}, 'bob', 'op-inc', at=6.0)
+
+            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('d_pend', ev_pending['id'], 'alice', 'sub', 'pending', dbs.canonical({'id': 'req_p'}), None))
+            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('d_adm', ev_admitting['id'], 'alice', 'sub', 'admitting', dbs.canonical({'id': 'req_a'}), None))
+            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('d_snd', ev_sending['id'], 'sink:tg', 'sub', 'sending', None, None))
+            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('d_unc', ev_uncertain['id'], 'sink:tg', 'sub', 'uncertain', None, None))
+            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('d_inc', ev_incomplete['id'], 'alice', 'sub', 'accepted', dbs.canonical({'id': 'req_still_running', 'text': 'keep me'}), None))
+
+            # Obligations: one active, one completed.
+            dbs.put(db, 'obligations', 'obligation.alice.1', {
+                'id': 'obligation.alice.1', 'identity': 'alice', 'state': 'active', 'instruction': 'keep active obligation',
+            })
+            dbs.put(db, 'obligations', 'obligation.alice.2', {
+                'id': 'obligation.alice.2', 'identity': 'alice', 'state': 'completed', 'instruction': 'scrub finished obligation',
+            })
+
+            # Timer sources:
+            # 1) Future one-shot timer (not finished) -> keep message
+            dbs.put(db, 'sources', 'schedule.alice.future', {
+                'id': 'schedule.alice.future', 'kind': 'timer', 'stream': 'agent.schedule.alice',
+                'at': '2030-01-01T00:00:00Z', 'message': 'future reminder',
+            })
+            dbs.put(db, 'cursors', 'schedule.alice.future', {'next': 1893456000.0})
+
+            # 2) Recurring timer -> keep message
+            dbs.put(db, 'sources', 'schedule.alice.daily', {
+                'id': 'schedule.alice.daily', 'kind': 'timer', 'stream': 'agent.schedule.alice',
+                'daily': '09:00', 'timezone': 'UTC', 'message': 'daily reminder',
+            })
+            dbs.put(db, 'cursors', 'schedule.alice.daily', {'next': 1893456000.0})
+
+            # 3) Finished one-shot timer WITH pending delivery -> keep message
+            dbs.put(db, 'sources', 'schedule.alice.finished_pending', {
+                'id': 'schedule.alice.finished_pending', 'kind': 'timer', 'stream': 'agent.schedule.alice',
+                'at': '2026-01-01T00:00:00Z', 'message': 'still delivering',
+            })
+            dbs.put(db, 'cursors', 'schedule.alice.finished_pending', {'next': 1767225600.0, 'finished': True})
+            ev_timer_pend = svc.publish_tx(
+                db, 'agent.schedule.alice', 'timer.due', {'instruction': 'still delivering'},
+                'source:schedule.alice.finished_pending', 'op-timer-pend', at=7.0,
+            )
+            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('d_timer_pend', ev_timer_pend['id'], 'alice', 'sub', 'pending', None, None))
+
+            # 4) Finished one-shot timer WITH completed delivery -> scrub message
+            dbs.put(db, 'sources', 'schedule.alice.finished_done', {
+                'id': 'schedule.alice.finished_done', 'kind': 'timer', 'stream': 'agent.schedule.alice',
+                'at': '2026-01-01T00:00:00Z', 'message': 'old timer instruction',
+            })
+            dbs.put(db, 'cursors', 'schedule.alice.finished_done', {'next': 1767225600.0, 'finished': True})
+            ev_timer_done = svc.publish_tx(
+                db, 'agent.schedule.alice', 'timer.due', {'instruction': 'old timer instruction'},
+                'source:schedule.alice.finished_done', 'op-timer-done', at=8.0,
+            )
+            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", (
+                'd_timer_done', ev_timer_done['id'], 'alice', 'sub', 'accepted',
+                dbs.canonical({'id': 'req_timer_done'}), None,
+            ))
+
+        _write_json(self.root / 'identities/alice/context/window.json', {'version': 1, 'events': [ev_window['id']]})
+
+        result = retention.prune(self.service, completed_requests={'req_timer_done'})
+
+        self.assertEqual(result['events_tombstoned'], 1)  # only ev_timer_done
+        self.assertEqual(result['delivery_requests_scrubbed'], 1)  # only d_timer_done
+        self.assertEqual(result['obligations_scrubbed'], 1)  # only obligation.alice.2
+        self.assertEqual(result['sources_scrubbed'], 1)  # only schedule.alice.finished_done
+        self.assertTrue(result['vacuumed'])
+
+        # All protected events retain their full payloads.
+        for protected in (ev_window, ev_pending, ev_admitting, ev_sending, ev_uncertain, ev_incomplete, ev_timer_pend):
+            self.assertEqual(json.loads(self._event_row(protected['id'])['payload']), protected['payload'])
+
+        # Incomplete accepted request body is preserved.
+        self.assertIsNotNone(self._delivery_row('d_inc')['request'])
+        self.assertEqual(json.loads(self._delivery_row('d_inc')['request'])['id'], 'req_still_running')
+        # Pending/admitting request bodies are preserved.
+        self.assertIsNotNone(self._delivery_row('d_pend')['request'])
+        self.assertIsNotNone(self._delivery_row('d_adm')['request'])
+
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            # Obligations
+            self.assertEqual(dbs.get(db, 'obligations', 'obligation.alice.1')['instruction'], 'keep active obligation')
+            ob_done = dbs.get(db, 'obligations', 'obligation.alice.2')
+            self.assertNotIn('instruction', ob_done)
+            self.assertEqual(ob_done['state'], 'completed')
+
+            # Timer sources
+            self.assertEqual(dbs.get(db, 'sources', 'schedule.alice.future')['message'], 'future reminder')
+            self.assertEqual(dbs.get(db, 'sources', 'schedule.alice.daily')['message'], 'daily reminder')
+            self.assertEqual(dbs.get(db, 'sources', 'schedule.alice.finished_pending')['message'], 'still delivering')
+            src_done = dbs.get(db, 'sources', 'schedule.alice.finished_done')
+            self.assertNotIn('message', src_done)
+            self.assertEqual(src_done['kind'], 'timer')
+
+    def test_physical_stale_projection_deletion_and_ownership_rules(self):
+        history_policy = {
+            'max_events': 5,
+            'trim_events': 2,
+            'include': [{'stream': 'telegram.in', 'equals': {'payload.chat_id': 42}}],
+        }
+        with dbs.transaction(self.root) as db:
+            alice = _make_identity('alice', diagnostics=False, event_history=history_policy)
+            bob = _make_identity('bob', diagnostics=True)  # non-private
+            dbs.put(db, 'identities', 'alice', alice)
+            dbs.put(db, 'identities', 'bob', bob)
+            dbs.put(db, 'actors', 'exec_alice', {'execution': 'exec_alice', 'identity': 'alice', 'ephemeral': False})
+
+            # 1) Matched event_history rule
+            ev_hist = svc.publish_tx(db, 'telegram.in', 'telegram.message', {'chat_id': 42, 'text': 'private tg'}, 'source:tg', 'op-h', at=1.0)
+            # 2) Publisher identity
+            ev_pub = svc.publish_tx(db, 'user.messages', 'message.sent', {'to': 'user', 'text': 'alice spoke'}, 'alice', 'op-p', at=2.0)
+            # 3) Lifecycle metadata associated identity
+            ev_life = svc.publish_tx(db, 'agent.lifecycle', 'context.exhausted', {'identity': 'alice', 'execution': 'exec_alice', 'detail': 'secret'}, 'runtime', 'op-l', at=3.0)
+            # 4) In window -> keep both DB payload and file projection
+            ev_keep = svc.publish_tx(db, 'telegram.in', 'telegram.message', {'chat_id': 42, 'text': 'current'}, 'source:tg', 'op-k', at=4.0)
+            # 5) Non-private identity event -> untouched
+            ev_bob = svc.publish_tx(db, 'agent.messages', 'message.sent', {'to': 'bob', 'text': 'bob private? no'}, 'bob', 'op-b', at=5.0)
+
+        alice_events_dir = self.root / 'identities/alice/events'
+        bob_events_dir = self.root / 'identities/bob/events'
+        _write_json(self.root / 'identities/alice/context/window.json', {'version': 1, 'events': [ev_keep['id']]})
+        _write_json(self.root / 'identities/bob/context/window.json', {'version': 1, 'events': []})
+
+        for ev in (ev_hist, ev_pub, ev_life, ev_keep):
+            _write_json(alice_events_dir / f"{ev['id']}.json", ev)
+        _write_json(bob_events_dir / f"{ev_bob['id']}.json", ev_bob)
+
+        result = retention.prune(self.service)
+
+        self.assertEqual(result['events_tombstoned'], 3)
+        self.assertEqual(result['event_files_deleted'], 3)
+        self.assertTrue(result['vacuumed'])
+
+        # Stale projection files physically deleted for private identity.
+        for stale in (ev_hist, ev_pub, ev_life):
+            self.assertFalse((alice_events_dir / f"{stale['id']}.json").exists())
+            self.assertEqual(json.loads(self._event_row(stale['id'])['payload']), {'content_retained': False})
+
+        # Window event projection file and payload retained.
+        self.assertTrue((alice_events_dir / f"{ev_keep['id']}.json").exists())
+        self.assertEqual(json.loads(self._event_row(ev_keep['id'])['payload']), ev_keep['payload'])
+
+        # Non-private identity's event and projection file are untouched.
+        self.assertTrue((bob_events_dir / f"{ev_bob['id']}.json").exists())
+        self.assertEqual(json.loads(self._event_row(ev_bob['id'])['payload']), ev_bob['payload'])
+
+        # Result contains metadata-only counts/flags (no strings or payloads).
+        for value in result.values():
+            self.assertIsInstance(value, (int, bool))
+
+
+if __name__ == '__main__':
+    unittest.main()

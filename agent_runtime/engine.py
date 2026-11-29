@@ -1,0 +1,61 @@
+"""Supervise a standalone Halogen inference container, independently of agent policy."""
+import argparse
+import json
+from pathlib import Path
+import signal
+import subprocess
+import threading
+import time
+import urllib.request
+
+
+def state(name):
+    result=subprocess.run(['podman','inspect',name],capture_output=True,text=True)
+    return json.loads(result.stdout)[0] if result.returncode==0 else None
+
+
+def ensure(config):
+    current=state(config['container'])
+    if current and current['State']['Running']:return
+    if current:subprocess.run(['podman','rm',config['container']],check=True,stdout=subprocess.DEVNULL)
+    root=Path(config['state']).expanduser();root.mkdir(parents=True,exist_ok=True,mode=0o700)
+    original=subprocess.check_output(['podman','run','--rm','--entrypoint','cat',config['image'],'/halogen/tools/serve_api.py'],text=True)
+    hook='    app.state.raw_tokens = raw_tokens\n'
+    if original.count(hook)!=1:raise RuntimeError('inference frontend lacks the native-control extension point')
+    frontend=root/'serve_api.py';frontend.write_text(original.replace(hook,hook+'    from control import install\n    install(app, tok, engine)\n'))
+    command=['podman','run','-d','--name',config['container'],'--device','/dev/kfd','--device','/dev/dri',
+        '--group-add','keep-groups','--ipc=host','--ulimit','memlock=-1:-1',
+        '-p',f"127.0.0.1:{config.get('port',8731)}:8731",
+        '-v',str(Path(config['weights']).expanduser())+':/models:ro',
+        '-v',str(frontend)+':/halogen/tools/serve_api.py:ro',
+        '-v',str(Path(__file__).with_name('halogen_control.py'))+':/halogen/tools/control.py:ro']
+    context=config.get('context',131072)
+    environment={'HALOGEN_CTX':context,'HALOGEN_KV_POOL_POSITIONS':2*context,'HALOGEN_KV_SLOTS':1,
+        'HALOGEN_MAX_TOK':8192,'HALOGEN_PROMPT_CACHE':2,'HALOGEN_ENABLE_THINKING':0,'HF_HUB_OFFLINE':1,
+        **config.get('environment',{})}
+    for key,value in environment.items():command+=['-e',f'{key}={value}']
+    subprocess.run([*command,config['image']],check=True,stdout=subprocess.DEVNULL)
+
+
+def info(config):
+    request=urllib.request.Request(f"http://127.0.0.1:{config.get('port',8731)}/control",json.dumps({'op':'info'}).encode(),{'Content-Type':'application/json'})
+    with urllib.request.urlopen(request,timeout=3) as response:return json.load(response)['result']
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--config',type=Path,required=True)
+    args=parser.parse_args();config=json.loads(args.config.expanduser().read_text());stop=threading.Event()
+    for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
+    try:
+        while not stop.is_set():
+            try:
+                ensure(config)
+                info(config)
+            except Exception as error:
+                print(f'Inference service retrying: {type(error).__name__}: {error}',flush=True)
+            stop.wait(3)
+    finally:
+        subprocess.run(['podman','stop','--time','60',config['container']],stdout=subprocess.DEVNULL)
+
+
+if __name__=='__main__':main()

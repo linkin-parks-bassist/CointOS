@@ -1,0 +1,15 @@
+[Unit]
+Description=CointOS agent events supervised local trial
+Requires=agent-runtime-trial.service
+After=agent-runtime-trial.service
+PartOf=agent-runtime-trial.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/agent-events serve --root %h/.local/state/agent-events/trial --config %h/.config/agent-events/trial.json
+Restart=on-failure
+RestartSec=3
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1

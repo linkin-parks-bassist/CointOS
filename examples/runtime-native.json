@@ -1,0 +1,23 @@
+{
+  "slice_seconds": 5,
+  "chunk_tokens": 128,
+  "read_chunk_tokens": 1024,
+  "backends": {
+    "local": {
+      "mode": "step",
+      "location": "local",
+      "adapter": "agent_runtime.control_socket",
+      "url": "http://127.0.0.1:8731",
+      "model": "Qwen3.8-Flash-Next-Halogen",
+      "context": 131072,
+      "output": 32768,
+      "namespace": "agent-runtime",
+      "pool": "local-gpu",
+      "prefix_selection": true,
+      "chunk_tokens": 128,
+      "read_chunk_tokens": 1024,
+      "weights_bytes": 66687678432,
+      "reserve_bytes": 12000000000
+    }
+  }
+}

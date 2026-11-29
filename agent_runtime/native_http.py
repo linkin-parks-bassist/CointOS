@@ -1,0 +1,69 @@
+"""HTTP transport for the native bounded-token control protocol."""
+import base64
+import json
+import urllib.request
+import urllib.error
+
+
+class CacheLost(RuntimeError):
+    pass
+
+
+def _request(config, path, body):
+    req=urllib.request.Request(config['url'].rstrip('/')+path,json.dumps(body).encode(),{'Content-Type':'application/json'})
+    try:response=urllib.request.urlopen(req,timeout=config.get('timeout') or 300)
+    except urllib.error.HTTPError as error:
+        from .model import is_context_error,ContextLengthExceededError
+        raw=error.read().decode(errors='replace')
+        if is_context_error(raw,error.code):raise ContextLengthExceededError(raw) from None
+        if error.code>=500 or error.code in (408,429):raise ConnectionError(f'native HTTP {error.code}') from None
+        raise RuntimeError(f'native HTTP {error.code}: {raw}') from None
+    with response:
+        if response.headers.get_content_type()=='application/x-ndjson':
+            streamed=[]
+            for line in response:
+                event=json.loads(line)
+                if 'stream' not in event:break
+                frame=event['stream'];tokens=frame.get('tokens')
+                if not isinstance(tokens,list) or not tokens or any(type(t) is not int for t in tokens):
+                    raise RuntimeError('invalid native token frame')
+                base64.b64decode(frame['pieces'],validate=True);streamed.extend(tokens)
+            else:raise RuntimeError('native stream ended without its terminal receipt')
+            if streamed and event.get('result',{}).get('tokens')!=streamed:
+                raise RuntimeError('native streamed tokens disagree with terminal receipt')
+            return event
+        return json.load(response)
+
+
+def call(config, op, **body):
+    if op=='tokenize':return _request(config,'/tokenize',{'content':body['text'],'add_special':False})
+    if op=='text':return _request(config,'/detokenize',{'tokens':body['tokens']})
+    if op=='residents':op='info'
+    if op=='render':
+        messages=[]
+        for original in body['messages']:
+            message=dict(original)
+            if message.get('tool_calls'):
+                calls=[]
+                for original_call in message['tool_calls']:
+                    function=dict(original_call['function']);args=function.get('arguments',{})
+                    if isinstance(args,str):args=json.loads(args)
+                    if not isinstance(args,dict):raise ValueError('tool arguments must be an object')
+                    calls.append({**original_call,'function':{**function,'arguments':args}})
+                message['tool_calls']=calls
+            if isinstance(message.get('content'),list):
+                message['content']=[part if isinstance(part,dict) and part.get('type')=='text' else
+                    {'type':'text','text':'[Non-text input omitted: this model receives text only.]'} for part in message['content']]
+            messages.append(message)
+        body={**body,'messages':messages}
+    event=_request(config,config.get('control_path','/control'),{'op':op,**body})
+    if event.get('error'):
+        from .model import is_context_error,ContextLengthExceededError
+        if is_context_error(event['error']):raise ContextLengthExceededError(event['error'])
+        if event['error'].startswith('lost:'):raise CacheLost(event['error'])
+        raise RuntimeError('native control: '+event['error'])
+    result=event['result']
+    if op=='info':
+        result={**result,'identity':str(result.get('epoch','')),
+                'resident_switch':result.get('experimental_cache_switch') is True}
+    return result

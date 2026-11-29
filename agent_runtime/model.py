@@ -1,0 +1,185 @@
+"""Upstream OpenAI-compatible transport and optional safe-step backend plugins."""
+import asyncio
+import importlib
+import json
+import math
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import os
+from urllib.parse import urlparse
+
+from aiohttp import ClientSession, ClientTimeout
+
+
+class ContextLengthExceededError(RuntimeError):
+    def __init__(self, message, payload=None):
+        super().__init__(message)
+        self.payload = payload
+
+
+def is_context_error(data, status=None):
+    if not data:
+        return False
+    if isinstance(data, dict):
+        err = data.get('error')
+        if isinstance(err, dict):
+            code = str(err.get('code', '')).lower()
+            msg = str(err.get('message', '')).lower()
+        elif isinstance(err, str):
+            code = ''
+            msg = err.lower()
+        else:
+            code = str(data.get('code', '')).lower()
+            msg = str(data.get('message', '')).lower()
+    elif isinstance(data, str):
+        code = ''
+        msg = data.lower()
+    else:
+        return False
+    if 'context_length_exceeded' in code or 'context_length_exceeded' in msg:
+        return True
+    markers = ('context_length_exceeded','context exhausted','prompt is too long','prompt too long',
+               'maximum context length','too many tokens')
+    if any(marker in msg for marker in markers):return True
+    return any(noun in msg for noun in ('context length','context window','context limit')) and any(
+        qualifier in msg for qualifier in ('exceed','exhaust','too large','too long','overflow'))
+
+
+
+def extract_error_message(data):
+    if isinstance(data, dict):
+        err = data.get('error')
+        if isinstance(err, dict) and err.get('message'):
+            return str(err['message'])
+        if isinstance(err, str):
+            return err
+        if data.get('message'):
+            return str(data['message'])
+    elif isinstance(data, str):
+        return data
+    return 'Context length exceeded'
+
+
+def validate(backend):
+    if backend.get('mode') not in ('request', 'step'):
+        raise ValueError('backend mode must be request or step')
+    if backend.get('location') not in ('local', 'hosted'):
+        raise ValueError('backend location must be explicit: local or hosted')
+    if type(backend.get('upstream_scheduler',False)) is not bool:raise ValueError('upstream_scheduler must be boolean')
+    if backend.get('upstream_scheduler') and backend['mode']!='request':raise ValueError('upstream_scheduler requires request mode')
+    if backend['mode'] == 'request':
+        parsed = urlparse(backend.get('url', ''))
+        if parsed.scheme not in ('http', 'https') or parsed.username or parsed.password:
+            raise ValueError('backend URL must be HTTP(S)')
+    elif not backend.get('adapter'):
+        raise ValueError('step mode requires a native adapter module')
+    if not isinstance(backend.get('body_defaults', {}), dict) or {'messages','tools','model','stream'} & backend.get('body_defaults', {}).keys():
+        raise ValueError('body_defaults may add provider metadata, not replace execution payloads')
+    if backend.get('message_prefix_field') in ('messages','tools','model','stream'):
+        raise ValueError('message prefix metadata cannot replace execution fields')
+    if not backend.get('model'):
+        raise ValueError('backend model is required')
+
+
+def _retry_after(header):
+    if not header:
+        return None
+    text = str(header).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        if not math.isfinite(seconds) or seconds < 0:
+            return None
+        return seconds
+    try:
+        dt = parsedate_to_datetime(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        seconds = (dt - datetime.now(timezone.utc)).total_seconds()
+        if not math.isfinite(seconds):
+            return None
+        return max(0.0, seconds)
+    except Exception:
+        return None
+
+
+def headers(backend):
+    value = {'Content-Type': 'application/json', **backend.get('headers', {})}
+    if backend.get('api_key_env'):
+        key = os.environ.get(backend['api_key_env'])
+        if not key:
+            raise ValueError('backend credential environment variable is unavailable')
+        value['Authorization'] = 'Bearer ' + key
+    return value
+
+
+async def forward(backend, body, emit):
+    """Preserve upstream framing, refuse broken streams and never replay requests automatically."""
+    target = backend['url'].rstrip('/') + '/chat/completions'
+    payload = {key: value for key, value in body.items() if not key.startswith('runtime_')}
+    payload.update(backend.get('body_defaults', {}))
+    payload['model'] = backend['model']
+    prefix = body.get('runtime_prefix_messages')
+    if backend.get('message_prefix_field') and type(prefix) is int and 0 < prefix < len(payload['messages']):
+        payload[backend['message_prefix_field']] = prefix
+    outgoing_headers = headers(backend)
+    if backend.get('session_header'):
+        outgoing_headers[backend['session_header']] = body['runtime_instance']
+    async with ClientSession(timeout=ClientTimeout(total=backend.get('timeout'),
+            sock_connect=backend.get('connect_timeout') or 10,
+            sock_read=backend.get('read_timeout') or 300)) as client:
+        async with client.post(target, json=payload, headers=outgoing_headers) as response:
+            if response.status != 200:
+                raw = await response.read()
+                try:
+                    err_json = json.loads(raw)
+                except Exception:
+                    err_json = raw.decode(errors='replace')
+                if is_context_error(err_json, response.status):
+                    msg = extract_error_message(err_json)
+                    raise ContextLengthExceededError(msg, err_json)
+                err = RuntimeError(f'upstream refused request (HTTP {response.status}): {extract_error_message(err_json)}')
+                retry_after = _retry_after(response.headers.get('Retry-After'))
+                if retry_after is not None:
+                    err.retry_after = retry_after
+                raise err
+            if not payload.get('stream'):
+                result = await response.json()
+                if not result.get('choices'):
+                    raise RuntimeError('upstream response has no choices')
+                await emit(json.dumps(result).encode())
+                return
+            done = False
+            async for line in response.content:
+                if line.startswith(b'data:'):
+                    data = line[5:].strip()
+                    if data == b'[DONE]':
+                        done = True
+                    elif data:
+                        value = json.loads(data)
+                        if value.get('error'):
+                            if is_context_error(value.get('error')):
+                                msg = extract_error_message(value.get('error'))
+                                raise ContextLengthExceededError(msg, value)
+                            raise RuntimeError(f'upstream reported a streaming error: {extract_error_message(value.get("error"))}')
+                await emit(line)
+            if not done:
+                raise RuntimeError('upstream stream ended before [DONE]; acceptance is uncertain')
+
+
+def adapter(backend):
+    return importlib.import_module(backend['adapter'])
+
+
+async def step(backend, owner, body, state, emit):
+    """Adapter.step returns state/done at a backend-confirmed preemption boundary."""
+    result = await asyncio.to_thread(adapter(backend).step, backend, owner, {**body,**backend.get('body_defaults',{})}, state)
+    if not isinstance(result, dict) or type(result.get('done')) is not bool or 'state' not in result:
+        raise RuntimeError('native adapter returned an invalid step receipt')
+    for data in result.get('chunks', []):
+        await emit(data.encode() if isinstance(data, str) else data)
+    return result

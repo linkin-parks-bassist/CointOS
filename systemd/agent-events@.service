@@ -1,0 +1,19 @@
+[Unit]
+Description=CointOS agent event profile %i
+Requires=agent-runtime@%i.service
+After=agent-runtime@%i.service
+PartOf=agent-runtime@%i.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/agent-events/%i.env
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/agent-events serve --root %h/.local/state/agent-events/%i --config %h/.config/agent-events/%i.json --port ${AGENT_EVENTS_PORT}
+Restart=on-failure
+RestartSec=3
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

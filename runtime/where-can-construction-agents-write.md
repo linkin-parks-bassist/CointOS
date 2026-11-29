@@ -1,5 +1,0 @@
-**Workspace writes.** Work on product files only in your assigned workspace, using relative paths. The launcher enforces access to the assigned source, tools, selected knowledge and scratch. Correct the destination after an outside-write refusal. Unsupported confinement refuses launch; existing servers retain their launch policy. Stage and publication authority remain independent checks.
-
-Each new run has private scratch at `$COINTOS_SCRATCH`, also `$TMPDIR`. Use fresh invocation directories with `mktemp -d`. Never delete pre-existing directories to make room; clean up only artifacts this run created. Scratch stays with run evidence. Hardcoded shared temporary paths remain vulnerable to interference.
-
-Use checked task, diagnostic, queue, revision and correction tools to coordinate preserved work. Never edit another task's files or write into the canonical product. Explicit system infrastructure Operators retain their assigned infrastructure scope; that exception grants no product acceptance. A refused preparation preserves existing work for recovery.
