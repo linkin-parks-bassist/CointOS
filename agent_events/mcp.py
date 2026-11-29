@@ -37,6 +37,8 @@ TOOLS = [
     tool('wait_for_events','Suspend this agent tool call until a matching event or addressed message is admitted to the same conversation. Optionally subscribe to multiple streams. Returns no content; no inference runs while waiting. Do not end a turn to simulate waiting. This does not complete an ephemeral job.',{'streams':{'type':'array','items':{'type':'string'}},'type':{'type':'string'},'equals':{'type':'object'},'id':{'type':'string'}}),
     tool('complete_job','End your whole assigned job and dissolve this agent. Supply the verified result explicitly; ordinary final assistant text does not complete a job.',{'result':{'type':'string'},'id':{'type':'string'}},('result',)),
     tool('list_streams', 'List existing streams within this identity’s publication grants.', {}),
+    tool('list_identities', 'List active non-sandboxed persistent identities and external ephemeral sessions you can message.', {}),
+    tool('session_info', 'Return your CointOS agent/ephemeral ID, temporary private knowledge tree path, and registration metadata.', {}),
     tool('list_backends', 'List selectable runtime backends visible to this identity or job, exposing only sanitized public metadata.', {}),
     tool('revive_ephemeral','Revive your completed job from retained conversation/tree artifacts into a new incarnation. Old completion remains immutable; omitted text waits for your message. Reuse operation on retry.',{'id':{'type':'string'},'operation':{'type':'string'},'text':{'type':'string'}},('id','operation')),
     tool('ephemeral_status', 'Inspect one of your ephemeral jobs and its retained result. A completion event also wakes you when it finishes.',

@@ -1,0 +1,121 @@
+"""Register interactive external OpenCode sessions as temporary CointOS ephemera."""
+import contextlib
+from pathlib import Path
+import re
+import secrets
+import time
+from . import storage as dbs
+
+SAFE_ID = re.compile(r'[^A-Za-z0-9._-]+')
+
+
+def _normalize_id(raw):
+    if raw:
+        cleaned = SAFE_ID.sub('-', str(raw).strip()).strip('.-')[:48]
+        if cleaned:
+            return cleaned if cleaned.startswith('opencode_') else 'opencode_' + cleaned
+    return 'opencode_' + secrets.token_hex(6)
+
+
+def _init_temp_knowledge(folder, ident, directory, locality):
+    kt_dir = folder / '.knowledge'
+    for branch in ('how', 'what', 'where', 'why', 'does', 'is'):
+        (kt_dir / branch).mkdir(parents=True, exist_ok=True)
+    where = kt_dir / 'where/am/i.md'
+    where.parent.mkdir(parents=True, exist_ok=True)
+    if not where.exists():
+        where.write_text(
+            f'You are a temporary interactive OpenCode session (`{ident}`) registered as an ephemeral agent in CointOS '
+            f'(working directory: `{directory}`, inference locality: `{locality}`).\n\n'
+            f'This private knowledge tree (`{kt_dir}`) is temporary scratch memory for this session only. '
+            'Promote durable facts to the project or global knowledge tree rather than leaving them here.\n\n'
+            'Use the `cointos` MCP tools (`session_info`, `list_identities`, `send_message`, `inbox`, `list_backends`, '
+            '`list_streams`, `emit_event`) to discover and communicate with other non-sandboxed CointOS agents.\n'
+        )
+    return kt_dir
+
+
+def register(service, body, tool_token_fn):
+    body = body if isinstance(body, dict) else {}
+    ident = _normalize_id(body.get('id'))
+    directory = str(Path(body.get('directory') or Path.home()).expanduser().resolve())
+    locality = body.get('locality', 'hosted')
+    if locality not in ('local', 'hosted'):
+        locality = 'hosted'
+    backend = str(body.get('backend') or ('local' if locality == 'local' else 'external'))
+    title = str(body.get('title') or f'OpenCode session {ident}')
+
+    folder = service['root'] / 'ephemera' / ident
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    kt_dir = _init_temp_knowledge(folder, ident, directory, locality)
+
+    now = time.time()
+    record = {
+        'id': ident,
+        'origin': ident,
+        'driver': 'external',
+        'client': str(body.get('client') or 'opencode'),
+        'parent': '__interactive__',
+        'standalone': True,
+        'state': 'active',
+        'admission': 'accepted',
+        'backend': backend,
+        'backend_location': locality,
+        'directory': directory,
+        'knowledge_tree': str(kt_dir),
+        'title': title,
+        'temporary': True,
+        'created_at': now,
+        'updated_at': now,
+    }
+    actor = {
+        'id': ident,
+        'identity': '__interactive__',
+        'execution': ident,
+        'ephemeral': True,
+        'external': True,
+        'locality': locality,
+        'directory': directory,
+        'knowledge_tree': str(kt_dir),
+    }
+    with dbs.transaction(service['root']) as db:
+        prior = dbs.get(db, 'ephemera', ident)
+        if prior and prior.get('created_at'):
+            record['created_at'] = prior['created_at']
+        dbs.put(db, 'ephemera', ident, record)
+        dbs.put(db, 'actors', ident, actor)
+
+    return {
+        'id': ident,
+        'token': tool_token_fn(service, ident),
+        'url': service['url'],
+        'knowledge_tree': str(kt_dir),
+        'locality': locality,
+        'directory': directory,
+        'temporary': True,
+        'notice': (
+            f'Registered with CointOS as temporary interactive ephemeral `{ident}`. '
+            f'Temporary private knowledge tree: `{kt_dir}` (ephemeral scratch only).'
+        ),
+    }
+
+
+def disconnect(service, ident):
+    now = time.time()
+    with dbs.transaction(service['root']) as db:
+        record = dbs.get(db, 'ephemera', ident)
+        if record is None:
+            return {'id': ident, 'disconnected': False}
+        record['state'] = 'complete'
+        record['disconnected_at'] = now
+        record['updated_at'] = now
+        dbs.put(db, 'ephemera', ident, record)
+    return {'id': ident, 'disconnected': True, 'state': 'complete'}
+
+
+def list_active(root):
+    with contextlib.closing(dbs.connect(root)) as db:
+        return [
+            item for item in dbs.objects(db, 'ephemera')
+            if item.get('driver') == 'external' and item.get('state') == 'active'
+        ]

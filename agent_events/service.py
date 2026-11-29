@@ -997,9 +997,96 @@ async def wait_for_admission(service, actor, body, observed):
 
 
 async def tool(service, actor, name, body):
+    catalog_request=name in ('catalog','provider_tools','version')
+    if actor.get('external'):
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            ephemeral = dbs.require(db, 'ephemera', actor['execution'])
+        if not catalog_request and ephemeral.get('state') != 'active':
+            raise ValueError('external session is inactive')
+        identity = {
+            'id': '__interactive__', 'state': 'active', 'station': None,
+            'publish': ['*'], 'local_only': False,
+            'backend_location': actor.get('locality', 'hosted'),
+            'definition': {'tool_providers': []},
+        }
+        sender = actor['execution']
+        binding = {'directory': actor.get('directory', str(Path.home())), 'local_only': False}
+        if service.get('config', {}).get('protected_roots'):
+            denied = grants.forbidden_roots(['__interactive__'], service.get('config', {}))
+            if denied:
+                binding['forbidden_roots'] = denied
+        if name == 'version':
+            return tool_catalog_revision(service)
+        if name == 'catalog':
+            allowed = {'session_info', 'list_identities', 'list_backends', 'list_streams', 'send_message', 'inbox', 'emit_event'}
+            return [item for item in mcp.TOOLS if item['name'] in allowed]
+        if name == 'session_info':
+            return {
+                'id': ephemeral['id'], 'temporary': True, 'driver': 'external',
+                'knowledge_tree': ephemeral.get('knowledge_tree'),
+                'directory': ephemeral.get('directory'),
+                'locality': ephemeral.get('backend_location', 'hosted'),
+                'state': ephemeral.get('state'),
+            }
+        if name == 'list_identities':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                stations_map = {s['id']: s for s in dbs.objects(db, 'stations')}
+                idents = [
+                    {'id': item['id'], 'kind': 'persistent', 'state': item.get('state'), 'station': item.get('station')}
+                    for item in dbs.objects(db, 'identities')
+                    if item.get('state') != 'deleted' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
+                ]
+                exts = [
+                    {'id': item['id'], 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'), 'title': item.get('title')}
+                    for item in dbs.objects(db, 'ephemera')
+                    if item.get('state') == 'active' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
+                ]
+            return {'identities': idents, 'ephemera': exts}
+        if name == 'list_backends':
+            backends = await runtime(service, 'backends')
+            return spawning.public_backends(backends, local_only=False)
+        if name == 'list_streams':
+            loc = actor.get('locality', 'hosted')
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return [s for s in dbs.objects(db, 'streams') if not s.get('local_only') or loc == 'local']
+        if name == 'inbox':
+            after = body.get('after', 0) or 0
+            loc = actor.get('locality', 'hosted')
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return [ev for ev in dbs.events(db, 'agent.messages', after)
+                        if disclosure.readable(db, ev, loc) and ev['payload'].get('to') == sender]
+        if name == 'send_message':
+            if not isinstance(body.get('to'), str) or not body['to']:
+                raise ValueError('recipient is required')
+            if not isinstance(body.get('text'), str):
+                raise ValueError('message text must be a string')
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                target = dbs.get(db, 'identities', body['to'])
+                target_eph = dbs.get(db, 'ephemera', body['to'])
+                target_station_id = (target or target_eph or {}).get('station')
+                if target_station_id:
+                    ts = dbs.get(db, 'stations', target_station_id)
+                    if ts and ts.get('sandbox'):
+                        from agent_runtime import sandbox
+                        if not sandbox.peer_allowed(ts['sandbox'], sender):
+                            raise ValueError('recipient is unavailable')
+                if body['to'] == 'user':
+                    stream = 'user.messages'
+                elif (target and target.get('state') != 'deleted') or (target_eph and target_eph.get('state') != 'deleted'):
+                    stream = 'agent.messages'
+                else:
+                    raise ValueError('recipient is unavailable')
+            event = publish(service, {'stream': stream, 'type': 'message.sent',
+                'payload': {'to': body['to'], 'text': body['text'], 'reply_to': body.get('reply_to')},
+                'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
+            return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher', 'causation') if k in event},
+                    'accepted': True, 'to': body['to'], 'delivery': 'not_confirmed'}
+        if name == 'emit_event':
+            event = publish(service, body, sender)
+            return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher') if k in event}, 'accepted': True}
+        raise ValueError('unsupported tool for external session: ' + str(name))
     with contextlib.closing(dbs.connect(service['root'])) as db:
         identity = dbs.require(db, 'identities', actor['identity'])
-    catalog_request=name in ('catalog','provider_tools','version')
     # Native MCP discovery runs during creation/rebinding and must not depend on
     # the worker whose startup it is enabling. Calls still honor runtime holds.
     if identity['state']=='deleted' or (not catalog_request and identity['state']!='active'):
@@ -1287,6 +1374,29 @@ async def tool(service, actor, name, body):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             location = disclosure.execution_location(db, identity, actor['execution'] if actor['ephemeral'] else None)
             return [stream for stream in dbs.objects(db, 'streams') if ('*' in identity['publish'] or stream['id'] in identity['publish']) and (not stream.get('local_only') or location == 'local')]
+    if name == 'session_info':
+        return {
+            'id': sender, 'identity': identity['id'], 'ephemeral': bool(actor['ephemeral']),
+            'station': binding.get('directory'),
+        }
+    if name == 'list_identities':
+        if binding.get('sandbox'):
+            from agent_runtime import sandbox
+            allowed_peers = set(sandbox.validate(binding['sandbox'])['allowed_peers'])
+            return {'identities': [{'id': p, 'kind': 'peer'} for p in sorted(allowed_peers)], 'ephemera': []}
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            stations_map = {s['id']: s for s in dbs.objects(db, 'stations')}
+            idents = [
+                {'id': item['id'], 'kind': 'persistent', 'state': item.get('state'), 'station': item.get('station')}
+                for item in dbs.objects(db, 'identities')
+                if item.get('state') != 'deleted' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
+            ]
+            exts = [
+                {'id': item['id'], 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'), 'title': item.get('title')}
+                for item in dbs.objects(db, 'ephemera')
+                if item.get('state') == 'active' and not (stations_map.get(item.get('station')) or {}).get('sandbox')
+            ]
+        return {'identities': idents, 'ephemera': exts}
     if name == 'list_backends':
         if body:
             raise ValueError('list_backends accepts no arguments')
@@ -2141,6 +2251,15 @@ async def handle(request):
         if parts == ['scheduled_jobs'] and request.method == 'GET':
             from . import scheduled_ephemera
             return web.json_response(scheduled_ephemera.list_jobs(service['root']))
+        if parts == ['external_sessions'] and request.method == 'GET':
+            from . import external_sessions
+            return web.json_response(external_sessions.list_active(service['root']))
+        if parts == ['external_sessions'] and request.method == 'POST':
+            from . import external_sessions
+            return web.json_response(external_sessions.register(service, body, tool_token))
+        if len(parts) == 3 and parts[0] == 'external_sessions' and parts[2] == 'disconnect' and request.method == 'POST':
+            from . import external_sessions
+            return web.json_response(external_sessions.disconnect(service, named(parts[1])))
         if parts == ['scheduled_jobs'] and request.method == 'POST':
             from . import scheduled_ephemera
             return web.json_response(scheduled_ephemera.create_or_update(service, body, await runtime(service, 'backends')))
