@@ -14,13 +14,14 @@ def is_alive(record):
     if not isinstance(record, dict) or record.get('state') != 'active':
         return False
     pid = record.get('pid')
-    if isinstance(pid, int) and pid > 0:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     return True
 
 
@@ -52,8 +53,31 @@ def _init_temp_knowledge(folder, ident, directory, locality):
 
 def register(service, body, tool_token_fn):
     body = body if isinstance(body, dict) else {}
-    ident = _normalize_id(body.get('id'))
     directory = str(Path(body.get('directory') or Path.home()).expanduser().resolve())
+    ppid = body.get('ppid') if isinstance(body.get('ppid'), int) else None
+    raw_id = body.get('id')
+    # If an MCP subprocess registers without an explicit session ID, reuse its parent OpenCode server's active opencode_ses_* session.
+    if (not raw_id or str(raw_id).startswith('interactive_')) and ppid:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            matches = [
+                item for item in dbs.objects(db, 'ephemera')
+                if item.get('driver') == 'external' and item.get('id', '').startswith('opencode_ses_')
+                and item.get('pid') == ppid and is_alive(item)
+            ]
+        if matches:
+            matches.sort(key=lambda x: x.get('updated_at', 0), reverse=True)
+            chosen = matches[0]
+            return {
+                'id': chosen['id'],
+                'token': tool_token_fn(service, chosen['id']),
+                'url': service['url'],
+                'knowledge_tree': chosen.get('knowledge_tree'),
+                'locality': chosen.get('backend_location', 'hosted'),
+                'directory': chosen.get('directory', directory),
+                'temporary': True,
+                'notice': f"Bound to active CointOS session `{chosen['id']}`.",
+            }
+    ident = _normalize_id(raw_id)
     locality = body.get('locality', 'hosted')
     if locality not in ('local', 'hosted'):
         locality = 'hosted'
