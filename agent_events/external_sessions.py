@@ -1,4 +1,4 @@
-"""Register interactive external OpenCode sessions as temporary CointOS ephemera."""
+"""Register interactive external harness sessions as temporary CointOS ephemera."""
 import contextlib
 import os
 from pathlib import Path
@@ -25,15 +25,17 @@ def is_alive(record):
     return True
 
 
-def _normalize_id(raw):
+def _normalize_id(raw, client='opencode'):
+    prefix = client + '_'
     if raw:
         cleaned = SAFE_ID.sub('-', str(raw).strip()).strip('.-')[:48]
         if cleaned:
-            return cleaned if cleaned.startswith('opencode_') else 'opencode_' + cleaned
-    return 'opencode_' + secrets.token_hex(6)
+            return cleaned if cleaned.startswith(prefix) else prefix + cleaned
+    return prefix + secrets.token_hex(6)
 
 
-def _init_temp_knowledge(folder, ident, directory, locality):
+def _init_temp_knowledge(folder, ident, directory, locality, client='opencode'):
+    label = 'OpenCode' if client == 'opencode' else 'Codex' if client == 'codex' else client
     kt_dir = folder / '.knowledge'
     for branch in ('how', 'what', 'where', 'why', 'does', 'is'):
         (kt_dir / branch).mkdir(parents=True, exist_ok=True)
@@ -41,7 +43,7 @@ def _init_temp_knowledge(folder, ident, directory, locality):
     where.parent.mkdir(parents=True, exist_ok=True)
     if not where.exists():
         where.write_text(
-            f'You are a temporary interactive OpenCode session (`{ident}`) registered as an ephemeral agent in CointOS '
+            f'You are a temporary interactive {label} session (`{ident}`) registered as an ephemeral agent in CointOS '
             f'(working directory: `{directory}`, inference locality: `{locality}`).\n\n'
             f'This private knowledge tree (`{kt_dir}`) is temporary scratch memory for this session only. '
             'Promote durable facts to the project or global knowledge tree rather than leaving them here.\n\n'
@@ -53,11 +55,15 @@ def _init_temp_knowledge(folder, ident, directory, locality):
 
 def register(service, body, tool_token_fn):
     body = body if isinstance(body, dict) else {}
+    client = str(body.get('client') or 'opencode')
+    if not re.fullmatch(r'[a-z][a-z0-9-]*', client):
+        raise ValueError('invalid external client name')
+    label = 'OpenCode' if client == 'opencode' else 'Codex' if client == 'codex' else client
     directory = str(Path(body.get('directory') or Path.home()).expanduser().resolve())
     ppid = body.get('ppid') if isinstance(body.get('ppid'), int) else None
     raw_id = body.get('id')
     # If an MCP subprocess registers without an explicit session ID, reuse its parent OpenCode server's active opencode_ses_* session.
-    if (not raw_id or str(raw_id).startswith('interactive_')) and ppid:
+    if client == 'opencode' and (not raw_id or str(raw_id).startswith('interactive_')) and ppid:
         with contextlib.closing(dbs.connect(service['root'])) as db:
             matches = [
                 item for item in dbs.objects(db, 'ephemera')
@@ -77,26 +83,26 @@ def register(service, body, tool_token_fn):
                 'temporary': True,
                 'notice': f"Bound to active CointOS session `{chosen['id']}`.",
             }
-    ident = _normalize_id(raw_id)
+    ident = _normalize_id(raw_id, client)
     locality = body.get('locality', 'hosted')
     if locality not in ('local', 'hosted'):
         locality = 'hosted'
-    provider = str(body.get('provider') or ('local' if locality == 'local' else 'github-copilot'))
+    provider = str(body.get('provider') or ('local' if locality == 'local' else 'openai' if client == 'codex' else 'github-copilot'))
     backend = str(body.get('backend') or ('local' if locality == 'local' else f'{provider}/default'))
-    title = str(body.get('title') or f'OpenCode session {ident}')
+    title = str(body.get('title') or f'{label} session {ident}')
     raw_slug = body.get('slug') or title
     slug = SAFE_ID.sub('-', str(raw_slug).lower()).strip('.-')[:64] or ident
 
     folder = service['root'] / 'ephemera' / ident
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    kt_dir = _init_temp_knowledge(folder, ident, directory, locality)
+    kt_dir = _init_temp_knowledge(folder, ident, directory, locality, client)
 
     now = time.time()
     record = {
         'id': ident,
         'origin': ident,
         'driver': 'external',
-        'client': str(body.get('client') or 'opencode'),
+        'client': client,
         'parent': '__interactive__',
         'standalone': True,
         'state': 'active',
