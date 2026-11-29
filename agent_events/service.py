@@ -1020,8 +1020,9 @@ async def tool(service, actor, name, body):
         if name == 'version':
             return tool_catalog_revision(service)
         if name == 'catalog':
+            from . import mcp as mcp_module
             allowed = {'session_info', 'list_identities', 'list_backends', 'list_streams', 'send_message', 'inbox', 'emit_event'}
-            return [item for item in mcp.TOOLS if item['name'] in allowed]
+            return [item for item in mcp_module.TOOLS if item['name'] in allowed]
         if name == 'session_info':
             return {
                 'id': ephemeral['id'], 'temporary': True, 'driver': 'external',

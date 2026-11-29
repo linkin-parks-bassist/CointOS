@@ -42,6 +42,8 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                 actor = dbs.require(db, 'actors', reg['id'])
 
             async def run_tools():
+                catalog = await service.tool(svc, actor, 'catalog', {})
+                self.assertIn('session_info', [t['name'] for t in catalog])
                 info = await service.tool(svc, actor, 'session_info', {})
                 self.assertEqual(info['id'], reg['id'])
                 self.assertTrue(info['temporary'])

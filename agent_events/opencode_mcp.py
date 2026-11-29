@@ -63,7 +63,7 @@ def install_into_opencode(config_path=None):
     servers['cointos'] = {
         'type': 'local',
         'command': [sys.executable, '-m', 'agent_events.opencode_mcp'],
-        'enabled': True,
+        'disabled': False,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.json.tmp')
