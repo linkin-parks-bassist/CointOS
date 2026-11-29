@@ -204,4 +204,14 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     with dbs.transaction(service['root']) as db:
         record['admission'] = 'accepted'
         dbs.put(db, 'ephemera', ident, record)
+    profile = service.get('config', {}).get('viewer_profile')
+    if profile and job.get('popup', True):
+        import subprocess, sys
+        try:
+            subprocess.Popen(
+                [sys.executable, '-m', 'agent_events.trial', 'tui', '--job', ident, '--profile', profile, '--popup', '--if-closed'],
+                start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
     return record

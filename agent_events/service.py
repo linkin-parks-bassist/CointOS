@@ -1003,7 +1003,7 @@ async def tool(service, actor, name, body):
     if actor.get('external'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
-        if not catalog_request and ephemeral.get('state') != 'active':
+        if not catalog_request and ephemeral.get('state') not in ('active', 'running', 'idle', 'queued', 'waiting'):
             raise ValueError('external session is inactive')
         identity = {
             'id': '__interactive__', 'state': 'active', 'station': None,
