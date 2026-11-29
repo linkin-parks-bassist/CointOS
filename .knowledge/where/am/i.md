@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-11-30T03:22:54+11:00"
+revised_at: "2026-11-30T08:48:58+11:00"
 ---
 
 CointOS consolidates the commanded agent execution runtime (`agent_runtime/`) and the persistent identity and event layer (`agent_events/`) into one repository and Python distribution. Legacy CointOS v1 is preserved on git branch `archive/v1` (tag `archive/v1-final`) as extraction evidence only.
@@ -12,3 +12,5 @@ CointOS consolidates the commanded agent execution runtime (`agent_runtime/`) an
 The repository contains `agent_runtime/`, `agent_events/`, `scripts/install`, `scripts/install-profile`, `systemd/` user units, `examples/`, `templates/`, `tests/runtime/`, `tests/events/`, and this unified `.knowledge/` tree. Execution handles, identity, native transcripts, selected event context and backend cache state have separate lifetimes. Restarts preserve explicit holds and completed tool results; durable acceptance does not prove external effects.
 
 `what/` owns requirements, public contracts, `what/is/the/spec.md` and remaining `what/is/the/plan.md`. `how/` owns operation, inference engine setup, confinement, cache reuse, event-context policy, messaging, schedules, transports, profiles and private retention. `where/` owns orientation and module mapping.
+
+`why/` owns diagnostic causality, including `why/is/cointelprofessional/not/replying.md`.

@@ -459,16 +459,21 @@ def history(url, password, session):
     return native(url, password, 'experimental/session/' + session + '/export', timeout=DEFAULT_CONTROL_TIMEOUT)['data']['messages']
 
 
+def _commit_native_admission(db, ident, request):
+    # Native deterministic message IDs can acknowledge an already-admitted input.
+    # Such a replay must not masquerade as a new context injection during recovery.
+    request.setdefault('admitted_at',time.time())
+    store.put(db,'requests',request['id'],request)
+    instance=store.require(db,'instances',ident)
+    if request['id'] not in instance.get('wait_after_requests',[]):
+        for key in ('awaiting_event','blocking_wait','wait_after_requests'):
+            instance.pop(key,None)
+        store.put(db,'instances',ident,instance)
+
+
 def record_native_admission(root, ident, request_id):
     with store.transaction(root) as db:
-        request=store.require(db,'requests',request_id)
-        request.setdefault('admitted_at',time.time())
-        store.put(db,'requests',request_id,request)
-        instance=store.require(db,'instances',ident)
-        if request_id not in instance.get('wait_after_requests',[]):
-            for key in ('awaiting_event','blocking_wait','wait_after_requests'):
-                instance.pop(key,None)
-            store.put(db,'instances',ident,instance)
+        _commit_native_admission(db,ident,store.require(db,'requests',request_id))
 
 
 def cancel_unattended_forms(url, password, session):
@@ -558,12 +563,7 @@ def admit_and_inject(root, ident, url, password, session, active_injected):
             current = store.require(db, 'requests', injection['id'])
             if current['state'] == 'queued':
                 current['state'] = 'running'
-                current['admitted_at'] = time.time()
-                store.put(db, 'requests', injection['id'], current)
-                instance=store.require(db,'instances',ident)
-                if instance.pop('awaiting_event',False):
-                    instance.pop('blocking_wait',None)
-                    store.put(db,'instances',ident,instance)
+                _commit_native_admission(db,ident,current)
                 store.emit(db, ident, 'request.running', {'id': injection['id']})
                 active_injected.append(injection['id'])
                 injected_count += 1

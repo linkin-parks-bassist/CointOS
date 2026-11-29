@@ -5,10 +5,28 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from agent_runtime import store, worker
+from agent_runtime import injection, store, worker
 
 
 class InjectionReadContention(unittest.TestCase):
+    def test_native_deduplicated_replay_does_not_interrupt_recovery_as_new_input(self):
+        for prior_admission, expected in ((100,[]),(None,['message'])):
+            with self.subTest(prior_admission=prior_admission),tempfile.TemporaryDirectory() as tmp:
+                root=store.initialize(Path(tmp))
+                instance={'id':'actor','state':'idle','active_request':'original'}
+                request={'id':'message','instance':'actor','state':'queued','mode':'inject','text':'generated'}
+                if prior_admission is not None:request['admitted_at']=prior_admission
+                with store.transaction(root) as db:
+                    store.put(db,'instances','actor',instance)
+                    store.put(db,'requests','message',request)
+                # Recovery inference started before the duplicate POST was acknowledged.
+                with patch.object(worker,'native',return_value={}),patch.object(worker.time,'time',return_value=300):
+                    worker.admit_and_inject(root,'actor','unused','unused','session',[])
+                svc={'root':root,'input_notices':{'actor'}}
+                self.assertEqual(injection.pending(svc,instance,200),expected)
+                with contextlib.closing(store.connect(root)) as db:
+                    self.assertEqual(store.require(db,'requests','message')['admitted_at'],prior_admission or 300)
+
     def test_quiet_active_worker_reads_while_another_writer_is_held(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=store.initialize(Path(tmp))
