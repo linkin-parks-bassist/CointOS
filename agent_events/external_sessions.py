@@ -84,6 +84,8 @@ def register(service, body, tool_token_fn):
     provider = str(body.get('provider') or ('local' if locality == 'local' else 'github-copilot'))
     backend = str(body.get('backend') or ('local' if locality == 'local' else f'{provider}/default'))
     title = str(body.get('title') or f'OpenCode session {ident}')
+    raw_slug = body.get('slug') or title
+    slug = SAFE_ID.sub('-', str(raw_slug).lower()).strip('.-')[:64] or ident
 
     folder = service['root'] / 'ephemera' / ident
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -105,6 +107,7 @@ def register(service, body, tool_token_fn):
         'directory': directory,
         'knowledge_tree': str(kt_dir),
         'title': title,
+        'slug': slug,
         'pid': body.get('pid') if isinstance(body.get('pid'), int) else None,
         'ppid': ppid,
         'temporary': True,

@@ -1046,12 +1046,13 @@ async def tool(service, actor, name, body):
                 ]
                 from . import external_sessions
                 exts = [
-                    {'id': item['id'], 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'),
+                    {'id': item['id'], 'slug': item.get('slug'), 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'),
                      'title': item.get('title'), 'directory': item.get('directory'), 'created_at': item.get('created_at'),
-                     'provider': item.get('provider'), 'locality': item.get('backend_location')}
+                     'provider': item.get('provider'), 'locality': item.get('backend_location'),
+                     'online': external_sessions.is_alive(item) if item.get('driver') == 'external' else True}
                     for item in dbs.objects(db, 'ephemera')
                     if item.get('state') == 'active'
-                    and (item.get('driver') != 'external' or external_sessions.is_alive(item))
+                    and (item.get('driver') != 'external' or external_sessions.is_alive(item) or item.get('id', '').startswith('opencode_ses_'))
                     and not (stations_map.get(item.get('station')) or {}).get('sandbox')
                 ]
             return {'identities': idents, 'ephemera': exts}
@@ -1131,8 +1132,15 @@ async def tool(service, actor, name, body):
             if not isinstance(body.get('text'), str):
                 raise ValueError('message text must be a string')
             with contextlib.closing(dbs.connect(service['root'])) as db:
-                target = dbs.get(db, 'identities', body['to'])
-                target_eph = dbs.get(db, 'ephemera', body['to'])
+                resolved_to = body['to']
+                target = dbs.get(db, 'identities', resolved_to)
+                target_eph = dbs.get(db, 'ephemera', resolved_to)
+                if not target and not target_eph:
+                    by_slug = [e for e in dbs.objects(db, 'ephemera') if e.get('state') != 'deleted' and (e.get('slug') == resolved_to or e.get('title') == resolved_to)]
+                    if by_slug:
+                        by_slug.sort(key=lambda x: x.get('updated_at', 0), reverse=True)
+                        target_eph = by_slug[0]
+                        resolved_to = target_eph['id']
                 target_station_id = (target or target_eph or {}).get('station')
                 if target_station_id:
                     ts = dbs.get(db, 'stations', target_station_id)
@@ -1140,17 +1148,17 @@ async def tool(service, actor, name, body):
                         from agent_runtime import sandbox
                         if not sandbox.peer_allowed(ts['sandbox'], sender):
                             raise ValueError('recipient is unavailable')
-                if body['to'] == 'user':
+                if resolved_to == 'user':
                     stream = 'user.messages'
                 elif (target and target.get('state') != 'deleted') or (target_eph and target_eph.get('state') != 'deleted'):
                     stream = 'agent.messages'
                 else:
                     raise ValueError('recipient is unavailable')
             event = publish(service, {'stream': stream, 'type': 'message.sent',
-                'payload': {'to': body['to'], 'text': body['text'], 'reply_to': body.get('reply_to')},
+                'payload': {'to': resolved_to, 'text': body['text'], 'reply_to': body.get('reply_to')},
                 'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher', 'causation') if k in event},
-                    'accepted': True, 'to': body['to'], 'delivery': 'not_confirmed'}
+                    'accepted': True, 'to': resolved_to, 'delivery': 'not_confirmed'}
         if name == 'emit_event':
             event = publish(service, body, sender)
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher') if k in event}, 'accepted': True}

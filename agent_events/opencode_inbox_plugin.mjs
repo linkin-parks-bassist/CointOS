@@ -4,17 +4,21 @@ import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-function latestSessionForDir(directory) {
+function sessionMeta(sessionID, directory) {
   const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share", "opencode2");
   const dbPath = join(dataHome, "opencode", "opencode.db");
   if (!existsSync(dbPath)) return null;
   try {
+    const query = sessionID
+      ? "SELECT id, title, slug FROM session_v2 WHERE id=? LIMIT 1"
+      : "SELECT id, title, slug FROM session_v2 WHERE directory=? ORDER BY time_updated DESC LIMIT 1";
+    const arg = sessionID || directory;
     const out = execFileSync(
       "python3",
-      ["-c", "import sqlite3,sys; c=sqlite3.connect(f'file:{sys.argv[1]}?mode=ro',uri=True); r=c.execute('SELECT id FROM session_v2 WHERE directory=? ORDER BY time_updated DESC LIMIT 1',(sys.argv[2],)).fetchone(); print(r[0] if r else '')", dbPath, directory],
+      ["-c", "import json,sqlite3,sys; c=sqlite3.connect(f'file:{sys.argv[1]}?mode=ro',uri=True); r=c.execute(sys.argv[2],(sys.argv[3],)).fetchone(); print(json.dumps({'id':r[0],'title':r[1],'slug':r[2]}) if r else '')", dbPath, query, arg],
       { encoding: "utf8", timeout: 2000 },
     ).trim();
-    return out || null;
+    return out ? JSON.parse(out) : null;
   } catch {
     return null;
   }
@@ -58,6 +62,7 @@ export default {
 
       const locality = process.env.COINTOS_SESSION_LOCALITY || "hosted";
       const provider = process.env.COINTOS_SESSION_PROVIDER || (locality === "local" ? "local" : "github-copilot");
+      const meta = sessionMeta(sessionID, ctx.location.directory) || {};
       let reg;
       try {
         const res = await fetch(`${url}/external_sessions`, {
@@ -70,7 +75,8 @@ export default {
             provider,
             client: "opencode",
             pid: process.pid,
-            title: `OpenCode (${ctx.location.directory.split("/").pop() || "session"})`,
+            slug: meta.slug || undefined,
+            title: meta.title || `OpenCode (${ctx.location.directory.split("/").pop() || "session"})`,
           }),
         });
         if (!res.ok) { watched.delete(sessionID); return null; }
@@ -149,9 +155,9 @@ export default {
     }
 
     // Attach immediately at plugin startup so restarted sessions wake even before a user prompt.
-    const initialSession = latestSessionForDir(ctx.location.directory);
-    if (initialSession) {
-      ensureWatcher(initialSession).catch(() => {});
+    const initial = sessionMeta(null, ctx.location.directory);
+    if (initial?.id) {
+      ensureWatcher(initial.id).catch(() => {});
     }
 
     await ctx.session.hook("prompt", event => {
