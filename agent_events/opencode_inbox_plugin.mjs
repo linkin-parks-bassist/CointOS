@@ -50,7 +50,8 @@ function loadEventsConfig() {
 export default {
   id: "cointos-inbox",
   async setup(ctx) {
-    const watched = new Map(); // sessionID -> { ephemeralId, abort, after, seen }
+    // Share watcher map process-wide on globalThis because OpenCode can invoke setup() per workspace instance.
+    const watched = (globalThis.__cointosInboxWatched ??= new Map()); // sessionID -> { ephemeralId, abort, after, seen }
 
     async function ensureWatcher(sessionID) {
       if (!sessionID) return null;
