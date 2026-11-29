@@ -1046,7 +1046,7 @@ async def tool(service, actor, name, body):
                 ]
                 from . import external_sessions
                 exts = [
-                    {'id': item['id'], 'slug': item.get('slug'), 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'),
+                    {'id': item['id'], 'name': item.get('name'), 'slug': item.get('slug'), 'kind': 'ephemeral', 'driver': item.get('driver', 'managed'), 'state': item.get('state'),
                      'title': item.get('title'), 'directory': item.get('directory'), 'created_at': item.get('created_at'),
                      'provider': item.get('provider'), 'locality': item.get('backend_location'),
                      'online': external_sessions.is_alive(item) if item.get('driver') == 'external' else True}
@@ -1136,10 +1136,15 @@ async def tool(service, actor, name, body):
                 target = dbs.get(db, 'identities', resolved_to)
                 target_eph = dbs.get(db, 'ephemera', resolved_to)
                 if not target and not target_eph:
-                    by_slug = [e for e in dbs.objects(db, 'ephemera') if e.get('state') != 'deleted' and (e.get('slug') == resolved_to or e.get('title') == resolved_to)]
-                    if by_slug:
-                        by_slug.sort(key=lambda x: x.get('updated_at', 0), reverse=True)
-                        target_eph = by_slug[0]
+                    key_lower = resolved_to.lower()
+                    by_alias = [
+                        e for e in dbs.objects(db, 'ephemera')
+                        if e.get('state') != 'deleted'
+                        and (e.get('slug') == resolved_to or e.get('title') == resolved_to or (e.get('name') or '').lower() == key_lower)
+                    ]
+                    if by_alias:
+                        by_alias.sort(key=lambda x: x.get('updated_at', 0), reverse=True)
+                        target_eph = by_alias[0]
                         resolved_to = target_eph['id']
                 target_station_id = (target or target_eph or {}).get('station')
                 if target_station_id:

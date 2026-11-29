@@ -129,11 +129,20 @@ def register(service, body, tool_token_fn):
         prior = dbs.get(db, 'ephemera', ident)
         if prior and prior.get('created_at'):
             record['created_at'] = prior['created_at']
+        if prior and prior.get('name'):
+            record['name'] = prior['name']
+        else:
+            from . import names
+            taken = {item.get('name', '') for item in dbs.objects(db, 'ephemera') if item.get('name')}
+            taken |= {item['id'] for item in dbs.objects(db, 'identities')}
+            record['name'] = body.get('name') or names.invent(taken)
         dbs.put(db, 'ephemera', ident, record)
         dbs.put(db, 'actors', ident, actor)
 
     return {
         'id': ident,
+        'name': record['name'],
+        'slug': slug,
         'token': tool_token_fn(service, ident),
         'url': service['url'],
         'knowledge_tree': str(kt_dir),

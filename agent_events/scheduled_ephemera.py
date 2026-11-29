@@ -190,12 +190,16 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
         'provider': provider, 'directory': station['directory'],
     }
     with dbs.transaction(service['root']) as db:
+        from . import names
+        taken = {item.get('name', '') for item in dbs.objects(db, 'ephemera') if item.get('name')}
+        taken |= {item['id'] for item in dbs.objects(db, 'identities')}
+        record['name'] = names.invent(taken)
         dbs.put(db, 'ephemera', ident, record)
         dbs.put(db, 'actors', ident, actor)
 
     await runtime_fn(service, 'instances', {
         'id': ident, 'backend': backend_name, 'station': bound,
-        'compaction': True, 'title': f"Scheduled: {job['name']}",
+        'compaction': True, 'title': f"{record['name']} ({job['name']})",
         'completion_mode': 'turn',
     })
     await runtime_fn(service, f'instances/{ident}/inputs', {
