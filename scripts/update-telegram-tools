@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Fetch or parse Telegram Bot API docs and update agent_events/telegram_methods.json."""
+from __future__ import annotations
+
+import argparse
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import urllib.request
+
+DEFAULT_URL = 'https://core.telegram.org/bots/api'
+EXCLUDED_METHODS = ['close', 'deleteWebhook', 'getUpdates', 'logOut', 'setWebhook']
+_IDENT_RE = re.compile(r'^[A-Za-z][A-Za-z0-9]+$')
+
+
+class _TelegramDocsParser(HTMLParser):
+    """Extract method and type field tables from Telegram Bot API HTML."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.methods: dict[str, dict[str, dict]] = {}
+        self.types: dict[str, dict[str, dict]] = {}
+        self._in_h4 = False
+        self._h4_buf: list[str] = []
+        self._current_section: str | None = None
+        self._in_table = False
+        self._in_tr = False
+        self._in_cell = False
+        self._cell_buf: list[str] = []
+        self._row_cells: list[str] = []
+        self._table_rows: list[list[str]] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == 'h3':
+            self._current_section = None
+        elif tag == 'h4':
+            self._in_h4 = True
+            self._h4_buf = []
+        elif tag == 'table' and self._current_section:
+            self._in_table = True
+            self._table_rows = []
+        elif tag == 'tr' and self._in_table:
+            self._in_tr = True
+            self._row_cells = []
+        elif tag in ('td', 'th') and self._in_tr:
+            self._in_cell = True
+            self._cell_buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == 'h4' and self._in_h4:
+            self._in_h4 = False
+            name = ''.join(self._h4_buf).strip()
+            if _IDENT_RE.match(name):
+                self._current_section = name
+                if name[0].islower():
+                    self.methods.setdefault(name, {})
+                else:
+                    self.types.setdefault(name, {})
+            else:
+                self._current_section = None
+        elif tag in ('td', 'th') and self._in_cell:
+            self._in_cell = False
+            self._row_cells.append(' '.join(''.join(self._cell_buf).split()))
+        elif tag == 'tr' and self._in_tr:
+            self._in_tr = False
+            if self._row_cells:
+                self._table_rows.append(self._row_cells)
+        elif tag == 'table' and self._in_table:
+            self._in_table = False
+            self._commit_table()
+            self._current_section = None
+
+    def handle_data(self, data: str) -> None:
+        if self._in_h4:
+            self._h4_buf.append(data)
+        elif self._in_cell:
+            self._cell_buf.append(data)
+
+    def _commit_table(self) -> None:
+        name = self._current_section
+        if not name or len(self._table_rows) < 2:
+            return
+        headers = [cell.lower() for cell in self._table_rows[0]]
+        rows = self._table_rows[1:]
+        if name[0].islower() and len(headers) >= 3 and headers[0] == 'parameter':
+            fields: dict[str, dict] = {}
+            for row in rows:
+                if len(row) < 3:
+                    continue
+                fields[row[0]] = {
+                    'type': row[1],
+                    'required': row[2].strip().lower() == 'yes',
+                }
+            self.methods[name] = fields
+        elif name[0].isupper() and len(headers) >= 3 and headers[0] == 'field':
+            fields = {}
+            for row in rows:
+                if len(row) < 3:
+                    continue
+                fields[row[0]] = {
+                    'type': row[1],
+                    'required': not row[2].strip().startswith('Optional'),
+                }
+            self.types[name] = fields
+
+
+def parse_html(html_text: str, *, source: str = DEFAULT_URL) -> dict:
+    parser = _TelegramDocsParser()
+    parser.feed(html_text)
+    parser.close()
+    excluded = set(EXCLUDED_METHODS)
+    methods = {name: fields for name, fields in parser.methods.items() if name not in excluded}
+    return {
+        'source': source,
+        'excluded': list(EXCLUDED_METHODS),
+        'methods': methods,
+        'types': parser.types,
+    }
+
+
+def normalize_json_catalog(data: dict, *, source: str = DEFAULT_URL) -> dict:
+    excluded = list(data.get('excluded') or EXCLUDED_METHODS)
+    excluded_set = set(excluded)
+    raw_methods = data.get('methods') or {}
+    raw_types = data.get('types') or {}
+    methods = {name: fields for name, fields in raw_methods.items() if name not in excluded_set}
+    return {
+        'source': data.get('source') or source,
+        'excluded': excluded,
+        'methods': methods,
+        'types': raw_types,
+    }
+
+
+def write_catalog(output_path: Path, catalog: dict) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rendered = json.dumps(catalog, indent=2, ensure_ascii=False) + '\n'
+    fd, raw_tmp = tempfile.mkstemp(prefix='.tg_methods_', dir=output_path.parent)
+    tmp_path = Path(raw_tmp)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(rendered)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, output_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    default_output = Path(__file__).resolve().parent.parent / 'agent_events' / 'telegram_methods.json'
+    parser = argparse.ArgumentParser(description='Update agent_events/telegram_methods.json from Bot API docs.')
+    parser.add_argument('--input', dest='input_path', help='Local HTML or JSON file instead of fetching online.')
+    parser.add_argument('--url', default=DEFAULT_URL, help='Telegram Bot API docs URL.')
+    parser.add_argument('--output', default=str(default_output), help='Destination JSON catalog path.')
+    args = parser.parse_args(argv)
+
+    if args.input_path:
+        src_path = Path(args.input_path).expanduser()
+        raw = src_path.read_text(encoding='utf-8')
+        stripped = raw.lstrip()
+        if src_path.suffix.lower() == '.json' or stripped.startswith('{'):
+            catalog = normalize_json_catalog(json.loads(raw), source=str(src_path))
+        else:
+            catalog = parse_html(raw, source=args.url)
+    else:
+        req = urllib.request.Request(args.url, headers={'User-Agent': 'agent-events-update-telegram-tools/1.0'})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode('utf-8')
+        catalog = parse_html(raw, source=args.url)
+
+    output_path = Path(args.output).expanduser()
+    write_catalog(output_path, catalog)
+    print(f'Wrote {len(catalog["methods"])} methods and {len(catalog["types"])} types to {output_path}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

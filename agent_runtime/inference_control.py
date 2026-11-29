@@ -2,7 +2,7 @@
 import math
 from pathlib import Path
 import time
-from . import store
+from . import memory_guard, performance, store
 
 FIELDS=('chunk_tokens','read_chunk_tokens','slice_seconds')
 _NATIVE_METRIC_KEYS=('generation_seconds','prefill_seconds','prefill_tokens','cache_tokens','kept_tokens')
@@ -47,6 +47,14 @@ def progress(service,job,result):
     count=len(tokens) if isinstance(tokens,list) else 0
     seconds=_num(native.get('generation_seconds'))
     now=time.time()
+    tracker=service.setdefault('perf_tracker',performance.PerformanceTracker())
+    if count>0 and seconds and seconds>0:
+        tracker.record_generation(count,seconds,draft_tokens=int(_num(native.get('draft_tokens')) or 0),
+                                  draft_accepted=int(_num(native.get('draft_accepted_tokens')) or 0))
+    prefill_tok=_num(native.get('prefill_tokens'))
+    prefill_sec=_num(native.get('prefill_seconds'))
+    if prefill_tok and prefill_sec and prefill_sec>0:
+        tracker.record_prefill(prefill_tok,prefill_sec)
     step_rate=count/seconds if count>0 and seconds and seconds>0 else None
     if count>=16 and step_rate is not None:
         previous=service.get('native_performance',{}).get('generation_tps')
@@ -131,11 +139,16 @@ def snapshot(service):
     try:
         available=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
     except (OSError,ValueError,StopIteration):pass
-    performance=service.get('native_performance',{})
+    perf_state=service.get('native_performance',{})
+    tracker_snap=service['perf_tracker'].snapshot() if 'perf_tracker' in service else {}
     return {'sampled_at':time.time(),'scheduler':settings(service),'instances':instances,
-        'generation':{'available':True,'native_chunk_tps':performance.get('native_chunk_tps'),
-            'native_chunk_label':'Last completed native chunk','live_ewma_tps':performance.get('generation_tps'),
-            'live_ewma_label':'Runtime native-chunk EWMA','queued':sum(not j['prompt_tokens'] for j in jobs),
+        'generation':{'available':True,'native_chunk_tps':perf_state.get('native_chunk_tps'),
+            'native_chunk_label':'Last completed native chunk','live_ewma_tps':perf_state.get('generation_tps'),
+            'live_ewma_label':'Runtime native-chunk EWMA',
+            'uncached_prefill_tps':tracker_snap.get('uncached_prefill_tps'),
+            'mtp_acceptance_pct':tracker_snap.get('mtp_acceptance_pct'),
+            'last_switch':tracker_snap.get('last_switch'),
+            'queued':sum(not j['prompt_tokens'] for j in jobs),
             'running':sum(bool(j['prompt_tokens']) for j in jobs),'prompt_tokens':sum(j['prompt_tokens'] for j in jobs),
             'generated_tokens':sum(j['generated_tokens'] for j in jobs)},
         'memory':{'available':available is not None,'headroom_bytes':None if available is None else available-sum(v or 0 for v in weights.values())-reserved,

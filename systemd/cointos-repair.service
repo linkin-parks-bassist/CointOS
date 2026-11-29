@@ -1,0 +1,14 @@
+[Unit]
+Description=CointOS independent startup repair helper
+After=default.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/python -m agent_runtime.repair
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

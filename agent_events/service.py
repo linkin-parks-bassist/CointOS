@@ -144,6 +144,23 @@ def station_binding(service, station, instance_id, private=None, *, lineage=None
     station = json.loads(json.dumps(station))
     station.pop('id', None)
     validate_station_fields(station, require_directory=False)
+    sandbox_spec = None
+    if station.get('sandbox'):
+        from agent_runtime import sandbox
+        sandbox_spec = sandbox.validate(station['sandbox'])
+        station['sandbox'] = sandbox_spec
+    if sandbox_spec:
+        # Zero-awareness sandbox: never expose host repo, global knowledge, or system trees unless explicitly opted in.
+        allow_mcp = set(sandbox_spec['allow_mcp'])
+        mcp = station.setdefault('mcp', {})
+        if 'agent-events' in allow_mcp:
+            mcp['agent-events'] = {'type': 'local', 'command': [sys.executable, '-m', 'agent_events.mcp'],
+                'timeout': {'execution': 2147483647},
+                'environment': {'AGENT_EVENTS_URL': service['url'], 'AGENT_EVENTS_TOKEN': tool_token(service, instance_id)}}
+        if sandbox_spec.get('expose_system_knowledge'):
+            station['knowledge_read'] = list(dict.fromkeys([*station.get('knowledge_read', []),
+                *(str(root) for root in knowledge.system_trees().values())]))
+        return station
     station['read_paths'] = list(dict.fromkeys([*station.get('read_paths', []), str(Path(__file__).resolve().parents[1])]))
     station['knowledge_read'] = list(dict.fromkeys([*station.get('knowledge_read', []),
         *(str(root) for root in knowledge.system_trees().values())]))
@@ -519,6 +536,17 @@ async def deliver(service, row):
     if configured.get('sink'):
         return await transports.deliver(service, row, configured, event, publish_tx)
     if configured.get('action')=='spawn':
+        if configured.get('standalone'):
+            from . import scheduled_ephemera
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
+                sj=dbs.get(db,'scheduled_jobs',configured.get('scheduled_job',''))
+            if sj and (sj.get('paused') or not sj.get('enabled',True)):
+                raise ValueError('scheduled job is paused; delivery retained')
+            child=await scheduled_ephemera.spawn_standalone(service,configured['job'],'scheduled:'+event['id'],runtime,execution,station_binding)
+            with dbs.transaction(service['root']) as db:
+                db.execute("UPDATE deliveries SET status='accepted',request=?,error=NULL WHERE id=?",(dbs.canonical({'job':child['id']}),row['id']))
+            return
         with contextlib.closing(dbs.connect(service['root'])) as db:
             identity=dbs.require(db,'identities',row['target'])
             event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
@@ -1078,7 +1106,7 @@ async def tool(service, actor, name, body):
             inputs=await runtime(service,'instances/'+selected['execution']+'/requests')
             return {**data,'unfinished_inputs':[r for r in inputs if r['state'] not in ('complete','cancelled')]}
         return json.loads(Path(selected['path']).read_text())
-    if name in ('schedule_event', 'schedules', 'cancel_schedule'):
+    if name in ('schedule_event', 'schedules', 'cancel_schedule', 'pause_schedule', 'resume_schedule'):
         if actor['ephemeral']:
             raise ValueError('persistent schedules require a persistent identity')
         prefix = 'schedule.' + identity['id'] + '.'
@@ -1087,33 +1115,87 @@ async def tool(service, actor, name, body):
                 return [item for item in dbs.objects(db, 'sources') if item['id'].startswith(prefix)]
         supplied = named(body['id'])
         ident = supplied if supplied.startswith(prefix) else prefix + supplied
-        if name == 'cancel_schedule':
+        if name in ('cancel_schedule', 'pause_schedule'):
             with dbs.transaction(service['root']) as db:
                 source = dbs.require(db, 'sources', ident)
                 source['enabled'] = False
+                source['paused'] = (name == 'pause_schedule')
                 for event in dbs.events(db):
                     if event['publisher'] == 'source:' + ident:
-                        db.execute("UPDATE deliveries SET status='cancelled',error='schedule cancelled' WHERE event=? AND status='pending'", (event['id'],))
+                        db.execute("UPDATE deliveries SET status='cancelled',error=? WHERE event=? AND status='pending'",
+                                   ('schedule paused' if name == 'pause_schedule' else 'schedule cancelled', event['id']))
                 dbs.put(db, 'sources', ident, source)
-                return {'id':ident,'enabled':False,'stream':source['stream']}
+                return {'id':ident,'enabled':False,'paused':source['paused'],'stream':source['stream']}
+        if name == 'resume_schedule':
+            with dbs.transaction(service['root']) as db:
+                source = dbs.require(db, 'sources', ident)
+                source['enabled'] = True
+                source['paused'] = False
+                dbs.put(db, 'sources', ident, source)
+                return {'id':ident,'enabled':True,'paused':False,'stream':source['stream']}
         if not isinstance(body.get('message'), str) or not body['message'].strip():
             raise ValueError('schedule needs the retained user instruction')
-        source = {**body, 'id': ident, 'owner': identity['id'], 'kind': 'timer', 'stream': 'agent.schedule.' + identity['id']}
+        spawn_mode = bool(body.get('spawn'))
+        stream_name = ('agent.schedule.' + identity['id'] + '.' + supplied.removeprefix(prefix)) if spawn_mode else ('agent.schedule.' + identity['id'])
+        source = {**{k: v for k, v in body.items() if k not in ('spawn', 'backend', 'station', 'instructions', 'notify_parent')},
+                  'id': ident, 'owner': identity['id'], 'kind': 'timer', 'stream': stream_name, 'enabled': True, 'paused': False}
         if len([key for key in ('at', 'daily', 'every_seconds','cron') if key in source]) != 1:
             raise ValueError('select one schedule: at, daily, cron or every_seconds')
         sources.timer(source, None, time.time())
         local_only = bool(binding.get('local_only') or identity.get('local_only') or identity.get('disclosure_local_only'))
+        if spawn_mode and body.get('backend'):
+            backends = await runtime(service, 'backends')
+            if body['backend'] not in backends:
+                raise ValueError('unknown backend: ' + str(body['backend']))
+            if local_only and backends[body['backend']].get('location') != 'local':
+                raise ValueError('local_only identity cannot schedule a hosted backend')
         with dbs.transaction(service['root']) as db:
             stream = source['stream']
             existing_stream = dbs.get(db, 'streams', stream) or {'id': stream}
             dbs.put(db, 'streams', stream, {**existing_stream, 'id': stream, 'owner': identity['id'], **({'local_only': True} if local_only or existing_stream.get('local_only') else {})})
-            dbs.put(db, 'subscriptions', stream, {'id': stream, 'stream': stream, 'target': identity['id']})
+            if spawn_mode:
+                sub = {
+                    'id': stream, 'stream': stream, 'target': identity['id'], 'action': 'spawn',
+                    'job': {
+                        'name': supplied, 'brief': body['message'],
+                        'backend': body.get('backend'), 'station_id': body.get('station'),
+                        'configuration': {
+                            **({'instructions': body['instructions']} if body.get('instructions') else {}),
+                            'notify_parent': body.get('notify_parent', True),
+                        },
+                    },
+                }
+                dbs.put(db, 'subscriptions', stream, sub)
+            else:
+                dbs.put(db, 'subscriptions', stream, {'id': stream, 'stream': stream, 'target': identity['id']})
             prior = dbs.get(db, 'sources', ident)
             schedule_keys = ('at', 'daily', 'every_seconds', 'cron', 'timezone', 'missed')
             if prior is None or any(prior.get(k) != source.get(k) for k in schedule_keys):
                 db.execute("DELETE FROM objects WHERE kind IN ('cursors','source_status') AND id=?", (ident,))
             saved=dbs.put(db, 'sources', ident, source)
-        return {'enabled':saved.get('enabled',True),**{key:saved[key] for key in ('id','stream','at','daily','every_seconds','cron','timezone','missed') if key in saved}}
+        return {'enabled':saved.get('enabled',True),'spawn':spawn_mode,**({'backend':body.get('backend')} if spawn_mode and body.get('backend') else {}),
+                **{key:saved[key] for key in ('id','stream','at','daily','every_seconds','cron','timezone','missed') if key in saved}}
+    if name == 'attachment_route':
+        from . import attachment_routing
+        with dbs.transaction(service['root']) as db:
+            return attachment_routing.add_rule(db, rule_id=named(body['id']), identity=identity['id'], destination=body['destination'],
+                                               kinds=body.get('kinds'), match_captionless_only=body.get('captionless_only', True))
+    if name == 'attachment_route_stop':
+        from . import attachment_routing
+        with dbs.transaction(service['root']) as db:
+            return attachment_routing.stop_rule(db, named(body['id']), identity=identity['id'])
+    if name == 'attachment_status':
+        from . import attachment_routing
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            return attachment_routing.status(db, identity=identity['id'])
+    if name == 'attachment_retry':
+        from . import attachment_routing
+        with dbs.transaction(service['root']) as db:
+            return attachment_routing.retry_failed(db, identity=identity['id'])
+    if name == 'report_result':
+        from . import report_dedup
+        with dbs.transaction(service['root']) as db:
+            return report_dedup.record_or_check(db, identity=identity['id'], location=body['location'], milestone=body['milestone'], summary=body.get('summary', ''))
     if name == 'read_event':
         ident = named(body['id'])
         folder = service['root'] / 'ephemera' / ephemeral.get('origin',actor['execution']) if actor['ephemeral'] else event_context.identity_directory(service['root'], identity)
@@ -1159,10 +1241,21 @@ async def tool(service, actor, name, body):
             raise ValueError('recipient is required')
         if not isinstance(body.get('text'), str):
             raise ValueError('message text must be a string')
+        if binding.get('sandbox'):
+            from agent_runtime import sandbox
+            if not sandbox.peer_allowed(binding['sandbox'], body['to']):
+                raise ValueError('recipient is unavailable')
         with contextlib.closing(dbs.connect(service['root'])) as db:
             target = dbs.get(db, 'identities', body['to'])
             ephemeral = dbs.get(db, 'ephemera', body['to'])
             if ephemeral:ephemeral=lifecycle.current_job(db,ephemeral)
+            target_station_id = (target or ephemeral or {}).get('station')
+            if target_station_id:
+                target_station = dbs.get(db, 'stations', target_station_id)
+                if target_station and target_station.get('sandbox'):
+                    from agent_runtime import sandbox
+                    if not sandbox.peer_allowed(target_station['sandbox'], sender):
+                        raise ValueError('recipient is unavailable')
             if body['to'] == 'user':
                 stream = 'user.messages'
             elif body['to'].startswith('mailbox:'):
@@ -1307,6 +1400,9 @@ def validate_station_fields(station, *, require_directory=False):
         kp = station['knowledge_project']
         if not isinstance(kp, str) or not (Path(kp).expanduser() / '.knowledge').is_dir():
             raise ValueError('configured knowledge_project has no knowledge tree')
+    if 'sandbox' in station and station['sandbox'] is not None:
+        from agent_runtime import sandbox
+        station['sandbox'] = sandbox.validate(station['sandbox'])
     return station
 
 
@@ -2000,10 +2096,68 @@ async def handle(request):
             if parts[3] not in ('pause','resume','stop'):raise ValueError('unsupported dashboard control')
             await control_identity(service,named(parts[2]),parts[3],body['id'])
             return web.json_response({'id':parts[2],'action':parts[3],'accepted':True})
+        if parts in (['dashboard','pause-all'], ['dashboard','resume-all']) and request.method=='POST':
+            action = 'pause' if parts[1] == 'pause-all' else 'resume'
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                ids = [item['id'] for item in dbs.objects(db, 'identities') if item.get('state') != 'deleted']
+            base_op = str(body.get('id') or dbs.identifier('dash_' + action))
+            for ident in ids:
+                await control_identity(service, ident, action, f'{base_op}_{ident}')
+            return web.json_response({'action': action, 'identities': ids, 'accepted': True})
+        if parts==['dashboard','message'] and request.method=='POST':
+            to = named(body['to'])
+            text = body.get('text', '')
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError('message text is required')
+            with dbs.transaction(service['root']) as db:
+                dbs.require(db, 'identities', to)
+                event = publish_tx(db, 'agent.messages', 'message.sent', {'to': to, 'text': text}, 'dashboard', body.get('id'))
+            return web.json_response({'accepted': True, 'id': event['id'], 'to': to})
+        if parts==['dashboard','spawn'] and request.method=='POST':
+            text = body.get('text', '')
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError('spawn text is required')
+            ident = named(body['identity'])
+            child = await spawn(service, ident, text, body.get('id') or dbs.identifier('dash_spawn'),
+                                backend=body.get('backend') or None, station_id=body.get('station') or None)
+            return web.json_response({'accepted': True, 'job': child})
+        if parts==['dashboard','viewer'] and request.method=='POST':
+            profile = service['config'].get('viewer_profile', 'cointel')
+            cmd = [sys.executable, '-m', 'agent_events.trial', 'tui', '--profile', profile, '--popup']
+            if body.get('job'):
+                cmd.extend(['--job', str(body['job'])])
+            elif body.get('identity'):
+                cmd.extend(['--identity', named(body['identity'])])
+            else:
+                raise ValueError('viewer requires identity or job')
+            subprocess.Popen(cmd, start_new_session=True)
+            return web.json_response({'launched': True})
+        if parts==['dashboard','discover-models'] and request.method=='POST':
+            return web.json_response(await runtime(service, 'backends/discover', {}))
         if not admin and not metadata_auth and parts!=['dashboard','data']:
             raise web.HTTPForbidden()
         if parts == ['dashboard','data'] and request.method=='GET':
             return web.json_response(await dashboard.snapshot(service,runtime),headers={'Cache-Control':'no-store'})
+        if parts == ['scheduled_jobs'] and request.method == 'GET':
+            from . import scheduled_ephemera
+            return web.json_response(scheduled_ephemera.list_jobs(service['root']))
+        if parts == ['scheduled_jobs'] and request.method == 'POST':
+            from . import scheduled_ephemera
+            return web.json_response(scheduled_ephemera.create_or_update(service, body, await runtime(service, 'backends')))
+        if len(parts) == 3 and parts[0] == 'scheduled_jobs' and parts[2] in ('pause', 'resume') and request.method == 'POST':
+            from . import scheduled_ephemera
+            return web.json_response(scheduled_ephemera.set_paused(service['root'], named(parts[1]), parts[2] == 'pause'))
+        if len(parts) == 2 and parts[0] == 'scheduled_jobs' and request.method == 'DELETE':
+            from . import scheduled_ephemera
+            return web.json_response(scheduled_ephemera.delete_job(service['root'], named(parts[1])))
+        if parts == ['backends', 'discover'] and request.method == 'POST':
+            return web.json_response(await runtime(service, 'backends/discover', {}))
+        if parts == ['checks'] and request.method == 'GET':
+            from . import checks
+            instances = None
+            with contextlib.suppress(Exception):
+                instances = await runtime(service, 'instances')
+            return web.json_response(checks.run_checks(service['root'], runtime_instances=instances))
         if parts == ['imports', 'check'] and request.method == 'POST':
             await require_runtime(service)
             return web.json_response(bundles.validate(body, service['config'], await runtime(service, 'backends')))

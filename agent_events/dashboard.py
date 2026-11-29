@@ -168,8 +168,18 @@ async def snapshot(service, runtime):
                        'pending_controls': pending_by_identity[ident], 'children': len(own_children)},
         })
     schedules = _schedule_views(sources, cursors)
+    scheduled_jobs = []
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        scheduled_jobs = dbs.objects(db, 'scheduled_jobs')
+    backends_list = []
+    with contextlib.suppress(Exception):
+        backends_map = await runtime(service, 'backends')
+        if isinstance(backends_map, dict):
+            backends_list = sorted(backends_map.keys())
     return {
         'generated_at': time.time(), 'identities': views, 'telemetry':machine,
+        'backends': backends_list,
+        'scheduled_jobs': scheduled_jobs,
         'children': {'total': len(children), 'by_phase': dict(Counter(child['actual_phase'] for child in children)), 'items': children},
         'metrics': metrics, 'lifecycle': {'latest': recent[0] if recent else None, 'recent': recent},
         'schedules': schedules,
@@ -584,6 +594,14 @@ td{overflow-wrap:normal;}
           btn.addEventListener('click', () => sendAction(item.id, act));
           actions.append(btn);
         }
+        const viewBtn = el('button', '', 'View');
+        viewBtn.type = 'button';
+        viewBtn.addEventListener('click', () => fetch('/dashboard/viewer', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identity: item.id })
+        }));
+        actions.append(viewBtn);
         card.append(actions);
       }
       cardsEl.append(card);

@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
@@ -245,23 +246,126 @@ def telegram(config, cursor, now):
         raise RuntimeError('Telegram polling refused; cursor retained')
     output = []
     offset = (cursor or {}).get('offset')
+    allowed_users = config.get('allowed_users')
+    if allowed_users is None and config.get('user_id') is not None:
+        allowed_users = [config['user_id']]
+    allowed_chats = config.get('allowed_chats')
+    if allowed_chats is None and config.get('chat_id') is not None:
+        allowed_chats = [config['chat_id']]
     for item in result['result']:
         kind = next((key for key in item if key != 'update_id'), None)
         value = item.get(kind) or {}
         actor = (value.get('from') or value.get('user') or {}).get('id') if isinstance(value, dict) else None
-        if actor in config['allowed_users']:
+        if allowed_users is None or actor in allowed_users:
             message = value if kind in ('message', 'edited_message', 'business_message', 'edited_business_message') else value.get('message', {})
             message = message if isinstance(message, dict) else {}
             chat = message.get('chat', {}).get('id')
-            bound = not config.get('allowed_chats') or chat in config['allowed_chats']
+            bound = not allowed_chats or chat in allowed_chats
+            payload = {
+                'bot': config['bot'], 'update_id': item['update_id'], 'kind': kind, 'message': message,
+                'route': 'bound' if bound else 'unbound', 'event': value,
+            }
+            if bound and config.get('stage_attachments') and config.get('staging_root'):
+                from . import telegram_attachments
+                staged = telegram_attachments.stage_message_attachments(message, token, config['staging_root'])
+                if staged['staged']:
+                    payload['staged_attachments'] = staged['staged']
+                if staged['errors']:
+                    payload['attachment_errors'] = staged['errors']
             output.append(observation(('telegram.message' if kind == 'message' else 'telegram.' + str(kind)) if bound else 'telegram.unbound_chat',
-                {'bot': config['bot'], 'update_id': item['update_id'], 'kind': kind, 'message': message,
-                 'route': 'bound' if bound else 'unbound', 'event': value}, item['update_id']))
+                payload, item['update_id']))
         offset = item['update_id'] + 1
     return output, {'offset': offset}
 
 
-POLL = {'filesystem': files, 'timer': timer, 'startup': startup, 'telegram': telegram}
+def _read_unit_state(unit, scope='user'):
+    cmd = ['systemctl'] + (['--user'] if scope == 'user' else []) + ['show', unit, '--property=ActiveState,SubState,MainPID']
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or 'systemctl show failed').strip())
+    info = {}
+    for line in result.stdout.splitlines():
+        if '=' in line:
+            k, v = line.split('=', 1)
+            info[k.strip()] = v.strip()
+    return {
+        'active_state': info.get('ActiveState', 'unknown'),
+        'sub_state': info.get('SubState', 'unknown'),
+        'main_pid': int(info['MainPID']) if info.get('MainPID', '').isdigit() else 0,
+    }
+
+
+def unit_state(config, cursor, now):
+    unit = config.get('unit')
+    if not isinstance(unit, str) or not unit.strip():
+        raise ValueError('unit_state source requires unit name')
+    scope = config.get('scope', 'user')
+    current = _read_unit_state(unit.strip(), scope=scope)
+    state = dict(cursor or {})
+    prev = state.get('last')
+    target_states = config.get('states')
+    if prev is None and config.get('initial', 'baseline') == 'baseline':
+        if target_states and current['active_state'] in target_states:
+            obs = [observation('systemd.unit.state', {'unit': unit, 'scope': scope, **current, 'observed_at': now}, f"init:{current['active_state']}:{now}")]
+            return obs, {'last': current, 'revision': 1}
+        return [], {'last': current, 'revision': 0}
+    if prev != current:
+        rev = state.get('revision', 0) + 1
+        if not target_states or current['active_state'] in target_states:
+            return [observation('systemd.unit.changed', {
+                'unit': unit, 'scope': scope, 'previous': prev, **current, 'observed_at': now,
+            }, f"{rev}:{current['active_state']}:{current['sub_state']}")], {'last': current, 'revision': rev}
+        return [], {'last': current, 'revision': rev}
+    return [], state
+
+
+def _proc_start_ticks(pid):
+    try:
+        raw = Path(f'/proc/{int(pid)}/stat').read_text()
+    except OSError:
+        return None
+    rparen = raw.rfind(')')
+    if rparen < 0:
+        return None
+    fields = raw[rparen + 2:].split()
+    # field 22 in /proc/pid/stat is starttime (index 19 after comm/state)
+    return int(fields[19]) if len(fields) > 19 and fields[19].isdigit() else None
+
+
+def process_exit(config, cursor, now):
+    pid = config.get('pid')
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise ValueError('process_exit source requires positive integer pid')
+    state = dict(cursor or {})
+    if state.get('finished'):
+        return [], state
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    expected_boot = config.get('boot_id') or state.get('boot_id') or boot_id
+    expected_ticks = config.get('start_ticks') if config.get('start_ticks') is not None else state.get('start_ticks')
+    actual_ticks = _proc_start_ticks(pid) if boot_id == expected_boot else None
+    if expected_ticks is None:
+        if actual_ticks is None:
+            return [observation('process.exited', {
+                'pid': pid, 'boot_id': boot_id, 'reason': 'not_found', 'observed_at': now,
+            }, f'{pid}:{boot_id}:missing')], {'boot_id': expected_boot, 'finished': True}
+        return [], {'boot_id': expected_boot, 'start_ticks': actual_ticks, 'finished': False}
+    if boot_id != expected_boot or actual_ticks is None or actual_ticks != expected_ticks:
+        reason = 'rebooted' if boot_id != expected_boot else ('pid_reused' if actual_ticks is not None else 'exited')
+        return [observation('process.exited', {
+            'pid': pid, 'boot_id': expected_boot, 'start_ticks': expected_ticks, 'reason': reason, 'observed_at': now,
+        }, f'{pid}:{expected_boot}:{expected_ticks}')], {'boot_id': expected_boot, 'start_ticks': expected_ticks, 'finished': True}
+    return [], {'boot_id': expected_boot, 'start_ticks': expected_ticks, 'finished': False}
+
+
+POLL = {
+    'filesystem': files,
+    'timer': timer,
+    'startup': startup,
+    'telegram': telegram,
+    'unit_state': unit_state,
+    'unit_change': unit_state,
+    'process_exit': process_exit,
+}
 
 
 def poll(config, cursor, now):

@@ -46,9 +46,12 @@ def start():
 def main():
     global PROFILE, RUNTIME, EVENTS, WORK, RURL, EURL, UNITS
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['start', 'status', 'replies', 'pause', 'resume', 'stop', 'tui', 'monitor', 'handoff', 'rollback'])
+    parser.add_argument('action', choices=['start', 'status', 'replies', 'pause', 'resume', 'stop', 'tui', 'monitor', 'handoff', 'rollback', 'transcript', 'log', 'checks'])
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--json', action='store_true', help='print complete reply envelopes')
+    parser.add_argument('--format', choices=['text', 'markdown', 'json'], default='text', help='output format for transcript')
+    parser.add_argument('--index', type=int, default=None, help='specific turn index for log')
+    parser.add_argument('--limit', type=int, default=20, help='max turns for log')
     parser.add_argument('--popup', action='store_true', help='open a separate desktop terminal')
     parser.add_argument('--identity')
     parser.add_argument('--if-closed',action='store_true',help='open only when no viewer is already open')
@@ -124,6 +127,21 @@ def main():
         result = api('events', 'events?stream=user.messages&after=' + str(args.after))
     elif args.action in ('pause', 'resume'):
         result = api('events', 'identities/' + args.identity + '/' + args.action, {})
+    elif args.action == 'checks':
+        result = api('events', 'checks')
+    elif args.action in ('transcript', 'log'):
+        from . import transcript_cli
+        ident_obj = next((item for item in api('events', 'identities') if item['id'] == args.identity), None)
+        handle = args.job or (ident_obj['instance'] if ident_obj else None)
+        if not handle:
+            raise ValueError('unknown identity or job')
+        data = api('runtime', f'instances/{handle}/transcript')
+        messages = data.get('messages', data) if isinstance(data, dict) else data
+        if args.action == 'transcript':
+            print(transcript_cli.format_transcript(messages, fmt='json' if args.json else args.format))
+        else:
+            print(transcript_cli.format_turn_log(messages, index=args.index, limit=args.limit))
+        return
     else:
         # Explicitly stop all trial executions before stopping their controllers.
         subprocess.run(['systemctl', '--user', 'stop', UNITS[1]], check=True)

@@ -24,6 +24,7 @@ UNIT_FILES = (
     'agent-events@.service',
     'agent-runtime-trial.service',
     'agent-events-trial.service',
+    'cointos-repair.service',
 )
 
 
@@ -67,6 +68,14 @@ def install_shims(profile):
         f'exec "{VENV}/bin/agent-private" --root "$HOME/.local/state/agent-runtime/{profile}" --url "{runtime_url}" "$@"\n'
     )
     private.chmod(0o755)
+
+    personal = BIN_DIR / 'cointos-personal'
+    personal.write_text(
+        '#!/bin/sh\n'
+        'cd "$HOME/Personal" 2>/dev/null || cd "$HOME"\n'
+        f'exec "{VENV}/bin/agent-private" --root "$HOME/.local/state/agent-runtime/{profile}" --url "{runtime_url}" "$@"\n'
+    )
+    personal.chmod(0o755)
 
 
 def install_units():

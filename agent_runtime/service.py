@@ -1194,6 +1194,29 @@ async def handle(request):
                 model.validate(backend)
             store.atomic_json(service['root'] / 'controller.json', {'url': service['url'], 'config': service['config']})
             return web.json_response(summary)
+        if parts == ['models'] and request.method == 'GET':
+            from . import discovery
+            return web.json_response({
+                'disk_models': await asyncio.to_thread(discovery.discover_disk_models, service['config'].get('model_directories')),
+                'backends': sorted(service['config']['backends'].keys()),
+                'default_backend': service['config'].get('default_backend'),
+            })
+        if parts == ['default-model'] and request.method == 'POST':
+            selected = body.get('backend')
+            if not isinstance(selected, str) or selected not in service['config']['backends']:
+                raise ValueError('unknown backend: ' + str(selected))
+            previous = service['config'].get('default_backend')
+            service['config']['default_backend'] = selected
+            with store.transaction(service['root']) as db:
+                store.put(db, 'settings', 'default_backend', {'backend': selected, 'previous': previous})
+                store.emit(db, 'controller', 'default_model.updated', {'backend': selected, 'previous': previous})
+            return web.json_response({'default_backend': selected, 'previous': previous})
+        if parts == ['memory-guard'] and request.method == 'GET':
+            from . import memory_guard
+            reserve = int(service['config'].get('reserve_bytes', 12_000_000_000))
+            mem = memory_guard.read_meminfo()
+            plan = memory_guard.evaluate_pressure(mem['mem_available_bytes'], reserve)
+            return web.json_response({**mem, **plan})
         if parts == ['instances']:
             if request.method == 'POST':
                 result = create(service, body)

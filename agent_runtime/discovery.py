@@ -171,3 +171,26 @@ def sync_credential(source_db, target_db, provider):
     finally:
         dst.close()
     return True
+
+
+def discover_disk_models(directories=None):
+    """Scan local model directories for GGUF / safetensors model files and return metadata."""
+    roots = directories or [Path.home() / '.cache/halogen-models', Path.home() / '.cache/llama.cpp']
+    found = []
+    for raw in roots:
+        base = Path(raw).expanduser()
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob('*')):
+            if not path.is_file():
+                continue
+            if path.suffix.lower() == '.gguf' or path.name == 'config.json':
+                stat = path.stat()
+                found.append({
+                    'name': path.stem if path.suffix.lower() == '.gguf' else path.parent.name,
+                    'path': str(path),
+                    'format': 'gguf' if path.suffix.lower() == '.gguf' else 'hf-dir',
+                    'size_bytes': stat.st_size,
+                    'mtime': stat.st_mtime,
+                })
+    return found

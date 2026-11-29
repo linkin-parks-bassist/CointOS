@@ -218,6 +218,11 @@ def settings(instance, url, credential, config):
     else:
         permissions['external_directory'] = 'allow'
     compaction_auto = instance.get('compaction', True)
+    sandbox_spec = instance['station'].get('sandbox')
+    if sandbox_spec:
+        from . import sandbox
+        grant = set(sandbox.narrow_tools(list(grant), sandbox_spec))
+        servers = sandbox.narrow_mcp(servers, sandbox_spec)
     backend = config['backends'][instance['backend']]
     if backend.get('mode') == 'opencode':
         model_ref = f"{backend['provider']}/{backend['model']}"
@@ -274,6 +279,9 @@ def environment(directory, instance, config):
     for variable, child in [('XDG_DATA_HOME', 'data'), ('XDG_CONFIG_HOME', 'config'), ('XDG_STATE_HOME', 'state'), ('XDG_CACHE_HOME', 'cache')]:
         env[variable] = str(directory / child)
         (directory / child).mkdir(exist_ok=True)
+    if instance['station'].get('sandbox'):
+        from . import sandbox
+        env = sandbox.scrubbed_env(env, instance['station']['directory'])
     return env
 
 
@@ -292,7 +300,17 @@ def launch(directory, instance, config, url, credential):
     station = instance['station']
     base_command = [executable, 'serve', '--hostname', '127.0.0.1', '--port', '0']
     forbidden = station.get('forbidden_roots', [])
-    if 'filesystem_roots' in station:
+    sandbox_spec = station.get('sandbox')
+    if sandbox_spec:
+        from . import sandbox
+        validated_sb = sandbox.validate(sandbox_spec)
+        if validated_sb['mode'] == 'container':
+            command = sandbox.container_command(validated_sb, station['directory'], directory, base_command,
+                                                container_name=f"cointos-sb-{instance['id'][:24]}", env=env)
+        else:
+            ro_binds = (str(Path(executable).parent), str(Path(__file__).resolve().parents[1]), sys.prefix)
+            command = sandbox.bwrap_airgap_command(validated_sb, station['directory'], directory, base_command, ro_binds=ro_binds)
+    elif 'filesystem_roots' in station:
         roots = station['filesystem_roots']
         writes = [*roots, str(directory), '/dev/null', *station.get('knowledge_write', [])]
         read_trees = [*roots, str(directory), str(Path(executable).parent),

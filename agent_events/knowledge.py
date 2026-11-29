@@ -166,6 +166,10 @@ def startup_text(leaf):
 
 def startup(directory, config, global_tree=None):
     directory=Path(directory)
+    if config.get('sandbox') and not (isinstance(config.get('sandbox'), dict) and config['sandbox'].get('expose_system_knowledge')):
+        # Zero-awareness sandbox: never inject host global_tree ("David"/"halomit"), system trees ("CointOS"), or host paths.
+        persona = config.get('context') or 'You are an assistant working inside /workspace.'
+        return f'Your working directory is /workspace.\n\n{persona}'
     values=config.get('startup_knowledge',['where/am/i.md'])
     if values is None:values=['where/am/i.md']
     if not isinstance(values,list) or not values or any(not isinstance(value,str) for value in values):
