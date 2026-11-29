@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-11-30T09:04:28+11:00"
+revised_at: "2026-11-30T09:24:57+11:00"
 ---
 
 Replace active-turn input-admission polling with database notifications, multiplexing database commit, native completion and process-exit readiness. Incoming events should trigger context injection at the next safe native boundary.
 
-Add bounded liveness recovery for a live-but-unresponsive native OpenCode server while preserving sessions and user holds. Determine the precise internal cause of the idle-server failure through captured evidence rather than attributing it solely to the preceding location/watcher cleanup.
+Add bounded liveness recovery for a live-but-unresponsive native OpenCode server while preserving sessions and user holds, and add automatic idle reaping (stop, preserving transcripts and state) for `completion:explicit` ephemera that finish turns without calling completion so they do not accumulate RAM and `inotify` instances.
 
-Investigate any recurrence of the independent engine outage using control_operation phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
+Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 
 Qualify representative long-context performance, sustained hosted-provider reliability and semantic triggers. Desktop verification remains deferred under the no-computer-use instruction.
 
