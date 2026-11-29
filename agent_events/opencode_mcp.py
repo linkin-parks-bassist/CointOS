@@ -57,7 +57,7 @@ def register_session(profile='cointel'):
 
 
 def install_into_opencode(config_path=None):
-    """Register the `cointos` MCP server in OpenCode's opencode.json."""
+    """Register the `cointos` MCP server and `cointos-inbox` steer plugin in OpenCode's opencode.json."""
     path = Path(config_path or (Path.home() / '.config/opencode2/opencode/opencode.json')).expanduser()
     data = json.loads(path.read_text()) if path.is_file() else {}
     mcp_section = data.setdefault('mcp', {})
@@ -67,6 +67,15 @@ def install_into_opencode(config_path=None):
         'command': [sys.executable, '-m', 'agent_events.opencode_mcp'],
         'disabled': False,
     }
+    plugin_dir = path.parent / 'plugins/cointos-inbox'
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    plugin_src = Path(__file__).with_name('opencode_inbox_plugin.mjs')
+    if plugin_src.is_file():
+        (plugin_dir / 'index.mjs').write_bytes(plugin_src.read_bytes())
+        (plugin_dir / 'package.json').write_text('{"type":"module"}\n')
+    plugins = data.setdefault('plugins', [])
+    if str(plugin_dir) not in plugins:
+        plugins.append(str(plugin_dir))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.json.tmp')
     tmp.write_text(json.dumps(data, indent=2) + '\n')

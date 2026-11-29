@@ -22,4 +22,4 @@ agent-dashboard = "agent_events.dashboard_session:main"
 include = ["agent_runtime*", "agent_events*"]
 
 [tool.setuptools.package-data]
-agent_events = ["telegram_methods.json", "knowledge_bootstrap.md"]
+agent_events = ["telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]

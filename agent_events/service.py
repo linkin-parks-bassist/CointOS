@@ -2338,6 +2338,32 @@ async def handle(request):
         if len(parts) == 3 and parts[0] == 'external_sessions' and parts[2] == 'disconnect' and request.method == 'POST':
             from . import external_sessions
             return web.json_response(external_sessions.disconnect(service, named(parts[1])))
+        if len(parts) == 3 and parts[0] == 'external_sessions' and parts[2] == 'inbox' and request.method == 'GET':
+            ident = named(parts[1])
+            after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))
+            def _unread(cursor):
+                with contextlib.closing(dbs.connect(service['root'])) as db:
+                    eph = dbs.get(db, 'ephemera', ident) or {}
+                    loc = eph.get('backend_location', 'hosted')
+                    prov = eph.get('provider')
+                    return [ev for ev in dbs.events(db, 'agent.messages', cursor)
+                            if ev['payload'].get('to') == ident and disclosure.readable(db, ev, loc, prov)]
+            if request.query.get('follow') == '1':
+                response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'})
+                await response.prepare(request)
+                try:
+                    while not service['closing'] and request.transport is not None and not request.transport.is_closing():
+                        events = _unread(after)
+                        for ev in events:
+                            await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
+                            after = ev['seq']
+                        if not events:
+                            await response.write(b': keepalive\n\n')
+                        await asyncio.sleep(min(0.5, service['config']['poll_seconds']))
+                except (ConnectionError, asyncio.CancelledError):
+                    pass
+                return response
+            return web.json_response(_unread(after))
         if parts == ['scheduled_jobs'] and request.method == 'POST':
             from . import scheduled_ephemera
             return web.json_response(scheduled_ephemera.create_or_update(service, body, await runtime(service, 'backends')))
