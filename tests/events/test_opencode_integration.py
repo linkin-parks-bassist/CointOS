@@ -119,6 +119,44 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             spawning.resolve({}, pers, {'pers': pers_station}, backends, backend='github-copilot/gemini-4-neon')
 
+    def test_interactive_session_event_subscriptions_and_disclosure(self):
+        import asyncio
+        from agent_events import service
+        with tempfile.TemporaryDirectory() as tmp:
+            root = dbs.initialize(Path(tmp))
+            svc = {'root': root, 'config': {'poll_seconds': 1.0}, 'url': 'http://127.0.0.1:4222'}
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'streams', 'work.outlook.inbox', {'id': 'work.outlook.inbox', 'allowed_providers': ['local', 'github-copilot']})
+                dbs.put(db, 'streams', 'personal.secret', {'id': 'personal.secret', 'allowed_providers': ['local']})
+                dbs.put(db, 'ephemera', 'opencode_ses_test1', {
+                    'id': 'opencode_ses_test1', 'driver': 'external', 'state': 'active',
+                    'backend_location': 'hosted', 'provider': 'github-copilot', 'directory': tmp,
+                })
+            actor = {'external': True, 'execution': 'opencode_ses_test1', 'locality': 'hosted', 'provider': 'github-copilot', 'directory': tmp}
+
+            # 1. Subscribing to personal.secret (local-only) is refused for hosted Copilot session
+            with self.assertRaisesRegex(ValueError, 'provider policy'):
+                asyncio.run(service.tool(svc, actor, 'subscribe_events', {'streams': ['personal.secret']}))
+
+            # 2. Subscribing to work.outlook.inbox succeeds and appears in list_subscriptions
+            res = asyncio.run(service.tool(svc, actor, 'subscribe_events', {'streams': ['work.outlook.inbox'], 'type': 'email.received'}))
+            self.assertEqual(len(res['subscriptions']), 1)
+            subs = asyncio.run(service.tool(svc, actor, 'list_subscriptions', {}))
+            self.assertEqual(len(subs), 1)
+            self.assertEqual(subs[0]['stream'], 'work.outlook.inbox')
+
+            # 3. Publishing an event delivers to interactive inbox and creates ZERO deliveries rows
+            ev = service.publish(svc, {'stream': 'work.outlook.inbox', 'type': 'email.received', 'payload': {'subject': 'Hello'}})
+            with dbs.transaction(root) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM deliveries').fetchone()[0], 0)
+            inbox = asyncio.run(service.tool(svc, actor, 'inbox', {'after': 0}))
+            self.assertEqual([e['id'] for e in inbox], [ev['id']])
+
+            # 4. Unsubscribing stops matching future inbox reads
+            asyncio.run(service.tool(svc, actor, 'unsubscribe_events', {'streams': ['work.outlook.inbox']}))
+            inbox_after = asyncio.run(service.tool(svc, actor, 'inbox', {'after': 0}))
+            self.assertEqual(inbox_after, [])
+
 
 if __name__ == '__main__':
     unittest.main()

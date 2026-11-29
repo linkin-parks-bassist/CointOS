@@ -110,6 +110,8 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
         if recipient_identity:disclosure.require_route(db,event,recipient_identity['id'],recipient_job['id'] if recipient_job else None)
     for subscription in dbs.objects(db, 'subscriptions') if dispatch else []:
         if matches(subscription, event):
+            if subscription.get('target') == '__interactive__':
+                continue
             if allowed_provs is not None and subscription.get('target'):
                 disclosure.require_route(db,event,subscription['target'],subscription.get('execution'))
             delivery = dbs.digest([subscription['id'], event['id']])
@@ -1087,6 +1089,7 @@ async def tool(service, actor, name, body):
             allowed = {
                 'session_info', 'list_identities', 'list_backends', 'list_streams',
                 'send_message', 'inbox', 'emit_event',
+                'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
                 'spawn_ephemeral', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
             return [item for item in mcp_module.TOOLS if item['name'] in allowed]
@@ -1128,13 +1131,76 @@ async def tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 return [s for s in dbs.objects(db, 'streams')
                         if spawning.provider_permitted(loc, prov, spawning.effective_allowed_providers(s))]
+        if name == 'list_subscriptions':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return [
+                    {key: row[key] for key in ('id', 'stream', 'type', 'equals', 'enabled') if key in row}
+                    for row in dbs.objects(db, 'subscriptions')
+                    if row.get('target') == '__interactive__' and row.get('execution') == sender
+                ]
+        if name in ('subscribe_events', 'unsubscribe_events'):
+            streams_arg = body.get('streams') or ([body['stream']] if body.get('stream') else [])
+            if not isinstance(streams_arg, list) or not streams_arg or any(not isinstance(s, str) or not s.strip() for s in streams_arg):
+                raise ValueError('streams must be a non-empty list of stream names')
+            event_type = body.get('type')
+            if event_type is not None and (not isinstance(event_type, str) or not event_type.strip()):
+                raise ValueError('type must be a non-empty string')
+            equals = body.get('equals') or {}
+            if not isinstance(equals, dict):
+                raise ValueError('equals must be a JSON object')
+            loc = actor.get('locality', 'hosted')
+            prov = actor.get('provider')
+            remove = (name == 'unsubscribe_events')
+            updated = []
+            with dbs.transaction(service['root']) as db:
+                for stream_name in dict.fromkeys(streams_arg):
+                    sdef = dbs.require(db, 'streams', named(stream_name))
+                    if not remove and not spawning.provider_permitted(loc, prov, spawning.effective_allowed_providers(sdef)):
+                        raise ValueError('stream provider policy refuses subscription: ' + stream_name)
+                    if stream_name.startswith('mailbox.'):
+                        raise ValueError('mailbox streams are not agent inboxes')
+                    sub_id = 'extsub.' + dbs.digest([sender, stream_name, event_type or '', equals])[:24]
+                    existing = dbs.get(db, 'subscriptions', sub_id)
+                    if remove:
+                        if existing and existing.get('execution') == sender:
+                            existing['enabled'] = False
+                            dbs.put(db, 'subscriptions', sub_id, existing)
+                            updated.append(existing)
+                        else:
+                            for row in dbs.objects(db, 'subscriptions'):
+                                if row.get('target') == '__interactive__' and row.get('execution') == sender and row.get('stream') == stream_name and row.get('enabled', True):
+                                    if (event_type is None or row.get('type') == event_type) and (not equals or row.get('equals', {}) == equals):
+                                        row['enabled'] = False
+                                        dbs.put(db, 'subscriptions', row['id'], row)
+                                        updated.append(row)
+                    else:
+                        rec = {
+                            'id': sub_id,
+                            'stream': stream_name,
+                            'target': '__interactive__',
+                            'execution': sender,
+                            'enabled': True,
+                            **({'type': event_type} if event_type else {}),
+                            **({'equals': equals} if equals else {}),
+                        }
+                        dbs.put(db, 'subscriptions', sub_id, rec)
+                        updated.append(rec)
+            return {'subscriptions': updated}
         if name == 'inbox':
             after = body.get('after', 0) or 0
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
             with contextlib.closing(dbs.connect(service['root'])) as db:
-                return [ev for ev in dbs.events(db, 'agent.messages', after)
-                        if disclosure.readable(db, ev, loc, prov) and ev['payload'].get('to') == sender]
+                subs = [row for row in dbs.objects(db, 'subscriptions')
+                        if row.get('target') == '__interactive__' and row.get('execution') == sender and row.get('enabled', True)]
+                if not subs:
+                    return [ev for ev in dbs.events(db, 'agent.messages', after)
+                            if disclosure.readable(db, ev, loc, prov) and ev['payload'].get('to') == sender]
+                return [ev for ev in dbs.events(db, None, after)
+                        if disclosure.readable(db, ev, loc, prov) and (
+                            (ev['stream'] == 'agent.messages' and ev['payload'].get('to') == sender)
+                            or any(matches(sub, ev) for sub in subs)
+                        )]
         if name == 'spawn_ephemeral':
             from . import scheduled_ephemera, tool_views as _tool_views
             text = body.get('text', '')
@@ -2464,8 +2530,16 @@ async def handle(request):
                         for item in dbs.objects(db, 'ephemera'):
                             if item.get('driver') == 'external' and item.get('ppid') == pid:
                                 target_ids.add(item['id'])
-                    return [ev for ev in dbs.events(db, 'agent.messages', cursor)
-                            if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
+                    subs = [row for row in dbs.objects(db, 'subscriptions')
+                            if row.get('target') == '__interactive__' and row.get('execution') in target_ids and row.get('enabled', True)]
+                    if not subs:
+                        return [ev for ev in dbs.events(db, 'agent.messages', cursor)
+                                if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
+                    return [ev for ev in dbs.events(db, None, cursor)
+                            if disclosure.readable(db, ev, loc, prov) and (
+                                (ev['stream'] == 'agent.messages' and ev['payload'].get('to') in target_ids)
+                                or any(matches(sub, ev) for sub in subs)
+                            )]
             if request.query.get('follow') == '1':
                 response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'})
                 await response.prepare(request)

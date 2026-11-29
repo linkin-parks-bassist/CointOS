@@ -134,13 +134,20 @@ export default {
                   if (ev.id && state.seen.has(ev.id)) continue;
                   if (ev.id) state.seen.add(ev.id);
                   const sender = ev.publisher || "cointos";
-                  const text = ev.payload?.text ?? JSON.stringify(ev.payload);
+                  const isDirectMsg = ev.stream === "agent.messages";
+                  const text = ev.payload?.text ?? JSON.stringify(ev.payload, null, 2);
                   const preview = String(text).replace(/\s+/g, " ").trim();
                   const snippet = preview.length > 200 ? preview.slice(0, 200) + "…" : preview;
+                  const header = isDirectMsg
+                    ? `[CointOS message from ${sender} (event ${ev.id})]:`
+                    : `[CointOS event ${ev.stream}/${ev.type} from ${sender} (event ${ev.id})]:`;
+                  const desc = isDirectMsg
+                    ? `Message from ${sender}: ${snippet}`
+                    : `Event ${ev.stream}/${ev.type}: ${snippet}`;
                   await ctx.session.synthetic({
                     sessionID,
-                    text: `[CointOS message from ${sender} (event ${ev.id})]:\n${text}`,
-                    description: `Message from ${sender}: ${snippet}`,
+                    text: `${header}\n${text}`,
+                    description: desc,
                     resume: true,
                   });
                 } catch {}
