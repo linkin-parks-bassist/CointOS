@@ -1024,7 +1024,7 @@ async def tool(service, actor, name, body):
             allowed = {
                 'session_info', 'list_identities', 'list_backends', 'list_streams',
                 'send_message', 'inbox', 'emit_event',
-                'spawn_ephemeral', 'ephemeral_status', 'control_ephemeral',
+                'spawn_ephemeral', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
             return [item for item in mcp_module.TOOLS if item['name'] in allowed]
         if name == 'session_info':
@@ -1097,6 +1097,23 @@ async def tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 job = dbs.require(db, 'ephemera', jid)
             return execution_state.job_view(job, await execution_state.snapshot(service, jid, runtime))
+        if name == 'read_transcript':
+            from . import transcript_cli
+            jid = named(body['id'])
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                job = dbs.require(db, 'ephemera', jid)
+                st = dbs.get(db, 'stations', job.get('station')) if job.get('station') else {}
+                if st and st.get('sandbox'):
+                    raise ValueError('transcript is unavailable')
+                if actor.get('locality', 'hosted') != 'local':
+                    if (st or {}).get('local_only') and not ((st or {}).get('allowed_providers') and actor.get('provider') in st['allowed_providers']):
+                        raise ValueError('local_only transcript cannot be read from a hosted session')
+            data = await runtime(service, f'instances/{jid}/transcript')
+            messages = data.get('messages', data) if isinstance(data, dict) else data
+            fmt = body.get('format', 'log')
+            if fmt == 'log':
+                return {'id': jid, 'format': 'log', 'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 20))}
+            return {'id': jid, 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
         if name == 'control_ephemeral':
             jid = named(body['id'])
             action = body['action']
@@ -1479,6 +1496,19 @@ async def tool(service, actor, name, body):
             controls=[r for r in dbs.objects(db,'control_intents') if r['execution']==current['id']]
         from . import tool_views
         return tool_views.job(current,observed,requested=child['id'],controls=controls)
+    if name == 'read_transcript':
+        from . import transcript_cli
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            child = dbs.require(db, 'ephemera', body['id'])
+            if not parentage.owns(actor, child, db):
+                raise ValueError('ephemeral job belongs to another identity')
+            current = lifecycle.current_job(db, child)
+        data = await runtime(service, f"instances/{current['id']}/transcript")
+        messages = data.get('messages', data) if isinstance(data, dict) else data
+        fmt = body.get('format', 'log')
+        if fmt == 'log':
+            return {'id': current['id'], 'format': 'log', 'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 20))}
+        return {'id': current['id'], 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
     if name == 'spawn_ephemeral':
         from . import tool_views
         return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=body.get('configuration'), parent_job=actor['execution'] if actor['ephemeral'] else None))
