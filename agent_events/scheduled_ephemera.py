@@ -196,6 +196,11 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
         record['name'] = names.invent(taken)
         dbs.put(db, 'ephemera', ident, record)
         dbs.put(db, 'actors', ident, actor)
+        dbs.put(db, 'subscriptions', 'messages.' + ident, {
+            'id': 'messages.' + ident, 'stream': 'agent.messages',
+            'type': 'message.sent', 'target': '__standalone__',
+            'execution': ident, 'equals': {'payload.to': ident},
+        })
 
     await runtime_fn(service, 'instances', {
         'id': ident, 'backend': backend_name, 'station': bound,

@@ -567,14 +567,21 @@ async def deliver(service, row):
             event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (row['event'],)).fetchone())
         return await lifecycle.respawn(service, row, event, configured, runtime, spawn, station_binding, execution)
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        identity=dbs.require(db,'identities',row['target'])
         subscription=dbs.require(db,'subscriptions',row['subscription'])
+        standalone_target = (row['target'] == '__standalone__' and bool(subscription.get('execution')))
+        ephemeral=dbs.require(db,'ephemera',subscription['execution']) if subscription.get('execution') else None
+        if standalone_target:
+            identity={'id':'__standalone__','state':'active','instance':subscription['execution'],
+                      'backend_location':(ephemeral or {}).get('backend_location','hosted'),
+                      'provider':(ephemeral or {}).get('provider'),
+                      'station':(ephemeral or {}).get('station'),'definition':{}}
+        else:
+            identity=dbs.require(db,'identities',row['target'])
         event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
         prior_request = json.loads(row['request']) if row['request'] else None
         request=prior_request if prior_request else {
-            'id':'delivery_'+row['id'],'text':dbs.canonical({'identity':{'id':identity['id']},'event':event})}
+            'id':'delivery_'+row['id'],'text':dbs.canonical({'identity':{'id':ephemeral['id'] if standalone_target else identity['id']},'event':event})}
         recipient=subscription.get('execution',identity['instance'])
-        ephemeral=dbs.require(db,'ephemera',recipient) if subscription.get('execution') else None
         if ephemeral:
             ephemeral = lifecycle.current_job(db, ephemeral)
             recipient = ephemeral['id']
@@ -583,12 +590,17 @@ async def deliver(service, row):
         raise ValueError('identity is inactive; delivery retained')
     if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
     with dbs.transaction(service['root']) as db:
-        target=dbs.require(db,'identities',identity['id'])
+        target = identity if standalone_target else dbs.require(db,'identities',identity['id'])
         target_location=disclosure.execution_location(db,target,recipient if ephemeral else None)
-        observations=[item for item in observations if disclosure.readable(db,item,target_location)]
+        target_provider=disclosure.execution_provider(db,target,recipient if ephemeral else None)
+        observations=[item for item in observations if disclosure.readable(db,item,target_location,target_provider)]
         if disclosure.local_event(db,event):
-            disclosure.require_route(db,event,identity['id'],recipient if ephemeral else None)
-            target['disclosure_local_only']=True;dbs.put(db,'identities',target['id'],target)
+            if standalone_target:
+                if not disclosure.readable(db, event, target_location, target_provider):
+                    raise ValueError('local_only event cannot be delivered to hosted standalone ephemeral')
+            else:
+                disclosure.require_route(db,event,identity['id'],recipient if ephemeral else None)
+                target['disclosure_local_only']=True;dbs.put(db,'identities',target['id'],target)
     observed = None
     if prior_request and not subscription.get('condition'):
         original_recipient=request.get('_recipient',recipient)
