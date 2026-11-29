@@ -186,6 +186,12 @@ def readable_time(value):
     except (TypeError,ValueError,OverflowError,OSError):return 'unknown'
 
 
+def telegram_id(source):
+    """Telegram's own message id, so a brief alone is enough to react to or edit that message."""
+    identifier = source.get('message_id') if isinstance(source, dict) else None
+    return '' if identifier is None else ' (telegram message_id ' + str(identifier) + ')'
+
+
 def brief(event, path, limit=DEFAULT_EVENT_CHARS):
     payload = event.get('payload')
     if event.get('type') == 'telegram.message' and isinstance(payload, dict) and isinstance(payload.get('message'), dict):
@@ -196,7 +202,14 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS):
             body = message.get('caption')
         if body is None:
             body = '[attachment]'
-        description = 'Telegram message received from ' + str(sender.get('id')) + ': ' + str(body)
+        description = ('Telegram message received from ' + str(sender.get('id')) + telegram_id(message)
+            + ': ' + str(body))
+    elif event.get('type') == 'telegram.message.delivered' and isinstance(payload, dict):
+        receipt = payload.get('receipt') if isinstance(payload.get('receipt'), dict) else {}
+        result = receipt.get('result') if isinstance(receipt.get('result'), dict) else {}
+        body = payload.get('text') if isinstance(payload.get('text'), str) else str(payload.get('method', 'delivery'))
+        description = ('Telegram delivery of ' + str(payload.get('method', 'message')) + telegram_id(result)
+            + ': ' + str(body))
     elif isinstance(payload, dict) and isinstance(payload.get('text'), str):
         description = payload['text']
     elif isinstance(payload, dict) and payload.get('path'):

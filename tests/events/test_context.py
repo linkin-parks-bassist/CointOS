@@ -53,6 +53,18 @@ class Windows(unittest.TestCase):
         values=self.events(3);values[0]['publisher']='other';values[1]['stream']='private'
         self.assertEqual([v['seq'] for v in context.selected(values,config)],[3])
 
+    def test_telegram_briefs_carry_telegrams_own_message_id(self):
+        inbox={'id':'evt_tg','seq':1,'at':0,'stream':'telegram.a.inbox','type':'telegram.message','publisher':'source:a.telegram',
+            'payload':{'route':'bound','message':{'message_id':142,'from':{'id':7},'text':'react to this'}}}
+        self.assertIn('Telegram message received from 7 (telegram message_id 142): react to this',context.brief(inbox,Path('/e.json')))
+        receipt={'id':'evt_rc','seq':2,'at':0,'stream':'telegram.a.receipts','type':'telegram.message.delivered','publisher':'a',
+            'payload':{'method':'sendMessage','text':'my reply','receipt':{'ok':True,'result':{'message_id':143}}}}
+        self.assertIn('Telegram delivery of sendMessage (telegram message_id 143): my reply',context.brief(receipt,Path('/r.json')))
+        bare={'id':'evt_bare','seq':3,'at':0,'stream':'telegram.a.inbox','type':'telegram.message','publisher':'source:a.telegram',
+            'payload':{'route':'bound','message':{'from':None,'text':None}}}
+        self.assertIn('[attachment]',context.brief(bare,Path('/b.json')))
+        self.assertNotIn('message_id',context.brief(bare,Path('/b.json')))
+
     def test_changed_execution_binding_refuses_instead_of_ignoring_config(self):
         with tempfile.TemporaryDirectory() as directory:
             definition={'id':'agent','backend':'local','context':'identity'}
