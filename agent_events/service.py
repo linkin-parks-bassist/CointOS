@@ -661,13 +661,20 @@ def wake_viewer(service, record):
     """Opening a desktop viewer observes a wake; it never gates agent execution."""
     profile=service['config'].get('viewer_profile')
     if not profile or record['kind'] not in ('request.accepted','request.running'):return
+    event_at = record.get('at')
+    if isinstance(event_at, (int, float)) and (time.time() - float(event_at)) > 60.0:
+        return
     owner=record['owner']
     tasks=service.setdefault('viewer_tasks',{})
     if owner in tasks:return
     with contextlib.closing(dbs.connect(service['root'])) as db:
         actor=dbs.get(db,'actors',owner)
         if not actor:return
-        if not actor['ephemeral']:
+        if actor['ephemeral']:
+            eph=dbs.get(db,'ephemera',owner)
+            if not eph or eph.get('state') in TERMINAL_JOB_PHASES or eph.get('driver')=='external':
+                return
+        else:
             identity=dbs.get(db,'identities',actor['identity'])
             if not identity or identity['state']!='active' or identity['instance']!=owner:return
     command=[sys.executable,'-m','agent_events.trial','tui','--profile',profile,

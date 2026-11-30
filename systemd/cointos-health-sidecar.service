@@ -1,0 +1,18 @@
+[Unit]
+Description=CointOS independent health sidecar (failure event stream + Neon diagnostics)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/python -m agent_events.health_sidecar --interval 30 --cooldown 900
+Restart=always
+RestartSec=5
+MemoryMax=128M
+CPUQuota=15%
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

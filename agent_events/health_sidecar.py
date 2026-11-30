@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+"""Independent CointOS health sidecar event stream and Neon diagnostic launcher.
+
+Runs completely outside agent-events and agent-runtime (no systemd Requires/PartOf),
+writes its own durable JSONL event stream (~/.local/state/cointos-health/events.jsonl),
+optionally mirrors events into CointOS stream `system.health` when reachable, and
+launches an independent `github-copilot/gemini-4-neon` OpenCode session to diagnose,
+safely remediate, and message David on Telegram when appropriate.
+
+Failure classes detected:
+1. `service.unresponsive`: agent-events (:4222), agent-runtime (:4212), or halogen (:8731)
+   unresponsive for >= 60s continuously.
+2. `memory.high`: agent-events RSS > 900 MiB, agent-runtime RSS > 1500 MiB, host swap > 80%,
+   or host MemAvailable < 12 GiB.
+3. `inference.model_reloaded` / `inference.compaction_storm`: real-time journalctl stream
+   detecting Halogen container death/reload, weight re-pinning, OOM kills, or kernel
+   compaction stalls.
+4. `inference.kv_cache_miss`: local inference turn with >= 16,384 prompt tokens and
+   < 50% KV cache reuse (>= 8,192 uncached tokens).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+LOG = logging.getLogger("cointos-health-sidecar")
+STOP_EVENT = threading.Event()
+
+HOME = Path.home()
+REPO_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_STATE_DIR = Path(os.environ.get("COINTOS_HEALTH_STATE_DIR", str(HOME / ".local/state/cointos-health")))
+DEFAULT_EVENTS_URL = os.environ.get("COINTOS_EVENTS_URL", "http://127.0.0.1:4222")
+DEFAULT_EVENTS_TOKEN_FILE = HOME / ".local/state/agent-events/cointel/token"
+DEFAULT_RUNTIME_URL = os.environ.get("COINTOS_RUNTIME_URL", "http://127.0.0.1:4212")
+DEFAULT_RUNTIME_TOKEN_FILE = HOME / ".local/state/agent-runtime/cointel/token"
+DEFAULT_RUNTIME_DB = HOME / ".local/state/agent-runtime/cointel/state.sqlite3"
+DEFAULT_HALOGEN_URL = os.environ.get("COINTOS_HALOGEN_URL", "http://127.0.0.1:8731/health")
+DEFAULT_TELEGRAM_ENV = HOME / ".config/agent-ecosystem/cointelamateur.env"
+DEFAULT_TELEGRAM_CHAT_ID = int(os.environ.get("COINTOS_HEALTH_TELEGRAM_CHAT_ID", "8898527433"))
+DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local/bin/opencode"))
+DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", "github-copilot/gemini-4-neon")
+
+HEALTH_STREAM = "system.health"
+
+JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
+    (
+        "inference.model_reloaded",
+        "halogen",
+        "critical",
+        re.compile(r"(container died .*halogen|halogen: stop requested|halogen: engine listening after|checkpoint: pinned )", re.IGNORECASE),
+    ),
+    (
+        "inference.compaction_storm",
+        "halogen",
+        "high",
+        re.compile(r"(halogen: the engine has not answered PING|compact_stall \+[0-9]{2,}|Out of memory: Killed process|oom_kill|agent-events watchdog: RSS)", re.IGNORECASE),
+    ),
+]
+
+
+def _handle_signal(signum: int, _frame: object) -> None:
+    LOG.info("Received signal %s; stopping.", signum)
+    STOP_EVENT.set()
+
+
+def _read_token(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def send_telegram(text: str, env_file: Path = DEFAULT_TELEGRAM_ENV, chat_id: int = DEFAULT_TELEGRAM_CHAT_ID) -> dict:
+    values: dict[str, str] = {}
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            values[k.strip()] = v.strip().strip('"').strip("'")
+    bot_token = values.get("AGENT_TELEGRAM_BOT_TOKEN") or os.environ.get("AGENT_TELEGRAM_BOT_TOKEN")
+    if not bot_token:
+        raise RuntimeError(f"AGENT_TELEGRAM_BOT_TOKEN not found in {env_file}")
+    payload = json.dumps({"chat_id": chat_id, "text": text[:4000]}).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{bot_token}/sendMessage",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def read_meminfo() -> dict[str, int]:
+    """Return MemTotal, MemAvailable, SwapTotal, SwapFree in KiB."""
+    out: dict[str, int] = {}
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].rstrip(":") in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                out[parts[0].rstrip(":")] = int(parts[1])
+    except OSError:
+        pass
+    return out
+
+
+def find_process_rss_mb(match_substr: str) -> list[tuple[int, float, str]]:
+    """Return [(pid, rss_mib, comm)] for processes whose cmdline contains match_substr."""
+    results: list[tuple[int, float, str]] = []
+    page_size = os.sysconf("SC_PAGE_SIZE")
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmd = (entry / "cmdline").read_text(encoding="utf-8", errors="replace").replace("\0", " ")
+            if match_substr not in cmd:
+                continue
+            statm = (entry / "statm").read_text(encoding="utf-8").split()
+            rss_mb = (int(statm[1]) * page_size) / (1024 * 1024)
+            comm = (entry / "comm").read_text(encoding="utf-8").strip()
+            results.append((int(entry.name), rss_mb, comm))
+        except (OSError, IndexError, ValueError):
+            continue
+    return results
+
+
+def probe_http(url: str, token: str | None = None, timeout: float = 5.0) -> tuple[bool, str]:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read(256)
+            return True, f"HTTP {resp.status}"
+    except Exception as exc:
+        return False, str(exc)[:200]
+
+
+def check_kv_cache_misses(
+    runtime_db: Path,
+    last_rowid: int,
+    *,
+    min_prompt_tokens: int = 16384,
+    max_reuse_ratio: float = 0.50,
+    min_uncached_tokens: int = 8192,
+) -> tuple[int, list[dict]]:
+    if not runtime_db.is_file():
+        return last_rowid, []
+    misses: list[dict] = []
+    new_rowid = last_rowid
+    try:
+        conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
+        try:
+            if last_rowid == 0:
+                row = conn.execute("SELECT MAX(rowid) FROM records WHERE kind='metrics'").fetchone()
+                return (int(row[0]) if row and row[0] is not None else 0), []
+            rows = conn.execute(
+                "SELECT rowid, id, body FROM records WHERE kind='metrics' AND rowid > ? ORDER BY rowid LIMIT 100",
+                (last_rowid,),
+            ).fetchall()
+            for rowid, rec_id, raw in rows:
+                new_rowid = max(new_rowid, int(rowid))
+                try:
+                    item = json.loads(raw)
+                except ValueError:
+                    continue
+                if item.get("location") != "local":
+                    continue
+                ratio = item.get("cache_reuse_ratio")
+                cached = item.get("cached_tokens")
+                prompt = item.get("prompt_tokens")
+                if prompt is None and isinstance(cached, (int, float)) and isinstance(ratio, (int, float)) and ratio > 0:
+                    prompt = int(round(cached / ratio))
+                if not isinstance(prompt, (int, float)) or not isinstance(ratio, (int, float)):
+                    continue
+                uncached = int(prompt - (cached or 0))
+                if prompt >= min_prompt_tokens and ratio < max_reuse_ratio and uncached >= min_uncached_tokens:
+                    misses.append({
+                        "metric_id": rec_id,
+                        "instance": item.get("instance"),
+                        "backend": item.get("backend"),
+                        "prompt_tokens": int(prompt),
+                        "cached_tokens": int(cached or 0),
+                        "uncached_tokens": uncached,
+                        "cache_reuse_ratio": round(float(ratio), 4),
+                        "first_output_seconds": item.get("first_output_seconds"),
+                    })
+        finally:
+            conn.close()
+    except Exception as exc:
+        LOG.warning("KV cache metric check failed: %s", exc)
+    return new_rowid, misses
+
+
+class HealthSidecar:
+    def __init__(
+        self,
+        *,
+        state_dir: Path = DEFAULT_STATE_DIR,
+        cooldown_seconds: float = 900.0,
+        unresponsive_seconds: float = 60.0,
+        events_rss_mb: float = 900.0,
+        runtime_rss_mb: float = 1500.0,
+        swap_pct_limit: float = 80.0,
+        min_mem_avail_gb: float = 12.0,
+        dry_run: bool = False,
+        max_concurrent_agents: int = 2,
+    ) -> None:
+        self.state_dir = state_dir
+        self.events_log = state_dir / "events.jsonl"
+        self.state_file = state_dir / "state.json"
+        self.cooldown_seconds = cooldown_seconds
+        self.unresponsive_seconds = unresponsive_seconds
+        self.events_rss_mb = events_rss_mb
+        self.runtime_rss_mb = runtime_rss_mb
+        self.swap_pct_limit = swap_pct_limit
+        self.min_mem_avail_gb = min_mem_avail_gb
+        self.dry_run = dry_run
+        self.max_concurrent_agents = max_concurrent_agents
+        self._lock = threading.Lock()
+        self._unresponsive_since: dict[str, float] = {}
+        self._active_agents: dict[str, subprocess.Popen] = {}
+        self._state = self._load_state()
+
+    def _load_state(self) -> dict:
+        if not self.state_file.is_file():
+            return {"cooldowns": {}, "metrics_rowid": 0}
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("cooldowns", {})
+                data.setdefault("metrics_rowid", 0)
+                return data
+        except (OSError, ValueError):
+            pass
+        return {"cooldowns": {}, "metrics_rowid": 0}
+
+    def _save_state(self) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = self.state_file.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(self._state, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, self.state_file)
+
+    def _mirror_to_cointos(self, event: dict) -> None:
+        tok = _read_token(DEFAULT_EVENTS_TOKEN_FILE)
+        if not tok:
+            return
+        headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+        try:
+            req = urllib.request.Request(
+                f"{DEFAULT_EVENTS_URL.rstrip('/')}/streams",
+                data=json.dumps({"id": HEALTH_STREAM}).encode("utf-8"),
+                method="POST",
+                headers=headers,
+            )
+            try:
+                urllib.request.urlopen(req, timeout=3).read()
+            except urllib.error.HTTPError:
+                pass
+            ev_req = urllib.request.Request(
+                f"{DEFAULT_EVENTS_URL.rstrip('/')}/events",
+                data=json.dumps({
+                    "stream": HEALTH_STREAM,
+                    "type": event["type"],
+                    "id": event["id"],
+                    "payload": event,
+                }).encode("utf-8"),
+                method="POST",
+                headers=headers,
+            )
+            urllib.request.urlopen(ev_req, timeout=3).read()
+        except Exception:
+            pass
+
+    def _reap_agents(self) -> None:
+        for key in list(self._active_agents):
+            proc = self._active_agents[key]
+            if proc.poll() is not None:
+                LOG.info("Diagnostic Neon for %s exited (rc=%s).", key, proc.returncode)
+                self._active_agents.pop(key, None)
+
+    def _launch_neon(self, key: str, event: dict) -> bool:
+        self._reap_agents()
+        if key in self._active_agents or len(self._active_agents) >= self.max_concurrent_agents:
+            LOG.info("Skipping Neon launch for %s (active=%d).", key, len(self._active_agents))
+            return False
+        if self.dry_run:
+            LOG.info("[dry-run] Would launch Neon for %s: %s", key, event["summary"])
+            return False
+        notify_cmd = f"{sys.executable} {Path(__file__).resolve()} --notify-telegram"
+        prompt = (
+            f"CointOS Health Sidecar alert ({event['type']} on {event['target']}, severity={event['severity']}):\n"
+            f"{event['summary']}\n\n"
+            f"Event details:\n{json.dumps(event['details'], indent=2)}\n\n"
+            "Instructions:\n"
+            "1. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state.\n"
+            "2. Never touch ~/Personal or Avnet/Work data; keep all work scoped to ~/Projects/CointOS and host health.\n"
+            "3. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
+            f"4. If this impacted David, required intervention, or needs him to run a desktop command (like `systemctl --user`), "
+            f"message him concisely on Telegram (3-5 short plain-English lines) via:\n"
+            f"   {notify_cmd} \"<concise message>\"\n"
+            "   Stay quiet on Telegram if it was a harmless transient hiccup that self-recovered."
+        )
+        log_dir = self.state_dir / "diag-logs"
+        log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log_path = log_dir / f"{int(time.time())}-{event['type'].replace('.', '_')}.log"
+        cmd = [DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
+        fh = log_path.open("w", encoding="utf-8")
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(REPO_DIR),
+            stdout=fh,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        fh.close()
+        self._active_agents[key] = proc
+        LOG.info("Launched Neon diagnostic agent (pid=%d, log=%s) for %s.", proc.pid, log_path, key)
+        return True
+
+    def emit(self, event_type: str, target: str, severity: str, summary: str, details: dict) -> dict | None:
+        key = f"{event_type}:{target}"
+        now = time.time()
+        with self._lock:
+            last = float(self._state["cooldowns"].get(key, 0.0))
+            if (now - last) < self.cooldown_seconds:
+                return None
+            ev_id = "health_" + hashlib.sha256(f"{key}|{int(now)}|{summary}".encode("utf-8")).hexdigest()[:24]
+            event = {
+                "id": ev_id,
+                "at": now,
+                "at_local": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "type": event_type,
+                "target": target,
+                "severity": severity,
+                "summary": summary,
+                "details": details,
+            }
+            self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with self.events_log.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event, sort_keys=True) + "\n")
+            self._state["cooldowns"][key] = now
+            self._save_state()
+            LOG.warning("EMIT %s [%s/%s]: %s", ev_id, event_type, target, summary)
+            self._mirror_to_cointos(event)
+            self._launch_neon(key, event)
+            return event
+
+    def run_probes(self) -> list[dict]:
+        emitted: list[dict] = []
+        now = time.time()
+
+        # 1. Service responsiveness (emit after >= 60s continuous failure)
+        probes = [
+            ("agent-events", f"{DEFAULT_EVENTS_URL.rstrip('/')}/identities", _read_token(DEFAULT_EVENTS_TOKEN_FILE)),
+            ("agent-runtime", f"{DEFAULT_RUNTIME_URL.rstrip('/')}/backends", _read_token(DEFAULT_RUNTIME_TOKEN_FILE)),
+            ("halogen", DEFAULT_HALOGEN_URL, None),
+        ]
+        for name, url, tok in probes:
+            ok, info = probe_http(url, tok, timeout=5.0)
+            if ok:
+                self._unresponsive_since.pop(name, None)
+            else:
+                since = self._unresponsive_since.setdefault(name, now)
+                elapsed = now - since
+                if elapsed >= self.unresponsive_seconds:
+                    ev = self.emit(
+                        "service.unresponsive",
+                        name,
+                        "critical",
+                        f"{name} unresponsive for {int(elapsed)}s ({info})",
+                        {"url": url, "elapsed_seconds": round(elapsed, 1), "error": info},
+                    )
+                    if ev:
+                        emitted.append(ev)
+
+        # 2. Memory & swap thresholds
+        for target, substr, limit_mb in (
+            ("agent-events", "agent-events serve", self.events_rss_mb),
+            ("agent-runtime", "agent-runtime serve", self.runtime_rss_mb),
+        ):
+            for pid, rss_mb, comm in find_process_rss_mb(substr):
+                if rss_mb > limit_mb:
+                    ev = self.emit(
+                        "memory.high",
+                        target,
+                        "high",
+                        f"{target} (pid {pid}) RSS {rss_mb:.0f} MiB exceeds {limit_mb:.0f} MiB limit",
+                        {"pid": pid, "comm": comm, "rss_mib": round(rss_mb, 1), "limit_mib": limit_mb},
+                    )
+                    if ev:
+                        emitted.append(ev)
+
+        mem = read_meminfo()
+        if mem.get("SwapTotal", 0) > 0:
+            swap_used = mem["SwapTotal"] - mem.get("SwapFree", 0)
+            swap_pct = (swap_used / mem["SwapTotal"]) * 100.0
+            if swap_pct >= self.swap_pct_limit:
+                ev = self.emit(
+                    "memory.high",
+                    "host-swap",
+                    "high",
+                    f"Host swap {swap_pct:.0f}% full ({swap_used / 1024**2:.1f}/{mem['SwapTotal'] / 1024**2:.1f} GiB)",
+                    {"swap_used_gib": round(swap_used / 1024**2, 2), "swap_total_gib": round(mem["SwapTotal"] / 1024**2, 2), "swap_pct": round(swap_pct, 1)},
+                )
+                if ev:
+                    emitted.append(ev)
+        if "MemAvailable" in mem:
+            avail_gb = mem["MemAvailable"] / (1024 * 1024)
+            if avail_gb < self.min_mem_avail_gb:
+                ev = self.emit(
+                    "memory.high",
+                    "host-ram",
+                    "critical",
+                    f"Host MemAvailable dropped to {avail_gb:.1f} GiB (< {self.min_mem_avail_gb:.0f} GiB)",
+                    {"mem_available_gib": round(avail_gb, 2), "limit_gib": self.min_mem_avail_gb},
+                )
+                if ev:
+                    emitted.append(ev)
+
+        # 3. Big KV-cache misses on local inference
+        new_rowid, misses = check_kv_cache_misses(DEFAULT_RUNTIME_DB, int(self._state.get("metrics_rowid", 0)))
+        if new_rowid != self._state.get("metrics_rowid", 0):
+            with self._lock:
+                self._state["metrics_rowid"] = new_rowid
+                self._save_state()
+        if misses:
+            worst = max(misses, key=lambda m: m["uncached_tokens"])
+            ev = self.emit(
+                "inference.kv_cache_miss",
+                worst.get("backend") or "local",
+                "high",
+                f"Big local KV-cache miss on {worst.get('backend')}: {worst['uncached_tokens']} uncached / {worst['prompt_tokens']} prompt tokens (reuse {worst['cache_reuse_ratio']*100:.1f}%)",
+                {"worst": worst, "count": len(misses)},
+            )
+            if ev:
+                emitted.append(ev)
+
+        return emitted
+
+    def watch_journal(self) -> None:
+        """Event-driven real-time journalctl follower (0% idle CPU)."""
+        while not STOP_EVENT.is_set():
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    ["journalctl", "-f", "-n", "0", "-o", "short", "--no-pager"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    if STOP_EVENT.is_set():
+                        break
+                    for ev_type, target, severity, pattern in JOURNAL_RULES:
+                        if pattern.search(line):
+                            self.emit(
+                                ev_type,
+                                target,
+                                severity,
+                                f"{target}: {line.strip()[:220]}",
+                                {"journal_line": line.strip()[:500]},
+                            )
+                            break
+            except Exception as exc:
+                LOG.warning("journalctl watcher error: %s", exc)
+            finally:
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=3)
+                    except Exception:
+                        pass
+            STOP_EVENT.wait(5.0)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Independent CointOS health sidecar event stream.")
+    parser.add_argument("--interval", type=float, default=30.0, help="Sparse probe interval in seconds (default: 30)")
+    parser.add_argument("--cooldown", type=float, default=900.0, help="Per-alert cooldown in seconds (default: 900)")
+    parser.add_argument("--once", action="store_true", help="Run a single probe pass and exit")
+    parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching Neon")
+    parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise Telegram alert to David and exit")
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+    if args.notify_telegram:
+        res = send_telegram(args.notify_telegram)
+        print(json.dumps({"ok": bool(res.get("ok"))}))
+        return
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    sidecar = HealthSidecar(cooldown_seconds=args.cooldown, dry_run=args.dry_run)
+    if args.once:
+        events = sidecar.run_probes()
+        print(json.dumps({"emitted": len(events), "events": events}, indent=2))
+        return
+
+    LOG.info("Starting CointOS health sidecar (interval=%.0fs, cooldown=%.0fs, log=%s).",
+             args.interval, args.cooldown, sidecar.events_log)
+    jthread = threading.Thread(target=sidecar.watch_journal, daemon=True)
+    jthread.start()
+
+    while not STOP_EVENT.is_set():
+        try:
+            sidecar.run_probes()
+        except Exception as exc:
+            LOG.exception("Health probe error: %s", exc)
+        STOP_EVENT.wait(args.interval)
+
+    LOG.info("CointOS health sidecar stopped.")
+
+
+if __name__ == "__main__":
+    main()
