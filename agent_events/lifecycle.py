@@ -403,7 +403,10 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
     backends = await api(service, 'backends')
     latest = (metrics_snap.get('instances', {}).get(owner) or {}).get('tokens', {}).get('latest') or {}
     used = latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
-    limit = (backends.get(identity['backend']) or {}).get('context') or 131072
+    backend_cfg = backends.get(identity['backend']) or {}
+    ctx_limit = backend_cfg.get('context') or 131072
+    out_limit = backend_cfg.get('output') or 0
+    limit = (ctx_limit - out_limit) if (isinstance(out_limit, (int, float)) and 0 < out_limit < ctx_limit) else ctx_limit
     if not used or limit <= 0:
         return None
     ratio = used / float(limit)
