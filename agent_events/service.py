@@ -201,6 +201,12 @@ def _notify_event(service):
         waiter.set()
 
 
+def _notify_sources(service):
+    service['source_gen'] = service.get('source_gen', 0) + 1
+    for waiter in list(service.get('source_waiters', ())):
+        waiter.set()
+
+
 async def _wait_for_event(service, seen_gen, timeout=15.0):
     if service.get('event_gen', 0) != seen_gen or service.get('closing'):
         return
@@ -1531,6 +1537,7 @@ async def tool(service, actor, name, body):
         from . import event_resources
         result=await asyncio.to_thread(event_resources.manage,service,actor,identity,binding,name,body)
         if service.get('wake'):service['wake'].set()
+        _notify_sources(service)
         return result
     for provider,adapter,catalog in providers:
         if name in {item['name'] for item in catalog}:
@@ -1620,6 +1627,7 @@ async def tool(service, actor, name, body):
                         db.execute("UPDATE deliveries SET status='cancelled',error=? WHERE event=? AND status='pending'",
                                    ('schedule paused' if name == 'pause_schedule' else 'schedule cancelled', event['id']))
                 dbs.put(db, 'sources', ident, source)
+                _notify_sources(service)
                 return {'id':ident,'enabled':False,'paused':source['paused'],'stream':source['stream']}
         if name == 'resume_schedule':
             with dbs.transaction(service['root']) as db:
@@ -1627,6 +1635,8 @@ async def tool(service, actor, name, body):
                 source['enabled'] = True
                 source['paused'] = False
                 dbs.put(db, 'sources', ident, source)
+                if service.get('wake'):service['wake'].set()
+                _notify_sources(service)
                 return {'id':ident,'enabled':True,'paused':False,'stream':source['stream']}
         if not isinstance(body.get('message'), str) or not body['message'].strip():
             raise ValueError('schedule needs the retained user instruction')
@@ -1672,6 +1682,8 @@ async def tool(service, actor, name, body):
             if prior is None or any(prior.get(k) != source.get(k) for k in schedule_keys):
                 db.execute("DELETE FROM objects WHERE kind IN ('cursors','source_status') AND id=?", (ident,))
             saved=dbs.put(db, 'sources', ident, source)
+        if service.get('wake'):service['wake'].set()
+        _notify_sources(service)
         return {'enabled':saved.get('enabled',True),'spawn':spawn_mode,**({'backend':body.get('backend')} if spawn_mode and body.get('backend') else {}),
                 **{key:saved[key] for key in ('id','stream','at','daily','every_seconds','cron','timezone','missed') if key in saved}}
     if name == 'attachment_route':
@@ -1894,20 +1906,38 @@ async def poll_source(service, source):
             if current is None or not current.get('enabled',True):return
             source=current
             cursor = dbs.get(db, 'cursors', source['id'])
+            prev_status = dbs.get(db, 'source_status', source['id'])
         try:
             observations, following = await asyncio.to_thread(sources.poll, source, cursor, time.time())
+            now = time.time()
+            needs_status_write = (
+                not isinstance(prev_status, dict)
+                or prev_status.get('ok') is not True
+                or (now - float(prev_status.get('observed_at') or 0)) >= 300.0
+            )
+            if not observations and following == cursor and not needs_status_write:
+                return
             with dbs.transaction(service['root']) as db:
                 if dbs.get(db,'sources',source['id'])!=source:return
                 for observation in observations:
                     epoch=str(source['generation'])+':' if 'generation' in source else ''
                     publish_tx(db, source['stream'], observation['type'], observation['payload'],
                         'source:' + source['id'], 'source:' + source['id'] + ':' + epoch + observation['key'])
-                dbs.put(db, 'cursors', source['id'], following)
-                dbs.put(db, 'source_status', source['id'], {'ok': True, 'observed_at': time.time()})
+                if following != cursor:
+                    dbs.put(db, 'cursors', source['id'], following)
+                if observations or needs_status_write:
+                    dbs.put(db, 'source_status', source['id'], {'ok': True, 'observed_at': now})
+            if observations:
+                if service.get('wake') is not None:
+                    service['wake'].set()
+                _notify_event(service)
         except Exception as error:
+            err_str = str(error)
+            if isinstance(prev_status, dict) and prev_status.get('ok') is False and prev_status.get('error') == err_str and (time.time() - float(prev_status.get('observed_at') or 0)) < 300.0:
+                return
             with dbs.transaction(service['root']) as db:
                 if dbs.get(db,'sources',source['id'])!=source:return
-                dbs.put(db, 'source_status', source['id'], {'ok': False, 'error': str(error), 'observed_at': time.time()})
+                dbs.put(db, 'source_status', source['id'], {'ok': False, 'error': err_str, 'observed_at': time.time()})
 
 
 async def sources_tick(service):
@@ -3023,7 +3053,10 @@ async def handle(request):
                 if kind == 'stations':
                     with dbs.transaction(service['root']) as db:
                         return web.json_response(dbs.put(db, kind, body['id'], body))
-                return web.json_response(save_object(service, kind, body))
+                saved = save_object(service, kind, body)
+                if kind == 'sources':
+                    _notify_sources(service)
+                return web.json_response(saved)
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 return web.json_response(dbs.objects(db, kind))
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'context' and request.method == 'GET':
@@ -3147,29 +3180,84 @@ def application(root, config, url):
                         owners=errored if service.get('push_enabled') else None,respect_backoff=True)
             except Exception as error:
                 with dbs.transaction(root) as db:dbs.put(db,'service_status','poller',{'error':str(error),'at':time.time()})
-            try:await asyncio.wait_for(service['wake'].wait(),timeout=service['config']['poll_seconds'])
+            if service.get('push_enabled') and not errored:
+                backoff_entries = service.get('delivery_backoff') or {}
+                if backoff_entries:
+                    earliest = min(float(v.get('next_at', 0)) for v in backoff_entries.values())
+                    idle_timeout = max(0.1, min(60.0, earliest - time.monotonic()))
+                else:
+                    idle_timeout = 60.0
+            else:
+                idle_timeout = service['config']['poll_seconds']
+            try:await asyncio.wait_for(service['wake'].wait(),timeout=idle_timeout)
             except asyncio.TimeoutError:pass
     async def source_loop(ident):
         while not service['closing']:
             delay=service['config']['poll_seconds']
+            src_gen = service.get('source_gen', 0)
             try:
-                with contextlib.closing(dbs.connect(root)) as db:source=dbs.get(db,'sources',ident)
-                if source is None:return
-                delay=source.get('poll_seconds',delay)
-                if source.get('enabled',True):await poll_source(service,source)
+                with contextlib.closing(dbs.connect(root)) as db:
+                    source=dbs.get(db,'sources',ident)
+                    if source is None:return
+                    cursor=dbs.get(db,'cursors',ident)
+                enabled = source.get('enabled', True)
+                kind = source.get('kind')
+                if enabled:
+                    await poll_source(service, source)
+                    with contextlib.closing(dbs.connect(root)) as db:
+                        cursor=dbs.get(db,'cursors',ident)
+                if not enabled:
+                    delay = 300.0
+                elif kind == 'startup' and isinstance(cursor, dict) and cursor.get('fired'):
+                    delay = 3600.0
+                elif kind == 'timer':
+                    if isinstance(cursor, dict) and cursor.get('finished'):
+                        delay = 3600.0
+                    elif isinstance(cursor, dict) and isinstance(cursor.get('next'), (int, float)):
+                        delay = max(0.1, min(300.0, float(cursor['next']) - time.time()))
+                    else:
+                        delay = source.get('poll_seconds', delay)
+                else:
+                    delay = source.get('poll_seconds', delay)
             except asyncio.CancelledError:raise
             except Exception as error:
                 with dbs.transaction(root) as db:dbs.put(db,'source_status',ident,{'ok':False,'error':str(error),'at':time.time()})
-            await asyncio.sleep(delay)
+            if service.get('source_gen', 0) == src_gen and not service['closing']:
+                waiter = asyncio.Event()
+                waiters = service.setdefault('source_waiters', set())
+                waiters.add(waiter)
+                try:
+                    if service.get('source_gen', 0) == src_gen and not service['closing']:
+                        try:
+                            await asyncio.wait_for(waiter.wait(), timeout=delay)
+                        except asyncio.TimeoutError:
+                            pass
+                finally:
+                    waiters.discard(waiter)
     async def work_loop(config):
         adapter=importlib.import_module(config['module'])
+        base_delay = float(config.get('poll_seconds', 5))
+        failures = 0
+        last_err = None
         while not service['closing']:
             try:
                 async with service['delivery_lock']:
                     await adapter.observe(service,config,publish_tx)
+                failures = 0
+                if last_err is not None:
+                    last_err = None
+                    with dbs.transaction(root) as db:
+                        dbs.put(db,'service_status','work_observer',{'ok':True,'at':time.time()})
+                delay = base_delay
             except Exception as error:
-                with dbs.transaction(root) as db:dbs.put(db,'service_status','work_observer',{'ok':False,'error':type(error).__name__,'at':time.time()})
-            await asyncio.sleep(config.get('poll_seconds',5))
+                failures += 1
+                err_name = type(error).__name__
+                if err_name != last_err:
+                    last_err = err_name
+                    with dbs.transaction(root) as db:
+                        dbs.put(db,'service_status','work_observer',{'ok':False,'error':err_name,'at':time.time()})
+                delay = min(300.0, base_delay * (2 ** min(failures, 6)))
+            await asyncio.sleep(delay)
 
     async def push_loop():
         while not service['closing']:

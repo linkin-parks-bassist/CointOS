@@ -274,7 +274,8 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn('Bearer token', html)
         self.assertIn('canControl=Boolean(data.can_control)', html)
         self.assertIn('/dashboard/data', html)
-        self.assertIn('setInterval(refresh, 1000)', html)
+        self.assertIn('visibilitychange', html)
+        self.assertIn('!document.hidden', html)
         self.assertIn("'/dashboard/control/'", html)
         self.assertIn('crypto.randomUUID()', html)
         for action in ("'pause'", "'resume'", "'stop'"):

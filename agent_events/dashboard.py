@@ -142,13 +142,13 @@ async def snapshot(service, runtime):
     """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
     now_mono = time.monotonic()
     cached = service.get('_dashboard_cache')
-    if cached and (now_mono - cached[0]) < 1.5:
+    if cached and (now_mono - cached[0]) < 2.0:
         return cached[1]
     lock = service.setdefault('_dashboard_lock', asyncio.Lock())
     async with lock:
         now_mono = time.monotonic()
         cached = service.get('_dashboard_cache')
-        if cached and (now_mono - cached[0]) < 1.5:
+        if cached and (now_mono - cached[0]) < 2.0:
             return cached[1]
         result = await _build_snapshot(service, runtime)
         service['_dashboard_cache'] = (time.monotonic(), result)
@@ -1652,8 +1652,15 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     } catch (err) { showToast('Spawn error: ' + err.message, true); }
   });
 
+  function startPoll() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+  });
   refresh();
-  pollTimer = setInterval(refresh, 1000);
+  startPoll();
 })();
 </script>
 </body>
