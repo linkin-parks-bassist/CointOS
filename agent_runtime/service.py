@@ -1315,7 +1315,21 @@ async def handle(request):
                 transcript_file = service['root'] / 'instances' / ident / 'transcript.json'
                 if transcript_file.exists():
                     return web.json_response(json.loads(transcript_file.read_text()))
-                raise web.HTTPNotFound(text='transcript not available')
+                if instance['state'] in ('exhausted','stopped','complete','failed') and instance.get('session'):
+                    try:
+                        from . import worker
+                        data = await asyncio.to_thread(
+                            worker.export_retained, service['root'], instance,
+                            service['config'], service['url'], instance_token(service, ident),
+                        )
+                        if privacy.diagnostics(instance):
+                            store.atomic_json(transcript_file, data)
+                            with store.transaction(service['root']) as db:
+                                store.put(db, 'transcripts', ident, data)
+                        return web.json_response(data)
+                    except Exception:
+                        pass
+                return web.json_response({'error': 'transcript not available'}, status=404)
             if parts[2] == 'events':
                 after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))
                 if request.query.get('follow') == '1':
