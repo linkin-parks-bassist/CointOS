@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import select
 import shutil
 import signal
 import sqlite3
@@ -753,6 +754,12 @@ class HealthSidecar:
                     emitted.append(ev)
 
         # 3. Big KV-cache misses on local inference
+        emitted.extend(self.check_kv_misses_now())
+
+        return emitted
+
+    def check_kv_misses_now(self) -> list[dict]:
+        emitted: list[dict] = []
         new_rowid, misses = check_kv_cache_misses(DEFAULT_RUNTIME_DB, int(self._state.get("metrics_rowid", 0)))
         if new_rowid != self._state.get("metrics_rowid", 0):
             with self._lock:
@@ -769,8 +776,75 @@ class HealthSidecar:
             )
             if ev:
                 emitted.append(ev)
-
         return emitted
+
+    def watch_memory_psi(self) -> None:
+        """Real-time kernel memory pressure stall watcher via /proc/pressure/memory POLLPRI (0% idle CPU)."""
+        psi_path = "/proc/pressure/memory"
+        if not os.path.exists(psi_path):
+            return
+        while not STOP_EVENT.is_set():
+            fd = -1
+            try:
+                fd = os.open(psi_path, os.O_RDWR | os.O_NONBLOCK)
+                os.write(fd, b"some 500000 2000000\x00")
+                poller = select.poll()
+                poller.register(fd, select.POLLPRI)
+                while not STOP_EVENT.is_set():
+                    ready = poller.poll(2000)
+                    if not ready:
+                        continue
+                    for _rfd, ev_mask in ready:
+                        if ev_mask & select.POLLPRI:
+                            try:
+                                psi_txt = Path(psi_path).read_text(encoding="utf-8").strip()
+                            except OSError:
+                                psi_txt = ""
+                            mem = read_meminfo()
+                            avail_gb = round(mem["MemAvailable"] / (1024 * 1024), 2) if "MemAvailable" in mem else None
+                            swap_used_gb = round((mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / (1024 * 1024), 2)
+                            self.emit(
+                                "memory.pressure",
+                                "host-ram",
+                                "high",
+                                f"Real-time kernel memory stall (PSI >= 500ms/2s; MemAvailable={avail_gb} GiB, SwapUsed={swap_used_gb} GiB)",
+                                {"psi": psi_txt, "mem_available_gib": avail_gb, "swap_used_gib": swap_used_gb},
+                            )
+            except Exception as exc:
+                LOG.debug("PSI memory watcher unavailable or exited (%s).", exc)
+                STOP_EVENT.wait(30.0)
+            finally:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+    def watch_runtime_sse(self) -> None:
+        """Real-time runtime lifecycle SSE follower; checks KV-cache misses immediately on request.complete."""
+        while not STOP_EVENT.is_set():
+            tok = _read_token(DEFAULT_RUNTIME_TOKEN_FILE)
+            if not tok:
+                STOP_EVENT.wait(15.0)
+                continue
+            try:
+                req = urllib.request.Request(
+                    f"{DEFAULT_RUNTIME_URL.rstrip('/')}/lifecycle/stream?after=latest",
+                    headers={"Authorization": f"Bearer {tok}", "Accept": "text/event-stream"},
+                )
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    for raw_line in resp:
+                        if STOP_EVENT.is_set():
+                            break
+                        if raw_line.startswith(b"data:"):
+                            try:
+                                payload = json.loads(raw_line[5:].decode("utf-8"))
+                            except ValueError:
+                                continue
+                            if isinstance(payload, dict) and payload.get("kind") == "request.complete":
+                                self.check_kv_misses_now()
+            except Exception:
+                STOP_EVENT.wait(5.0)
 
     def watch_journal(self) -> None:
         """Event-driven real-time journalctl follower (0% idle CPU)."""
@@ -845,8 +919,8 @@ def main() -> None:
 
     LOG.info("Starting CointOS health sidecar (interval=%.0fs, cooldown=%.0fs, log=%s).",
              args.interval, args.cooldown, sidecar.events_log)
-    jthread = threading.Thread(target=sidecar.watch_journal, daemon=True)
-    jthread.start()
+    for target_fn in (sidecar.watch_journal, sidecar.watch_memory_psi, sidecar.watch_runtime_sse):
+        threading.Thread(target=target_fn, daemon=True).start()
 
     while not STOP_EVENT.is_set():
         try:
