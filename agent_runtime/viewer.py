@@ -75,7 +75,7 @@ def attach(root, ident, resolve=None):
             except (OSError,ValueError):
                 # Keep the terminal while its controller/server is being replaced.
                 pass
-            time.sleep(.5)
+            time.sleep(2.0 if process is not None and current is not None else 0.5)
     finally:
         _close(process)
         signal.signal(signal.SIGTERM,previous_handler)

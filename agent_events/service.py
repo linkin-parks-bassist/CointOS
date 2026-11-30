@@ -2425,24 +2425,37 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     with contextlib.closing(dbs.connect(service['root'])) as db:
         pending,subscriptions=_pending_deliveries(db)
     attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
-        obs_by_id = {row['id']: json.loads(row['body']) for row in db.execute("SELECT id, body FROM objects WHERE kind='job_lifecycle_observations'")}
-        err_ids = {row['id'] for row in db.execute("SELECT id FROM objects WHERE kind='job_observation_errors'")}
-        ephemera = []
-        for row in db.execute(
-            "SELECT id, body, json_extract(body, '$.state') AS state FROM objects "
-            "WHERE kind='ephemera' AND json_extract(body, '$.successor') IS NULL "
-            "AND COALESCE(json_extract(body, '$.driver'), '') != 'external'"
-        ):
-            ident = row['id']
-            if owners is not None and ident not in owners:
-                continue
-            state = row['state']
-            if owners is None and state in TERMINAL_JOB_PHASES and ident not in err_ids:
-                prior_obs = obs_by_id.get(ident)
-                if prior_obs and prior_obs.get('phase') == state:
-                    continue
-            ephemera.append(json.loads(row['body']))
+    ephemera = []
+    obs_by_id = {}
+    err_ids = set()
+    if owners is None or owners:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            obs_by_id = {row['id']: json.loads(row['body']) for row in db.execute("SELECT id, body FROM objects WHERE kind='job_lifecycle_observations'")}
+            err_ids = {row['id'] for row in db.execute("SELECT id FROM objects WHERE kind='job_observation_errors'")}
+            if owners is not None:
+                owner_list = list(owners)
+                placeholders = ','.join('?' for _ in owner_list)
+                rows = db.execute(
+                    f"SELECT id, body, json_extract(body, '$.state') AS state FROM objects "
+                    f"WHERE kind='ephemera' AND id IN ({placeholders}) "
+                    "AND json_extract(body, '$.successor') IS NULL "
+                    "AND COALESCE(json_extract(body, '$.driver'), '') != 'external'",
+                    owner_list,
+                )
+            else:
+                rows = db.execute(
+                    "SELECT id, body, json_extract(body, '$.state') AS state FROM objects "
+                    "WHERE kind='ephemera' AND json_extract(body, '$.successor') IS NULL "
+                    "AND COALESCE(json_extract(body, '$.driver'), '') != 'external'"
+                )
+            for row in rows:
+                ident = row['id']
+                state = row['state']
+                if owners is None and state in TERMINAL_JOB_PHASES and ident not in err_ids:
+                    prior_obs = obs_by_id.get(ident)
+                    if prior_obs and prior_obs.get('phase') == state:
+                        continue
+                ephemera.append(json.loads(row['body']))
     for ephemeral in ephemera:
         try:
             observed=await execution_state.snapshot(service,ephemeral['id'],runtime)
@@ -2750,10 +2763,13 @@ async def handle(request):
                     while not service['closing'] and request.transport is not None and not request.transport.is_closing():
                         gen = service.get('event_gen', 0)
                         with contextlib.closing(dbs.connect(service['root'])) as db:
+                            max_row = db.execute('SELECT MAX(seq) AS m FROM events').fetchone()
+                            high_water = max(after, int(max_row['m']) if max_row and max_row['m'] is not None else after)
                             events = dbs.events(db, request.query.get('stream'), after)
                         for event in events:
                             await response.write(('id: ' + str(event['seq']) + '\ndata: ' + json.dumps(event) + '\n\n').encode())
                             after = event['seq']
+                        after = max(after, high_water)
                         if not events:await response.write(b': keepalive\n\n')
                         await _wait_for_event(service, gen, timeout=15.0)
                 except (ConnectionError, asyncio.CancelledError):
@@ -2784,12 +2800,12 @@ async def handle(request):
                 return web.json_response([dict(row) for row in db.execute('SELECT * FROM deliveries ORDER BY rowid')])
         if parts==['identities'] and request.method=='GET':
             with contextlib.closing(dbs.connect(service['root'])) as db:identities=dbs.objects(db,'identities')
-            views=[]
-            for identity in identities:
+            async def _identity_view(identity):
                 try:observed=await execution_state.snapshot(service,identity['instance'],runtime)
                 except Exception as error:observed={'phase':'unknown','error':str(error)}
-                views.append({**identity,'desired_state':identity['state'],'execution_status':observed})
-            return web.json_response(views)
+                return {**identity,'desired_state':identity['state'],'execution_status':observed}
+            views=await asyncio.gather(*(_identity_view(identity) for identity in identities))
+            return web.json_response(list(views))
         if len(parts)==2 and parts[0]=='ephemera' and request.method=='GET':
             target_id=parts[1]
             with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -2802,11 +2818,18 @@ async def handle(request):
             return web.json_response(current)
         if parts==['ephemera'] and request.method=='GET':
             with contextlib.closing(dbs.connect(service['root'])) as db:jobs=dbs.objects(db,'ephemera')
-            views=[]
-            for job in jobs:
-                try:views.append(execution_state.job_view(job,await execution_state.snapshot(service,job['id'],runtime)))
-                except Exception as error:views.append({**job,'state':'unknown','runtime_error':str(error)})
-            return web.json_response(views)
+            async def _job_view(job):
+                if job.get('driver') == 'external':
+                    return {**job, 'state': job.get('state', 'active')}
+                cached = (job.get('result') or {}).get('status') if isinstance(job.get('result'), dict) else None
+                if job.get('state') in TERMINAL_JOB_PHASES and isinstance(cached, dict):
+                    return execution_state.job_view(job, cached)
+                try:
+                    return execution_state.job_view(job, await execution_state.snapshot(service, job['id'], runtime))
+                except Exception as error:
+                    return {**job, 'state': 'unknown', 'runtime_error': str(error)}
+            views = await asyncio.gather(*(_job_view(job) for job in jobs))
+            return web.json_response(list(views))
         if len(parts) == 1 and parts[0] in ('streams', 'stations', 'sources', 'subscriptions', 'identities', 'ephemera', 'evaluations', 'source_status', 'mailboxes', 'sinks'):
             kind = parts[0]
             if request.method == 'POST':
