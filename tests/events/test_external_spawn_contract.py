@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from agent_events import external_sessions, scheduled_ephemera, service, storage
@@ -188,6 +189,44 @@ class ExternalSpawnContractTests(unittest.TestCase):
                         service.station_binding,
                     )
                 self.assertIn('parent_knowledge', str(ctx.exception))
+
+            asyncio.run(run())
+
+    def test_wake_viewer_opens_for_interactive_ephemeral_without_identity_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage.initialize(root)
+            with storage.transaction(root) as db:
+                storage.put(db, 'actors', 'job_ext_1', {
+                    'execution': 'job_ext_1', 'identity': '__interactive__', 'ephemeral': True,
+                })
+            svc = {'root': root, 'config': {'viewer_profile': 'cointel'}}
+            launched = []
+
+            async def fake_exec(*cmd, **kwargs):
+                launched.append(cmd)
+                class _Proc:
+                    returncode = 0
+                    async def communicate(self):
+                        return b'', b''
+                return _Proc()
+
+            async def run():
+                orig = asyncio.create_subprocess_exec
+                asyncio.create_subprocess_exec = fake_exec
+                try:
+                    service.wake_viewer(svc, {'kind': 'request.running', 'owner': 'job_ext_1'})
+                    self.assertIn('job_ext_1', svc['viewer_tasks'])
+                    await svc['viewer_tasks']['job_ext_1']
+                finally:
+                    asyncio.create_subprocess_exec = orig
+                self.assertEqual(len(launched), 1)
+                self.assertIn('--job', launched[0])
+                self.assertIn('job_ext_1', launched[0])
+                with storage.connect(root) as db:
+                    status = storage.get(db, 'service_status', 'viewer.job_ext_1')
+                self.assertIsNotNone(status)
+                self.assertTrue(status['ok'])
 
             asyncio.run(run())
 

@@ -556,9 +556,9 @@ def wake_viewer(service, record):
     with contextlib.closing(dbs.connect(service['root'])) as db:
         actor=dbs.get(db,'actors',owner)
         if not actor:return
-        identity=dbs.get(db,'identities',actor['identity'])
-        if not identity or identity['state']!='active':return
-        if not actor['ephemeral'] and identity['instance']!=owner:return
+        if not actor['ephemeral']:
+            identity=dbs.get(db,'identities',actor['identity'])
+            if not identity or identity['state']!='active' or identity['instance']!=owner:return
     command=[sys.executable,'-m','agent_events.trial','tui','--profile',profile,
              '--identity',actor['identity'],'--popup','--if-closed']
     if actor['ephemeral']:command+=['--job',owner]
