@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-11-30T18:46:47+11:00"
+revised_at: "2026-12-01T08:53:52+11:00"
 ---
 
 Install both sibling packages in the same Python 3.11+ environment, for example from agent-runtime: `.venv/bin/pip install -e . -e ../agent-events`. Start the runtime first. `examples/events.json` points to its public URL/token and chooses the global knowledge tree. Run from this repository:
@@ -11,7 +11,7 @@ Install both sibling packages in the same Python 3.11+ environment, for example 
 
 The default address is `127.0.0.1:4220`. HTTP bodies are not constrained by aiohttp's default 1 MiB limit. Retain its state root and address across replacement because station MCP callbacks bind that address. Its private root token authenticates administration; per-execution HMAC tokens authenticate agent tools. Only one controller owns a root.
 
-Resource guardrails: `systemd/agent-events@.service` enforces `MemoryHigh=512M`, `MemoryMax=768M`, `MemorySwapMax=128M`, `CPUQuota=100%`, `MALLOC_ARENA_MAX=2`, and `Restart=always`. Inside `agent_events/service.py`, `background()` also runs a 30s RSS watchdog (`AGENT_EVENTS_MAX_RSS_MB` / `config['max_rss_mb']`, default 512 MiB) that runs `gc.collect()` + `malloc_trim(0)` and exits cleanly (`75`) for systemd restart if RSS remains above cap.
+Resource guardrails: `systemd/agent-events@.service` enforces `MemoryMax=1536M`, `CPUQuota=100%`, `MALLOC_ARENA_MAX=2`, and `Restart=always` (deliberately avoiding `MemoryHigh`, which counts SQLite page cache in cgroup v2 and wedges HTTP/SSE handling in `__mem_cgroup_handle_over_high` D-state). Inside `agent_events/service.py`, `background()` also runs a 30s RSS watchdog (`AGENT_EVENTS_MAX_RSS_MB` / `config['max_rss_mb']`, default 1024 MiB) that runs `gc.collect()` + `malloc_trim(0)` and exits cleanly (`75`) for systemd restart if RSS remains above cap.
 
 `GET identities` separates `desired_state` from `execution_status`; `GET ephemera` reads runtime phase/revision and `GET controls` exposes pending/applied/superseded/refused intents. Spawn defaults, titles/names, `list_ephemera`, and control grants are owned by `how/do/spawned/agents/choose/defaults/and/report/lifecycle.md`.
 
