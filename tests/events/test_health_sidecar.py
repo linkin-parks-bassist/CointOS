@@ -163,6 +163,19 @@ class HealthSidecarTests(unittest.TestCase):
                     emitted = sidecar.run_probes()
                     self.assertEqual([e['target'] for e in emitted], ['host-swap'])
 
+    def test_build_diag_command_uses_transient_scope_when_available(self):
+        event = {'id': 'health_abc123', 'type': 'memory.high'}
+        with patch.object(health_sidecar.shutil, 'which', return_value='/usr/bin/systemd-run'), \
+             patch.dict('os.environ', {'XDG_RUNTIME_DIR': '/run/user/1000'}, clear=False):
+            cmd = health_sidecar.build_diag_command(event, 'diagnose this')
+        self.assertEqual(cmd[:6], ['/usr/bin/systemd-run', '--user', '--scope', '--quiet', '--collect', '--unit=cointos-health-diag-health_abc123'])
+        self.assertIn('MemoryMax=4G', cmd)
+        self.assertEqual(cmd[-6:], ['--', health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
+
+        with patch.object(health_sidecar.shutil, 'which', return_value=None):
+            fallback = health_sidecar.build_diag_command(event, 'diagnose this')
+        self.assertEqual(fallback, [health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
+
 
 if __name__ == '__main__':
     unittest.main()

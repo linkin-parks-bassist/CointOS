@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -260,6 +261,34 @@ def check_kv_cache_misses(
     return new_rowid, misses
 
 
+def build_diag_command(event: dict, prompt: str) -> list[str]:
+    """Build the diagnostic Neon command, isolated in its own transient systemd user scope when available.
+
+    `cointos-health-sidecar.service` enforces tight daemon limits (`MemoryMax=128M`, `CPUQuota=15%`).
+    Launching `opencode run` in a separate transient user scope prevents diagnostic agents from
+    thrashing host swap under the sidecar's 128 MiB cgroup cap or being killed on sidecar restart.
+    """
+    base_cmd = [DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
+    systemd_run = shutil.which("systemd-run")
+    if systemd_run and (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
+        unit_suffix = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(event.get("id") or int(time.time()))).strip("-")[:48]
+        return [
+            systemd_run,
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            f"--unit=cointos-health-diag-{unit_suffix}",
+            "-p",
+            "MemoryHigh=3G",
+            "-p",
+            "MemoryMax=4G",
+            "--",
+            *base_cmd,
+        ]
+    return base_cmd
+
+
 class HealthSidecar:
     def __init__(
         self,
@@ -379,7 +408,7 @@ class HealthSidecar:
         log_dir = self.state_dir / "diag-logs"
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         log_path = log_dir / f"{int(time.time())}-{event['type'].replace('.', '_')}.log"
-        cmd = [DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
+        cmd = build_diag_command(event, prompt)
         fh = log_path.open("w", encoding="utf-8")
         proc = subprocess.Popen(
             cmd,

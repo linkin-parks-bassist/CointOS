@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-01T09:40:14+11:00"
+revised_at: "2026-12-01T09:51:50+11:00"
 ---
 
 `agent_events/health_sidecar.py` (systemd user unit `cointos-health-sidecar.service`, `MemoryMax=128M`, `CPUQuota=15%`, `Restart=always`) and `agent_events/messenger.py` (`cointos-messenger.service`, `MemoryMax=64M`, `CPUQuota=10%`, `Restart=always`) run independently of `agent-events` and `agent-runtime` (with no `Requires=` or `PartOf=` dependency) so monitoring and outbound Telegram alerting stay alive when CointOS services wedge or crash.
@@ -13,7 +13,7 @@ revised_at: "2026-12-01T09:40:14+11:00"
 
 ## Independent Neon diagnostics & standalone messenger
 
-- On each emitted alert, launches an independent `opencode run --model github-copilot/gemini-4-neon` session in `~/Projects/CointOS` (capped at 1 per `(type, target)` and 2 concurrent overall, logs in `~/.local/state/cointos-health/diag-logs/`).
+- On each emitted alert, launches an independent `opencode run --model github-copilot/gemini-4-neon` session in `~/Projects/CointOS` (capped at 1 per `(type, target)` and 2 concurrent overall, logs in `~/.local/state/cointos-health/diag-logs/`). When `systemd-run` and a user session bus are available, `build_diag_command` wraps the session in its own transient `systemd-run --user --scope` unit (`MemoryHigh=3G`, `MemoryMax=4G`) so diagnostic agents do not thrash swap under the sidecar's `128M` cgroup cap or terminate when the sidecar restarts.
 - `cointos-messenger.service` listens on `http://127.0.0.1:4225` (`GET /health`, bearer-authenticated `POST /send` accepting `~/.local/state/cointos-messenger/token` or the `agent-events` admin token), providing idempotency-key dedup, a 10s exact-duplicate window, and a durable JSONL retry spool (`~/.local/state/cointos-messenger/spool.jsonl`). `health_sidecar.py --notify-telegram` posts to `cointos-messenger` first with direct Telegram Bot API fallback.
 
 ## `cointos` CLI controls
