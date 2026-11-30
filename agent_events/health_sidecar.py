@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
-"""Independent CointOS health sidecar event stream and Neon diagnostic launcher.
+"""Independent CointOS health sidecar event stream and diagnostic agent launcher.
 
 Runs completely outside agent-events and agent-runtime (no systemd Requires/PartOf),
 writes its own durable JSONL event stream (~/.local/state/cointos-health/events.jsonl),
 optionally mirrors events into CointOS stream `system.health` when reachable, and
-launches an independent `github-copilot/gemini-4-neon` OpenCode session to diagnose,
-safely remediate, and message David on Telegram when appropriate.
+launches an independent diagnostic agent to investigate, safely remediate, and notify
+the operator through the configured messenger when appropriate.
 
-Failure classes detected:
-1. `service.unresponsive`: agent-events (:4222), agent-runtime (:4212), or halogen (:8731)
-   unresponsive for >= 60s continuously.
-2. `memory.high`: agent-events RSS > 900 MiB, agent-runtime RSS > 1500 MiB, host swap > 80%,
-   or host MemAvailable < 12 GiB.
-3. `inference.model_reloaded` / `inference.compaction_storm`: real-time journalctl stream
-   detecting Halogen container death/reload, weight re-pinning, OOM kills, or kernel
-   compaction stalls.
-4. `inference.kv_cache_miss`: local inference turn with >= 16,384 prompt tokens and
-   < 50% KV cache reuse (>= 8,192 uncached tokens).
+Deployment-specific settings (profile, URLs, diagnostic model, bot name) are loaded
+from ~/.config/cointos/health-sidecar.json (or COINTOS_HEALTH_* environment variables),
+keeping personal setup completely outside the repository.
 """
 from __future__ import annotations
 
@@ -43,17 +36,33 @@ STOP_EVENT = threading.Event()
 
 HOME = Path.home()
 REPO_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG_FILE = Path(os.environ.get("COINTOS_HEALTH_CONFIG", str(HOME / ".config/cointos/health-sidecar.json")))
+
+
+def _load_sidecar_config(path: Path = DEFAULT_CONFIG_FILE) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+_CFG = _load_sidecar_config()
+DEFAULT_PROFILE = os.environ.get("COINTOS_PROFILE", str(_CFG.get("profile") or "default"))
 DEFAULT_STATE_DIR = Path(os.environ.get("COINTOS_HEALTH_STATE_DIR", str(HOME / ".local/state/cointos-health")))
-DEFAULT_EVENTS_URL = os.environ.get("COINTOS_EVENTS_URL", "http://127.0.0.1:4222")
-DEFAULT_EVENTS_TOKEN_FILE = HOME / ".local/state/agent-events/cointel/token"
-DEFAULT_RUNTIME_URL = os.environ.get("COINTOS_RUNTIME_URL", "http://127.0.0.1:4212")
-DEFAULT_RUNTIME_TOKEN_FILE = HOME / ".local/state/agent-runtime/cointel/token"
-DEFAULT_RUNTIME_DB = HOME / ".local/state/agent-runtime/cointel/state.sqlite3"
-DEFAULT_HALOGEN_URL = os.environ.get("COINTOS_HALOGEN_URL", "http://127.0.0.1:8731/health")
-DEFAULT_TELEGRAM_ENV = HOME / ".config/agent-ecosystem/cointelamateur.env"
-DEFAULT_TELEGRAM_CHAT_ID = int(os.environ.get("COINTOS_HEALTH_TELEGRAM_CHAT_ID", "8898527433"))
+DEFAULT_EVENTS_URL = os.environ.get("COINTOS_EVENTS_URL", str(_CFG.get("events_url") or "http://127.0.0.1:4222"))
+DEFAULT_EVENTS_TOKEN_FILE = HOME / f".local/state/agent-events/{DEFAULT_PROFILE}/token"
+DEFAULT_RUNTIME_URL = os.environ.get("COINTOS_RUNTIME_URL", str(_CFG.get("runtime_url") or "http://127.0.0.1:4212"))
+DEFAULT_RUNTIME_TOKEN_FILE = HOME / f".local/state/agent-runtime/{DEFAULT_PROFILE}/token"
+DEFAULT_RUNTIME_DB = HOME / f".local/state/agent-runtime/{DEFAULT_PROFILE}/state.sqlite3"
+DEFAULT_HALOGEN_URL = os.environ.get("COINTOS_HALOGEN_URL", str(_CFG.get("halogen_url") or "http://127.0.0.1:8731/health"))
+DEFAULT_MESSENGER_URL = os.environ.get("COINTOS_MESSENGER_URL", str(_CFG.get("messenger_url") or "http://127.0.0.1:4225"))
+DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
+DEFAULT_BOT = os.environ.get("COINTOS_HEALTH_BOT", str(_CFG.get("bot") or "default"))
 DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local/bin/opencode"))
-DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", "github-copilot/gemini-4-neon")
+DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "github-copilot/gemini-4-neon"))
 
 HEALTH_STREAM = "system.health"
 
@@ -85,19 +94,17 @@ def _read_token(path: Path) -> str | None:
         return None
 
 
-DEFAULT_MESSENGER_URL = os.environ.get("COINTOS_MESSENGER_URL", "http://127.0.0.1:4225")
-DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
-
-
-def send_telegram(text: str, env_file: Path = DEFAULT_TELEGRAM_ENV, chat_id: int = DEFAULT_TELEGRAM_CHAT_ID, bot: str = "cointelamateur") -> dict:
+def send_telegram(text: str, env_file: Path | None = None, chat_id: int | None = None, bot: str = DEFAULT_BOT) -> dict:
     # Prefer the standalone cointos-messenger daemon when available.
     tok = _read_token(DEFAULT_MESSENGER_TOKEN_FILE) or _read_token(DEFAULT_EVENTS_TOKEN_FILE)
     if tok:
         try:
-            payload = json.dumps({"bot": bot, "chat_id": chat_id, "text": text[:4000]}).encode("utf-8")
+            body: dict = {"bot": bot, "text": text[:4000]}
+            if chat_id is not None:
+                body["chat_id"] = chat_id
             req = urllib.request.Request(
                 f"{DEFAULT_MESSENGER_URL.rstrip('/')}/send",
-                data=payload,
+                data=json.dumps(body).encode("utf-8"),
                 method="POST",
                 headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
             )
@@ -106,23 +113,16 @@ def send_telegram(text: str, env_file: Path = DEFAULT_TELEGRAM_ENV, chat_id: int
         except Exception as exc:
             LOG.debug("cointos-messenger unavailable (%s); falling back to direct Telegram API.", exc)
 
-    values: dict[str, str] = {}
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        if "=" in line and not line.lstrip().startswith("#"):
-            k, v = line.split("=", 1)
-            values[k.strip()] = v.strip().strip('"').strip("'")
-    bot_token = values.get("AGENT_TELEGRAM_BOT_TOKEN") or os.environ.get("AGENT_TELEGRAM_BOT_TOKEN")
-    if not bot_token:
-        raise RuntimeError(f"AGENT_TELEGRAM_BOT_TOKEN not found in {env_file}")
-    payload = json.dumps({"chat_id": chat_id, "text": text[:4000]}).encode("utf-8")
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{bot_token}/sendMessage",
-        data=payload,
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    from . import messenger as _messenger
+    mcfg = _messenger.load_config()
+    bot_envs = _messenger.resolve_bot_envs(mcfg)
+    resolved_env = env_file or bot_envs.get(bot) or bot_envs.get("default")
+    resolved_chat = chat_id if chat_id is not None else mcfg.get("default_chat_id")
+    if not resolved_env or resolved_chat is None:
+        raise RuntimeError("No messenger daemon or Telegram fallback configured in ~/.config/cointos/messenger.json")
+    bot_token = _messenger.load_bot_token(bot, {bot: resolved_env, "default": resolved_env})
+    receipts = _messenger.telegram_send_chunks(bot_token, int(resolved_chat), text[:4000])
+    return receipts[-1] if receipts else {"ok": True}
 
 
 def read_meminfo() -> dict[str, int]:
@@ -400,10 +400,10 @@ class HealthSidecar:
             "1. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state.\n"
             "2. Never touch private personal or work directories; keep all work scoped to ~/Projects/CointOS and host health.\n"
             "3. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
-            f"4. If this impacted David, required intervention, or needs him to run a desktop command (like `systemctl --user`), "
-            f"message him concisely on Telegram (3-5 short plain-English lines) via:\n"
+            f"4. If this impacted the operator, required intervention, or needs a desktop command (like `cointos restart ...`), "
+            f"send a concise notification (3-5 short plain-English lines) via:\n"
             f"   {notify_cmd} \"<concise message>\"\n"
-            "   Stay quiet on Telegram if it was a harmless transient hiccup that self-recovered."
+            "   Stay quiet if it was a harmless transient hiccup that self-recovered."
         )
         log_dir = self.state_dir / "diag-logs"
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -596,7 +596,7 @@ def main() -> None:
     parser.add_argument("--cooldown", type=float, default=900.0, help="Per-alert cooldown in seconds (default: 900)")
     parser.add_argument("--once", action="store_true", help="Run a single probe pass and exit")
     parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching Neon")
-    parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise Telegram alert to David and exit")
+    parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise alert via configured messenger and exit")
     args = parser.parse_args()
 
     logging.basicConfig(

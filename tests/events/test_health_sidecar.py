@@ -18,7 +18,7 @@ class HealthSidecarTests(unittest.TestCase):
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'm1', json.dumps({
-                    'location': 'local', 'backend': 'local_cointelprofessional',
+                    'location': 'local', 'backend': 'local_alpha',
                     'instance': 'inst1', 'prompt_tokens': 50000, 'cached_tokens': 49500,
                     'cache_reuse_ratio': 0.99, 'recorded_at': 1000.0,
                 })),
@@ -33,7 +33,7 @@ class HealthSidecarTests(unittest.TestCase):
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'm2', json.dumps({
-                    'location': 'local', 'backend': 'local_cointelprofessional',
+                    'location': 'local', 'backend': 'local_alpha',
                     'instance': 'inst1', 'prompt_tokens': 52000, 'cached_tokens': 5200,
                     'cache_reuse_ratio': 0.10, 'recorded_at': 1060.0,
                 })),
@@ -54,7 +54,7 @@ class HealthSidecarTests(unittest.TestCase):
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'base', json.dumps({
-                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'location': 'local', 'backend': 'local_beta',
                     'instance': 'pers1', 'prompt_tokens': 36000, 'cached_tokens': 35900,
                     'cache_reuse_ratio': 0.997, 'recorded_at': 1000.0,
                 })),
@@ -66,7 +66,7 @@ class HealthSidecarTests(unittest.TestCase):
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'new_inst', json.dumps({
-                    'location': 'local', 'backend': 'local_cointelprofessional',
+                    'location': 'local', 'backend': 'local_alpha',
                     'instance': 'ephem_new', 'prompt_tokens': 25000, 'cached_tokens': 0,
                     'cache_reuse_ratio': 0.0, 'recorded_at': 1050.0,
                 })),
@@ -75,7 +75,7 @@ class HealthSidecarTests(unittest.TestCase):
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'idle_cold', json.dumps({
-                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'location': 'local', 'backend': 'local_beta',
                     'instance': 'pers1', 'prompt_tokens': 38000, 'cached_tokens': 0,
                     'cache_reuse_ratio': 0.0, 'recorded_at': 9600.0,
                 })),
@@ -84,7 +84,7 @@ class HealthSidecarTests(unittest.TestCase):
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'compacted', json.dumps({
-                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'location': 'local', 'backend': 'local_beta',
                     'instance': 'pers1', 'prompt_tokens': 20000, 'cached_tokens': 0,
                     'cache_reuse_ratio': 0.0, 'recorded_at': 9660.0,
                 })),
@@ -93,7 +93,7 @@ class HealthSidecarTests(unittest.TestCase):
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'real_miss', json.dumps({
-                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'location': 'local', 'backend': 'local_beta',
                     'instance': 'pers1', 'prompt_tokens': 22000, 'cached_tokens': 0,
                     'cache_reuse_ratio': 0.0, 'recorded_at': 9720.0,
                 })),
@@ -122,8 +122,8 @@ class HealthSidecarTests(unittest.TestCase):
 
     def test_journal_patterns_match_model_reload_and_compaction_storm(self):
         lines = [
-            ('inference.model_reloaded', 'Nov 30 18:00:51 halomit podman: container died abc (name=agent-inference-halogen)'),
-            ('inference.compaction_storm', 'Nov 30 17:57:06 halomit agent-inference-halogen: halogen: the engine has not answered PING for 45s: compact_stall +2799'),
+            ('inference.model_reloaded', 'Nov 30 18:00:51 host1 podman: container died abc (name=agent-inference-halogen)'),
+            ('inference.compaction_storm', 'Nov 30 17:57:06 host1 agent-inference-halogen: halogen: the engine has not answered PING for 45s: compact_stall +2799'),
         ]
         for expected_type, sample in lines:
             matched = [ev_type for ev_type, _, _, pat in health_sidecar.JOURNAL_RULES if pat.search(sample)]

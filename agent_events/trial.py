@@ -143,7 +143,7 @@ def main():
     parser.add_argument('targets', nargs='*', help='optional service targets (events|runtime|inference|messenger|sidecar|all|<unit>.service) or notify text')
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--json', action='store_true', help='print complete JSON output')
-    parser.add_argument('--bot', default='cointelamateur', help='bot name for cointos notify')
+    parser.add_argument('--bot', default='default', help='configured bot name for cointos notify')
     parser.add_argument('--lines', type=int, default=50, help='number of journal lines for cointos logs')
     parser.add_argument('--format', choices=['text', 'markdown', 'json'], default='text', help='output format for transcript')
     parser.add_argument('--index', type=int, default=None, help='specific turn index for log')

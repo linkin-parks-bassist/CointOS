@@ -21,7 +21,7 @@ class MessengerAndCliTests(unittest.TestCase):
 
             core = messenger.MessengerCore(
                 state_dir=state,
-                bot_envs={'default': env_file, 'cointelamateur': env_file},
+                bot_envs={'default': env_file, 'alpha': env_file},
                 default_chat_id=12345,
                 dedup_window_seconds=10.0,
                 sender=fake_sender,
@@ -29,18 +29,18 @@ class MessengerAndCliTests(unittest.TestCase):
             self.assertTrue(core.authorized('Bearer ' + core._token))
             self.assertFalse(core.authorized('Bearer wrong'))
 
-            r1 = core.send({'bot': 'cointelamateur', 'text': 'hello david', 'id': 'k1'})
+            r1 = core.send({'bot': 'alpha', 'text': 'hello operator', 'id': 'k1'})
             self.assertTrue(r1['ok'])
             self.assertFalse(r1['deduped'])
             self.assertEqual(len(sent_calls), 1)
 
             # Idempotency key dedup
-            r2 = core.send({'bot': 'cointelamateur', 'text': 'hello david', 'id': 'k1'})
+            r2 = core.send({'bot': 'alpha', 'text': 'hello operator', 'id': 'k1'})
             self.assertTrue(r2['deduped'])
             self.assertEqual(len(sent_calls), 1)
 
             # Exact recent-message dedup without id
-            r3 = core.send({'bot': 'cointelamateur', 'text': 'hello david'})
+            r3 = core.send({'bot': 'alpha', 'text': 'hello operator'})
             self.assertTrue(r3['deduped'])
             self.assertEqual(len(sent_calls), 1)
 
@@ -53,7 +53,7 @@ class MessengerAndCliTests(unittest.TestCase):
                 return [{'ok': True}]
 
             core._sender = flaky_sender
-            r4 = core.send({'bot': 'cointelamateur', 'text': 'alert 2'})
+            r4 = core.send({'bot': 'alpha', 'text': 'alert 2'})
             self.assertFalse(r4['ok'])
             self.assertTrue(r4['queued'])
             self.assertEqual(core.health()['queued'], 1)

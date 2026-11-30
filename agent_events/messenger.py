@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""Standalone, rock-solid CointOS core Telegram outbound messaging service.
+"""Standalone, rock-solid CointOS core outbound messaging service.
 
 Runs completely independently of agent-events and agent-runtime (stdlib only,
 ~20 MiB RAM, zero SQLite, no systemd Requires/PartOf). Both agent-events and
-the independent health sidecar can POST /send here so alerts still reach David
-even during major CointOS or inference failures.
+the independent health sidecar can POST /send here so alerts still reach the
+operator even during major CointOS or inference failures.
 
-Features:
-- Bearer auth via ~/.local/state/cointos-messenger/token (0600, auto-created)
-  plus optional fallback acceptance of ~/.local/state/agent-events/cointel/token.
-- Idempotency key dedup (LRU 1000) + 10s exact (bot, chat_id, text) dedup window.
-- Durable JSONL retry spool (~/.local/state/cointos-messenger/spool.jsonl) with
-  exponential backoff for transient Telegram/network errors.
+Configuration is loaded from ~/.config/cointos/messenger.json (or --config /
+COINTOS_MESSENGER_CONFIG), keeping all deployment-specific bot credentials and
+chat IDs strictly outside the repository.
 """
 from __future__ import annotations
 
@@ -33,17 +30,38 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LOG = logging.getLogger("cointos-messenger")
 HOME = Path.home()
 DEFAULT_STATE_DIR = Path(os.environ.get("COINTOS_MESSENGER_STATE_DIR", str(HOME / ".local/state/cointos-messenger")))
+DEFAULT_CONFIG_FILE = Path(os.environ.get("COINTOS_MESSENGER_CONFIG", str(HOME / ".config/cointos/messenger.json")))
 DEFAULT_PORT = int(os.environ.get("COINTOS_MESSENGER_PORT", "4225"))
-DEFAULT_CHAT_ID = int(os.environ.get("COINTOS_MESSENGER_CHAT_ID", "8898527433"))
-DEFAULT_BOT_ENVS = {
-    "default": HOME / ".config/agent-ecosystem/cointelamateur.env",
-    "cointelamateur": HOME / ".config/agent-ecosystem/cointelamateur.env",
-    "cointelprofessional": HOME / ".config/agent-ecosystem/cointelprofessional.env",
-    "cointelpersonal": HOME / ".config/agent-ecosystem/cointelpersonal.env",
-}
-FALLBACK_TOKEN_FILES = [
-    HOME / ".local/state/agent-events/cointel/token",
-]
+
+
+def load_config(path: Path = DEFAULT_CONFIG_FILE) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def resolve_bot_envs(config: dict) -> dict[str, Path]:
+    bots = config.get("bots") or {}
+    out: dict[str, Path] = {}
+    if isinstance(bots, dict):
+        for name, raw_path in bots.items():
+            if isinstance(name, str) and isinstance(raw_path, str) and raw_path.strip():
+                out[name] = Path(raw_path).expanduser()
+    default_bot = config.get("default_bot")
+    if isinstance(default_bot, str) and default_bot in out:
+        out["default"] = out[default_bot]
+    elif out and "default" not in out:
+        out["default"] = next(iter(out.values()))
+    return out
+
+
+def resolve_fallback_token_files(config: dict) -> list[Path]:
+    raw = config.get("fallback_token_files") or []
+    return [Path(p).expanduser() for p in raw if isinstance(p, str) and p.strip()]
 
 
 def ensure_token(state_dir: Path) -> str:
@@ -61,7 +79,7 @@ def ensure_token(state_dir: Path) -> str:
 
 
 def load_bot_token(bot: str, bot_envs: dict[str, Path] | None = None) -> str:
-    envs = bot_envs or DEFAULT_BOT_ENVS
+    envs = bot_envs or {}
     env_file = envs.get(bot) or envs.get("default")
     if not env_file or not env_file.is_file():
         raise ValueError(f"unknown or unconfigured bot: {bot}")
@@ -98,14 +116,16 @@ class MessengerCore:
         *,
         state_dir: Path = DEFAULT_STATE_DIR,
         bot_envs: dict[str, Path] | None = None,
-        default_chat_id: int = DEFAULT_CHAT_ID,
+        default_chat_id: int | None = None,
+        fallback_token_files: list[Path] | None = None,
         dedup_window_seconds: float = 10.0,
         sender=telegram_send_chunks,
     ) -> None:
         self.state_dir = state_dir
         self.spool_path = state_dir / "spool.jsonl"
-        self.bot_envs = bot_envs or DEFAULT_BOT_ENVS
+        self.bot_envs = bot_envs or {}
         self.default_chat_id = default_chat_id
+        self.fallback_token_files = fallback_token_files or []
         self.dedup_window_seconds = dedup_window_seconds
         self._sender = sender
         self._token = ensure_token(state_dir)
@@ -124,7 +144,7 @@ class MessengerCore:
             return False
         if hmac.compare_digest(presented, self._token):
             return True
-        for path in FALLBACK_TOKEN_FILES:
+        for path in self.fallback_token_files:
             try:
                 tok = path.read_text(encoding="utf-8").strip()
                 if tok and hmac.compare_digest(presented, tok):
@@ -155,7 +175,10 @@ class MessengerCore:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty string")
         bot = str(body.get("bot") or "default").strip()
-        chat_id = int(body.get("chat_id") or self.default_chat_id)
+        raw_chat = body.get("chat_id") if body.get("chat_id") is not None else self.default_chat_id
+        if raw_chat is None:
+            raise ValueError("chat_id is required when no default_chat_id is configured")
+        chat_id = int(raw_chat)
         idem_id = body.get("id")
         if idem_id is not None and (not isinstance(idem_id, str) or not idem_id.strip()):
             raise ValueError("id must be a non-empty string when provided")
@@ -300,10 +323,11 @@ def make_handler(core: MessengerCore):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Standalone CointOS core Telegram outbound messaging daemon.")
+    parser = argparse.ArgumentParser(description="Standalone CointOS core outbound messaging daemon.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_FILE)
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -311,7 +335,15 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    core = MessengerCore(state_dir=args.state_dir)
+    cfg = load_config(args.config)
+    chat_env = os.environ.get("COINTOS_MESSENGER_CHAT_ID")
+    default_chat_id = int(chat_env) if chat_env else (int(cfg["default_chat_id"]) if cfg.get("default_chat_id") is not None else None)
+    core = MessengerCore(
+        state_dir=args.state_dir,
+        bot_envs=resolve_bot_envs(cfg),
+        default_chat_id=default_chat_id,
+        fallback_token_files=resolve_fallback_token_files(cfg),
+    )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(core))
 
     def _stop(_sig: int, _frame: object) -> None:
