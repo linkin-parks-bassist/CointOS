@@ -26,7 +26,6 @@ def _service_units(profile, targets):
         'inference': 'agent-inference.service',
         'messenger': 'cointos-messenger.service',
         'sidecar': 'cointos-health-sidecar.service',
-        'm365': 'avnet-m365-events.service',
     }
     if not targets:
         return [unit_map['events']]
@@ -80,7 +79,6 @@ def _health_report(profile):
         ('halogen', 'http://127.0.0.1:8731/health', None, 'flash_serve'),
         ('cointos-messenger', 'http://127.0.0.1:4225/health', None, 'agent_events.messenger'),
         ('cointos-health-sidecar', None, None, 'agent_events.health_sidecar'),
-        ('avnet-m365-events', None, None, 'm365_event_bridge.py'),
     ]
     rows = []
     for name, url, tok, substr in checks:
@@ -142,7 +140,7 @@ def main():
         'status', 'replies', 'pause', 'resume', 'stop', 'tui', 'monitor',
         'handoff', 'rollback', 'transcript', 'log', 'checks',
     ])
-    parser.add_argument('targets', nargs='*', help='optional service targets (events|runtime|inference|messenger|sidecar|m365|all) or notify text')
+    parser.add_argument('targets', nargs='*', help='optional service targets (events|runtime|inference|messenger|sidecar|all|<unit>.service) or notify text')
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--json', action='store_true', help='print complete JSON output')
     parser.add_argument('--bot', default='cointelamateur', help='bot name for cointos notify')

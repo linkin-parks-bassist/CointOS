@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-01T09:51:50+11:00"
+revised_at: "2026-12-01T09:52:30+11:00"
 ---
 
 `agent_events/health_sidecar.py` (systemd user unit `cointos-health-sidecar.service`, `MemoryMax=128M`, `CPUQuota=15%`, `Restart=always`) and `agent_events/messenger.py` (`cointos-messenger.service`, `MemoryMax=64M`, `CPUQuota=10%`, `Restart=always`) run independently of `agent-events` and `agent-runtime` (with no `Requires=` or `PartOf=` dependency) so monitoring and outbound Telegram alerting stay alive when CointOS services wedge or crash.
@@ -18,6 +18,6 @@ revised_at: "2026-12-01T09:51:50+11:00"
 
 ## `cointos` CLI controls
 
-`agent_events/trial.py` (`~/.local/bin/cointos`) provides `cointos health`, `cointos restart [events|runtime|inference|messenger|sidecar|m365|all]` (auto-reloading units and falling back to `sudo -A systemctl --machine=<user>@.host --user` when no user D-Bus session is present), `cointos enable [targets...]`, `cointos notify "<text>"`, `cointos dashboard`, and `cointos logs [target]`.
+`agent_events/trial.py` (`~/.local/bin/cointos`) provides `cointos health`, `cointos restart [events|runtime|inference|messenger|sidecar|all|<unit>.service]` (auto-reloading units and falling back to `sudo -A systemctl --machine=<user>@.host --user` when no user D-Bus session is present), `cointos enable [targets...]`, `cointos notify "<text>"`, `cointos dashboard`, and `cointos logs [target]`.
 
 Evidence: `agent_events/health_sidecar.py`, `agent_events/messenger.py`, `agent_events/trial.py`, `systemd/cointos-health-sidecar.service`, `systemd/cointos-messenger.service`, `tests/events/test_health_sidecar.py`, `tests/events/test_messenger_and_cli.py`.
