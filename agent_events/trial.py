@@ -1,6 +1,8 @@
 """View and control installed agent profiles through public APIs and user services."""
 import argparse
+import getpass
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -15,6 +17,89 @@ WORK = EVENTS / 'workspace'
 RURL, EURL = 'http://127.0.0.1:4210', 'http://127.0.0.1:4220'
 UNITS = ['agent-runtime-trial.service', 'agent-events-trial.service']
 PROFILE = 'trial'
+
+
+def _service_units(profile, targets):
+    unit_map = {
+        'events': f'agent-events@{profile}.service' if profile != 'trial' else 'agent-events-trial.service',
+        'runtime': f'agent-runtime@{profile}.service' if profile != 'trial' else 'agent-runtime-trial.service',
+        'inference': 'agent-inference.service',
+        'messenger': 'cointos-messenger.service',
+        'sidecar': 'cointos-health-sidecar.service',
+        'm365': 'avnet-m365-events.service',
+    }
+    if not targets:
+        return [unit_map['events']]
+    resolved = []
+    for t in targets:
+        if t == 'all':
+            for key in ('inference', 'runtime', 'events', 'messenger', 'sidecar'):
+                if unit_map[key] not in resolved:
+                    resolved.append(unit_map[key])
+        elif t in unit_map:
+            if unit_map[t] not in resolved:
+                resolved.append(unit_map[t])
+        elif t.endswith('.service'):
+            if t not in resolved:
+                resolved.append(t)
+        else:
+            raise ValueError(f'unknown service target: {t} (valid: {", ".join(unit_map)}, all)')
+    return resolved
+
+
+def _systemctl_user(args_list):
+    """Run systemctl --user, falling back to sudo -A --machine=<user>@.host when bus is unavailable."""
+    env = dict(os.environ)
+    uid = os.getuid()
+    env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{uid}')
+    env.setdefault('DBUS_SESSION_BUS_ADDRESS', f'unix:path=/run/user/{uid}/bus')
+    res = subprocess.run(['systemctl', '--user', *args_list], env=env, capture_output=True, text=True)
+    if res.returncode == 0:
+        if res.stdout.strip():
+            print(res.stdout.strip())
+        return
+    stderr = (res.stderr or '').strip()
+    if 'Failed to connect to bus' in stderr or 'No data available' in stderr or 'Transport endpoint' in stderr:
+        askpass = HOME / '.local/bin/sudo-askpass'
+        if askpass.is_file():
+            env['SUDO_ASKPASS'] = str(askpass)
+            user = getpass.getuser()
+            cmd = ['sudo', '-A', 'systemctl', f'--machine={user}@.host', '--user', *args_list]
+            subprocess.run(cmd, env=env, check=True)
+            return
+    raise RuntimeError(stderr or f'systemctl --user {" ".join(args_list)} failed (rc={res.returncode})')
+
+
+def _health_report(profile):
+    from . import health_sidecar
+    tok_ev = health_sidecar._read_token(HOME / '.local/state/agent-events' / profile / 'token')
+    tok_rt = health_sidecar._read_token(HOME / '.local/state/agent-runtime' / profile / 'token')
+    checks = [
+        ('agent-events', EURL + '/identities', tok_ev, 'agent-events serve'),
+        ('agent-runtime', RURL + '/backends', tok_rt, 'agent-runtime serve'),
+        ('halogen', 'http://127.0.0.1:8731/health', None, 'flash_serve'),
+        ('cointos-messenger', 'http://127.0.0.1:4225/health', None, 'agent_events.messenger'),
+        ('cointos-health-sidecar', None, None, 'agent_events.health_sidecar'),
+        ('avnet-m365-events', None, None, 'm365_event_bridge.py'),
+    ]
+    rows = []
+    for name, url, tok, substr in checks:
+        procs = health_sidecar.find_process_rss_mb(substr)
+        pid_str = str(procs[0][0]) if procs else '-'
+        rss_mb = round(sum(p[1] for p in procs), 1) if procs else 0.0
+        if url:
+            ok, info = health_sidecar.probe_http(url, tok, timeout=3.0)
+            http_str = 'OK' if ok else f'ERR ({info[:40]})'
+        else:
+            ok = bool(procs)
+            http_str = 'UP' if procs else 'DOWN'
+        rows.append({'service': name, 'ok': ok, 'status': http_str, 'pid': pid_str, 'rss_mib': rss_mb})
+    mem = health_sidecar.read_meminfo()
+    avail_gb = round(mem.get('MemAvailable', 0) / (1024 * 1024), 1)
+    swap_tot = mem.get('SwapTotal', 0)
+    swap_used = swap_tot - mem.get('SwapFree', 0)
+    swap_pct = round((swap_used / swap_tot) * 100.0, 1) if swap_tot else 0.0
+    return {'services': rows, 'mem_available_gib': avail_gb, 'swap_used_pct': swap_pct}
 
 
 def api(component, action, body=None):
@@ -45,10 +130,17 @@ def start():
 
 def main():
     global PROFILE, RUNTIME, EVENTS, WORK, RURL, EURL, UNITS
-    parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['start', 'status', 'replies', 'pause', 'resume', 'stop', 'tui', 'monitor', 'handoff', 'rollback', 'transcript', 'log', 'checks'])
+    parser = argparse.ArgumentParser(prog='cointos', description='CointOS CLI: inspect, restart, notify, and view agents.')
+    parser.add_argument('action', choices=[
+        'start', 'restart', 'enable', 'health', 'notify', 'dashboard', 'logs',
+        'status', 'replies', 'pause', 'resume', 'stop', 'tui', 'monitor',
+        'handoff', 'rollback', 'transcript', 'log', 'checks',
+    ])
+    parser.add_argument('targets', nargs='*', help='optional service targets (events|runtime|inference|messenger|sidecar|m365|all) or notify text')
     parser.add_argument('--after', type=int, default=0)
-    parser.add_argument('--json', action='store_true', help='print complete reply envelopes')
+    parser.add_argument('--json', action='store_true', help='print complete JSON output')
+    parser.add_argument('--bot', default='cointelamateur', help='bot name for cointos notify')
+    parser.add_argument('--lines', type=int, default=50, help='number of journal lines for cointos logs')
     parser.add_argument('--format', choices=['text', 'markdown', 'json'], default='text', help='output format for transcript')
     parser.add_argument('--index', type=int, default=None, help='specific turn index for log')
     parser.add_argument('--limit', type=int, default=20, help='max turns for log')
@@ -75,6 +167,46 @@ def main():
         EURL = 'http://127.0.0.1:' + port
         UNITS = ['agent-runtime@' + PROFILE + '.service', 'agent-events@' + PROFILE + '.service']
     args.identity = args.identity or ('watcher' if PROFILE == 'trial' else PROFILE)
+    if args.action == 'restart':
+        units = _service_units(PROFILE, args.targets)
+        _systemctl_user(['daemon-reload'])
+        _systemctl_user(['restart', *units])
+        print(json.dumps({'restarted': units}, indent=2) if args.json else 'Restarted: ' + ', '.join(units))
+        return
+    if args.action == 'enable':
+        units = _service_units(PROFILE, args.targets)
+        _systemctl_user(['daemon-reload'])
+        _systemctl_user(['enable', '--now', *units])
+        print(json.dumps({'enabled': units}, indent=2) if args.json else 'Enabled & started: ' + ', '.join(units))
+        return
+    if args.action == 'health':
+        report = _health_report(PROFILE)
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return
+        print(f"{'SERVICE':<24} {'PID':>8} {'RSS MiB':>9}  STATUS")
+        for r in report['services']:
+            print(f"{r['service']:<24} {r['pid']:>8} {r['rss_mib']:>9.1f}  {r['status']}")
+        print(f"\nHost: MemAvailable={report['mem_available_gib']} GiB | SwapUsed={report['swap_used_pct']}%")
+        return
+    if args.action == 'notify':
+        text = ' '.join(args.targets).strip()
+        if not text:
+            parser.error('cointos notify requires a message')
+        from . import health_sidecar
+        res = health_sidecar.send_telegram(text, bot=args.bot)
+        print(json.dumps(res, indent=2) if args.json else ('Sent.' if res.get('ok') else f"Queued/error: {res}"))
+        return
+    if args.action == 'dashboard':
+        subprocess.run([str(HOME / '.local/bin/agent-dashboard')], check=True)
+        return
+    if args.action == 'logs':
+        units = _service_units(PROFILE, args.targets)
+        cmd = ['journalctl', '--no-pager', '-n', str(args.lines)]
+        for u in units:
+            cmd += ['-u', u]
+        subprocess.run(cmd, check=False)
+        return
     if args.action in ('handoff', 'rollback'):
         from . import handoff
         config = json.loads((EVENTS / 'migration.json').read_text())

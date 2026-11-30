@@ -84,7 +84,27 @@ def _read_token(path: Path) -> str | None:
         return None
 
 
-def send_telegram(text: str, env_file: Path = DEFAULT_TELEGRAM_ENV, chat_id: int = DEFAULT_TELEGRAM_CHAT_ID) -> dict:
+DEFAULT_MESSENGER_URL = os.environ.get("COINTOS_MESSENGER_URL", "http://127.0.0.1:4225")
+DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
+
+
+def send_telegram(text: str, env_file: Path = DEFAULT_TELEGRAM_ENV, chat_id: int = DEFAULT_TELEGRAM_CHAT_ID, bot: str = "cointelamateur") -> dict:
+    # Prefer the standalone cointos-messenger daemon when available.
+    tok = _read_token(DEFAULT_MESSENGER_TOKEN_FILE) or _read_token(DEFAULT_EVENTS_TOKEN_FILE)
+    if tok:
+        try:
+            payload = json.dumps({"bot": bot, "chat_id": chat_id, "text": text[:4000]}).encode("utf-8")
+            req = urllib.request.Request(
+                f"{DEFAULT_MESSENGER_URL.rstrip('/')}/send",
+                data=payload,
+                method="POST",
+                headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            LOG.debug("cointos-messenger unavailable (%s); falling back to direct Telegram API.", exc)
+
     values: dict[str, str] = {}
     for line in env_file.read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.lstrip().startswith("#"):

@@ -1,0 +1,17 @@
+[Unit]
+Description=CointOS standalone core Telegram messaging daemon
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/python -m agent_events.messenger --host 127.0.0.1 --port 4225
+Restart=always
+RestartSec=2
+MemoryMax=64M
+CPUQuota=10%
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target
