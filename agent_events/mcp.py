@@ -150,7 +150,7 @@ def tool_events(after):
     query=urllib.parse.urlencode({'stream':'system.tools','after':after,'follow':1})
     request=urllib.request.Request(os.environ['AGENT_EVENTS_URL'].rstrip('/')+'/events?'+query,
                                   headers={'Authorization':'Bearer '+os.environ['AGENT_EVENTS_TOKEN']})
-    with urllib.request.urlopen(request,timeout=3) as response:
+    with urllib.request.urlopen(request,timeout=30) as response:
         for line in response:
             if line.startswith(b'data:'):
                 yield json.loads(line[5:])
@@ -163,7 +163,7 @@ def watch_tools(stop, send, interval=1):
         try:
             if after is None:
                 baseline=call(os.environ['AGENT_EVENTS_URL'],os.environ['AGENT_EVENTS_TOKEN'],
-                              'tools/version',{},timeout=3)
+                              'tools/version',{},timeout=15)
                 after=baseline['seq']
             for event in tool_events(after):
                 if stop.is_set():return

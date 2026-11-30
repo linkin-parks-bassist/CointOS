@@ -1078,7 +1078,29 @@ def ensure_system_subscriptions(db, subject=None, *, ephemeral=False):
         dbs.put(db,'subscriptions',key,row)
 
 
-def tool_catalog_revision(service):
+def _compact_output(value, limit=8192):
+    if value is None:
+        return None
+    raw = dbs.canonical(value)
+    if len(raw) <= limit:
+        return value
+    if isinstance(value, dict):
+        text = value.get('text') if isinstance(value.get('text'), str) else None
+        if text is None and isinstance(value.get('output'), dict) and isinstance(value['output'].get('text'), str):
+            text = value['output']['text']
+        if text is not None:
+            return {'type': value.get('type', 'session.result'), 'text': text[:limit], 'truncated': True}
+        return {'type': value.get('type', 'session.result'), 'summary': raw[:limit], 'truncated': True}
+    if isinstance(value, str):
+        return value[:limit]
+    return raw[:limit]
+
+
+def tool_catalog_revision(service, *, force=False):
+    now_mono = time.monotonic()
+    cached = service.get('_tool_catalog_cache')
+    if not force and cached and (now_mono - cached[0]) < 30.0:
+        return cached[1]
     from .mcp import TOOLS
     providers={}
     for key,value in service['config'].get('tool_providers',{}).items():
@@ -1095,11 +1117,18 @@ def tool_catalog_revision(service):
             definition=identity['definition'];station=stations.get(identity['station'],{})
             station_grants={f:station.get(f) for f in file_grant_fields if f in station}
             scope_grants['identity:'+identity['id']]=dbs.digest([definition.get('agent_tools',station.get('agent_tools',['*'])),definition.get('tool_providers',[]),station_grants])
-        for job in dbs.objects(db,'ephemera'):
-            parent=identities.get(job.get('parent'),{})
-            definition=parent.get('definition',{});station=stations.get(job.get('station'),{})
+        for row in db.execute(
+            "SELECT id, json_extract(body, '$.parent') AS parent, json_extract(body, '$.station') AS station, "
+            "json_extract(body, '$.options.agent_tools') AS agent_tools "
+            "FROM objects WHERE kind='ephemera' "
+            "AND COALESCE(json_extract(body, '$.state'), '') NOT IN ('complete','failed','deleted','cancelled','stopped')"
+        ):
+            parent=identities.get(row['parent'],{})
+            definition=parent.get('definition',{});station=stations.get(row['station'],{})
             station_grants={f:station.get(f) for f in file_grant_fields if f in station}
-            scope_grants['job:'+job['id']]=dbs.digest([job.get('options',{}).get('agent_tools',definition.get('agent_tools',station.get('agent_tools',['*']))),definition.get('tool_providers',[]),station_grants])
+            at_raw=row['agent_tools']
+            at=json.loads(at_raw) if isinstance(at_raw,str) else definition.get('agent_tools',station.get('agent_tools',['*']))
+            scope_grants['job:'+row['id']]=dbs.digest([at,definition.get('tool_providers',[]),station_grants])
         old=dbs.get(db,'service_status','tool_catalog')
         previous=(old or {}).get('grants',{})
         revision=(old or {}).get('grant_revision',0)+int(any(key in previous and previous[key]!=value for key,value in scope_grants.items()))
@@ -1112,7 +1141,9 @@ def tool_catalog_revision(service):
         old.update(grants=scope_grants,grant_revision=revision)
         dbs.put(db,'service_status','tool_catalog',old)
     if service.get('wake') is not None:service['wake'].set()
-    return {'version':old['version'],'seq':old['seq']}
+    result = {'version':old['version'],'seq':old['seq']}
+    service['_tool_catalog_cache'] = (time.monotonic(), result)
+    return result
 
 
 async def suspended_tool(request, service, actor, name, body):
@@ -2603,7 +2634,7 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
                         'request': compact_req,
                         'status': compact_status,
                         'input_counts': compact_counts,
-                        'output': final[-1] if final else None,
+                        'output': _compact_output(final[-1]) if final else None,
                     }
                 dbs.put(db,'ephemera',current['id'],current)
                 if phase!='exhausted':

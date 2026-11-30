@@ -334,26 +334,42 @@ def prune(service, completed_requests=None):
             res = job.get('result')
             if not isinstance(res, dict):
                 continue
+            changed = False
             st = res.get('status')
-            if not isinstance(st, dict) or 'requests' not in st:
-                continue
-            req_list = st.get('requests') if isinstance(st.get('requests'), list) else []
-            compact_counts = {
-                label: sum(1 for item in req_list if isinstance(item, dict) and item.get('state') == key)
-                for label, key in (('queued', 'queued'), ('running', 'running'), ('completed', 'complete'), ('failed', 'failed'))
-            }
-            inst = st.get('instance') if isinstance(st.get('instance'), dict) else {}
-            res['status'] = {
-                'phase': st.get('phase'),
-                'revision': st.get('revision'),
-                'instance': {k: inst[k] for k in ('id', 'state', 'exhausted', 'result', 'last_error', 'configuration_error') if k in inst},
-            }
-            res['input_counts'] = compact_counts
+            if isinstance(st, dict) and 'requests' in st:
+                req_list = st.get('requests') if isinstance(st.get('requests'), list) else []
+                compact_counts = {
+                    label: sum(1 for item in req_list if isinstance(item, dict) and item.get('state') == key)
+                    for label, key in (('queued', 'queued'), ('running', 'running'), ('completed', 'complete'), ('failed', 'failed'))
+                }
+                inst = st.get('instance') if isinstance(st.get('instance'), dict) else {}
+                res['status'] = {
+                    'phase': st.get('phase'),
+                    'revision': st.get('revision'),
+                    'instance': {k: inst[k] for k in ('id', 'state', 'exhausted', 'result', 'last_error', 'configuration_error') if k in inst},
+                }
+                res['input_counts'] = compact_counts
+                changed = True
             req_obj = res.get('request')
             if isinstance(req_obj, dict) and len(req_obj) > 6:
                 res['request'] = {k: req_obj[k] for k in ('id', 'state', 'created_at', 'completed_at', 'error') if k in req_obj}
-            dbs.put(db, 'ephemera', job['id'], job)
-            ephemera_compacted += 1
+                changed = True
+            out_obj = res.get('output')
+            if out_obj is not None:
+                raw_out = dbs.canonical(out_obj)
+                if len(raw_out) > 8192:
+                    if isinstance(out_obj, dict):
+                        txt = out_obj.get('text') if isinstance(out_obj.get('text'), str) else None
+                        if txt is not None:
+                            res['output'] = {'type': out_obj.get('type', 'session.result'), 'text': txt[:8192], 'truncated': True}
+                        else:
+                            res['output'] = {'type': out_obj.get('type', 'session.result'), 'summary': raw_out[:8192], 'truncated': True}
+                    else:
+                        res['output'] = raw_out[:8192]
+                    changed = True
+            if changed:
+                dbs.put(db, 'ephemera', job['id'], job)
+                ephemera_compacted += 1
 
         file_keep_by_identity = {
             ident_id: window_by_identity.get(ident_id, set()) | active_delivery_events
