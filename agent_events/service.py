@@ -2857,6 +2857,12 @@ def application(root, config, url):
                         # Observe jobs before committing the cursor, so a failed observation replays.
                         await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},raise_on_observation_error=True)
                         lifecycle.consume(service,record,publish_tx)
+                        if record.get('kind')=='request.complete':
+                            try:
+                                await lifecycle.maybe_rollover_context(service,record['owner'],(record.get('data') or {}).get('id',''),runtime,station_binding,execution)
+                            except Exception as rollover_err:
+                                with dbs.transaction(root) as db:
+                                    dbs.put(db,'service_status','context_rollover',{'ok':False,'owner':record['owner'],'error':str(rollover_err),'at':time.time()})
                         await tick(service,poll=False,reconcile_runtime=False,owners=set())
                         with dbs.transaction(root) as db:
                             dbs.put(db,'service_status','runtime_push',{'ok':True,'revision':record['seq'],'at':time.time()})

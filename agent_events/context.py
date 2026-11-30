@@ -11,8 +11,8 @@ from . import storage as dbs, knowledge
 DEFAULT_EVENT_CHARS = 8192
 DEFAULT_CONTINUATION_SECONDS = 900
 
-POLICY_FIELDS = {'context', 'event_history', 'instructions', 'event_delivery', 'stream_event_delivery', 'startup_knowledge', 'compaction', 'continuation_seconds'}
-OPTIONAL_POLICY_KEYS = ('event_history', 'event_delivery', 'stream_event_delivery', 'compaction', 'startup_knowledge', 'continuation_seconds', 'instructions')
+POLICY_FIELDS = {'context', 'event_history', 'instructions', 'event_delivery', 'stream_event_delivery', 'startup_knowledge', 'compaction', 'continuation_seconds', 'context_reset_threshold'}
+OPTIONAL_POLICY_KEYS = ('event_history', 'event_delivery', 'stream_event_delivery', 'compaction', 'startup_knowledge', 'continuation_seconds', 'instructions', 'context_reset_threshold')
 
 
 def validate_delivery_mode(value, name='delivery_mode'):
@@ -40,6 +40,12 @@ def validate_continuation_seconds(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise ValueError('continuation_seconds must be finite and nonnegative')
     return value
+
+
+def validate_context_reset_threshold(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0 or value >= 1:
+        raise ValueError('context_reset_threshold must be a finite number strictly between 0 and 1')
+    return float(value)
 
 
 def configured_personal_directory(identity):
@@ -121,6 +127,8 @@ def register(directory, definition, global_tree=None):
         validate_compaction(cleaned['compaction'])
     if 'continuation_seconds' in cleaned:
         validate_continuation_seconds(cleaned['continuation_seconds'])
+    if 'context_reset_threshold' in cleaned:
+        validate_context_reset_threshold(cleaned['context_reset_threshold'])
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not (directory / 'agent.json').exists():
         config = {key: value for key, value in cleaned.items() if key != 'context'}
@@ -144,6 +152,8 @@ def configuration(directory, global_tree=None):
         validate_compaction(value['compaction'])
     if 'continuation_seconds' in value:
         validate_continuation_seconds(value['continuation_seconds'])
+    if 'context_reset_threshold' in value:
+        validate_context_reset_threshold(value['context_reset_threshold'])
     if 'instructions' in value:
         relative=Path(value['instructions']);legacy=(directory/relative).resolve()
         if relative.is_absolute() or not legacy.is_relative_to(directory.resolve()):

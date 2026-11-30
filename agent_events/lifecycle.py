@@ -1,6 +1,7 @@
 """Runtime lifecycle observations and subscription-driven execution replacement."""
 import contextlib
 import json
+import time
 from pathlib import Path
 from . import context, storage as dbs, job_lifecycle
 
@@ -337,3 +338,104 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
         receipt.update(state='accepted'); receipt.pop('original_text', None)
         dbs.put(db, 'respawns', event['id'], receipt)
         db.execute("UPDATE deliveries SET status='accepted',error=NULL WHERE id=?", (row['id'],))
+
+
+async def maybe_rollover_context(service, owner, request_id, api, binding, execution):
+    """Proactive turn-yield context flush & clean reset when usage >= context_reset_threshold."""
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        actor = dbs.get(db, 'actors', owner)
+        if not actor or actor.get('ephemeral'):
+            return None
+        identity = dbs.get(db, 'identities', actor['identity'])
+        if not identity or identity.get('state') != 'active' or identity.get('instance') != owner:
+            return None
+        station = dbs.get(db, 'stations', identity['station'])
+        if not station:
+            return None
+        reset_state = dbs.get(db, 'context_resets', identity['id'])
+    folder = context.identity_directory(service['root'], identity)
+    config, _ = context.configuration(folder, service['config'].get('global_tree'))
+    threshold = config.get('context_reset_threshold')
+    if threshold is None:
+        return None
+
+    # Phase 2: Pre-reset flush turn just finished -> cleanly roll over to a fresh runtime instance.
+    if (
+        isinstance(reset_state, dict)
+        and reset_state.get('instance') == owner
+        and reset_state.get('phase') == 'flushing'
+        and request_id
+        and reset_state.get('flush_request') == request_id
+    ):
+        compaction = config.get('compaction', identity.get('compaction', False))
+        new_id = execution(service, 'reset:' + identity['id'] + ':' + request_id)
+        payload = {
+            'id': new_id,
+            'backend': identity['backend'],
+            'station': binding(service, station, new_id, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),
+            'compaction': compaction,
+            'priority': identity['definition'].get('priority', 0),
+            'weight': identity['definition'].get('weight', 1),
+            'title': identity['id'][:1].upper() + identity['id'][1:],
+            **({'privacy': identity['definition']['privacy']} if 'privacy' in identity['definition'] else {}),
+        }
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db, 'actors', new_id, {'execution': new_id, 'identity': identity['id'], 'ephemeral': False})
+        await api(service, 'instances', payload)
+        with dbs.transaction(service['root']) as db:
+            current = dbs.require(db, 'identities', identity['id'])
+            current.update(instance=new_id, compaction=compaction)
+            dbs.put(db, 'identities', current['id'], current)
+            db.execute("DELETE FROM objects WHERE kind='context_resets' AND id=?", (identity['id'],))
+        await retire(service, owner, api)
+        return {'action': 'rolled_over', 'previous': owner, 'execution': new_id}
+
+    # Already flushing this instance; wait for the flush turn to complete.
+    if isinstance(reset_state, dict) and reset_state.get('instance') == owner and reset_state.get('phase') == 'flushing':
+        return None
+
+    # Only trigger when the agent has yielded its turn (no queued/running requests).
+    status = await api(service, 'instances/' + owner + '/status')
+    if any(r.get('state') in ('queued', 'running') for r in status.get('requests', [])):
+        return None
+
+    metrics_snap = await api(service, 'metrics')
+    backends = await api(service, 'backends')
+    latest = (metrics_snap.get('instances', {}).get(owner) or {}).get('tokens', {}).get('latest') or {}
+    used = latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
+    limit = (backends.get(identity['backend']) or {}).get('context') or 131072
+    if not used or limit <= 0:
+        return None
+    ratio = used / float(limit)
+    if ratio < threshold:
+        return None
+
+    flush_req_id = 'ctxflush_' + dbs.digest([owner, request_id or str(int(time.time()))])[:24]
+    pct = int(round(ratio * 100))
+    thresh_pct = int(round(threshold * 100))
+    flush_text = (
+        f"Context usage reached {pct}% ({used}/{limit} tokens, reset threshold {thresh_pct}%). "
+        "Before your context resets cleanly to a fresh session (retaining your startup prompt and recent message history), "
+        "jot down any durable facts, active work state, or open threads in your personal knowledge tree. "
+        "Do not send Telegram messages unless genuinely needed. Reply briefly once saved."
+    )
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        _, instructions = context.configuration(folder, service['config'].get('global_tree'))
+    with dbs.transaction(service['root']) as db:
+        dbs.put(db, 'context_resets', identity['id'], {
+            'id': identity['id'],
+            'instance': owner,
+            'phase': 'flushing',
+            'flush_request': flush_req_id,
+            'ratio': round(ratio, 4),
+            'used_tokens': used,
+            'context_limit': limit,
+            'at': time.time(),
+        })
+    await api(service, 'instances/' + owner + '/inputs', {
+        'id': flush_req_id,
+        'mode': 'queue',
+        'text': flush_text,
+        'context': {'version': 1, 'instructions': instructions, 'messages': [], 'preserve_native_history': True},
+    })
+    return {'action': 'flush_queued', 'ratio': ratio, 'flush_request': flush_req_id}
