@@ -99,12 +99,14 @@ def _read_token(path: Path) -> str | None:
         return None
 
 
-def send_telegram(text: str, env_file: Path | None = None, chat_id: int | None = None, bot: str = DEFAULT_BOT) -> dict:
+def send_telegram(text: str, env_file: Path | None = None, chat_id: int | None = None, bot: str = DEFAULT_BOT, sender: str | None = "health-sidecar") -> dict:
     # Prefer the standalone cointos-messenger daemon when available.
     tok = _read_token(DEFAULT_MESSENGER_TOKEN_FILE) or _read_token(DEFAULT_EVENTS_TOKEN_FILE)
     if tok:
         try:
             body: dict = {"bot": bot, "text": text[:4000]}
+            if sender:
+                body["sender"] = sender
             if chat_id is not None:
                 body["chat_id"] = chat_id
             req = urllib.request.Request(
@@ -126,7 +128,8 @@ def send_telegram(text: str, env_file: Path | None = None, chat_id: int | None =
     if not resolved_env or resolved_chat is None:
         raise RuntimeError("No messenger daemon or Telegram fallback configured in ~/.config/cointos/messenger.json")
     bot_token = _messenger.load_bot_token(bot, {bot: resolved_env, "default": resolved_env})
-    receipts = _messenger.telegram_send_chunks(bot_token, int(resolved_chat), text[:4000])
+    final_text = f"[{sender}] {text}" if sender and not text.lstrip().startswith(f"[{sender}]") else text
+    receipts = _messenger.telegram_send_chunks(bot_token, int(resolved_chat), final_text[:4000])
     return receipts[-1] if receipts else {"ok": True}
 
 

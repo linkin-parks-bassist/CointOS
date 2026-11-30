@@ -144,6 +144,7 @@ def main():
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--json', action='store_true', help='print complete JSON output')
     parser.add_argument('--bot', default='default', help='configured bot name for cointos notify')
+    parser.add_argument('--from', dest='sender', default='cointos-cli', help='sender label for cointos notify')
     parser.add_argument('--lines', type=int, default=50, help='number of journal lines for cointos logs')
     parser.add_argument('--format', choices=['text', 'markdown', 'json'], default='text', help='output format for transcript')
     parser.add_argument('--index', type=int, default=None, help='specific turn index for log')
@@ -198,7 +199,7 @@ def main():
         if not text:
             parser.error('cointos notify requires a message')
         from . import health_sidecar
-        res = health_sidecar.send_telegram(text, bot=args.bot)
+        res = health_sidecar.send_telegram(text, bot=args.bot, sender=args.sender)
         print(json.dumps(res, indent=2) if args.json else ('Sent.' if res.get('ok') else f"Queued/error: {res}"))
         return
     if args.action == 'dashboard':

@@ -29,18 +29,19 @@ class MessengerAndCliTests(unittest.TestCase):
             self.assertTrue(core.authorized('Bearer ' + core._token))
             self.assertFalse(core.authorized('Bearer wrong'))
 
-            r1 = core.send({'bot': 'alpha', 'text': 'hello operator', 'id': 'k1'})
+            r1 = core.send({'bot': 'alpha', 'sender': 'health-sidecar', 'text': 'hello operator', 'id': 'k1'})
             self.assertTrue(r1['ok'])
             self.assertFalse(r1['deduped'])
             self.assertEqual(len(sent_calls), 1)
+            self.assertEqual(sent_calls[0][2], '[health-sidecar] hello operator')
 
             # Idempotency key dedup
-            r2 = core.send({'bot': 'alpha', 'text': 'hello operator', 'id': 'k1'})
+            r2 = core.send({'bot': 'alpha', 'sender': 'health-sidecar', 'text': 'hello operator', 'id': 'k1'})
             self.assertTrue(r2['deduped'])
             self.assertEqual(len(sent_calls), 1)
 
             # Exact recent-message dedup without id
-            r3 = core.send({'bot': 'alpha', 'text': 'hello operator'})
+            r3 = core.send({'bot': 'alpha', 'sender': 'health-sidecar', 'text': 'hello operator'})
             self.assertTrue(r3['deduped'])
             self.assertEqual(len(sent_calls), 1)
 

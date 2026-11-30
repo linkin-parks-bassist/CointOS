@@ -175,6 +175,11 @@ class MessengerCore:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty string")
         bot = str(body.get("bot") or "default").strip()
+        sender_label = body.get("sender")
+        if isinstance(sender_label, str) and sender_label.strip():
+            prefix = f"[{sender_label.strip()}]"
+            if not text.lstrip().startswith(prefix):
+                text = f"{prefix} {text}"
         raw_chat = body.get("chat_id") if body.get("chat_id") is not None else self.default_chat_id
         if raw_chat is None:
             raise ValueError("chat_id is required when no default_chat_id is configured")

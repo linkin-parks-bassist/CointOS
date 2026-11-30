@@ -1475,7 +1475,10 @@ async def tool(service, actor, name, body):
                 else:
                     raise ValueError('recipient is unavailable')
             event = publish(service, {'stream': stream, 'type': 'message.sent',
-                'payload': {'to': resolved_to, 'text': body['text'], 'reply_to': body.get('reply_to')},
+                'payload': {
+                    'to': resolved_to, 'text': body['text'], 'reply_to': body.get('reply_to'),
+                    **({'from_name': ephemeral.get('name')} if ephemeral.get('name') else {}),
+                },
                 'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher', 'causation') if k in event},
                     'accepted': True, 'to': resolved_to, 'delivery': 'not_confirmed'}
@@ -1822,8 +1825,16 @@ async def tool(service, actor, name, body):
                 stream = 'agent.messages'
             else:
                 raise ValueError('recipient is unavailable')
+            sender_name = None
+            if actor.get('ephemeral'):
+                sender_rec = dbs.get(db, 'ephemera', sender)
+                if isinstance(sender_rec, dict) and sender_rec.get('name'):
+                    sender_name = sender_rec['name']
         event=publish(service, {'stream': stream, 'type': 'message.sent',
-            'payload': {'to': resolved_to, 'text': body['text'], 'reply_to': body.get('reply_to')},
+            'payload': {
+                'to': resolved_to, 'text': body['text'], 'reply_to': body.get('reply_to'),
+                **({'from_name': sender_name} if sender_name else {}),
+            },
             'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
         return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},
                 'accepted':True,'to':resolved_to,'delivery':'not_confirmed'}

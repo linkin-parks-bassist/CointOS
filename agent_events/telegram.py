@@ -111,9 +111,19 @@ def call(config, name, arguments):
 
 
 def plan(config, event):
-    text = event['payload']['text']
+    payload = event['payload']
+    text = payload['text']
     if not isinstance(text, str) or not text.strip():
         raise ValueError('Telegram text delivery needs nonempty text')
+    bot_owner = config.get('bot') or config.get('identity')
+    publisher = event.get('publisher')
+    sender_label = payload.get('from_name')
+    if not sender_label and publisher and bot_owner and publisher != bot_owner:
+        sender_label = publisher
+    if isinstance(sender_label, str) and sender_label.strip():
+        prefix = f'[{sender_label.strip()}]'
+        if not text.lstrip().startswith(prefix):
+            text = f'{prefix} {text}'
     return [{'method': 'sendMessage', 'parameters': {'chat_id': config['chat_id'], 'text': text[index:index+4000]}}
         for index in range(0, len(text), 4000)]
 
