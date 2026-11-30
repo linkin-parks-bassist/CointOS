@@ -398,7 +398,7 @@ class HealthSidecar:
             f"Event details:\n{json.dumps(event['details'], indent=2)}\n\n"
             "Instructions:\n"
             "1. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state.\n"
-            "2. Never touch ~/Personal or Avnet/Work data; keep all work scoped to ~/Projects/CointOS and host health.\n"
+            "2. Never touch private personal or work directories; keep all work scoped to ~/Projects/CointOS and host health.\n"
             "3. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
             f"4. If this impacted David, required intervention, or needs him to run a desktop command (like `systemctl --user`), "
             f"message him concisely on Telegram (3-5 short plain-English lines) via:\n"
