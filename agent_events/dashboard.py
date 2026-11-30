@@ -116,17 +116,46 @@ def _project_execution(subject, status, backends):
             'backend': backend, 'locality': backends.get(backend, {}).get('location', 'unknown')}
 
 
-async def _execution_view(service, runtime, subject, execution_id, backends):
+async def _execution_view(service, runtime, subject, execution_id, backends, sem=None):
     if subject.get('_driver') == 'external':
         return _project_execution(subject, {}, backends)
-    cached = subject.get('_cached_status')
-    if cached is not None and subject.get('state') in _TERMINAL_JOB_PHASES:
-        return _project_execution(subject, cached, backends)
-    status = await _runtime_get(service, runtime, 'instances/' + execution_id + '/status') or {}
+    cached_phase = subject.get('_cached_phase')
+    if cached_phase is not None and subject.get('state') in _TERMINAL_JOB_PHASES:
+        return {
+            'input_counts': subject.get('_cached_counts'),
+            'desired_phase': subject.get('state', 'unknown'),
+            'actual_phase': cached_phase,
+            'runtime_revision': subject.get('_cached_revision'),
+            'exhausted': bool(subject.get('_cached_exhausted')),
+            'backend': subject.get('backend'),
+            'locality': backends.get(subject.get('backend'), {}).get('location', 'unknown'),
+        }
+    if sem is not None:
+        async with sem:
+            status = await _runtime_get(service, runtime, 'instances/' + execution_id + '/status') or {}
+    else:
+        status = await _runtime_get(service, runtime, 'instances/' + execution_id + '/status') or {}
     return _project_execution(subject, status, backends)
 
 
 async def snapshot(service, runtime):
+    """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
+    now_mono = time.monotonic()
+    cached = service.get('_dashboard_cache')
+    if cached and (now_mono - cached[0]) < 1.5:
+        return cached[1]
+    lock = service.setdefault('_dashboard_lock', asyncio.Lock())
+    async with lock:
+        now_mono = time.monotonic()
+        cached = service.get('_dashboard_cache')
+        if cached and (now_mono - cached[0]) < 1.5:
+            return cached[1]
+        result = await _build_snapshot(service, runtime)
+        service['_dashboard_cache'] = (time.monotonic(), result)
+        return result
+
+
+async def _build_snapshot(service, runtime):
     """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
     with contextlib.closing(dbs.connect(service['root'])) as db:
         identities = dbs.objects(db, 'identities')
@@ -137,16 +166,22 @@ async def snapshot(service, runtime):
             "json_extract(body, '$.parent') AS parent, json_extract(body, '$.station') AS station, "
             "json_extract(body, '$.created_at') AS created_at, json_extract(body, '$.state') AS state, "
             "json_extract(body, '$.backend') AS backend, json_extract(body, '$.driver') AS driver, "
-            "json_extract(body, '$.result.status') AS cached_status "
+            "json_extract(body, '$.result.status.phase') AS cached_phase, "
+            "json_extract(body, '$.result.status.revision') AS cached_revision, "
+            "json_extract(body, '$.result.status.instance.exhausted') AS cached_exhausted, "
+            "json_extract(body, '$.result.input_counts') AS cached_counts "
             "FROM objects WHERE kind='ephemera'"
         ):
-            cached = json.loads(row['cached_status']) if isinstance(row['cached_status'], str) else None
+            cached_counts = json.loads(row['cached_counts']) if isinstance(row['cached_counts'], str) else None
             jobs.append({
                 'id': row['id'], 'name': row['name'], 'title': row['title'],
                 'parent': row['parent'], 'station': row['station'],
                 'created_at': row['created_at'], 'state': row['state'], 'backend': row['backend'],
                 '_driver': row['driver'],
-                '_cached_status': cached if isinstance(cached, dict) else None,
+                '_cached_phase': row['cached_phase'],
+                '_cached_revision': row['cached_revision'],
+                '_cached_exhausted': row['cached_exhausted'],
+                '_cached_counts': cached_counts if isinstance(cached_counts, dict) else None,
             })
         controls = dbs.objects(db, 'control_intents')
         sources = dbs.objects(db, 'sources')
@@ -160,7 +195,8 @@ async def snapshot(service, runtime):
     backends = await _runtime_get(service, runtime, 'backends') or {}
     metrics = _metrics(await _runtime_get(service, runtime, 'metrics'))
     subjects = [(identity, identity['instance']) for identity in identities] + [(job, job['id']) for job in jobs]
-    observations = await asyncio.gather(*(_execution_view(service, runtime, subject, ident, backends)
+    sem = asyncio.Semaphore(4)
+    observations = await asyncio.gather(*(_execution_view(service, runtime, subject, ident, backends, sem=sem)
                                         for subject, ident in subjects))
     machine = await telemetry.snapshot(service)
     live_instances = machine.get('instances') if isinstance(machine.get('instances'), dict) else {}

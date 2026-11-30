@@ -167,6 +167,7 @@ def prune(service, completed_requests=None):
     event_files_deleted = 0
     obligations_scrubbed = 0
     sources_scrubbed = 0
+    private_modified = False
 
     with dbs.transaction(root) as db:
         identities = dbs.objects(db, 'identities')
@@ -220,14 +221,17 @@ def prune(service, completed_requests=None):
             elif status == 'accepted' and row['request']:
                 req_id = _parse_request_id(row['request'])
                 if req_id is not None and req_id in completed:
+                    db.execute('UPDATE deliveries SET request=NULL WHERE id=?', (row['id'],))
+                    delivery_requests_scrubbed += 1
                     if target in private_ids:
-                        db.execute('UPDATE deliveries SET request=NULL WHERE id=?', (row['id'],))
-                        delivery_requests_scrubbed += 1
+                        private_modified = True
                 else:
                     active_delivery_events.add(event_id)
-            elif row['request'] and target in private_ids:
+            elif row['request']:
                 db.execute('UPDATE deliveries SET request=NULL WHERE id=?', (row['id'],))
                 delivery_requests_scrubbed += 1
+                if target in private_ids:
+                    private_modified = True
 
         global_keep_events = set(active_delivery_events)
         for keep_ids in window_by_identity.values():
@@ -346,10 +350,24 @@ def prune(service, completed_requests=None):
         + obligations_scrubbed
         + sources_scrubbed
     ) > 0
+    if events_tombstoned + obligations_scrubbed + sources_scrubbed > 0:
+        private_modified = True
     vacuumed = False
     if db_modified:
-        _vacuum_and_checkpoint(root)
-        vacuumed = True
+        import time as _time
+        now_mono = _time.monotonic()
+        last_vac = service.get('_last_nonprivate_vacuum_at', 0.0) if isinstance(service, dict) else 0.0
+        if private_modified or (now_mono - last_vac >= 3600.0):
+            _vacuum_and_checkpoint(root)
+            vacuumed = True
+            if isinstance(service, dict):
+                service['_last_nonprivate_vacuum_at'] = now_mono
+        else:
+            with contextlib.closing(dbs.connect(root)) as conn:
+                conn.execute('PRAGMA wal_checkpoint(PASSIVE)')
+    with contextlib.suppress(Exception):
+        import ctypes as _ctypes
+        _ctypes.CDLL('libc.so.6').malloc_trim(0)
 
     return {
         'events_tombstoned': events_tombstoned,

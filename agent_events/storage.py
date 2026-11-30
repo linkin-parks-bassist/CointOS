@@ -42,6 +42,7 @@ def initialize(root):
           WHERE kind='subscriptions' AND json_extract(body, '$.target')='__interactive__';
         CREATE INDEX IF NOT EXISTS idx_events_stream_seq ON events(stream, seq);
         CREATE INDEX IF NOT EXISTS idx_deliveries_status ON deliveries(status);
+        CREATE INDEX IF NOT EXISTS idx_deliveries_target_status ON deliveries(target, status);
         ''')
     os.chmod(root / 'events.sqlite3', 0o600)
     return root
@@ -87,7 +88,7 @@ def put(db, kind, key, value):
 
 
 def objects(db, kind):
-    return [json.loads(row['body']) for row in db.execute('SELECT body FROM objects WHERE kind=? ORDER BY rowid', (kind,))]
+    return [json.loads(row['body']) for row in db.execute('SELECT body FROM objects WHERE kind=?', (kind,))]
 
 
 def event(row):

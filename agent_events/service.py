@@ -2587,7 +2587,24 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
                 current=dbs.require(db,'ephemera',ephemeral['id'])
                 current.update(state=phase,state_source='runtime',runtime_revision=observed['revision'])
                 if phase in TERMINAL_JOB_PHASES:
-                    current['result']={'request':request,'status':observed,'output':final[-1] if final else None}
+                    req_list = observed.get('requests') if isinstance(observed.get('requests'), list) else []
+                    compact_counts = {
+                        label: sum(1 for item in req_list if isinstance(item, dict) and item.get('state') == key)
+                        for label, key in (('queued', 'queued'), ('running', 'running'), ('completed', 'complete'), ('failed', 'failed'))
+                    }
+                    inst = observed.get('instance') if isinstance(observed.get('instance'), dict) else {}
+                    compact_status = {
+                        'phase': observed.get('phase'),
+                        'revision': observed.get('revision'),
+                        'instance': {k: inst[k] for k in ('id', 'state', 'exhausted', 'result', 'last_error', 'configuration_error') if k in inst},
+                    }
+                    compact_req = {k: request[k] for k in ('id', 'state', 'created_at', 'completed_at', 'error') if k in request} if isinstance(request, dict) else request
+                    current['result'] = {
+                        'request': compact_req,
+                        'status': compact_status,
+                        'input_counts': compact_counts,
+                        'output': final[-1] if final else None,
+                    }
                 dbs.put(db,'ephemera',current['id'],current)
                 if phase!='exhausted':
                     job_lifecycle.publish(db,current,phase,publish_tx,{'runtime_revision':observed['revision'],
