@@ -65,6 +65,11 @@ class Windows(unittest.TestCase):
         self.assertIn('[attachment]',context.brief(bare,Path('/b.json')))
         self.assertNotIn('message_id',context.brief(bare,Path('/b.json')))
 
+    def test_brief_wraps_body_with_blank_lines(self):
+        event = self.events(1)[0]
+        rendered = context.brief(event, Path('/generated/event.json'))
+        self.assertIn('\n\nmessage 1\n\nFull event: /generated/event.json', rendered)
+
     def test_changed_execution_binding_refuses_instead_of_ignoring_config(self):
         with tempfile.TemporaryDirectory() as directory:
             definition={'id':'agent','backend':'local','context':'identity'}

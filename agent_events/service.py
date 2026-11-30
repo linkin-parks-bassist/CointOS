@@ -20,7 +20,80 @@ class RevivalUnavailable(ValueError):
 
 from aiohttp import web
 from agent_runtime import client as runtime_client
-from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage
+from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names
+
+
+def _clean_title(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError('title must be a string')
+    cleaned = ' '.join(value.split()).strip()
+    if not cleaned:
+        return None
+    return cleaned[:120]
+
+
+def _resolve_ephemeral(db, identifier, *, actor=None):
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise ValueError('ephemeral job id or name is required')
+    direct = dbs.get(db, 'ephemera', identifier)
+    if direct is not None:
+        if actor is not None and not parentage.owns(actor, direct, db):
+            raise ValueError('ephemeral job belongs to another identity')
+        return direct
+    key_lower = identifier.strip().lower()
+    by_origin = {}
+    for item in dbs.objects(db, 'ephemera'):
+        if (item.get('name') or '').strip().lower() != key_lower:
+            continue
+        if actor is not None and not parentage.owns(actor, item, db):
+            continue
+        origin = job_lifecycle.job_origin(item)
+        if origin not in by_origin:
+            by_origin[origin] = lifecycle.current_job(db, item)
+    if len(by_origin) == 1:
+        return next(iter(by_origin.values()))
+    if len(by_origin) > 1:
+        raise ValueError(f'ambiguous ephemeral name: {identifier}')
+    raise KeyError(f'unknown ephemera: {identifier}')
+
+
+def _list_ephemera(db, actor, body, *, external_sender=None):
+    state_filter = body.get('state', 'active')
+    if state_filter not in ('active', 'all', 'completed', 'failed', 'stopped', 'paused'):
+        raise ValueError('invalid state filter')
+    limit = body.get('limit', 25)
+    if type(limit) is not int or limit < 1 or limit > 100:
+        raise ValueError('limit must be an integer between 1 and 100')
+    by_origin = {}
+    for item in dbs.objects(db, 'ephemera'):
+        if item.get('driver') == 'external':
+            continue
+        if external_sender is not None:
+            if item.get('parent_job') != external_sender:
+                continue
+        elif not parentage.owns(actor, item, db):
+            continue
+        origin = job_lifecycle.job_origin(item)
+        if origin not in by_origin:
+            by_origin[origin] = lifecycle.current_job(db, item)
+    def _matches_state(job):
+        st = (job.get('state') or 'unknown').lower()
+        if state_filter == 'all':
+            return True
+        if state_filter == 'active':
+            return st not in ('complete', 'completed', 'failed', 'stopped', 'deleted', 'cancelled')
+        if state_filter == 'completed':
+            return st in ('complete', 'completed')
+        return st == state_filter
+    filtered = [job for job in by_origin.values() if _matches_state(job)]
+    filtered.sort(key=lambda item: item.get('created_at') or 0, reverse=True)
+    from . import tool_views as _tool_views
+    return {
+        'ephemera': [_tool_views.job(item) for item in filtered[:limit]],
+        'total': len(filtered),
+    }
 
 
 def secret(root):
@@ -405,9 +478,10 @@ async def change_backend(service, ident, body):
 
 
 
-async def spawn(service, identity, text, operation, *, condition=None, event=None, station_id=None, evaluation=None, backend=None, include_history=False, previous=None, configuration=None, retained_history=None, start_waiting=False, revival_request=None, parent_job=None):
+async def spawn(service, identity, text, operation, *, condition=None, event=None, station_id=None, evaluation=None, backend=None, include_history=False, previous=None, configuration=None, retained_history=None, start_waiting=False, revival_request=None, parent_job=None, title=None):
     backend = backend or None
     station_id = station_id or None
+    title = _clean_title(title)
     if (evaluation is not None or condition is not None) and (configuration is None or isinstance(configuration, dict)):
         configuration = {**(configuration or {}), 'notify_parent': False}
     raw_configuration = json.loads(json.dumps(configuration)) if configuration is not None else None
@@ -419,6 +493,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
     ident = execution(service, 'ephemeral:' + (parent_job or identity) + ':' + operation)
     intent = dbs.digest({
         'text': text, 'backend': backend, 'station': station_id, 'configuration': raw_configuration,
+        **({'title': title} if title else {}),
         **({'parent_job':parent_job} if parent_job else {}),
         'condition': condition, 'candidate': event, 'include_history': include_history, 'previous': previous,
         **({'revival':revival_request,'history':retained_history,'start_waiting':start_waiting} if revival_request else {}),
@@ -460,14 +535,20 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         compaction = options['compaction']
         resolved_configuration = {**options['policy'], 'compaction': compaction}
         origin = ident
+        inherited_name = None
+        inherited_title = None
         if previous:
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 predecessor = dbs.require(db, 'ephemera', previous)
             if predecessor['parent'] != identity or predecessor.get('parent_job') != parent_job:
                 raise ValueError('job predecessor belongs to another identity')
             origin = predecessor.get('origin', previous)
+            inherited_name = predecessor.get('name')
+            inherited_title = predecessor.get('title')
+        effective_title = title or inherited_title
         fingerprint = dbs.digest({
             'text': text, 'backend': selected_backend, 'station': station['id'],
+            **({'title': effective_title} if effective_title else {}),
             'condition': condition, 'candidate': event, 'include_history': include_history,
             **({'previous': previous} if previous else {}),
             **({'configuration': resolved_configuration} if resolved_configuration else {}),
@@ -525,6 +606,8 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             'compaction': compaction, 'condition': condition, 'candidate': event,
             'station': station['id'], **({'previous': previous} if previous else {}),
             'created_at': created_at, 'request': request_id, 'input': job_request,
+            **({'title': effective_title} if effective_title else {}),
+            **({'name': inherited_name} if inherited_name else {}),
             **({'revival_request':revival_request,'history':retained_history,'start_waiting':start_waiting} if revival_request else {}),
         }
         with dbs.transaction(service['root']) as db:
@@ -534,6 +617,9 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                     raise ValueError('ephemeral operation ID reused with different content')
                 old['input'] = old.get('input') or job_request
                 record = old
+            if not record.get('name'):
+                taken = {item.get('name', '') for item in dbs.objects(db, 'ephemera') if item.get('name')}
+                record['name'] = names.invent(taken)
             if evaluation is not None:
                 dbs.put(db, 'evaluations', ident, dbs.get(db, 'evaluations', ident) or {**evaluation, 'id': ident})
             dbs.put(db, 'ephemera', ident, record)
@@ -1105,7 +1191,7 @@ async def tool(service, actor, name, body):
                 'session_info', 'list_identities', 'list_backends', 'list_streams',
                 'send_message', 'inbox', 'emit_event',
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
-                'spawn_ephemeral', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
+                'spawn_ephemeral', 'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
             return [item for item in mcp_module.TOOLS if item['name'] in allowed]
         if name == 'session_info':
@@ -1235,13 +1321,16 @@ async def tool(service, actor, name, body):
                 include_history=body.get('include_event_history', False),
                 configuration=body.get('configuration'),
                 parent_job=sender,
+                title=body.get('title'),
             )
             return _tool_views.job(child)
+        if name == 'list_ephemera':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return _list_ephemera(db, actor, body, external_sender=sender)
         if name == 'ephemeral_status':
             from . import tool_views as _tool_views
-            jid = named(body['id'])
             with contextlib.closing(dbs.connect(service['root'])) as db:
-                job = dbs.require(db, 'ephemera', jid)
+                job = _resolve_ephemeral(db, body['id'])
                 current = lifecycle.current_job(db, job)
             observed = await execution_state.snapshot(service, current['id'], runtime)
             with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -1249,10 +1338,11 @@ async def tool(service, actor, name, body):
             return _tool_views.job(current, observed, requested=job['id'], controls=controls)
         if name == 'read_transcript':
             from . import transcript_cli
-            jid = named(body['id'])
             with contextlib.closing(dbs.connect(service['root'])) as db:
-                job = dbs.require(db, 'ephemera', jid)
-                st = dbs.get(db, 'stations', job.get('station')) if job.get('station') else {}
+                job = _resolve_ephemeral(db, body['id'])
+                current = lifecycle.current_job(db, job)
+                jid = current['id']
+                st = dbs.get(db, 'stations', current.get('station')) if current.get('station') else {}
                 if st and st.get('sandbox'):
                     raise ValueError('transcript is unavailable')
                 if actor.get('locality', 'hosted') != 'local':
@@ -1266,12 +1356,11 @@ async def tool(service, actor, name, body):
             return {'id': jid, 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
         if name == 'control_ephemeral':
             from . import tool_views as _tool_views
-            jid = named(body['id'])
             action = body['action']
             if action not in ('pause', 'resume', 'stop', 'delete'):
                 raise ValueError('unsupported control action')
             with contextlib.closing(dbs.connect(service['root'])) as db:
-                job = dbs.require(db, 'ephemera', jid)
+                job = _resolve_ephemeral(db, body['id'])
                 current = lifecycle.current_job(db, job)
             observed = await execution_state.control(
                 service, current['id'], action,
@@ -1626,9 +1715,25 @@ async def tool(service, actor, name, body):
             if not sandbox.peer_allowed(binding['sandbox'], body['to']):
                 raise ValueError('recipient is unavailable')
         with contextlib.closing(dbs.connect(service['root'])) as db:
-            target = dbs.get(db, 'identities', body['to'])
-            ephemeral = dbs.get(db, 'ephemera', body['to'])
-            if ephemeral:ephemeral=lifecycle.current_job(db,ephemeral)
+            resolved_to = body['to']
+            target = dbs.get(db, 'identities', resolved_to)
+            ephemeral = dbs.get(db, 'ephemera', resolved_to)
+            if not target and not ephemeral and resolved_to != 'user' and not resolved_to.startswith('mailbox:'):
+                key_lower = resolved_to.strip().lower()
+                by_alias = [
+                    e for e in dbs.objects(db, 'ephemera')
+                    if e.get('state') != 'deleted'
+                    and (e.get('name') or '').strip().lower() == key_lower
+                ]
+                owned = [e for e in by_alias if parentage.owns(actor, e, db)]
+                candidates = owned or by_alias
+                if candidates:
+                    candidates.sort(key=lambda x: x.get('updated_at', x.get('created_at', 0)), reverse=True)
+                    ephemeral = candidates[0]
+                    resolved_to = ephemeral['id']
+            if ephemeral:
+                ephemeral = lifecycle.current_job(db, ephemeral)
+                resolved_to = ephemeral['id']
             target_station_id = (target or ephemeral or {}).get('station')
             if target_station_id:
                 target_station = dbs.get(db, 'stations', target_station_id)
@@ -1636,10 +1741,10 @@ async def tool(service, actor, name, body):
                     from agent_runtime import sandbox
                     if not sandbox.peer_allowed(target_station['sandbox'], sender):
                         raise ValueError('recipient is unavailable')
-            if body['to'] == 'user':
+            if resolved_to == 'user':
                 stream = 'user.messages'
-            elif body['to'].startswith('mailbox:'):
-                mailbox = body['to'][8:]
+            elif resolved_to.startswith('mailbox:'):
+                mailbox = resolved_to[8:]
                 dbs.require(db, 'mailboxes', mailbox)
                 stream = 'mailbox.' + mailbox
             elif target and target['state'] != 'deleted':
@@ -1649,10 +1754,10 @@ async def tool(service, actor, name, body):
             else:
                 raise ValueError('recipient is unavailable')
         event=publish(service, {'stream': stream, 'type': 'message.sent',
-            'payload': {'to': body['to'], 'text': body['text'], 'reply_to': body.get('reply_to')},
+            'payload': {'to': resolved_to, 'text': body['text'], 'reply_to': body.get('reply_to')},
             'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
         return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},
-                'accepted':True,'to':body['to'],'delivery':'not_confirmed'}
+                'accepted':True,'to':resolved_to,'delivery':'not_confirmed'}
     if name == 'inbox':
         after = body.get('after', 0)
         if after is None:
@@ -1706,17 +1811,17 @@ async def tool(service, actor, name, body):
         parent_station = stations.get(parent['station'], {})
         allowed_provs = spawning.effective_allowed_providers(binding, parent_station, parent, identity)
         return spawning.public_backends(await runtime(service, 'backends'), allowed_providers=allowed_provs)
+    if name == 'list_ephemera':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            return _list_ephemera(db, actor, body)
     if name=='revive_ephemeral':
         with contextlib.closing(dbs.connect(service['root'])) as db:
-            if not parentage.owns(actor, dbs.require(db,'ephemera',body['id']), db):
-                raise ValueError('ephemeral job belongs to another parent')
+            child = _resolve_ephemeral(db, body['id'], actor=actor)
         from . import tool_views
-        return tool_views.job(await revive_ephemeral(service,actor['identity'],body))
+        return tool_views.job(await revive_ephemeral(service,actor['identity'],{**body, 'id': child['id']}))
     if name in ('ephemeral_status','control_ephemeral'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
-            child = dbs.require(db, 'ephemera', body['id'])
-            if not parentage.owns(actor, child, db):
-                raise ValueError('ephemeral job belongs to another identity')
+            child = _resolve_ephemeral(db, body['id'], actor=actor)
             current=lifecycle.current_job(db,child)
         if name=='control_ephemeral':
             if body.get('action') not in ('pause','resume','stop','delete'):
@@ -1730,9 +1835,7 @@ async def tool(service, actor, name, body):
     if name == 'read_transcript':
         from . import transcript_cli
         with contextlib.closing(dbs.connect(service['root'])) as db:
-            child = dbs.require(db, 'ephemera', body['id'])
-            if not parentage.owns(actor, child, db):
-                raise ValueError('ephemeral job belongs to another identity')
+            child = _resolve_ephemeral(db, body['id'], actor=actor)
             current = lifecycle.current_job(db, child)
         data = await runtime(service, f"instances/{current['id']}/transcript")
         messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
@@ -1742,7 +1845,7 @@ async def tool(service, actor, name, body):
         return {'id': current['id'], 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
     if name == 'spawn_ephemeral':
         from . import tool_views
-        return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=body.get('configuration'), parent_job=actor['execution'] if actor['ephemeral'] else None))
+        return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=body.get('configuration'), parent_job=actor['execution'] if actor['ephemeral'] else None, title=body.get('title')))
     if name == 'report_evaluation':
         result=evaluation_report(service, actor, body)
         if ephemeral.get('completion')=='explicit':
@@ -2224,11 +2327,17 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
     job_request = record.get('input')
     if observed is None:
         binding = job_binding(service, record)
+        session_title = (
+            f"{record['name']} — {record['title']}"
+            if record.get('name') and record.get('title')
+            else (record.get('title') or record.get('name'))
+        )
         await runtime(service, 'instances', {
             'id': ident,
             'backend': record['backend'],
             'station': binding,
             'lifetime': 'job',
+            **({'title': session_title} if session_title else {}),
             **({'completion':record['completion']} if record.get('completion') else {}),
             **({'history':record['history']} if record.get('history') else {}),
             'compaction': record['compaction'],

@@ -133,7 +133,8 @@ async def snapshot(service, runtime):
         stations = {station['id']: station for station in dbs.objects(db, 'stations')}
         jobs = []
         for row in db.execute(
-            "SELECT id, json_extract(body, '$.parent') AS parent, json_extract(body, '$.station') AS station, "
+            "SELECT id, json_extract(body, '$.name') AS name, json_extract(body, '$.title') AS title, "
+            "json_extract(body, '$.parent') AS parent, json_extract(body, '$.station') AS station, "
             "json_extract(body, '$.created_at') AS created_at, json_extract(body, '$.state') AS state, "
             "json_extract(body, '$.backend') AS backend, json_extract(body, '$.driver') AS driver, "
             "json_extract(body, '$.result.status') AS cached_status "
@@ -141,7 +142,8 @@ async def snapshot(service, runtime):
         ):
             cached = json.loads(row['cached_status']) if isinstance(row['cached_status'], str) else None
             jobs.append({
-                'id': row['id'], 'parent': row['parent'], 'station': row['station'],
+                'id': row['id'], 'name': row['name'], 'title': row['title'],
+                'parent': row['parent'], 'station': row['station'],
                 'created_at': row['created_at'], 'state': row['state'], 'backend': row['backend'],
                 '_driver': row['driver'],
                 '_cached_status': cached if isinstance(cached, dict) else None,
@@ -176,7 +178,8 @@ async def snapshot(service, runtime):
     pending_by_identity = Counter(control.get('identity') for control in pending_controls)
     children, children_by_parent = [], {}
     for job in jobs:
-        child = {'id': job['id'], 'parent': job.get('parent'), 'station': job.get('station'),
+        child = {'id': job['id'], 'name': job.get('name'), 'title': job.get('title'),
+                 'parent': job.get('parent'), 'station': job.get('station'),
                  'created_at': job.get('created_at'), **executions[job['id']]}
         children.append(child)
         children_by_parent.setdefault(child['parent'], []).append(child)
@@ -1229,6 +1232,8 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     if (q) {
       list = list.filter((c) =>
         (c.id || '').toLowerCase().includes(q) ||
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.title || '').toLowerCase().includes(q) ||
         (c.parent || '').toLowerCase().includes(q) ||
         (c.backend || '').toLowerCase().includes(q) ||
         (c.station || '').toLowerCase().includes(q) ||
@@ -1264,8 +1269,19 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       const parentLabel = c.parent === '__interactive__' ? 'interactive' : (c.parent === '__standalone__' ? 'standalone' : (c.parent || 'none'));
       const speedTxt = fmtInstSpeed(ic, im);
 
+      const idCell = el('div', '');
+      if (c.name || c.title) {
+        const labelTxt = c.name && c.title ? (c.name + ' — ' + c.title) : (c.name || c.title);
+        idCell.append(el('div', '', labelTxt));
+        const subId = makeCopyId(c.id);
+        subId.classList.add('muted');
+        idCell.append(subId);
+      } else {
+        idCell.append(makeCopyId(c.id));
+      }
+
       const row = [
-        makeCopyId(c.id),
+        idCell,
         el('span', 'mono', parentLabel),
         stateBadge,
         el('span', 'mono', c.backend || 'none'),

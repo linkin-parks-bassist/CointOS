@@ -231,7 +231,7 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS):
         description = description[:max(0,limit-3)] + '...' if limit>=3 else description[:limit]
     return (
         'Event ' + str(event.get('id', '')) + ' | ' + readable_time(event.get('at')) + ' | ' + str(event.get('stream', '')) + ' | '
-        + str(event.get('type', '')) + ' | ' + str(event.get('publisher', '')) + '\n' + description + '\nFull event: ' + str(path)
+        + str(event.get('type', '')) + ' | ' + str(event.get('publisher', '')) + '\n\n' + description + '\n\nFull event: ' + str(path)
     )
 
 

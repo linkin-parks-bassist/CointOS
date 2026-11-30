@@ -46,7 +46,8 @@ class CodexIntegrationTests(unittest.TestCase):
                 self.assertEqual({t['name'] for t in cx_catalog}, {
                     'session_info', 'list_identities', 'list_backends', 'list_streams',
                     'send_message', 'inbox', 'emit_event', 'spawn_ephemeral',
-                    'ephemeral_status', 'control_ephemeral', 'read_transcript',
+                    'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
+                    'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
                 })
                 for sender, target in ((actors[1], opencode), (actors[0], codex)):
                     sent = await service.tool(svc, sender, 'send_message', {'to': target['id'], 'text': 'generated fixture'})

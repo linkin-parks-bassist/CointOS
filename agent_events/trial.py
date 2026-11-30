@@ -104,10 +104,13 @@ def main():
             job=resolve_job(args.job)
             handle=job['id']
             key=job.get('origin',handle)
+            job_name=job.get('name')
+            job_title=job.get('title')
+            title=f'{job_name} — {job_title}' if job_name and job_title else (job_title or job_name or ('Ephemera-'+key[-8:]))
         else:
             handle=selected()
             key=args.identity
-        title=('Ephemera-'+key[-8:]) if args.job else args.identity[:1].upper()+args.identity[1:]
+            title=args.identity[:1].upper()+args.identity[1:]
         registry=Path(args.viewer_registry) if args.viewer_registry else EVENTS/'viewers'/(hashlib.sha256(key.encode()).hexdigest()+'.json')
         if args.popup:
             command=[sys.executable,'-m','agent_events.trial',args.action,'--identity',args.identity,'--profile',PROFILE]

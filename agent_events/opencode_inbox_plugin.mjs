@@ -159,7 +159,7 @@ export default {
                     : `Event ${ev.stream}/${ev.type}: ${snippet}`;
                   await ctx.session.synthetic({
                     sessionID,
-                    text: `${header}\n${text}`,
+                    text: `${header}\n\n${text}`,
                     description: desc,
                     resume: true,
                   });
