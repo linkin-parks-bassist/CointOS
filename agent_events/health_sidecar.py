@@ -54,6 +54,7 @@ DEFAULT_PROFILE = os.environ.get("COINTOS_PROFILE", str(_CFG.get("profile") or "
 DEFAULT_STATE_DIR = Path(os.environ.get("COINTOS_HEALTH_STATE_DIR", str(HOME / ".local/state/cointos-health")))
 DEFAULT_EVENTS_URL = os.environ.get("COINTOS_EVENTS_URL", str(_CFG.get("events_url") or "http://127.0.0.1:4222"))
 DEFAULT_EVENTS_TOKEN_FILE = HOME / f".local/state/agent-events/{DEFAULT_PROFILE}/token"
+DEFAULT_EVENTS_DB = HOME / f".local/state/agent-events/{DEFAULT_PROFILE}/events.sqlite3"
 DEFAULT_RUNTIME_URL = os.environ.get("COINTOS_RUNTIME_URL", str(_CFG.get("runtime_url") or "http://127.0.0.1:4212"))
 DEFAULT_RUNTIME_TOKEN_FILE = HOME / f".local/state/agent-runtime/{DEFAULT_PROFILE}/token"
 DEFAULT_RUNTIME_DB = HOME / f".local/state/agent-runtime/{DEFAULT_PROFILE}/state.sqlite3"
@@ -65,6 +66,7 @@ DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local
 DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "github-copilot/gemini-4-neon"))
 
 HEALTH_STREAM = "system.health"
+PROBE_STREAM = "system.health.probe"
 
 JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
     (
@@ -156,6 +158,131 @@ def find_process_rss_mb(match_substr: str) -> list[tuple[int, float, str]]:
         except (OSError, IndexError, ValueError):
             continue
     return results
+
+
+def find_process_state(match_substr: str) -> list[tuple[int, str, str]]:
+    """Return [(pid, state_char, comm)] for matching processes (e.g. 'D' = uninterruptible sleep)."""
+    results: list[tuple[int, str, str]] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmd = (entry / "cmdline").read_text(encoding="utf-8", errors="replace").replace("\0", " ")
+            if match_substr not in cmd:
+                continue
+            stat_txt = (entry / "stat").read_text(encoding="utf-8")
+            rparen = stat_txt.rfind(")")
+            state_char = stat_txt[rparen + 2:rparen + 3] if rparen != -1 else "?"
+            comm = (entry / "comm").read_text(encoding="utf-8").strip()
+            results.append((int(entry.name), state_char, comm))
+        except (OSError, IndexError, ValueError):
+            continue
+    return results
+
+
+def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.0) -> tuple[bool, str]:
+    """End-to-end write+read round-trip on subscriberless `system.health.probe` (zero inference)."""
+    if not token:
+        return True, "no token"
+    base = events_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        try:
+            urllib.request.urlopen(
+                urllib.request.Request(f"{base}/streams", data=json.dumps({"id": PROBE_STREAM}).encode("utf-8"), method="POST", headers=headers),
+                timeout=timeout,
+            ).read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (400, 409):
+                return False, f"POST /streams HTTP {exc.code}"
+        probe_id = f"probe_{int(time.time() * 1000)}"
+        pub_req = urllib.request.Request(
+            f"{base}/events",
+            data=json.dumps({"stream": PROBE_STREAM, "type": "health.probe", "id": probe_id, "payload": {"ts": time.time()}}).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        with urllib.request.urlopen(pub_req, timeout=timeout) as resp:
+            posted = json.loads(resp.read().decode("utf-8"))
+        seq = int(posted.get("seq") or 0)
+        get_req = urllib.request.Request(f"{base}/events?stream={PROBE_STREAM}&after={max(0, seq - 1)}", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(get_req, timeout=timeout) as resp:
+            items = json.loads(resp.read().decode("utf-8"))
+        if any(isinstance(it, dict) and it.get("id") == probe_id for it in items):
+            return True, f"seq={seq}"
+        return False, f"published {probe_id} not returned by GET /events"
+    except Exception as exc:
+        return False, str(exc)[:200]
+
+
+def check_stuck_deliveries(events_db: Path) -> list[dict]:
+    """Return deliveries currently in pending/admitting/uncertain states (read-only)."""
+    if not events_db.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{events_db}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT id, event, target, status, error FROM deliveries WHERE status IN ('pending','admitting','uncertain') LIMIT 50"
+            ).fetchall()
+            return [{"id": r[0], "event": r[1], "target": r[2], "status": r[3], "error": r[4]} for r in rows]
+        finally:
+            conn.close()
+    except Exception:
+        return []
+
+
+def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, now: float | None = None) -> list[dict]:
+    """Return runtime requests stuck in queued/running for >= max_age_seconds (read-only)."""
+    if not runtime_db.is_file():
+        return []
+    ts_now = time.time() if now is None else now
+    hanging: list[dict] = []
+    try:
+        conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT id, body FROM records WHERE kind='requests' "
+                "AND json_extract(body, '$.state') IN ('queued', 'running')"
+            ).fetchall()
+            for req_id, raw in rows:
+                try:
+                    item = json.loads(raw)
+                except ValueError:
+                    continue
+                started = item.get("started_at") or item.get("created_at") or item.get("at")
+                if isinstance(started, (int, float)) and (ts_now - float(started)) >= max_age_seconds:
+                    hanging.append({
+                        "request_id": req_id,
+                        "instance": item.get("instance"),
+                        "state": item.get("state"),
+                        "age_seconds": round(ts_now - float(started), 1),
+                    })
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    return hanging
+
+
+def check_runtime_push_status(events_db: Path) -> tuple[bool, str]:
+    """Check whether agent-events' runtime SSE push loop is healthy (read-only)."""
+    if not events_db.is_file():
+        return True, "no db"
+    try:
+        conn = sqlite3.connect(f"file:{events_db}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT body FROM objects WHERE kind='service_status' AND id='runtime_push'").fetchone()
+            if not row:
+                return True, "unset"
+            data = json.loads(row[0])
+            if data.get("ok") is False:
+                return False, str(data.get("error") or "runtime_push ok=false")[:200]
+            return True, "ok"
+        finally:
+            conn.close()
+    except Exception:
+        return True, "unreadable"
 
 
 def probe_http(url: str, token: str | None = None, timeout: float = 5.0) -> tuple[bool, str]:
@@ -322,6 +449,9 @@ class HealthSidecar:
         self.max_concurrent_agents = max_concurrent_agents
         self._lock = threading.Lock()
         self._unresponsive_since: dict[str, float] = {}
+        self._wedged_since: dict[str, float] = {}
+        self._stuck_delivery_since: dict[str, float] = {}
+        self._push_broken_since: float | None = None
         self._active_agents: dict[str, subprocess.Popen] = {}
         self._state = self._load_state()
 
@@ -464,14 +594,19 @@ class HealthSidecar:
         emitted: list[dict] = []
         now = time.time()
 
-        # 1. Service responsiveness (emit after >= 60s continuous failure)
+        # 1. Service responsiveness + end-to-end zero-inference pipeline flex
+        ev_tok = _read_token(DEFAULT_EVENTS_TOKEN_FILE)
         probes = [
-            ("agent-events", f"{DEFAULT_EVENTS_URL.rstrip('/')}/identities", _read_token(DEFAULT_EVENTS_TOKEN_FILE)),
+            ("agent-events", f"{DEFAULT_EVENTS_URL.rstrip('/')}/identities", ev_tok),
             ("agent-runtime", f"{DEFAULT_RUNTIME_URL.rstrip('/')}/backends", _read_token(DEFAULT_RUNTIME_TOKEN_FILE)),
             ("halogen", DEFAULT_HALOGEN_URL, None),
         ]
+        if DEFAULT_MESSENGER_TOKEN_FILE.is_file():
+            probes.append(("cointos-messenger", f"{DEFAULT_MESSENGER_URL.rstrip('/')}/health", None))
         for name, url, tok in probes:
             ok, info = probe_http(url, tok, timeout=5.0)
+            if ok and name == "agent-events":
+                ok, info = flex_events_pipeline(DEFAULT_EVENTS_URL, ev_tok, timeout=5.0)
             if ok:
                 self._unresponsive_since.pop(name, None)
             else:
@@ -482,11 +617,86 @@ class HealthSidecar:
                         "service.unresponsive",
                         name,
                         "critical",
-                        f"{name} unresponsive for {int(elapsed)}s ({info})",
+                        f"{name} unresponsive or pipeline flex failed for {int(elapsed)}s ({info})",
                         {"url": url, "elapsed_seconds": round(elapsed, 1), "error": info},
                     )
                     if ev:
                         emitted.append(ev)
+
+        # 1b. Wedged (D-state) process detection
+        for target, substr in (
+            ("agent-events", "agent-events serve"),
+            ("agent-runtime", "agent-runtime serve"),
+            ("halogen", "flash_serve"),
+        ):
+            states = find_process_state(substr)
+            wedged = [p for p in states if p[1] == "D"]
+            if wedged:
+                since = self._wedged_since.setdefault(target, now)
+                elapsed = now - since
+                if elapsed >= self.unresponsive_seconds:
+                    ev = self.emit(
+                        "service.wedged",
+                        target,
+                        "critical",
+                        f"{target} (pid {wedged[0][0]}) wedged in D-state for {int(elapsed)}s",
+                        {"pid": wedged[0][0], "comm": wedged[0][2], "elapsed_seconds": round(elapsed, 1)},
+                    )
+                    if ev:
+                        emitted.append(ev)
+            else:
+                self._wedged_since.pop(target, None)
+
+        # 1c. Stuck deliveries, hanging runtime requests, and broken runtime SSE push
+        stuck = check_stuck_deliveries(DEFAULT_EVENTS_DB)
+        stuck_ids = {d["id"] for d in stuck}
+        for old_id in list(self._stuck_delivery_since):
+            if old_id not in stuck_ids:
+                self._stuck_delivery_since.pop(old_id, None)
+        long_stuck = []
+        for d in stuck:
+            since = self._stuck_delivery_since.setdefault(d["id"], now)
+            if (now - since) >= 180.0:
+                long_stuck.append({**d, "stuck_seconds": round(now - since, 1)})
+        if long_stuck:
+            ev = self.emit(
+                "pipeline.delivery_stuck",
+                "agent-events",
+                "high",
+                f"{len(long_stuck)} delivery(ies) stuck >= 3 min (e.g. {long_stuck[0]['target']} {long_stuck[0]['status']})",
+                {"count": len(long_stuck), "sample": long_stuck[:5]},
+            )
+            if ev:
+                emitted.append(ev)
+
+        hanging = check_hanging_requests(DEFAULT_RUNTIME_DB, max_age_seconds=900.0, now=now)
+        if hanging:
+            ev = self.emit(
+                "pipeline.request_hanging",
+                "agent-runtime",
+                "high",
+                f"{len(hanging)} runtime request(s) hanging >= 15 min (e.g. {hanging[0]['instance']} {hanging[0]['state']} for {int(hanging[0]['age_seconds'])}s)",
+                {"count": len(hanging), "sample": hanging[:5]},
+            )
+            if ev:
+                emitted.append(ev)
+
+        push_ok, push_info = check_runtime_push_status(DEFAULT_EVENTS_DB)
+        if push_ok:
+            self._push_broken_since = None
+        else:
+            if self._push_broken_since is None:
+                self._push_broken_since = now
+            elif (now - self._push_broken_since) >= 120.0:
+                ev = self.emit(
+                    "pipeline.push_broken",
+                    "agent-events",
+                    "high",
+                    f"agent-events runtime_push SSE failing for {int(now - self._push_broken_since)}s ({push_info})",
+                    {"error": push_info, "elapsed_seconds": round(now - self._push_broken_since, 1)},
+                )
+                if ev:
+                    emitted.append(ev)
 
         # 2. Memory & swap thresholds
         for target, substr, limit_mb in (

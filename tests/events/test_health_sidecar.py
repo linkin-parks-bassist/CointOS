@@ -177,5 +177,36 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertEqual(fallback, [health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
 
 
+    def test_hanging_requests_and_stuck_deliveries_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_old', json.dumps({'instance': 'inst1', 'state': 'running', 'started_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_fresh', json.dumps({'instance': 'inst2', 'state': 'running', 'started_at': 2500.0})),
+            )
+            conn.commit()
+            conn.close()
+            hanging = health_sidecar.check_hanging_requests(rt_db, max_age_seconds=900.0, now=2600.0)
+            self.assertEqual(len(hanging), 1)
+            self.assertEqual(hanging[0]['request_id'], 'req_old')
+
+            ev_db = Path(tmp) / 'events.sqlite3'
+            conn2 = sqlite3.connect(ev_db)
+            conn2.execute('CREATE TABLE deliveries(id TEXT PRIMARY KEY, event TEXT, target TEXT, subscription TEXT, status TEXT, request TEXT, error TEXT)')
+            conn2.execute("INSERT INTO deliveries VALUES ('d1', 'e1', 'alpha', 's1', 'pending', NULL, NULL)")
+            conn2.execute("INSERT INTO deliveries VALUES ('d2', 'e2', 'alpha', 's1', 'accepted', NULL, NULL)")
+            conn2.commit()
+            conn2.close()
+            stuck = health_sidecar.check_stuck_deliveries(ev_db)
+            self.assertEqual(len(stuck), 1)
+            self.assertEqual(stuck[0]['id'], 'd1')
+
+
 if __name__ == '__main__':
     unittest.main()
