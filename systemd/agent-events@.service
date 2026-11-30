@@ -11,9 +11,7 @@ WorkingDirectory=%h/Projects/CointOS
 ExecStart=%h/Projects/CointOS/.venv/bin/agent-events serve --root %h/.local/state/agent-events/%i --config %h/.config/agent-events/%i.json --port ${AGENT_EVENTS_PORT}
 Restart=always
 RestartSec=3
-MemoryHigh=512M
-MemoryMax=768M
-MemorySwapMax=128M
+MemoryMax=1536M
 CPUQuota=100%
 UMask=0077
 Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

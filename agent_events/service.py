@@ -3159,7 +3159,7 @@ def application(root, config, url):
         except Exception:
             return 0.0
 
-    max_rss_mb = float(os.environ.get('AGENT_EVENTS_MAX_RSS_MB', service['config'].get('max_rss_mb', 512)))
+    max_rss_mb = float(os.environ.get('AGENT_EVENTS_MAX_RSS_MB', service['config'].get('max_rss_mb', 1024)))
 
     async def background():
         last_rss_check = 0.0
