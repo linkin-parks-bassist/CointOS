@@ -166,9 +166,10 @@ def format_turn_log(messages, index: int | None = None, limit: int = 20, max_par
     """Format either an indexed one-line turn summary or bounded details for one turn."""
     normalized = [_normalize_message(m, i) for i, m in enumerate(_unwrap_messages(messages))]
     if index is not None:
-        if index < 0 or index >= len(normalized):
-            raise IndexError(f'turn index {index} out of range (0..{max(0, len(normalized) - 1)})')
-        item = normalized[index]
+        resolved = len(normalized) + index if index < 0 else index
+        if resolved < 0 or resolved >= len(normalized):
+            raise IndexError(f'turn index {index} out of range (-{len(normalized)}..{max(0, len(normalized) - 1)})')
+        item = normalized[resolved]
         ts = f' ({item["created"]})' if item['created'] else ''
         lines = [f'Turn [{item["index"]}] {item["role"].upper()}{ts}']
         for part in item['parts']:
