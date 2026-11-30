@@ -356,11 +356,9 @@ main{max-width:1480px;margin:0 auto;padding:16px 22px 48px;display:flex;flex-dir
 .spark-line{fill:none;stroke:var(--rose);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
 .spark.green .spark-area{fill:rgba(94,224,155,.18);}
 .spark.green .spark-line{stroke:var(--ok-bright);}
-.mini-bars{display:flex;flex-direction:column;gap:4px;margin-top:3px;}
-.mbar{display:grid;grid-template-columns:36px 1fr auto;align-items:center;gap:7px;font:500 11px/1.1 var(--mono);color:var(--dark-2ink);}
-.mbar-track{height:4px;border-radius:999px;background:var(--dark-2);overflow:hidden;}
+.mini-bars{margin-top:4px;}
+.mbar-track{height:5px;border-radius:999px;background:var(--dark-2);overflow:hidden;}
 .mbar-fill{height:100%;border-radius:999px;background:var(--rose);}
-.mbar-fill.ok{background:var(--ok-bright);}
 
 /* Section headers */
 .sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap;}
@@ -626,12 +624,12 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       </div>
     </div>
     <div class="inst-seg">
-      <div class="inst-top"><span class="inst-k">GPU Headroom</span><span id="inst-headroom" class="inst-meta">unavailable</span></div>
+      <div class="inst-top"><span class="inst-k">Unified Memory</span><span id="inst-headroom" class="inst-meta">headroom —</span></div>
+      <div id="inst-ram" class="inst-v">unavailable</div>
       <div class="mini-bars">
-        <div class="mbar"><span>RAM</span><div class="mbar-track"><div id="bar-ram" class="mbar-fill" style="width:0%"></div></div><span id="txt-ram">—</span></div>
-        <div class="mbar"><span>VRAM</span><div class="mbar-track"><div id="bar-vram" class="mbar-fill ok" style="width:0%"></div></div><span id="txt-vram">—</span></div>
-        <div class="mbar"><span>SWAP</span><div class="mbar-track"><div id="bar-swap" class="mbar-fill ok" style="width:0%"></div></div><span id="txt-swap">—</span></div>
+        <div class="mbar-track"><div id="bar-ram" class="mbar-fill" style="width:0%"></div></div>
       </div>
+      <div id="inst-mem-sub" class="inst-sub">OS MemAvailable (not GPU headroom)</div>
     </div>
     <div class="inst-seg">
       <div class="inst-top"><span class="inst-k">Runtime</span><span id="inst-src" class="inst-meta">Sources —</span></div>
@@ -997,21 +995,18 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       updateSpark('spark-gpu-line', 'spark-gpu-area', gpuHist, 100);
     }
 
-    // 3. Memory bars
+    // 3. Unified memory (RAM + GPU admission headroom; omit swap and BIOS VRAM carveout)
     const hr = mem && isNum(mem.headroom_bytes) ? (mem.headroom_bytes < 0 ? '−' + fmtBytes(-mem.headroom_bytes) : fmtBytes(mem.headroom_bytes)) : 'unavailable';
-    $('inst-headroom').textContent = hr + ' free';
-    const setBar = (barId, txtId, used, total) => {
-      if (isNum(used) && isNum(total) && total > 0) {
-        $(barId).style.width = Math.min(100, (used / total) * 100).toFixed(1) + '%';
-        $(txtId).textContent = fmtBytes(used) + ' / ' + fmtBytes(total);
-      } else {
-        $(barId).style.width = '0%';
-        $(txtId).textContent = 'unavailable';
-      }
-    };
-    setBar('bar-ram', 'txt-ram', h && h.ram_used_bytes, h && h.ram_total_bytes);
-    setBar('bar-vram', 'txt-vram', h && h.vram_used_bytes, h && h.vram_total_bytes);
-    setBar('bar-swap', 'txt-swap', h && h.swap_used_bytes, h && h.swap_total_bytes);
+    $('inst-headroom').textContent = 'GPU headroom ' + hr;
+    if (h && isNum(h.ram_used_bytes) && isNum(h.ram_total_bytes) && h.ram_total_bytes > 0) {
+      $('inst-ram').textContent = fmtBytes(h.ram_used_bytes) + ' / ' + fmtBytes(h.ram_total_bytes);
+      $('bar-ram').style.width = Math.min(100, (h.ram_used_bytes / h.ram_total_bytes) * 100).toFixed(1) + '%';
+      $('inst-mem-sub').textContent = 'OS MemAvailable ' + fmtBytes(h.ram_available_bytes) + ' (not GPU headroom)';
+    } else {
+      $('inst-ram').textContent = 'unavailable';
+      $('bar-ram').style.width = '0%';
+      $('inst-mem-sub').textContent = 'Host memory unavailable';
+    }
 
     // 4. Runtime
     $('inst-reuse').textContent = mt && isNum(mt.cache_reuse_ratio) ? (mt.cache_reuse_ratio * 100).toFixed(1) + '% cache' : 'unavailable';
@@ -1203,11 +1198,9 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     addKv('Completed Decode Avg', mt && isNum(mt.native_decode_tps_avg) ? fmtRate(mt.native_decode_tps_avg) : 'unavailable');
     addKv('Avg Latency', mt && isNum(mt.wall_seconds_avg) ? mt.wall_seconds_avg.toFixed(2) + 's (first ' + (isNum(mt.first_output_seconds_avg) ? mt.first_output_seconds_avg.toFixed(2) + 's' : '—') + ')' : 'unavailable');
     addKv('Runtime Tokens', isNum(tok.total_tokens) ? fmtCompact(tok.total_tokens) + ' (' + fmtCompact(tok.cached_tokens) + ' cached)' : 'unavailable', isNum(tok.total_tokens) ? tok.total_tokens.toLocaleString() + ' total' : '');
-    addKv('OS MemAvailable', h && isNum(h.ram_available_bytes) ? fmtBytes(h.ram_available_bytes) : 'unavailable', 'OS MemAvailable; not GPU admission headroom');
-    addKv('GPU Admission Headroom', mem && isNum(mem.headroom_bytes) ? (mem.headroom_bytes < 0 ? '−' + fmtBytes(-mem.headroom_bytes) : fmtBytes(mem.headroom_bytes)) : 'unavailable');
 
     if (mem && mem.models && mem.models.length) {
-      modelFootprints.append(el('div', 'note', 'Configured model footprint estimates (not added to OS RAM/VRAM):'));
+      modelFootprints.append(el('div', 'note', 'Configured model weights (unified memory estimate; not added to OS RAM):'));
       modelFootprints.append(makeTable(['Model', 'Weights', 'Reclaimable'], mem.models.map((mod) => [
         el('span', 'mono', mod.id),
         fmtBytes(mod.weights_bytes),
