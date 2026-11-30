@@ -164,6 +164,7 @@ def prune(service, completed_requests=None):
 
     events_tombstoned = 0
     delivery_requests_scrubbed = 0
+    ephemera_compacted = 0
     event_files_deleted = 0
     obligations_scrubbed = 0
     sources_scrubbed = 0
@@ -327,6 +328,33 @@ def prune(service, completed_requests=None):
             dbs.put(db, 'sources', source['id'], source)
             sources_scrubbed += 1
 
+        for job in ephemera:
+            if job.get('state') not in ('complete', 'failed', 'deleted', 'cancelled', 'stopped'):
+                continue
+            res = job.get('result')
+            if not isinstance(res, dict):
+                continue
+            st = res.get('status')
+            if not isinstance(st, dict) or 'requests' not in st:
+                continue
+            req_list = st.get('requests') if isinstance(st.get('requests'), list) else []
+            compact_counts = {
+                label: sum(1 for item in req_list if isinstance(item, dict) and item.get('state') == key)
+                for label, key in (('queued', 'queued'), ('running', 'running'), ('completed', 'complete'), ('failed', 'failed'))
+            }
+            inst = st.get('instance') if isinstance(st.get('instance'), dict) else {}
+            res['status'] = {
+                'phase': st.get('phase'),
+                'revision': st.get('revision'),
+                'instance': {k: inst[k] for k in ('id', 'state', 'exhausted', 'result', 'last_error', 'configuration_error') if k in inst},
+            }
+            res['input_counts'] = compact_counts
+            req_obj = res.get('request')
+            if isinstance(req_obj, dict) and len(req_obj) > 6:
+                res['request'] = {k: req_obj[k] for k in ('id', 'state', 'created_at', 'completed_at', 'error') if k in req_obj}
+            dbs.put(db, 'ephemera', job['id'], job)
+            ephemera_compacted += 1
+
         file_keep_by_identity = {
             ident_id: window_by_identity.get(ident_id, set()) | active_delivery_events
             for ident_id in private_ids
@@ -347,6 +375,7 @@ def prune(service, completed_requests=None):
     db_modified = (
         events_tombstoned
         + delivery_requests_scrubbed
+        + ephemera_compacted
         + obligations_scrubbed
         + sources_scrubbed
     ) > 0
@@ -372,6 +401,7 @@ def prune(service, completed_requests=None):
     return {
         'events_tombstoned': events_tombstoned,
         'delivery_requests_scrubbed': delivery_requests_scrubbed,
+        'ephemera_compacted': ephemera_compacted,
         'event_files_deleted': event_files_deleted,
         'obligations_scrubbed': obligations_scrubbed,
         'sources_scrubbed': sources_scrubbed,

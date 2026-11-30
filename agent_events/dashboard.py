@@ -161,27 +161,21 @@ async def _build_snapshot(service, runtime):
         identities = dbs.objects(db, 'identities')
         stations = {station['id']: station for station in dbs.objects(db, 'stations')}
         jobs = []
-        for row in db.execute(
-            "SELECT id, json_extract(body, '$.name') AS name, json_extract(body, '$.title') AS title, "
-            "json_extract(body, '$.parent') AS parent, json_extract(body, '$.station') AS station, "
-            "json_extract(body, '$.created_at') AS created_at, json_extract(body, '$.state') AS state, "
-            "json_extract(body, '$.backend') AS backend, json_extract(body, '$.driver') AS driver, "
-            "json_extract(body, '$.result.status.phase') AS cached_phase, "
-            "json_extract(body, '$.result.status.revision') AS cached_revision, "
-            "json_extract(body, '$.result.status.instance.exhausted') AS cached_exhausted, "
-            "json_extract(body, '$.result.input_counts') AS cached_counts "
-            "FROM objects WHERE kind='ephemera'"
-        ):
-            cached_counts = json.loads(row['cached_counts']) if isinstance(row['cached_counts'], str) else None
+        for row in db.execute("SELECT id, body FROM objects WHERE kind='ephemera'"):
+            item = json.loads(row['body'])
+            res = item.get('result') if isinstance(item.get('result'), dict) else None
+            st = res.get('status') if isinstance(res, dict) and isinstance(res.get('status'), dict) else None
+            inst = st.get('instance') if isinstance(st, dict) and isinstance(st.get('instance'), dict) else None
+            counts = res.get('input_counts') if isinstance(res, dict) and isinstance(res.get('input_counts'), dict) else None
             jobs.append({
-                'id': row['id'], 'name': row['name'], 'title': row['title'],
-                'parent': row['parent'], 'station': row['station'],
-                'created_at': row['created_at'], 'state': row['state'], 'backend': row['backend'],
-                '_driver': row['driver'],
-                '_cached_phase': row['cached_phase'],
-                '_cached_revision': row['cached_revision'],
-                '_cached_exhausted': row['cached_exhausted'],
-                '_cached_counts': cached_counts if isinstance(cached_counts, dict) else None,
+                'id': row['id'], 'name': item.get('name'), 'title': item.get('title'),
+                'parent': item.get('parent'), 'station': item.get('station'),
+                'created_at': item.get('created_at'), 'state': item.get('state'), 'backend': item.get('backend'),
+                '_driver': item.get('driver'),
+                '_cached_phase': st.get('phase') if isinstance(st, dict) else None,
+                '_cached_revision': st.get('revision') if isinstance(st, dict) else None,
+                '_cached_exhausted': inst.get('exhausted') if isinstance(inst, dict) else None,
+                '_cached_counts': counts,
             })
         controls = dbs.objects(db, 'control_intents')
         sources = dbs.objects(db, 'sources')

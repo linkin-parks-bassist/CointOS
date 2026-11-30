@@ -3069,9 +3069,34 @@ def application(root, config, url):
     def start_push():
         if service.get('push_enabled') and (not service.get('push_task') or service['push_task'].done()):
             service['push_task']=asyncio.create_task(push_loop())
+    def _rss_mb():
+        try:
+            parts = Path('/proc/self/statm').read_text().split()
+            return (int(parts[1]) * os.sysconf('SC_PAGE_SIZE')) / (1024 * 1024)
+        except Exception:
+            return 0.0
+
+    max_rss_mb = float(os.environ.get('AGENT_EVENTS_MAX_RSS_MB', service['config'].get('max_rss_mb', 512)))
+
     async def background():
+        last_rss_check = 0.0
         while not service['closing']:
             service['wake'].clear()
+            now_mono = time.monotonic()
+            if max_rss_mb > 0 and (now_mono - last_rss_check) >= 30.0:
+                last_rss_check = now_mono
+                rss = _rss_mb()
+                if rss > max_rss_mb:
+                    import gc as _gc
+                    _gc.collect()
+                    with contextlib.suppress(Exception):
+                        import ctypes as _ctypes
+                        _ctypes.CDLL('libc.so.6').malloc_trim(0)
+                    rss = _rss_mb()
+                    if rss > max_rss_mb:
+                        sys.stderr.write(f'agent-events watchdog: RSS {rss:.1f} MiB exceeds {max_rss_mb:.0f} MiB cap after GC/trim; exiting for clean restart.\n')
+                        sys.stderr.flush()
+                        os._exit(75)
             try:
                 if not service.get('runtime_synced'):await sync_runtime_metadata(service,start_push=start_push)
                 with contextlib.closing(dbs.connect(root)) as db:
