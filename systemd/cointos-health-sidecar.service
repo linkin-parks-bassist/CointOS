@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/Projects/CointOS
-ExecStart=%h/Projects/CointOS/.venv/bin/python -m agent_events.health_sidecar --interval 30 --cooldown 900
+ExecStart=%h/Projects/CointOS/.venv/bin/python -m agent_events.health_sidecar --interval 60 --cooldown 3600 --spawn-cooldown 1800
 Restart=always
 RestartSec=5
 MemoryMax=128M

@@ -294,7 +294,8 @@ class HealthSidecar:
         self,
         *,
         state_dir: Path = DEFAULT_STATE_DIR,
-        cooldown_seconds: float = 900.0,
+        cooldown_seconds: float = 3600.0,
+        global_spawn_cooldown_seconds: float = 1800.0,
         unresponsive_seconds: float = 60.0,
         events_rss_mb: float = 900.0,
         runtime_rss_mb: float = 1500.0,
@@ -303,12 +304,13 @@ class HealthSidecar:
         swap_alert_mem_avail_gb: float = 32.0,
         min_mem_avail_gb: float = 12.0,
         dry_run: bool = False,
-        max_concurrent_agents: int = 2,
+        max_concurrent_agents: int = 1,
     ) -> None:
         self.state_dir = state_dir
         self.events_log = state_dir / "events.jsonl"
         self.state_file = state_dir / "state.json"
         self.cooldown_seconds = cooldown_seconds
+        self.global_spawn_cooldown_seconds = global_spawn_cooldown_seconds
         self.unresponsive_seconds = unresponsive_seconds
         self.events_rss_mb = events_rss_mb
         self.runtime_rss_mb = runtime_rss_mb
@@ -385,11 +387,17 @@ class HealthSidecar:
 
     def _launch_neon(self, key: str, event: dict) -> bool:
         self._reap_agents()
+        now = time.time()
+        last_spawn = float(self._state.get("last_spawn_at", 0.0))
+        if (now - last_spawn) < self.global_spawn_cooldown_seconds:
+            LOG.info("Skipping diagnostic spawn for %s (global spawn cooldown %.0fs remaining).",
+                     key, self.global_spawn_cooldown_seconds - (now - last_spawn))
+            return False
         if key in self._active_agents or len(self._active_agents) >= self.max_concurrent_agents:
-            LOG.info("Skipping Neon launch for %s (active=%d).", key, len(self._active_agents))
+            LOG.info("Skipping diagnostic spawn for %s (active=%d).", key, len(self._active_agents))
             return False
         if self.dry_run:
-            LOG.info("[dry-run] Would launch Neon for %s: %s", key, event["summary"])
+            LOG.info("[dry-run] Would launch diagnostic agent for %s: %s", key, event["summary"])
             return False
         notify_cmd = f"{sys.executable} {Path(__file__).resolve()} --notify-telegram"
         prompt = (
@@ -400,10 +408,9 @@ class HealthSidecar:
             "1. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state.\n"
             "2. Never touch private personal or work directories; keep all work scoped to ~/Projects/CointOS and host health.\n"
             "3. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
-            f"4. If this impacted the operator, required intervention, or needs a desktop command (like `cointos restart ...`), "
-            f"send a concise notification (3-5 short plain-English lines) via:\n"
-            f"   {notify_cmd} \"<concise message>\"\n"
-            "   Stay quiet if it was a harmless transient hiccup that self-recovered."
+            "4. Notification policy — DEFAULT IS SILENT. Do NOT send a notification for routine fixes you handled, self-recovered hiccups, single KV-cache misses, or elevated swap that is not actively wedging the host.\n"
+            f"   ONLY notify the operator if something genuinely CATASTROPHIC occurred (a core service remains down/unrecoverable, data corruption/loss risk, repeated OOM/model crashes requiring manual intervention, or an urgent unrecoverable outage) via:\n"
+            f"   {notify_cmd} \"<2-3 short lines: what broke + what action is needed>\""
         )
         log_dir = self.state_dir / "diag-logs"
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -420,7 +427,9 @@ class HealthSidecar:
         )
         fh.close()
         self._active_agents[key] = proc
-        LOG.info("Launched Neon diagnostic agent (pid=%d, log=%s) for %s.", proc.pid, log_path, key)
+        self._state["last_spawn_at"] = now
+        self._save_state()
+        LOG.info("Launched diagnostic agent (pid=%d, log=%s) for %s.", proc.pid, log_path, key)
         return True
 
     def emit(self, event_type: str, target: str, severity: str, summary: str, details: dict) -> dict | None:
@@ -592,8 +601,9 @@ class HealthSidecar:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Independent CointOS health sidecar event stream.")
-    parser.add_argument("--interval", type=float, default=30.0, help="Sparse probe interval in seconds (default: 30)")
-    parser.add_argument("--cooldown", type=float, default=900.0, help="Per-alert cooldown in seconds (default: 900)")
+    parser.add_argument("--interval", type=float, default=60.0, help="Sparse probe interval in seconds (default: 60)")
+    parser.add_argument("--cooldown", type=float, default=3600.0, help="Per-alert cooldown in seconds (default: 3600)")
+    parser.add_argument("--spawn-cooldown", type=float, default=1800.0, help="Global minimum seconds between diagnostic agent spawns (default: 1800)")
     parser.add_argument("--once", action="store_true", help="Run a single probe pass and exit")
     parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching Neon")
     parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise alert via configured messenger and exit")
@@ -613,7 +623,11 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    sidecar = HealthSidecar(cooldown_seconds=args.cooldown, dry_run=args.dry_run)
+    sidecar = HealthSidecar(
+        cooldown_seconds=args.cooldown,
+        global_spawn_cooldown_seconds=args.spawn_cooldown,
+        dry_run=args.dry_run,
+    )
     if args.once:
         events = sidecar.run_probes()
         print(json.dumps({"emitted": len(events), "events": events}, indent=2))
