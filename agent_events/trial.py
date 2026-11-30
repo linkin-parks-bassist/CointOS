@@ -119,11 +119,17 @@ def wait(url):
     raise RuntimeError('service did not become healthy: ' + url)
 
 
-def start():
+def start(targets=None):
     # A profile owns its file-backed configuration. Starting controllers does
     # not release an inhabitant's explicit pause/stop hold.
+    if targets:
+        units = _service_units(PROFILE, targets)
+        _systemctl_user(['daemon-reload'])
+        _systemctl_user(['start', *units])
+        return {'profile': PROFILE, 'started': units}
+    _systemctl_user(['daemon-reload'])
     for unit, url in zip(UNITS, (RURL, EURL)):
-        subprocess.run(['systemctl', '--user', 'start', unit], check=True)
+        _systemctl_user(['start', unit])
         wait(url)
     return {'profile': PROFILE, 'runtime': RURL, 'events': EURL}
 
@@ -258,7 +264,10 @@ def main():
         return
     if args.popup:parser.error('--popup is available for tui or monitor')
     if args.action == 'start':
-        result = start()
+        result = start(args.targets)
+        if not args.json and 'started' in result:
+            print('Started: ' + ', '.join(result['started']))
+            return
     elif args.action == 'status':
         result = {'identities': [{key: item.get(key) for key in ('id', 'state', 'station', 'instance')}
                 for item in api('events', 'identities')], 'sources': api('events', 'source_status'),
@@ -285,13 +294,32 @@ def main():
             print(transcript_cli.format_turn_log(messages, index=args.index, limit=args.limit))
         return
     else:
-        # Explicitly stop all trial executions before stopping their controllers.
-        subprocess.run(['systemctl', '--user', 'stop', UNITS[1]], check=True)
-        for instance in api('runtime', 'instances'):
-            if instance['state'] != 'deleted':
-                api('runtime', 'instances/' + instance['id'] + '/stop', {})
-        subprocess.run(['systemctl', '--user', 'stop', UNITS[0]], check=True)
-        result = {'stopped': UNITS, 'state_retained': True}
+        if args.targets and args.targets != ['all']:
+            units = _service_units(PROFILE, args.targets)
+            _systemctl_user(['stop', *units])
+            result = {'stopped': units, 'state_retained': True}
+            if not args.json:
+                print('Stopped: ' + ', '.join(units))
+                return
+        else:
+            # Explicitly stop all trial executions before stopping their controllers.
+            _systemctl_user(['stop', UNITS[1]])
+            try:
+                for instance in api('runtime', 'instances'):
+                    if instance['state'] != 'deleted':
+                        api('runtime', 'instances/' + instance['id'] + '/stop', {})
+            except Exception:
+                pass
+            _systemctl_user(['stop', UNITS[0]])
+            stopped = list(UNITS)
+            if args.targets == ['all']:
+                extra = _service_units(PROFILE, ['messenger', 'sidecar', 'inference'])
+                _systemctl_user(['stop', *extra])
+                stopped.extend(extra)
+            result = {'stopped': stopped, 'state_retained': True}
+            if not args.json:
+                print('Stopped: ' + ', '.join(stopped))
+                return
     if args.action == 'replies' and not args.json:
         if not result:
             print('No replies yet.')
