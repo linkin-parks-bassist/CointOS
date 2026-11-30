@@ -658,13 +658,12 @@ def work(root, ident):
             instance.pop('active_request', None)
             instance.update(worker_protocol=2, pid=os.getpid(), process_started=process_start_time())
             store.put(db, 'instances', ident, instance)
-            for request in store.all_records(db, 'requests'):
-                if request['instance'] == ident and request['state'] == 'running':
-                    request.update(state='interrupted', recovery=True)
-                    request.pop('completed_at', None)
-                    request.pop('retry_at', None)
-                    store.put(db, 'requests', request['id'], request)
-                    store.emit(db, ident, 'request.interrupted', {'id': request['id'], 'reason': 'worker-restart'})
+            for request in store.instance_requests(db, ident, states=('running',)):
+                request.update(state='interrupted', recovery=True)
+                request.pop('completed_at', None)
+                request.pop('retry_at', None)
+                store.put(db, 'requests', request['id'], request)
+                store.emit(db, ident, 'request.interrupted', {'id': request['id'], 'reason': 'worker-restart'})
 
         boot_attempts = 0
         while True:
@@ -793,10 +792,10 @@ def work(root, ident):
                         if instance['state'] == 'failed':
                             instance['state'] = 'idle'
                             store.put(db, 'instances', ident, instance)
-                        all_requests = [item for item in store.all_records(db, 'requests') if item['instance'] == ident]
+                        pending_requests = store.instance_requests(db, ident, states=('interrupted', 'failed', 'queued'))
                         if instance['state'] != 'paused':
-                            recoverable = [item for item in all_requests if item['state'] in ('interrupted', 'failed')]
-                            queued = [item for item in all_requests if item['state'] == 'queued']
+                            recoverable = [item for item in pending_requests if item['state'] in ('interrupted', 'failed')]
+                            queued = [item for item in pending_requests if item['state'] == 'queued']
                             if recoverable:
                                 candidate = recoverable[0]
                                 if now >= candidate.get('retry_at', 0):
@@ -822,8 +821,9 @@ def work(root, ident):
                                 changed_inst = False
                                 if instance.pop('active_request', None) is not None:
                                     changed_inst = True
-                                if (instance.get('lifetime') == 'job' and instance.get('completion', 'turn') != 'explicit' and all_requests
-                                        and all(r['state'] in ('complete', 'cancelled') for r in all_requests)):
+                                all_meta = store.request_metadata(db, ident)
+                                if (instance.get('lifetime') == 'job' and instance.get('completion', 'turn') != 'explicit' and all_meta
+                                        and all(r['state'] in ('complete', 'cancelled') for r in all_meta)):
                                     instance['state'] = 'complete'
                                     store.put(db, 'instances', ident, instance)
                                     store.emit(db, ident, 'instance.complete', {})
@@ -1011,15 +1011,14 @@ def work(root, ident):
                                     store.put(db, 'requests', inj_id, inj_req)
                                     store.emit(db, ident, 'request.' + inj_req['state'], {'id': inj_id})
                             # Clear backoff on any sibling interrupted requests so they reconcile immediately.
-                            for sibling in store.all_records(db, 'requests'):
-                                if sibling['instance'] == ident and sibling['state'] in ('interrupted', 'failed') and 'retry_at' in sibling:
+                            for sibling in store.instance_requests(db, ident, states=('interrupted', 'failed')):
+                                if 'retry_at' in sibling:
                                     sibling.pop('retry_at', None)
                                     store.put(db, 'requests', sibling['id'], sibling)
                             inst = store.require(db, 'instances', ident)
                             inst.pop('active_request', None)
-                            if inst.get('lifetime') == 'job' and inst.get('completion', 'turn') != 'explicit' and inst['state'] not in ('stopped', 'deleted') and not any(
-                                r['instance'] == ident and r['state'] in ('queued', 'running', 'interrupted', 'failed')
-                                for r in store.all_records(db, 'requests')
+                            if inst.get('lifetime') == 'job' and inst.get('completion', 'turn') != 'explicit' and inst['state'] not in ('stopped', 'deleted') and not store.instance_requests(
+                                db, ident, states=('queued', 'running', 'interrupted', 'failed')
                             ):
                                 inst['state'] = 'complete'
                                 store.emit(db, ident, 'instance.complete', {})
@@ -1027,8 +1026,7 @@ def work(root, ident):
                         privacy.scrub_completed(root, ident)
                         if privacy.policy(instance.get('privacy'))['completed_turns'] == 'discard':
                             with contextlib.closing(store.connect(root)) as db:
-                                pending = any(r['instance'] == ident and r['state'] in ('queued', 'running', 'interrupted', 'failed')
-                                              for r in store.all_records(db, 'requests'))
+                                pending = bool(store.instance_requests(db, ident, states=('queued', 'running', 'interrupted', 'failed')))
                             if not pending:
                                 try:
                                     native(server_url, password, 'session/' + instance['session'], method='DELETE')

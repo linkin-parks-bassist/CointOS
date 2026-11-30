@@ -129,6 +129,40 @@ class HealthSidecarTests(unittest.TestCase):
             matched = [ev_type for ev_type, _, _, pat in health_sidecar.JOURNAL_RULES if pat.search(sample)]
             self.assertEqual(matched, [expected_type])
 
+    def test_host_swap_alert_requires_ram_pressure_or_near_exhaustion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=True)
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'probe_http', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
+                # 1. Cold swap (85% full) with 85 GiB RAM available -> benign, no alert
+                with patch.object(health_sidecar, 'read_meminfo', return_value={
+                    'SwapTotal': 8 * 1024 * 1024,
+                    'SwapFree': int(1.2 * 1024 * 1024),
+                    'MemAvailable': 85 * 1024 * 1024,
+                }):
+                    self.assertEqual(sidecar.run_probes(), [])
+
+                # 2. Swap 85% full with constrained RAM (20 GiB available) -> alerts
+                with patch.object(health_sidecar, 'read_meminfo', return_value={
+                    'SwapTotal': 8 * 1024 * 1024,
+                    'SwapFree': int(1.2 * 1024 * 1024),
+                    'MemAvailable': 20 * 1024 * 1024,
+                }):
+                    emitted = sidecar.run_probes()
+                    self.assertEqual([e['target'] for e in emitted], ['host-swap'])
+                    self.assertEqual(emitted[0]['details']['mem_available_gib'], 20.0)
+
+                # 3. Swap >= 95% full even with 85 GiB RAM available -> alerts
+                with patch.object(health_sidecar, 'read_meminfo', return_value={
+                    'SwapTotal': 8 * 1024 * 1024,
+                    'SwapFree': int(0.3 * 1024 * 1024),
+                    'MemAvailable': 85 * 1024 * 1024,
+                }):
+                    emitted = sidecar.run_probes()
+                    self.assertEqual([e['target'] for e in emitted], ['host-swap'])
+
 
 if __name__ == '__main__':
     unittest.main()

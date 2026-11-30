@@ -31,16 +31,31 @@ def scrub_completed(root,ident):
         # it the next recent event silently projects a new cold conversation.
         episode=store.get(db,'context_episodes',ident) or {}
         anchor=episode.get('request') if policy(instance.get('privacy'))['completed_turns']=='retain' else None
-        for request in store.all_records(db,'requests'):
-            if request['instance']==ident and request['state'] in ('complete',):
-                for key in (('history',) if request['id']==anchor else ('text','context','history')):
-                    if key in request:changed=True;request.pop(key)
-                request['content_retained']=request['id']==anchor;store.put(db,'requests',request['id'],request)
+        for row in db.execute(
+            "SELECT body FROM records WHERE kind='requests' AND json_extract(body,'$.instance')=? "
+            "AND json_extract(body,'$.state')='complete' "
+            "AND (json_extract(body,'$.text') IS NOT NULL "
+            "OR json_extract(body,'$.context') IS NOT NULL "
+            "OR json_extract(body,'$.history') IS NOT NULL "
+            "OR json_extract(body,'$.content_retained') IS NULL) ORDER BY rowid",
+            (ident,),
+        ):
+            request=json.loads(row['body'])
+            req_changed=False
+            for key in (('history',) if request['id']==anchor else ('text','context','history')):
+                if key in request:changed=True;req_changed=True;request.pop(key)
+            retained=request['id']==anchor
+            if req_changed or request.get('content_retained')!=retained:
+                request['content_retained']=retained;store.put(db,'requests',request['id'],request)
         for kind in ('transcripts',):
             changed=bool(db.execute('DELETE FROM records WHERE kind=? AND id=?',(kind,ident)).rowcount) or changed
-        for inference in store.all_records(db,'inference'):
-            if inference.get('instance')==ident and inference.get('state')=='complete' and inference.get('native') is not None:
-                inference.pop('native');store.put(db,'inference',inference['id'],inference);changed=True
+        for row in db.execute(
+            "SELECT body FROM records WHERE kind='inference' AND json_extract(body,'$.instance')=? "
+            "AND json_extract(body,'$.state')='complete' AND json_extract(body,'$.native') IS NOT NULL ORDER BY rowid",
+            (ident,),
+        ):
+            inference=json.loads(row['body'])
+            inference.pop('native');store.put(db,'inference',inference['id'],inference);changed=True
         changed=bool(db.execute("DELETE FROM events WHERE owner=? AND kind='output'",(ident,)).rowcount) or changed
     (Path(root)/'instances'/ident/'transcript.json').unlink(missing_ok=True)
     if changed:

@@ -1551,8 +1551,13 @@ def application(root, config, url):
         settings=store.get(db,'settings','scheduler')
     if settings:inference_control.apply(service,settings,persist=False)
     with contextlib.closing(store.connect(root)) as db:
-        service['input_notices'] = {value['instance'] for value in store.all_records(db, 'requests')
-            if value.get('mode') == 'inject' and value['state'] in ('queued','running')}
+        service['input_notices'] = {
+            row[0] for row in db.execute(
+                "SELECT DISTINCT json_extract(body,'$.instance') FROM records "
+                "WHERE kind='requests' AND json_extract(body,'$.mode')='inject' "
+                "AND json_extract(body,'$.state') IN ('queued','running')"
+            ) if row[0]
+        }
     app = web.Application(client_max_size=0)
     app['service'] = service
     app.router.add_route('*', '/{tail:.*}', handle)
@@ -1567,10 +1572,9 @@ def application(root, config, url):
         store.atomic_json(root / 'controller.json', {'url': url, 'config': config})
         # A controller restart never invents a successful receipt for an in-flight hosted request.
         with store.transaction(root) as db:
-            for record in store.all_records(db, 'inference'):
-                if record['state'] == 'running':
-                    record['state'] = 'uncertain'
-                    store.put(db, 'inference', record['id'], record)
+            for record in store.inference_by_state(db, 'running'):
+                record['state'] = 'uncertain'
+                store.put(db, 'inference', record['id'], record)
         with contextlib.closing(store.connect(root)) as db:
             instances = store.all_records(db, 'instances')
         for instance in instances:
@@ -1595,10 +1599,9 @@ def application(root, config, url):
         service['closing'] = True
         lifecycle_push.close_watcher(service)
         with store.transaction(root) as db:
-            for record in store.all_records(db, 'inference'):
-                if record['state'] == 'running':
-                    record['state'] = 'uncertain'
-                    store.put(db, 'inference', record['id'], record)
+            for record in store.inference_by_state(db, 'running'):
+                record['state'] = 'uncertain'
+                store.put(db, 'inference', record['id'], record)
         for task in service['inference_tasks']:
             task.cancel()
     app.on_startup.append(startup)

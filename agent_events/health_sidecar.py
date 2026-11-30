@@ -270,6 +270,8 @@ class HealthSidecar:
         events_rss_mb: float = 900.0,
         runtime_rss_mb: float = 1500.0,
         swap_pct_limit: float = 80.0,
+        swap_critical_pct: float = 95.0,
+        swap_alert_mem_avail_gb: float = 32.0,
         min_mem_avail_gb: float = 12.0,
         dry_run: bool = False,
         max_concurrent_agents: int = 2,
@@ -282,6 +284,8 @@ class HealthSidecar:
         self.events_rss_mb = events_rss_mb
         self.runtime_rss_mb = runtime_rss_mb
         self.swap_pct_limit = swap_pct_limit
+        self.swap_critical_pct = swap_critical_pct
+        self.swap_alert_mem_avail_gb = swap_alert_mem_avail_gb
         self.min_mem_avail_gb = min_mem_avail_gb
         self.dry_run = dry_run
         self.max_concurrent_agents = max_concurrent_agents
@@ -464,21 +468,31 @@ class HealthSidecar:
                         emitted.append(ev)
 
         mem = read_meminfo()
+        avail_gb = (mem["MemAvailable"] / (1024 * 1024)) if "MemAvailable" in mem else None
         if mem.get("SwapTotal", 0) > 0:
             swap_used = mem["SwapTotal"] - mem.get("SwapFree", 0)
             swap_pct = (swap_used / mem["SwapTotal"]) * 100.0
-            if swap_pct >= self.swap_pct_limit:
+            # Cold pages parked in a small swapfile with plentiful MemAvailable are benign;
+            # alert on swap pressure only when RAM headroom is also constrained or swap is near exhaustion.
+            ram_constrained = avail_gb is None or avail_gb < self.swap_alert_mem_avail_gb
+            if swap_pct >= self.swap_pct_limit and (ram_constrained or swap_pct >= self.swap_critical_pct):
+                details = {
+                    "swap_used_gib": round(swap_used / 1024**2, 2),
+                    "swap_total_gib": round(mem["SwapTotal"] / 1024**2, 2),
+                    "swap_pct": round(swap_pct, 1),
+                }
+                if avail_gb is not None:
+                    details["mem_available_gib"] = round(avail_gb, 2)
                 ev = self.emit(
                     "memory.high",
                     "host-swap",
                     "high",
                     f"Host swap {swap_pct:.0f}% full ({swap_used / 1024**2:.1f}/{mem['SwapTotal'] / 1024**2:.1f} GiB)",
-                    {"swap_used_gib": round(swap_used / 1024**2, 2), "swap_total_gib": round(mem["SwapTotal"] / 1024**2, 2), "swap_pct": round(swap_pct, 1)},
+                    details,
                 )
                 if ev:
                     emitted.append(ev)
-        if "MemAvailable" in mem:
-            avail_gb = mem["MemAvailable"] / (1024 * 1024)
+        if avail_gb is not None:
             if avail_gb < self.min_mem_avail_gb:
                 ev = self.emit(
                     "memory.high",

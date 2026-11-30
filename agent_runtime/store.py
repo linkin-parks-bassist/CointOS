@@ -83,6 +83,35 @@ def all_records(db, kind):
     return [json.loads(row['body']) for row in db.execute('SELECT body FROM records WHERE kind=? ORDER BY rowid', (kind,))]
 
 
+def instance_requests(db, ident, states=None):
+    """Read request records for one instance, optionally filtered by state via requests_admission."""
+    if states is None:
+        rows = db.execute(
+            "SELECT body FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? ORDER BY rowid",
+            (ident,),
+        )
+    else:
+        states = tuple(states)
+        if not states:
+            return []
+        placeholders = ','.join('?' for _ in states)
+        rows = db.execute(
+            f"SELECT body FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? "
+            f"AND json_extract(body, '$.state') IN ({placeholders}) ORDER BY rowid",
+            (ident, *states),
+        )
+    return [json.loads(row['body']) for row in rows]
+
+
+def inference_by_state(db, state):
+    """Read inference records in one state without materializing completed history."""
+    rows = db.execute(
+        "SELECT body FROM records WHERE kind='inference' AND json_extract(body, '$.state')=? ORDER BY rowid",
+        (state,),
+    )
+    return [json.loads(row['body']) for row in rows]
+
+
 def request_metadata(db, ident):
     """Read lifecycle fields without copying retained prompts across status polls."""
     rows = db.execute("SELECT json_remove(body, '$.text', '$.context', '$.history') "
