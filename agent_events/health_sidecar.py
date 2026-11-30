@@ -175,6 +175,8 @@ def check_kv_cache_misses(
     min_prompt_tokens: int = 16384,
     max_reuse_ratio: float = 0.50,
     min_uncached_tokens: int = 8192,
+    max_idle_seconds: float = 900.0,
+    min_shrink_ratio: float = 0.90,
 ) -> tuple[int, list[dict]]:
     if not runtime_db.is_file():
         return last_rowid, []
@@ -206,17 +208,51 @@ def check_kv_cache_misses(
                 if not isinstance(prompt, (int, float)) or not isinstance(ratio, (int, float)):
                     continue
                 uncached = int(prompt - (cached or 0))
-                if prompt >= min_prompt_tokens and ratio < max_reuse_ratio and uncached >= min_uncached_tokens:
-                    misses.append({
-                        "metric_id": rec_id,
-                        "instance": item.get("instance"),
-                        "backend": item.get("backend"),
-                        "prompt_tokens": int(prompt),
-                        "cached_tokens": int(cached or 0),
-                        "uncached_tokens": uncached,
-                        "cache_reuse_ratio": round(float(ratio), 4),
-                        "first_output_seconds": item.get("first_output_seconds"),
-                    })
+                if not (prompt >= min_prompt_tokens and ratio < max_reuse_ratio and uncached >= min_uncached_tokens):
+                    continue
+                instance = item.get("instance")
+                if not instance:
+                    continue
+                prev_row = conn.execute(
+                    "SELECT body FROM records "
+                    "WHERE kind='metrics' AND rowid < ? "
+                    "AND json_extract(body, '$.instance') = ? "
+                    "AND json_extract(body, '$.location') = 'local' "
+                    "AND json_extract(body, '$.prompt_tokens') IS NOT NULL "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (rowid, instance),
+                ).fetchone()
+                if prev_row is None:
+                    # Brand-new instance's first local turn: expected cold prefill.
+                    continue
+                try:
+                    prev_item = json.loads(prev_row[0])
+                except ValueError:
+                    continue
+                idle_seconds: float | None = None
+                cur_ts = item.get("recorded_at")
+                prev_ts = prev_item.get("recorded_at")
+                if isinstance(cur_ts, (int, float)) and isinstance(prev_ts, (int, float)):
+                    idle_seconds = float(cur_ts - prev_ts)
+                    if idle_seconds > max_idle_seconds:
+                        # Cold episode start after continuation_seconds idle expiry.
+                        continue
+                prev_prompt = prev_item.get("prompt_tokens")
+                if isinstance(prev_prompt, (int, float)) and prev_prompt > 0 and prompt < (prev_prompt * min_shrink_ratio):
+                    # Significant prompt shrink indicates compaction or episode reset.
+                    continue
+                misses.append({
+                    "metric_id": rec_id,
+                    "instance": instance,
+                    "backend": item.get("backend"),
+                    "prompt_tokens": int(prompt),
+                    "cached_tokens": int(cached or 0),
+                    "uncached_tokens": uncached,
+                    "cache_reuse_ratio": round(float(ratio), 4),
+                    "first_output_seconds": item.get("first_output_seconds"),
+                    "prev_prompt_tokens": int(prev_prompt) if isinstance(prev_prompt, (int, float)) else None,
+                    "idle_seconds": round(idle_seconds, 1) if idle_seconds is not None else None,
+                })
         finally:
             conn.close()
     except Exception as exc:

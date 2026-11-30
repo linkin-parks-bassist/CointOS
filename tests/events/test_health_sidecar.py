@@ -19,7 +19,8 @@ class HealthSidecarTests(unittest.TestCase):
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'm1', json.dumps({
                     'location': 'local', 'backend': 'local_cointelprofessional',
-                    'instance': 'inst1', 'prompt_tokens': 50000, 'cached_tokens': 49500, 'cache_reuse_ratio': 0.99,
+                    'instance': 'inst1', 'prompt_tokens': 50000, 'cached_tokens': 49500,
+                    'cache_reuse_ratio': 0.99, 'recorded_at': 1000.0,
                 })),
             )
             conn.commit()
@@ -28,12 +29,13 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(wm, 1)
             self.assertEqual(misses, [])
 
-            # Insert a huge KV-cache miss (40k prompt, 10% reuse)
+            # Insert a huge warm-episode KV-cache miss (52k prompt following 50k within 60s, 10% reuse)
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('metrics', 'm2', json.dumps({
                     'location': 'local', 'backend': 'local_cointelprofessional',
-                    'instance': 'inst1', 'prompt_tokens': 40000, 'cached_tokens': 4000, 'cache_reuse_ratio': 0.10,
+                    'instance': 'inst1', 'prompt_tokens': 52000, 'cached_tokens': 5200,
+                    'cache_reuse_ratio': 0.10, 'recorded_at': 1060.0,
                 })),
             )
             conn.commit()
@@ -42,7 +44,68 @@ class HealthSidecarTests(unittest.TestCase):
             wm2, misses2 = health_sidecar.check_kv_cache_misses(db_path, wm)
             self.assertEqual(wm2, 2)
             self.assertEqual(len(misses2), 1)
-            self.assertEqual(misses2[0]['uncached_tokens'], 36000)
+            self.assertEqual(misses2[0]['uncached_tokens'], 46800)
+
+    def test_kv_cache_miss_skips_expected_cold_starts_and_compaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db_path)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('metrics', 'base', json.dumps({
+                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'instance': 'pers1', 'prompt_tokens': 36000, 'cached_tokens': 35900,
+                    'cache_reuse_ratio': 0.997, 'recorded_at': 1000.0,
+                })),
+            )
+            conn.commit()
+            wm, _ = health_sidecar.check_kv_cache_misses(db_path, 0)
+
+            # 1. Brand-new instance first turn (cold start) -> ignored
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('metrics', 'new_inst', json.dumps({
+                    'location': 'local', 'backend': 'local_cointelprofessional',
+                    'instance': 'ephem_new', 'prompt_tokens': 25000, 'cached_tokens': 0,
+                    'cache_reuse_ratio': 0.0, 'recorded_at': 1050.0,
+                })),
+            )
+            # 2. Idle cold episode after >900s -> ignored
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('metrics', 'idle_cold', json.dumps({
+                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'instance': 'pers1', 'prompt_tokens': 38000, 'cached_tokens': 0,
+                    'cache_reuse_ratio': 0.0, 'recorded_at': 9600.0,
+                })),
+            )
+            # 3. Post-compaction prompt shrink (>10% smaller within 60s) -> ignored
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('metrics', 'compacted', json.dumps({
+                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'instance': 'pers1', 'prompt_tokens': 20000, 'cached_tokens': 0,
+                    'cache_reuse_ratio': 0.0, 'recorded_at': 9660.0,
+                })),
+            )
+            # 4. Genuine warm-episode cache miss (growing prompt within 60s) -> alerted
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('metrics', 'real_miss', json.dumps({
+                    'location': 'local', 'backend': 'local_cointelpersonal',
+                    'instance': 'pers1', 'prompt_tokens': 22000, 'cached_tokens': 0,
+                    'cache_reuse_ratio': 0.0, 'recorded_at': 9720.0,
+                })),
+            )
+            conn.commit()
+            conn.close()
+
+            wm2, misses = health_sidecar.check_kv_cache_misses(db_path, wm)
+            self.assertEqual(wm2, 5)
+            self.assertEqual([m['metric_id'] for m in misses], ['real_miss'])
+            self.assertEqual(misses[0]['prev_prompt_tokens'], 20000)
+            self.assertEqual(misses[0]['idle_seconds'], 60.0)
 
     def test_emit_writes_durable_jsonl_and_enforces_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:

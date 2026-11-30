@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-01T09:08:18+11:00"
+revised_at: "2026-12-01T09:21:15+11:00"
 ---
 
 `agent_events/health_sidecar.py` (systemd user unit `cointos-health-sidecar.service`, `MemoryMax=128M`, `CPUQuota=15%`, `Restart=always`) and `agent_events/messenger.py` (`cointos-messenger.service`, `MemoryMax=64M`, `CPUQuota=10%`, `Restart=always`) run independently of `agent-events` and `agent-runtime` (with no `Requires=` or `PartOf=` dependency) so monitoring and outbound Telegram alerting stay alive when CointOS services wedge or crash.
@@ -9,7 +9,7 @@ revised_at: "2026-12-01T09:08:18+11:00"
 
 - Appends every failure alert to `~/.local/state/cointos-health/events.jsonl`, persists per-`(type, target)` cooldowns (default 900s) and KV-cache metric watermarks in `~/.local/state/cointos-health/state.json` (`0600`), and best-effort mirrors alerts to CointOS stream `system.health`.
 - **Real-time `journalctl -f` watcher (0% idle CPU):** emits `inference.model_reloaded` on Halogen drops/reloads/weight re-pinning and `inference.compaction_storm` on Halogen `PING` silence, `compact_stall`, kernel OOM kills, or `agent-events` RSS watchdog exits.
-- **Sparse 30s health probe:** emits `service.unresponsive` (`agent-events`, `agent-runtime`, or `halogen` down `>= 60s`), `memory.high` (`agent-events > 900 MiB`, `agent-runtime > 1500 MiB`, host swap `>= 80%`, or `MemAvailable < 12 GiB`), and `inference.kv_cache_miss` (incremental read-only scan of `state.sqlite3` `metrics` for local turns with `>= 16,384` prompt tokens, `< 50%` cache reuse, and `>= 8,192` uncached tokens).
+- **Sparse 30s health probe:** emits `service.unresponsive` (`agent-events`, `agent-runtime`, or `halogen` down `>= 60s`), `memory.high` (`agent-events > 900 MiB`, `agent-runtime > 1500 MiB`, host swap `>= 80%`, or `MemAvailable < 12 GiB`), and `inference.kv_cache_miss` (incremental read-only scan of `state.sqlite3` `metrics` for warm-episode local turns with `>= 16,384` prompt tokens, `< 50%` cache reuse, and `>= 8,192` uncached tokens; ignores brand-new instance first turns, cold episodes after `> 900s` idle, and post-compaction prompt shrinks `> 10%`).
 
 ## Independent Neon diagnostics & standalone messenger
 
