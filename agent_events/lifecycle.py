@@ -67,7 +67,12 @@ def ensure_subscriptions(db):
     if dbs.get(db, 'streams', 'agent.lifecycle') is None:
         dbs.put(db, 'streams', 'agent.lifecycle', {'id': 'agent.lifecycle'})
     for kind in ('identities', 'ephemera'):
-        for subject in dbs.objects(db, kind):
+        rows = db.execute(
+            "SELECT body FROM objects WHERE kind=? AND COALESCE(json_extract(body, '$.lifecycle_initialized'), 0) != 1",
+            (kind,),
+        ).fetchall()
+        for row in rows:
+            subject = json.loads(row['body'])
             ephemeral = kind == 'ephemera'
             origin = job_lifecycle.job_origin(subject) if ephemeral else subject['id']
             original = dbs.get(db, kind, origin) or subject

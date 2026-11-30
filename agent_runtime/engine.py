@@ -46,7 +46,7 @@ def control_health(config):
     """Probe the same serialized gate as inference, without changing model state."""
     request=urllib.request.Request(f"http://127.0.0.1:{config.get('port',8731)}/control",
         b'{"op":"health"}',{'Content-Type':'application/json'})
-    with urllib.request.urlopen(request,timeout=config.get('control_health_timeout',30)) as response:
+    with urllib.request.urlopen(request,timeout=config.get('control_health_timeout',120)) as response:
         if json.load(response).get('result',{}).get('ok') is not True:
             raise RuntimeError('native control health probe failed')
 

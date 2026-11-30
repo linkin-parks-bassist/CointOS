@@ -2278,7 +2278,9 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
 
 async def reconcile_creating_ephemera(service):
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        creating = [item['id'] for item in dbs.objects(db, 'ephemera') if item.get('admission') == 'creating']
+        creating = [row['id'] for row in db.execute(
+            "SELECT id FROM objects WHERE kind='ephemera' AND json_extract(body, '$.admission')='creating'"
+        )]
     for ident in creating:
         lock = service.setdefault('spawn_locks', {}).setdefault(ident, asyncio.Lock())
         async with lock:
@@ -2424,16 +2426,32 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
         pending,subscriptions=_pending_deliveries(db)
     attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        ephemera = [item for item in dbs.objects(db,'ephemera') if not item.get('successor') and item.get('driver') != 'external' and (owners is None or item['id'] in owners)]
+        obs_by_id = {row['id']: json.loads(row['body']) for row in db.execute("SELECT id, body FROM objects WHERE kind='job_lifecycle_observations'")}
+        err_ids = {row['id'] for row in db.execute("SELECT id FROM objects WHERE kind='job_observation_errors'")}
+        ephemera = []
+        for row in db.execute(
+            "SELECT id, body, json_extract(body, '$.state') AS state FROM objects "
+            "WHERE kind='ephemera' AND json_extract(body, '$.successor') IS NULL "
+            "AND COALESCE(json_extract(body, '$.driver'), '') != 'external'"
+        ):
+            ident = row['id']
+            if owners is not None and ident not in owners:
+                continue
+            state = row['state']
+            if owners is None and state in TERMINAL_JOB_PHASES and ident not in err_ids:
+                prior_obs = obs_by_id.get(ident)
+                if prior_obs and prior_obs.get('phase') == state:
+                    continue
+            ephemera.append(json.loads(row['body']))
     for ephemeral in ephemera:
         try:
             observed=await execution_state.snapshot(service,ephemeral['id'],runtime)
             request=next((item for item in observed['requests'] if item['id']==ephemeral['request']),None)
             phase=observed['phase']
-            with contextlib.closing(dbs.connect(service['root'])) as db:
-                prior=dbs.get(db,'job_lifecycle_observations',ephemeral['id'])
+            prior=obs_by_id.get(ephemeral['id'])
             if prior and prior['phase']==phase:
-                with dbs.transaction(service['root']) as db:db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(ephemeral['id'],))
+                if ephemeral['id'] in err_ids:
+                    with dbs.transaction(service['root']) as db:db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(ephemeral['id'],))
                 continue
             final=[]
             if phase in TERMINAL_JOB_PHASES:
@@ -2603,36 +2621,64 @@ async def handle(request):
                     target_ids = {ident}
                     pid = eph.get('pid')
                     if isinstance(pid, int) and pid > 0:
-                        for item in dbs.objects(db, 'ephemera'):
-                            if item.get('driver') == 'external' and item.get('ppid') == pid:
-                                target_ids.add(item['id'])
-                    subs = [row for row in dbs.objects(db, 'subscriptions')
-                            if row.get('target') == '__interactive__' and row.get('execution') in target_ids and row.get('enabled', True)]
+                        for row in db.execute(
+                            "SELECT id FROM objects WHERE kind='ephemera' "
+                            "AND json_extract(body, '$.driver')='external' AND json_extract(body, '$.ppid')=?",
+                            (pid,),
+                        ):
+                            target_ids.add(row['id'])
+                    subs = [
+                        row for row in (
+                            json.loads(r['body']) for r in db.execute(
+                                "SELECT body FROM objects WHERE kind='subscriptions' "
+                                "AND json_extract(body, '$.target')='__interactive__'"
+                            )
+                        )
+                        if row.get('execution') in target_ids and row.get('enabled', True)
+                    ]
+                    max_row = db.execute('SELECT MAX(seq) AS m FROM events').fetchone()
+                    high_water = max(cursor, int(max_row['m']) if max_row and max_row['m'] is not None else cursor)
                     if not subs:
-                        return [ev for ev in dbs.events(db, 'agent.messages', cursor)
-                                if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
-                    return [ev for ev in dbs.events(db, None, cursor)
-                            if disclosure.readable(db, ev, loc, prov) and (
-                                (ev['stream'] == 'agent.messages' and ev['payload'].get('to') in target_ids)
-                                or any(matches(sub, ev) for sub in subs)
-                            )]
+                        matched = [ev for ev in dbs.events(db, 'agent.messages', cursor)
+                                   if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
+                        return matched, high_water
+                    streams = {sub.get('stream') for sub in subs}
+                    if None in streams or '*' in streams:
+                        candidates = dbs.events(db, None, cursor)
+                    else:
+                        wanted = sorted(streams | {'agent.messages'})
+                        placeholders = ','.join('?' for _ in wanted)
+                        rows = db.execute(
+                            f'SELECT * FROM events WHERE seq>? AND stream IN ({placeholders}) ORDER BY seq',
+                            (cursor, *wanted),
+                        ).fetchall()
+                        candidates = [{**dict(r), 'payload': json.loads(r['payload'])} for r in rows]
+                    matched = [ev for ev in candidates
+                               if disclosure.readable(db, ev, loc, prov) and (
+                                   (ev['stream'] == 'agent.messages' and ev['payload'].get('to') in target_ids)
+                                   or any(matches(sub, ev) for sub in subs)
+                               )]
+                    return matched, high_water
             if request.query.get('follow') == '1':
                 response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'})
                 await response.prepare(request)
                 try:
                     while not service['closing'] and request.transport is not None and not request.transport.is_closing():
                         gen = service.get('event_gen', 0)
-                        events = _unread(after)
+                        events, high_water = _unread(after)
                         for ev in events:
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
                         if not events:
+                            after = max(after, high_water)
                             await response.write(b': keepalive\n\n')
+                        else:
+                            after = max(after, high_water)
                         await _wait_for_event(service, gen, timeout=15.0)
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 return response
-            return web.json_response(_unread(after))
+            return web.json_response(_unread(after)[0])
         if parts == ['scheduled_jobs'] and request.method == 'POST':
             from . import scheduled_ephemera
             return web.json_response(scheduled_ephemera.create_or_update(service, body, await runtime(service, 'backends')))

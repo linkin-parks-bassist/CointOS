@@ -9,6 +9,7 @@ import time
 from . import storage as dbs, telemetry
 
 _TERMINAL_CONTROLS = {'applied', 'completed', 'done', 'cancelled'}
+_TERMINAL_JOB_PHASES = {'complete', 'failed', 'deleted', 'cancelled', 'stopped'}
 _TOKEN_KEYS = ('prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens')
 _METRIC_KEYS = ('requests', 'completed', 'failed', 'uncertain', 'queued',
                 'wall_seconds_avg', 'first_output_seconds_avg', 'cache_reuse_ratio',
@@ -104,8 +105,8 @@ async def _runtime_get(service, runtime, action):
         return None
 
 
-async def _execution_view(service, runtime, subject, execution_id, backends):
-    status = await _runtime_get(service, runtime, 'instances/' + execution_id + '/status') or {}
+def _project_execution(subject, status, backends):
+    status = status if isinstance(status, dict) else {}
     backend = subject.get('backend')
     inputs=status.get('requests',[])
     counts=Counter(item.get('state') for item in inputs if isinstance(item,dict))
@@ -115,12 +116,36 @@ async def _execution_view(service, runtime, subject, execution_id, backends):
             'backend': backend, 'locality': backends.get(backend, {}).get('location', 'unknown')}
 
 
+async def _execution_view(service, runtime, subject, execution_id, backends):
+    if subject.get('_driver') == 'external':
+        return _project_execution(subject, {}, backends)
+    cached = subject.get('_cached_status')
+    if cached is not None and subject.get('state') in _TERMINAL_JOB_PHASES:
+        return _project_execution(subject, cached, backends)
+    status = await _runtime_get(service, runtime, 'instances/' + execution_id + '/status') or {}
+    return _project_execution(subject, status, backends)
+
+
 async def snapshot(service, runtime):
     """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
     with contextlib.closing(dbs.connect(service['root'])) as db:
         identities = dbs.objects(db, 'identities')
         stations = {station['id']: station for station in dbs.objects(db, 'stations')}
-        jobs = dbs.objects(db, 'ephemera')
+        jobs = []
+        for row in db.execute(
+            "SELECT id, json_extract(body, '$.parent') AS parent, json_extract(body, '$.station') AS station, "
+            "json_extract(body, '$.created_at') AS created_at, json_extract(body, '$.state') AS state, "
+            "json_extract(body, '$.backend') AS backend, json_extract(body, '$.driver') AS driver, "
+            "json_extract(body, '$.result.status') AS cached_status "
+            "FROM objects WHERE kind='ephemera'"
+        ):
+            cached = json.loads(row['cached_status']) if isinstance(row['cached_status'], str) else None
+            jobs.append({
+                'id': row['id'], 'parent': row['parent'], 'station': row['station'],
+                'created_at': row['created_at'], 'state': row['state'], 'backend': row['backend'],
+                '_driver': row['driver'],
+                '_cached_status': cached if isinstance(cached, dict) else None,
+            })
         controls = dbs.objects(db, 'control_intents')
         sources = dbs.objects(db, 'sources')
         source_status = dbs.objects(db, 'source_status')

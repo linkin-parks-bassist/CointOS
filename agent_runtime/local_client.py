@@ -31,7 +31,7 @@ def configure(url,root,path,*,backend='local',provider='runtime-local'):
         if existing.get('driver')!='external' or existing['backend']!=backend or existing['state']!='idle':
             raise ValueError('existing client binding has different configuration or an explicit hold')
     else:
-        client.call(url,key,'instances',{'id':ident,'backend':backend,'driver':'external',
+        client.call(url,key,'instances',{'id':ident,'backend':backend,'driver':'external','priority':-1,
             'privacy':{'diagnostics':False},'station':{'directory':str(Path.home()),'tools':[],'allowed_providers':['local']}})
     settings=json.loads(path.read_text()) if path.exists() else {}
     plugin=path.parent/'plugins/agent-runtime-client';plugin.mkdir(parents=True,exist_ok=True)

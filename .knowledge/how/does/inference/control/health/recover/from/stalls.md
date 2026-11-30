@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-11-30T08:46:15+11:00"
+revised_at: "2026-11-30T15:14:20+11:00"
 ---
 
 The Halogen frontend's info endpoint bypasses its serialized control gate. Successful info, tokenization or HTTP health does not establish that rendering or native inference can proceed. The content-free control operation health acquires the same gate as render/prefill/think, returns ok:true, and changes no owners or model state. Info exposes the current control operation, phase and age without prompts, token arrays or tool content.
 
-agent_runtime.engine supervises readiness and control liveness separately. It first ensures the configured container and reads info; loading/readiness failures keep the existing retry behavior. After readiness, it probes control health with control_health_timeout seconds (default 30). A failed control probe stops only that inference container with a five-second graceful bound, then the next supervision iteration recreates it. An explicit supervisor shutdown does not initiate recovery. Agent workers and canonical conversations are independent of the container; engine cache replacement can require substantial cold prefill.
+agent_runtime.engine supervises readiness and control liveness separately. It first ensures the configured container and reads info; loading/readiness failures keep the existing retry behavior. After readiness, it probes control health with control_health_timeout seconds (default 120). A failed control probe stops only that inference container with a five-second graceful bound, then the next supervision iteration recreates it. An explicit supervisor shutdown does not initiate recovery. Agent workers and canonical conversations are independent of the container; engine cache replacement can require substantial cold prefill.
 
 A live incident showed both Amateur and Professional queued without token progress while info and tokenization responded and a tiny synthetic render timed out after three seconds. Normal native slices can exceed three seconds, so that probe alone does not establish an indefinite gate deadlock. Controller replacement alone did not clear it; inference-container replacement restored render and concurrent prefill. Professional also needed recovery of an unresponsive native OpenCode server. The initiating native operation was not captured. Independent sanitized audit established that this engine outage occurred after the original Professional server wedge; its exact internal cause remains unproven. No deep filesystem search caused the original Professional outage. Future operation metadata narrows that investigation; the watchdog fixes the supervision blind spot rather than proving the original native defect resolved.
 
