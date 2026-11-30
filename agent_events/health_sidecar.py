@@ -454,6 +454,32 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
     return base_cmd
 
 
+SIDECAR_ORIENTATION = """This is the persistent private knowledge tree of the independent CointOS Health Sidecar agent.
+
+Your role is to diagnose CointOS and host inference/runtime failures, apply safe reversible fixes in the CointOS repository with tests, and maintain durable operational memory here across incidents (recurring failure signatures, root causes, verified fixes, and known benign thresholds).
+
+Boundaries:
+- Never access private personal or work/employer directories.
+- Keep all repository work scoped to the CointOS repo and host health diagnostics.
+- Notification policy: default is SILENT. Only notify the operator when something genuinely catastrophic/unrecoverable occurs.
+"""
+
+
+def ensure_knowledge_tree(state_dir: Path) -> Path:
+    """Ensure the sidecar has its own persistent private .knowledge tree."""
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    kt_dir = state_dir / ".knowledge"
+    kt_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for branch in ("how", "what", "where", "why", "does", "is"):
+        (kt_dir / branch).mkdir(parents=True, exist_ok=True)
+    orient = kt_dir / "where" / "am" / "i.md"
+    if not orient.exists():
+        orient.parent.mkdir(parents=True, exist_ok=True)
+        orient.write_text(SIDECAR_ORIENTATION, encoding="utf-8")
+        os.chmod(orient, 0o600)
+    return kt_dir
+
+
 class HealthSidecar:
     def __init__(
         self,
@@ -472,6 +498,7 @@ class HealthSidecar:
         max_concurrent_agents: int = 1,
     ) -> None:
         self.state_dir = state_dir
+        self.knowledge_dir = ensure_knowledge_tree(state_dir)
         self.events_log = state_dir / "events.jsonl"
         self.state_file = state_dir / "state.json"
         self.cooldown_seconds = cooldown_seconds
@@ -573,10 +600,11 @@ class HealthSidecar:
             f"{event['summary']}\n\n"
             f"Event details:\n{json.dumps(event['details'], indent=2)}\n\n"
             "Instructions:\n"
-            "1. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state.\n"
-            "2. Never touch private personal or work directories; keep all work scoped to ~/Projects/CointOS and host health.\n"
-            "3. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
-            "4. Notification policy — DEFAULT IS SILENT. Do NOT send a notification for routine fixes you handled, self-recovered hiccups, single KV-cache misses, or elevated swap that is not actively wedging the host.\n"
+            f"1. Your persistent private knowledge tree is `local:` ({self.knowledge_dir}). Check it first for prior incidents/patterns and update it with durable findings.\n"
+            f"2. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state. CointOS repo path: {REPO_DIR}.\n"
+            "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
+            "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
+            "5. Notification policy — DEFAULT IS SILENT. Do NOT send a notification for routine fixes you handled, self-recovered hiccups, single KV-cache misses, or elevated swap that is not actively wedging the host.\n"
             f"   ONLY notify the operator if something genuinely CATASTROPHIC occurred (a core service remains down/unrecoverable, data corruption/loss risk, repeated OOM/model crashes requiring manual intervention, or an urgent unrecoverable outage) via:\n"
             f"   {notify_cmd} \"<2-3 short lines: what broke + what action is needed>\""
         )
@@ -587,7 +615,7 @@ class HealthSidecar:
         fh = log_path.open("w", encoding="utf-8")
         proc = subprocess.Popen(
             cmd,
-            cwd=str(REPO_DIR),
+            cwd=str(self.state_dir),
             stdout=fh,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,

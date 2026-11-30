@@ -236,5 +236,16 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertEqual(delta_us2, 650000)
 
 
+    def test_persistent_knowledge_tree_initialized_and_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'sidecar'
+            kt_dir = health_sidecar.ensure_knowledge_tree(state)
+            orient = kt_dir / 'where' / 'am' / 'i.md'
+            self.assertTrue(orient.is_file())
+            orient.write_text('custom orientation\n', encoding='utf-8')
+            health_sidecar.ensure_knowledge_tree(state)
+            self.assertEqual(orient.read_text(encoding='utf-8'), 'custom orientation\n')
+
+
 if __name__ == '__main__':
     unittest.main()
