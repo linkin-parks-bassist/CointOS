@@ -34,6 +34,25 @@ def _clean_title(value):
     return cleaned[:120]
 
 
+def _derive_title(text, limit=56):
+    if not isinstance(text, str):
+        return None
+    for raw_line in text.splitlines():
+        line = raw_line.strip().lstrip('#*-•> ').strip()
+        if not line:
+            continue
+        line = ' '.join(line.split())
+        for sep in ('. ', ' — ', ' - ', ': '):
+            if sep in line and line.index(sep) >= 12:
+                line = line[:line.index(sep)].strip()
+                break
+        if len(line) > limit:
+            cut = line[:limit].rsplit(' ', 1)[0].rstrip('.,;:-')
+            line = (cut or line[:limit]).strip() + '…'
+        return line or None
+    return None
+
+
 def _resolve_ephemeral(db, identifier, *, actor=None):
     if not isinstance(identifier, str) or not identifier.strip():
         raise ValueError('ephemeral job id or name is required')
@@ -551,7 +570,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             origin = predecessor.get('origin', previous)
             inherited_name = predecessor.get('name')
             inherited_title = predecessor.get('title')
-        effective_title = title or inherited_title
+        effective_title = title or inherited_title or (_derive_title(text) if evaluation is None and condition is None else None)
         fingerprint = dbs.digest({
             'text': text, 'backend': selected_backend, 'station': station['id'],
             **({'title': effective_title} if effective_title else {}),
