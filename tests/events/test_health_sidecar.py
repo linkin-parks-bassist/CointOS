@@ -207,6 +207,34 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(len(stuck), 1)
             self.assertEqual(stuck[0]['id'], 'd1')
 
+    def test_psi_stall_delta_filters_spurious_initial_wakeup(self):
+        baseline_txt = (
+            'some avg10=0.00 avg60=0.00 avg300=0.00 total=575890505\n'
+            'full avg10=0.00 avg60=0.00 avg300=0.00 total=527786762\n'
+        )
+        baseline = health_sidecar.parse_psi_some_total(baseline_txt)
+        self.assertEqual(baseline, 575890505)
+
+        # Spurious first-window POLLPRI after trigger registration (+49 us) -> suppressed
+        spurious_txt = (
+            'some avg10=0.00 avg60=0.00 avg300=0.00 total=575890554\n'
+            'full avg10=0.00 avg60=0.00 avg300=0.00 total=527786800\n'
+        )
+        triggered, cur_total, delta_us = health_sidecar.check_psi_stall_delta(baseline, spurious_txt)
+        self.assertFalse(triggered)
+        self.assertEqual(cur_total, 575890554)
+        self.assertEqual(delta_us, 49)
+
+        # Genuine memory stall (+650,000 us >= 500,000 us) -> triggers
+        real_txt = (
+            'some avg10=12.50 avg60=2.10 avg300=0.40 total=576540554\n'
+            'full avg10=8.00 avg60=1.20 avg300=0.20 total=528200000\n'
+        )
+        triggered2, cur_total2, delta_us2 = health_sidecar.check_psi_stall_delta(cur_total, real_txt)
+        self.assertTrue(triggered2)
+        self.assertEqual(cur_total2, 576540554)
+        self.assertEqual(delta_us2, 650000)
+
 
 if __name__ == '__main__':
     unittest.main()

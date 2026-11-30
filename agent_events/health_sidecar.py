@@ -68,6 +68,8 @@ DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagno
 
 HEALTH_STREAM = "system.health"
 PROBE_STREAM = "system.health.probe"
+PSI_STALL_THRESHOLD_US = 500_000
+PSI_WINDOW_US = 2_000_000
 
 JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
     (
@@ -126,6 +128,41 @@ def send_telegram(text: str, env_file: Path | None = None, chat_id: int | None =
     bot_token = _messenger.load_bot_token(bot, {bot: resolved_env, "default": resolved_env})
     receipts = _messenger.telegram_send_chunks(bot_token, int(resolved_chat), text[:4000])
     return receipts[-1] if receipts else {"ok": True}
+
+
+def parse_psi_some_total(psi_txt: str) -> int | None:
+    """Return the cumulative 'some' stall total in microseconds from /proc/pressure/memory text."""
+    for line in psi_txt.splitlines():
+        parts = line.split()
+        if parts and parts[0] == "some":
+            for tok in parts[1:]:
+                if tok.startswith("total="):
+                    try:
+                        return int(tok.split("=", 1)[1])
+                    except ValueError:
+                        return None
+    return None
+
+
+def check_psi_stall_delta(
+    prev_total: int | None,
+    psi_txt: str,
+    *,
+    threshold_us: int = PSI_STALL_THRESHOLD_US,
+) -> tuple[bool, int | None, int | None]:
+    """Verify a PSI POLLPRI wakeup reflects >= threshold_us actual stall growth.
+
+    Linux kernel PSI triggers initialize their first window with start_value=0, so the
+    very first microsecond of stall after trigger registration can fire a spurious POLLPRI
+    against the cumulative boot-time total. Comparing against prev_total filters that out.
+    """
+    cur_total = parse_psi_some_total(psi_txt)
+    if cur_total is None:
+        return True, prev_total, None
+    if prev_total is None:
+        return True, cur_total, None
+    delta_us = cur_total - prev_total
+    return delta_us >= threshold_us, cur_total, delta_us
 
 
 def read_meminfo() -> dict[str, int]:
@@ -786,8 +823,12 @@ class HealthSidecar:
         while not STOP_EVENT.is_set():
             fd = -1
             try:
+                try:
+                    last_total = parse_psi_some_total(Path(psi_path).read_text(encoding="utf-8"))
+                except OSError:
+                    last_total = None
                 fd = os.open(psi_path, os.O_RDWR | os.O_NONBLOCK)
-                os.write(fd, b"some 500000 2000000\x00")
+                os.write(fd, f"some {PSI_STALL_THRESHOLD_US} {PSI_WINDOW_US}\x00".encode("ascii"))
                 poller = select.poll()
                 poller.register(fd, select.POLLPRI)
                 while not STOP_EVENT.is_set():
@@ -800,15 +841,26 @@ class HealthSidecar:
                                 psi_txt = Path(psi_path).read_text(encoding="utf-8").strip()
                             except OSError:
                                 psi_txt = ""
+                            triggered, last_total, delta_us = check_psi_stall_delta(last_total, psi_txt)
+                            if not triggered:
+                                LOG.debug(
+                                    "Ignoring spurious PSI POLLPRI (delta=%sus < %sus).",
+                                    delta_us,
+                                    PSI_STALL_THRESHOLD_US,
+                                )
+                                continue
                             mem = read_meminfo()
                             avail_gb = round(mem["MemAvailable"] / (1024 * 1024), 2) if "MemAvailable" in mem else None
                             swap_used_gb = round((mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / (1024 * 1024), 2)
+                            details = {"psi": psi_txt, "mem_available_gib": avail_gb, "swap_used_gib": swap_used_gb}
+                            if delta_us is not None:
+                                details["stall_delta_ms"] = round(delta_us / 1000.0, 1)
                             self.emit(
                                 "memory.pressure",
                                 "host-ram",
                                 "high",
                                 f"Real-time kernel memory stall (PSI >= 500ms/2s; MemAvailable={avail_gb} GiB, SwapUsed={swap_used_gb} GiB)",
-                                {"psi": psi_txt, "mem_available_gib": avail_gb, "swap_used_gib": swap_used_gb},
+                                details,
                             )
             except Exception as exc:
                 LOG.debug("PSI memory watcher unavailable or exited (%s).", exc)

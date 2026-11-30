@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-01T10:13:01+11:00"
+revised_at: "2026-12-01T10:23:21+11:00"
 ---
 
 `agent_events/health_sidecar.py` (systemd user unit `cointos-health-sidecar.service`, `MemoryMax=128M`, `CPUQuota=15%`, `Restart=always`) and `agent_events/messenger.py` (`cointos-messenger.service`, `MemoryMax=64M`, `CPUQuota=10%`, `Restart=always`) run independently of `agent-events` and `agent-runtime` (with no `Requires=` or `PartOf=` dependency) so monitoring and outbound alerting stay alive when CointOS services wedge or crash.
@@ -10,7 +10,7 @@ Both daemons are completely deployment-agnostic: bot env paths, chat IDs, profil
 ## Durable health stream & zero-inference detectors
 
 - Appends every failure alert to `~/.local/state/cointos-health/events.jsonl`, persists per-`(type, target)` cooldowns (default 3600s), global spawn cooldown (default 1800s), and KV-cache metric watermarks in `~/.local/state/cointos-health/state.json` (`0600`), and best-effort mirrors alerts to CointOS stream `system.health`.
-- **Real-time `journalctl -f` watcher (0% idle CPU):** emits `inference.model_reloaded` on Halogen drops/reloads/weight re-pinning and `inference.compaction_storm` on Halogen `PING` silence, `compact_stall`, kernel OOM kills, or `agent-events` RSS watchdog exits.
+- **Real-time event watchers (0% idle CPU):** `journalctl -f` emits `inference.model_reloaded` on Halogen drops/reloads/weight re-pinning and `inference.compaction_storm` on Halogen `PING` silence, `compact_stall`, kernel OOM kills, or `agent-events` RSS watchdog exits; `/proc/pressure/memory` `POLLPRI` (`some 500000 2000000`) emits `memory.pressure` after verifying actual `total` stall delta `>= 500 ms` (filtering spurious initial-window kernel wakeups); runtime `/lifecycle/stream` SSE checks KV-cache misses immediately on `request.complete`.
 - **Sparse 60s deterministic probe (zero LLM / zero inference):**
   - `service.unresponsive`: probes `agent-events` (`:4222`), `agent-runtime` (`:4212`), `halogen` (`:8731/health`), and `cointos-messenger` (`:4225/health`), plus an end-to-end zero-inference write+read round-trip on subscriberless `system.health.probe`; emits after `>= 60s` continuous failure.
   - `service.wedged`: checks `/proc/<pid>/stat` for `agent-events`, `agent-runtime`, or `flash_serve` stuck in `D` state for `>= 60s`.
