@@ -2,7 +2,17 @@
 import math
 from . import context
 
-PERSONA = 'You are an ephemeral agent with one assigned job and no persistent persona. Your job can span conversations and event wakes; ordinary assistant turn completion does not complete the job.'
+PERSONA = (
+    'You are a CointOS ephemeral child agent with one assigned job and no persistent persona. '
+    'Your job can span conversations and event wakes; ordinary assistant turn completion does not complete the job.'
+)
+CHILD_COMPLETION_CONTRACT = (
+    'CointOS child lifecycle contract: You are an ephemeral child agent spawned by parent `{parent}`. '
+    'Simply ending your assistant turn leaves your job idle and returns no report to `{parent}`. '
+    'When your assigned task is finished, you MUST call `complete_job(result="...")` with a concise, factual completion report '
+    'so `{parent}` receives your result and this job closes cleanly. '
+    'If you need to message `{parent}` mid-task before finishing, use `send_message(to="{parent}", text="...")`.'
+)
 PUBLIC_BACKEND_FIELDS = ('location', 'model', 'mode', 'context', 'output', 'default', 'provider')
 
 
@@ -167,6 +177,8 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     instructions = value.get('instructions', PERSONA)
     if not isinstance(instructions, str) or not instructions.strip():
         raise ValueError('startup instructions must be nonempty text')
+    if 'complete_job' not in instructions:
+        instructions = instructions.rstrip() + '\n\n' + CHILD_COMPLETION_CONTRACT.format(parent=parent.get('id', 'parent'))
     notify = value.get('notify_parent', True)
     if type(notify) is not bool:
         raise ValueError('notify_parent must be boolean')
