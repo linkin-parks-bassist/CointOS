@@ -241,6 +241,10 @@ _HTML = """<!DOCTYPE html>
   --rose-deep:#a72a48;
   --rose-bg:#fdf0f3;
   --rose-line:#f3c4cf;
+  --active:#0f766e;
+  --active-bright:#14b8a6;
+  --active-bg:#f0fdfa;
+  --active-line:#99f6e4;
   --dark:#1a171e;
   --dark-2:#242029;
   --dark-line:#342e3b;
@@ -325,12 +329,6 @@ button.xs{padding:3px 8px;font-size:11.5px;border-radius:var(--r-xs);}
 /* Main container */
 main{max-width:1480px;margin:0 auto;padding:16px 22px 48px;display:flex;flex-direction:column;gap:18px;}
 
-.alert-bar{
-  padding:8px 12px;border-radius:var(--r-sm);
-  background:var(--danger-bg);border:1px solid var(--danger-line);color:var(--danger);
-  font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:10px;
-}
-
 /* Unified Telemetry Instrument Bar */
 .inst-bar{
   background:var(--dark);color:var(--dark-ink);border-radius:var(--r);
@@ -376,9 +374,9 @@ article.agent{
   transition:border-color .15s,box-shadow .15s;
 }
 article.agent.is-running{
-  border-color:var(--rose);
-  box-shadow:0 0 0 1px var(--rose-line),0 8px 24px rgba(214,66,100,.10);
-  background:linear-gradient(180deg,#fffafb 0%,#ffffff 38%);
+  border-color:var(--active-bright);
+  box-shadow:0 0 0 1px var(--active-line),0 6px 18px rgba(15,118,110,.08);
+  background:linear-gradient(180deg,var(--active-bg) 0%,#ffffff 34%);
 }
 article.agent.is-paused{border-color:var(--warn-line);}
 article.agent.is-stopped,article.agent.is-exhausted{border-color:var(--danger-line);}
@@ -394,18 +392,18 @@ article.agent.is-stopped,article.agent.is-exhausted{border-color:var(--danger-li
   border:1px solid var(--line-2);background:var(--bg-2);color:var(--ink-2);
 }
 .pill.ok{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok);}
-.pill.running{background:var(--rose);border-color:var(--rose);color:#fff;}
+.pill.running{background:var(--active);border-color:var(--active);color:#fff;}
 .pill.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn);}
 .pill.danger{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger);}
-.pill.rose{background:var(--rose-bg);border-color:var(--rose-line);color:var(--rose-deep);}
+.pill.rose{background:var(--active-bg);border-color:var(--active-line);color:var(--active);}
 
 /* Live focal readout inside agent card */
 .ag-live{
   display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;
   padding:10px 12px;border-radius:var(--r-sm);
-  background:var(--rose-bg);border:1px solid var(--rose-line);
+  background:var(--active-bg);border:1px solid var(--active-line);
 }
-.ag-live-rate{font-size:20px;font-weight:850;letter-spacing:-.03em;color:var(--rose-deep);font-family:var(--mono);}
+.ag-live-rate{font-size:18px;font-weight:800;letter-spacing:-.025em;color:var(--active);font-family:var(--mono);}
 .ag-live-ctx{font:500 12px/1.35 var(--mono);color:var(--ink-2);}
 .ag-quiet{
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
@@ -415,7 +413,7 @@ article.agent.is-stopped,article.agent.is-exhausted{border-color:var(--danger-li
 }
 .ag-quiet strong{color:var(--ink);font-weight:700;}
 .cache-bar{height:3px;border-radius:999px;background:var(--bg-2);overflow:hidden;width:100%;margin-top:4px;}
-.cache-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--rose),var(--ok));}
+.cache-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--active-bright),var(--ok));}
 
 .ag-foot{
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
@@ -590,11 +588,6 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
 </header>
 
 <main>
-  <div id="stale-banner" class="alert-bar" hidden>
-    <span id="stale-text"></span>
-    <button id="stale-retry" type="button" class="xs">Retry now</button>
-  </div>
-
   <!-- Compact Unified Instrument Bar -->
   <section class="inst-bar" aria-label="Live telemetry">
     <div class="inst-seg">
@@ -764,8 +757,6 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
   const retryBtn = $('retry-btn');
   const updatedAt = $('updated-at');
   const globalControls = $('global-controls');
-  const staleBanner = $('stale-banner');
-  const staleText = $('stale-text');
   const cardsEl = $('cards');
   const schedView = $('sched-view');
   const schedForm = $('sched-form');
@@ -958,8 +949,6 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     connDot.className = 'dot' + (state === 'ok' && !pollPaused ? ' pulse' : '');
     connStatus.textContent = text;
     retryBtn.hidden = state !== 'err';
-    staleBanner.hidden = state !== 'err';
-    if (state === 'err') staleText.textContent = text;
   }
 
   function renderInstrumentBar(data) {
@@ -1549,7 +1538,6 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     else refresh();
   });
   retryBtn.addEventListener('click', () => { pollPaused = false; refresh(); });
-  $('stale-retry').addEventListener('click', () => { pollPaused = false; refresh(); });
 
   $('eph-tabs').addEventListener('click', (ev) => {
     const btn = ev.target.closest('.tab');
