@@ -926,7 +926,18 @@ async def inference(request, service):
                 context.after_compaction(body,selected) if compacted else
                 context.project(body,selected,native_anchor_offset=anchor_offset))
     external=instance.get('driver')=='external'
-    client_key=request.headers.get('X-Agent-Client') if external else None
+    session_id=(request.headers.get('X-OpenCode-Session-Id') or '').strip() or None
+    parent_session_id=(request.headers.get('X-OpenCode-Parent-Session-Id') or '').strip() or None
+    if external:
+        client_key=(request.headers.get('X-Agent-Client') or '').strip() or None
+        if session_id and (parent_session_id or not client_key):
+            client_key=f'{client_key}:{session_id}' if client_key else session_id
+    else:
+        primary_session=instance.get('session')
+        if session_id and (parent_session_id or (primary_session and session_id!=primary_session)):
+            client_key=f'session:{session_id}'
+        else:
+            client_key=None
     scheduling_client=instance['id']+':client:'+store.digest(client_key)[:24] if client_key else instance['id']
     if compacting:
         scheduling_client += ':client:compaction'
