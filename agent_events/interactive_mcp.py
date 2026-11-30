@@ -71,6 +71,9 @@ def main(client='opencode', argv=None):
         os.environ['AGENT_EVENTS_TOKEN'] = reg['token']
         os.environ['COINTOS_EPHEMERAL_ID'] = reg['id']
         os.environ['COINTOS_TEMP_KNOWLEDGE'] = reg['knowledge_tree']
+        if client == 'opencode' and not os.environ.get('OPENCODE_SESSION_ID'):
+            root = Path(os.environ.get('COINTOS_EVENTS_ROOT', str(Path.home() / '.local/state/agent-events' / args.profile))).expanduser()
+            os.environ['COINTOS_SESSION_FILE'] = str(root / f'active_opencode_{os.getppid()}.json')
 
         def _cleanup():
             try:

@@ -1,6 +1,6 @@
 // OpenCode 2 plugin: pushes incoming CointOS messages into the active session as visible synthetic steers.
 import { execFileSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -44,7 +44,17 @@ function loadEventsConfig() {
     }
     url = `http://127.0.0.1:${port}`;
   }
-  return { url, token };
+  return { url, token, root };
+}
+
+function writeActiveSession(root, ephemeralId, sessionToken) {
+  if (!root || !ephemeralId || !sessionToken) return;
+  try {
+    const target = join(root, `active_opencode_${process.pid}.json`);
+    const tmp = `${target}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ id: ephemeralId, token: sessionToken }) + "\n", { mode: 0o600 });
+    renameSync(tmp, target);
+  } catch {}
 }
 
 export default {
@@ -58,7 +68,7 @@ export default {
       if (watched.has(sessionID)) return watched.get(sessionID)?.ephemeralId;
       const state = { ephemeralId: null, abort: new AbortController(), after: 0, seen: new Set() };
       watched.set(sessionID, state);
-      const { url, token } = loadEventsConfig();
+      const { url, token, root } = loadEventsConfig();
       if (!token) { watched.delete(sessionID); return null; }
 
       const locality = process.env.COINTOS_SESSION_LOCALITY || "hosted";
@@ -89,6 +99,9 @@ export default {
 
       const ephemeralId = reg.id;
       state.ephemeralId = ephemeralId;
+      state.token = reg.token;
+      state.root = root;
+      writeActiveSession(root, ephemeralId, reg.token);
 
       // Start from current tail so old pre-session messages are not replayed.
       try {
@@ -169,11 +182,19 @@ export default {
     }
 
     await ctx.session.hook("prompt", event => {
-      ensureWatcher(event.sessionID).catch(() => {});
+      const entry = watched.get(event.sessionID);
+      if (entry?.ephemeralId && entry?.token) {
+        writeActiveSession(entry.root, entry.ephemeralId, entry.token);
+      } else {
+        ensureWatcher(event.sessionID).catch(() => {});
+      }
     });
 
     await ctx.session.hook("context", event => {
       const entry = watched.get(event.sessionID);
+      if (entry?.ephemeralId && entry?.token) {
+        writeActiveSession(entry.root, entry.ephemeralId, entry.token);
+      }
       if (entry && !event.system.some(p => p.text?.includes("CointOS session ID:"))) {
         event.system.push({
           type: "text",

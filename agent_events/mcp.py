@@ -1,6 +1,7 @@
 """Station tool server: caller identity is bound by its configured bearer credential."""
 import json
 import os
+from pathlib import Path
 import sys
 import threading
 import uuid
@@ -85,6 +86,18 @@ TOOLS = [
 # Keep the top-level object schema directly visible to native Code Mode.
 # The handler validates that question or its query alias is supplied.
 
+def _token():
+    session_file = os.environ.get('COINTOS_SESSION_FILE')
+    if session_file:
+        try:
+            data = json.loads(Path(session_file).read_text())
+            if isinstance(data, dict) and data.get('token'):
+                return data['token']
+        except Exception:
+            pass
+    return os.environ['AGENT_EVENTS_TOKEN']
+
+
 def respond(request):
     method = request['method']
     if method == 'initialize':
@@ -92,7 +105,7 @@ def respond(request):
                 'capabilities': {'tools': {'listChanged': True}}, 'serverInfo': {'name': 'cointos', 'version': '2.0.0'}}
     if method == 'tools/list':
         list_timeout = float(os.environ.get('AGENT_EVENTS_TIMEOUT', '30'))
-        catalog = call(os.environ['AGENT_EVENTS_URL'], os.environ['AGENT_EVENTS_TOKEN'], 'tools/catalog', {}, timeout=list_timeout)
+        catalog = call(os.environ['AGENT_EVENTS_URL'], _token(), 'tools/catalog', {}, timeout=list_timeout)
         return {'tools': catalog}
     if method == 'ping':
         return {}
@@ -113,7 +126,7 @@ def respond(request):
             retry_delay = 0.25
             while True:
                 try:
-                    result = call(os.environ['AGENT_EVENTS_URL'], os.environ['AGENT_EVENTS_TOKEN'],
+                    result = call(os.environ['AGENT_EVENTS_URL'], _token(),
                                   'tools/' + parameters['name'], arguments, timeout=call_timeout)
                     break
                 except (OSError,ValueError) as error:
