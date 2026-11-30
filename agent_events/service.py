@@ -111,7 +111,9 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     for subscription in dbs.objects(db, 'subscriptions') if dispatch else []:
         if matches(subscription, event):
             if subscription.get('target') == '__interactive__':
-                continue
+                sub_exec = dbs.get(db, 'ephemera', subscription['execution']) if subscription.get('execution') else None
+                if not sub_exec or sub_exec.get('driver') == 'external':
+                    continue
             if allowed_provs is not None and subscription.get('target'):
                 disclosure.require_route(db,event,subscription['target'],subscription.get('execution'))
             delivery = dbs.digest([subscription['id'], event['id']])
@@ -615,15 +617,19 @@ async def deliver(service, row):
             event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (row['event'],)).fetchone())
         return await lifecycle.respawn(service, row, event, configured, runtime, spawn, station_binding, execution)
     if row['target'] == '__interactive__':
-        with dbs.transaction(service['root']) as db:
-            db.execute("UPDATE deliveries SET status='cancelled',error='external interactive session consumes inbox directly' WHERE id=?", (row['id'],))
-        return
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            sub = dbs.get(db, 'subscriptions', row['subscription'])
+            sub_exec = dbs.get(db, 'ephemera', sub['execution']) if sub and sub.get('execution') else None
+        if not sub_exec or sub_exec.get('driver') == 'external':
+            with dbs.transaction(service['root']) as db:
+                db.execute("UPDATE deliveries SET status='cancelled',error='external interactive session consumes inbox directly' WHERE id=?", (row['id'],))
+            return
     with contextlib.closing(dbs.connect(service['root'])) as db:
         subscription=dbs.require(db,'subscriptions',row['subscription'])
-        standalone_target = (row['target'] == '__standalone__' and bool(subscription.get('execution')))
+        standalone_target = (row['target'] in ('__standalone__', '__interactive__') and bool(subscription.get('execution')))
         ephemeral=dbs.require(db,'ephemera',subscription['execution']) if subscription.get('execution') else None
         if standalone_target:
-            identity={'id':'__standalone__','state':'active','instance':subscription['execution'],
+            identity={'id':row['target'],'state':'active','instance':subscription['execution'],
                       'backend_location':(ephemeral or {}).get('backend_location','hosted'),
                       'provider':(ephemeral or {}).get('provider'),
                       'station':(ephemeral or {}).get('station'),'definition':{}}
@@ -1211,7 +1217,7 @@ async def tool(service, actor, name, body):
                             or any(matches(sub, ev) for sub in subs)
                         )]
         if name == 'spawn_ephemeral':
-            from . import scheduled_ephemera, tool_views as _tool_views
+            from . import tool_views as _tool_views
             text = body.get('text', '')
             if not isinstance(text, str) or not text.strip():
                 raise ValueError('spawn_ephemeral requires text')
@@ -1223,24 +1229,24 @@ async def tool(service, actor, name, body):
                         dbs.put(db, 'stations', station_id, {
                             'id': station_id, 'directory': actor.get('directory', str(Path.home())),
                         })
-            backends = await runtime(service, 'backends')
-            backend_name = body.get('backend') or scheduled_ephemera._default_local_backend(service['config'], backends)
-            cfg = body.get('configuration') or {}
-            job_spec = {
-                'name': body.get('id') or dbs.identifier('spawn'),
-                'brief': text,
-                'backend': backend_name,
-                'station_id': station_id,
-                'instructions': cfg.get('instructions'),
-                'notify_identity': None,
-            }
-            child = await scheduled_ephemera.spawn_standalone(service, job_spec, job_spec['name'], runtime, execution, station_binding)
+            child = await spawn(
+                service, '__interactive__', text, body.get('id') or dbs.identifier('spawn'),
+                backend=body.get('backend'), station_id=station_id,
+                include_history=body.get('include_event_history', False),
+                configuration=body.get('configuration'),
+                parent_job=sender,
+            )
             return _tool_views.job(child)
         if name == 'ephemeral_status':
+            from . import tool_views as _tool_views
             jid = named(body['id'])
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 job = dbs.require(db, 'ephemera', jid)
-            return execution_state.job_view(job, await execution_state.snapshot(service, jid, runtime))
+                current = lifecycle.current_job(db, job)
+            observed = await execution_state.snapshot(service, current['id'], runtime)
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
+            return _tool_views.job(current, observed, requested=job['id'], controls=controls)
         if name == 'read_transcript':
             from . import transcript_cli
             jid = named(body['id'])
@@ -1259,11 +1265,30 @@ async def tool(service, actor, name, body):
                 return {'id': jid, 'format': 'log', 'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 20))}
             return {'id': jid, 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
         if name == 'control_ephemeral':
+            from . import tool_views as _tool_views
             jid = named(body['id'])
             action = body['action']
             if action not in ('pause', 'resume', 'stop', 'delete'):
                 raise ValueError('unsupported control action')
-            return await runtime(service, f'instances/{jid}/{action}', {})
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                job = dbs.require(db, 'ephemera', jid)
+                current = lifecycle.current_job(db, job)
+            observed = await execution_state.control(
+                service, current['id'], action,
+                body.get('operation') or dbs.identifier('control'),
+                runtime, '__interactive__',
+            )
+            new_state = (observed.get('phase') if isinstance(observed, dict) else None) or {
+                'pause': 'paused', 'resume': 'active', 'stop': 'stopped', 'delete': 'deleted',
+            }[action]
+            with dbs.transaction(service['root']) as db:
+                rec = dbs.get(db, 'ephemera', current['id'])
+                if rec is not None:
+                    rec['state'] = new_state
+                    dbs.put(db, 'ephemera', current['id'], rec)
+                    current = rec
+                controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
+            return _tool_views.job(current, observed, requested=job['id'], controls=controls)
         if name == 'send_message':
             if not isinstance(body.get('to'), str) or not body['to']:
                 raise ValueError('recipient is required')
@@ -1307,7 +1332,15 @@ async def tool(service, actor, name, body):
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher') if k in event}, 'accepted': True}
         raise ValueError('unsupported tool for external session: ' + str(name))
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        identity = dbs.require(db, 'identities', actor['identity'])
+        if actor['identity'] == '__interactive__' and actor.get('ephemeral'):
+            identity = {
+                'id': '__interactive__', 'state': 'active', 'station': None,
+                'publish': ['*'],
+                'backend_location': actor.get('locality', 'hosted'),
+                'definition': {'tool_providers': []},
+            }
+        else:
+            identity = dbs.require(db, 'identities', actor['identity'])
     # Native MCP discovery runs during creation/rebinding and must not depend on
     # the worker whose startup it is enabling. Calls still honor runtime holds.
     if identity['state']=='deleted' or (not catalog_request and identity['state']!='active'):
@@ -2098,7 +2131,7 @@ def job_binding(service, record):
             temporary.replace(registry)
     if record.get('parent_knowledge', 'none') != 'none' and 'knowledgetrees' in binding.get('mcp', {}):
         with contextlib.closing(dbs.connect(service['root'])) as db:
-            owner = dbs.require(db, 'identities', record['parent'])
+            owner = None if record['parent'] == '__interactive__' else dbs.require(db, 'identities', record['parent'])
         parent_tree = parentage.directory(service['root'], record, owner) / '.knowledge'
         environment = binding['mcp']['knowledgetrees']['environment']
         registry = Path(environment['KT_CONFIG'])
@@ -2208,7 +2241,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         dbs.put(db, 'ephemera', ident, current)
         record = current
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        current_parent = dbs.require(db, 'identities', record['parent'])
+        current_parent, _, _ = parentage.resolve(db, record['parent'], record.get('parent_job'))
     if current_parent['state'] != 'active':
         with contextlib.suppress(Exception):
             await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)

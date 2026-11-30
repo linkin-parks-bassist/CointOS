@@ -12,7 +12,7 @@ def job(record, observed=None, *, requested=None, subscriptions=None, controls=N
             'state_source':'runtime' if observed else record.get('state_source','admission'),
             'runtime_revision':observed.get('revision',record.get('runtime_revision')),
             'lifecycle_stream':'agent.lifecycle.'+origin if origin else None}
-    for key in ('parent','parent_job','request','backend','station','admission','held','completion','parent_knowledge','include_history','error'):
+    for key in ('parent','parent_job','request','backend','station','admission','held','completion','parent_knowledge','notify_parent','include_history','error'):
         if key in record and (record[key] is None or type(record[key]) in (str,int,float,bool)):
             view[key]=record[key]
     if record.get('parent_job'):

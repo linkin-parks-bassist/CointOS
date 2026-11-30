@@ -1,4 +1,5 @@
 """Immediate job parentage, distinct from the owning persistent identity."""
+from pathlib import Path
 from . import storage as dbs, lifecycle, context, spawning
 
 
@@ -17,13 +18,35 @@ def owns(actor, child, db):
 
 
 def resolve(db, identity, parent_job=None):
-    owner = dbs.require(db, 'identities', identity)
     stations = {item['id']: item for item in dbs.objects(db, 'stations')}
-    if parent_job is None:
-        return owner, stations, None
-    job = lifecycle.current_job(db, dbs.require(db, 'ephemera', parent_job))
-    if job['parent'] != identity:
-        raise ValueError('parent job belongs to another identity')
+    if identity == '__interactive__':
+        if parent_job is None:
+            raise ValueError('interactive parent requires parent_job')
+        job = lifecycle.current_job(db, dbs.require(db, 'ephemera', parent_job))
+        if job.get('parent') != '__interactive__':
+            raise ValueError('parent job belongs to another identity')
+        if job.get('driver') == 'external':
+            station_id = job.get('station')
+            if not station_id:
+                directory = job.get('directory', str(Path.home()))
+                station_id = 'interactive_' + dbs.digest(directory)[:12]
+            state = 'active' if job.get('state') in ('active', 'running', 'idle', 'queued', 'waiting') else job.get('state', 'stopped')
+            parent = {
+                'id': '__interactive__',
+                'state': state,
+                'station': station_id,
+                'backend': job.get('backend'),
+                'definition': {},
+            }
+            return parent, stations, job
+        owner = {'id': '__interactive__', 'state': 'active', 'definition': {}}
+    else:
+        owner = dbs.require(db, 'identities', identity)
+        if parent_job is None:
+            return owner, stations, None
+        job = lifecycle.current_job(db, dbs.require(db, 'ephemera', parent_job))
+        if job['parent'] != identity:
+            raise ValueError('parent job belongs to another identity')
     options = job['options']
     # Use the actual delegated station/tool ceiling, never the broader owner's,
     # while preserving live tightening of station locality and protected roots.

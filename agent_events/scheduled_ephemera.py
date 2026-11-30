@@ -144,6 +144,11 @@ def list_jobs(root):
 
 async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, station_binding_fn):
     """Spawn a standalone scheduled ephemeral directly against its station and backend."""
+    cfg = job.get('configuration')
+    if isinstance(cfg, dict):
+        unsupported = set(cfg) - {'instructions'}
+        if unsupported:
+            raise ValueError('spawn_standalone does not support configuration keys: ' + ', '.join(sorted(unsupported)))
     ident = execution_fn(service, 'standalone:' + job['name'] + ':' + operation)
     backends = await runtime_fn(service, 'backends')
     backend_name = job['backend']

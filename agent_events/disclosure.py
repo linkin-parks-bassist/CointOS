@@ -46,7 +46,7 @@ def readable(db, event, location, provider=None):
 
 
 def require_route(db, event, target, execution=None):
-    identity = dbs.require(db, 'identities', target)
+    identity = {'id': target, 'backend_location': 'hosted'} if target in ('__interactive__', '__standalone__') else dbs.require(db, 'identities', target)
     loc = execution_location(db, identity, execution)
     prov = execution_provider(db, identity, execution)
     if not readable(db, event, loc, prov):
