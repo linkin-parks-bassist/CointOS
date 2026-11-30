@@ -1393,6 +1393,7 @@ async def tool(service, actor, name, body):
         record=obligations.finish(service['root'],actor['identity'],body['id'])
         return {key:record[key] for key in ('id','identity','state','finished_at') if key in record}
     if name == 'read_previous_transcript':
+        from . import transcript_cli
         with contextlib.closing(dbs.connect(service['root'])) as db:
             allowed = [item for item in dbs.objects(db, 'previous_transcripts')
                 if item['identity'] == actor['identity'] and (not actor['ephemeral']
@@ -1403,8 +1404,30 @@ async def tool(service, actor, name, body):
         if selected.get('native'):
             data=await runtime(service,'instances/'+selected['execution']+'/transcript')
             inputs=await runtime(service,'instances/'+selected['execution']+'/requests')
-            return {**data,'unfinished_inputs':[r for r in inputs if r['state'] not in ('complete','cancelled')]}
-        return json.loads(Path(selected['path']).read_text())
+            raw = {**data,'unfinished_inputs':[r for r in inputs if r['state'] not in ('complete','cancelled')]}
+        else:
+            raw = json.loads(Path(selected['path']).read_text())
+        fmt = body.get('format') or ('log' if ('format' not in body and 'index' not in body and 'limit' not in body) else body.get('format', 'log'))
+        if fmt == 'raw':
+            return raw
+        messages = (raw.get('data') or raw).get('messages', []) if isinstance(raw, dict) else raw
+        total_turns = len(transcript_cli._unwrap_messages(messages))
+        unfinished = raw.get('unfinished_inputs', []) if isinstance(raw, dict) else []
+        if fmt == 'log':
+            return {
+                'execution': selected['execution'],
+                'format': 'log',
+                'total_turns': total_turns,
+                'unfinished_inputs': unfinished,
+                'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 25)),
+            }
+        return {
+            'execution': selected['execution'],
+            'format': fmt,
+            'total_turns': total_turns,
+            'unfinished_inputs': unfinished,
+            'transcript': transcript_cli.format_transcript(messages, fmt=fmt),
+        }
     if name in ('schedule_event', 'schedules', 'cancel_schedule', 'pause_schedule', 'resume_schedule'):
         if actor['ephemeral']:
             raise ValueError('persistent schedules require a persistent identity')

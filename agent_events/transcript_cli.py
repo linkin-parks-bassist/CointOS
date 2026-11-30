@@ -162,8 +162,8 @@ def format_transcript(messages, fmt: str = 'text') -> str:
     return '\n\n'.join(blocks)
 
 
-def format_turn_log(messages, index: int | None = None, limit: int = 20) -> str:
-    """Format either an indexed one-line turn summary or full details for one turn."""
+def format_turn_log(messages, index: int | None = None, limit: int = 20, max_part_chars: int = 4000) -> str:
+    """Format either an indexed one-line turn summary or bounded details for one turn."""
     normalized = [_normalize_message(m, i) for i, m in enumerate(_unwrap_messages(messages))]
     if index is not None:
         if index < 0 or index >= len(normalized):
@@ -174,18 +174,18 @@ def format_turn_log(messages, index: int | None = None, limit: int = 20) -> str:
         for part in item['parts']:
             ptype = part['type']
             if ptype == 'text' and part['text']:
-                lines.append(part['text'])
+                lines.append(_stringify(part['text'], max_part_chars))
             elif ptype == 'reasoning' and part['text']:
-                lines.append(f'[reasoning] {part["text"]}')
+                lines.append(f'[reasoning] {_stringify(part["text"], max_part_chars)}')
             elif ptype == 'tool':
                 status = f' ({part["status"]})' if part.get('status') else ''
                 lines.append(f'[tool: {part["name"]}{status}]')
                 if part.get('input') is not None:
-                    lines.append(f'  input: {_stringify(part["input"])}')
+                    lines.append(f'  input: {_stringify(part["input"], max_part_chars)}')
                 if part.get('output') is not None:
-                    lines.append(f'  output: {_stringify(part["output"])}')
+                    lines.append(f'  output: {_stringify(part["output"], max_part_chars)}')
                 if part.get('error') is not None:
-                    lines.append(f'  error: {_stringify(part["error"])}')
+                    lines.append(f'  error: {_stringify(part["error"], max_part_chars)}')
             elif ptype == 'file':
                 lines.append(f'[file: {part["filename"]}]')
         return '\n'.join(lines)
