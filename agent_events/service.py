@@ -500,7 +500,16 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         if guidance not in projection['context']['instructions']:
             projection['context']['instructions']+=guidance
         projection['context']['preserve_native_history'] = True
-        job_request = {'id': request_id, **projection, 'text': text, 'mode': 'inject'}
+        prompt_text = text
+        if evaluation is None and condition is None and 'complete_job' not in prompt_text:
+            parent_label = parent_job or identity
+            prompt_text = (
+                prompt_text.rstrip()
+                + f'\n\n[CointOS Child Job — parent: `{parent_label}`]\n'
+                + f'When your task is finished, you MUST call `complete_job(result="...")` with a concise factual completion report so `{parent_label}` receives your result and this job closes cleanly. '
+                + 'Ending your assistant turn without calling `complete_job` leaves this job hanging idle with no report.'
+            )
+        job_request = {'id': request_id, **projection, 'text': prompt_text, 'mode': 'inject'}
         record = {
             'id': ident, 'fingerprint': fingerprint, 'intent': intent, 'options': options,
             'backend': selected_backend, 'backend_location': options['backend_location'],
