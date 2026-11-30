@@ -1412,7 +1412,18 @@ async def tool(service, actor, name, body):
             return raw
         messages = (raw.get('data') or raw).get('messages', []) if isinstance(raw, dict) else raw
         total_turns = len(transcript_cli._unwrap_messages(messages))
-        unfinished = raw.get('unfinished_inputs', []) if isinstance(raw, dict) else []
+        raw_unfinished = raw.get('unfinished_inputs', []) if isinstance(raw, dict) else []
+        unfinished = [
+            {
+                'id': r.get('id'),
+                'state': r.get('state'),
+                'mode': r.get('mode'),
+                'created_at': r.get('created_at'),
+                'text': transcript_cli._stringify(r.get('text', ''), 500),
+            }
+            if isinstance(r, dict) else r
+            for r in raw_unfinished[-10:]
+        ]
         if fmt == 'log':
             return {
                 'execution': selected['execution'],
