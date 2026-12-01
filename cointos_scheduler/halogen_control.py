@@ -15,6 +15,10 @@ import time
 # Conservative cache-only default for volatile Python owner metadata.
 # Bounds exited-client retention without imposing a job/session limit.
 DEFAULT_MAX_OWNERS = 64
+# If the engine sends no progress/token within this window, it is likely
+# waiting for a pinned KV handle retirement; evict LRU owners to unblock it.
+DEFAULT_STALL_EVICT_SECONDS = 5.0
+DEFAULT_STALL_RETRY_SECONDS = 1.0
 
 
 def _positive_int(value, name, default=None):
@@ -25,6 +29,17 @@ def _positive_int(value, name, default=None):
     parsed = int(value)
     if parsed < 1:
         raise ValueError(f'{name} must be >= 1')
+    return parsed
+
+
+def _positive_float(value, name, default=None):
+    if value is None or value == '':
+        return default
+    if isinstance(value, bool):
+        raise ValueError(f'{name} must be > 0')
+    parsed = float(value)
+    if parsed <= 0:
+        raise ValueError(f'{name} must be > 0')
     return parsed
 
 
@@ -51,7 +66,7 @@ def render(api, tok, body):
     return {'prompt': prompt, 'tokens': tokens}
 
 
-def install(app, tok, engine, max_owners=None, max_tokens=None):
+def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seconds=None):
     # The pinned frontend runs as __main__ and calls install() after
     # client_markers_setup(); its helpers own marker shielding for this tokenizer.
     api = sys.modules['__main__']
@@ -68,6 +83,11 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
         os.environ.get('HALOGEN_CONTROL_MAX_TOKENS') if max_tokens is None else max_tokens,
         'max_tokens',
         None,
+    )
+    stall_evict = _positive_float(
+        os.environ.get('HALOGEN_CONTROL_STALL_EVICT_SECONDS') if stall_evict_seconds is None else stall_evict_seconds,
+        'stall_evict_seconds',
+        DEFAULT_STALL_EVICT_SECONDS,
     )
     owners = OrderedDict()
     active = {}
@@ -220,10 +240,63 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
                 old_handle = state.get(handle_field)
                 next_handle = secrets.randbits(62) + 1
                 released = False
+                admitted = False
+                attempted_evictions = set()
+                eviction_exhausted = False
+                async def evict_one_for_room():
+                    nonlocal cleanup_errors
+                    # Prefer LRU-oldest non-pinned owners; if all other owners are
+                    # bound to idle lanes, fall back to evicting the LRU-oldest other
+                    # owner so Halogen can admit the blocked request.
+                    pinned = set(active.values()) | {lane_owner}
+                    for excluded in (pinned, {lane_owner}):
+                        for candidate in list(owners):
+                            if candidate in excluded or candidate in attempted_evictions:
+                                continue
+                            attempted_evictions.add(candidate)
+                            for lane, current in list(active.items()):
+                                if lane != body['lane'] and current == candidate:
+                                    active.pop(lane, None)
+                            try:
+                                await release_owner(candidate)
+                            except Exception:
+                                cleanup_errors += 1
+                            return True
+                    # Last resort: release this owner's non-resumed pin if it holds
+                    # a second handle (e.g. tail handle during prompt prefill).
+                    other_field = 'handle' if handle_field == 'prompt_handle' else 'prompt_handle'
+                    other_handle = state.get(other_field)
+                    if other_handle and other_handle != old_handle and other_field not in attempted_evictions:
+                        attempted_evictions.add(other_field)
+                        try:
+                            await engine.release(other_handle)
+                        except Exception:
+                            cleanup_errors += 1
+                        else:
+                            state[other_field] = None
+                            if other_field == 'prompt_handle':
+                                state.pop('prompt_tokens', None)
+                        return True
+                    return False
                 async def watch():
-                    nonlocal lost, cache_seen, released
+                    nonlocal admitted, eviction_exhausted, lost, cache_seen, released
+                    wait_timeout = stall_evict
+                    retry_timeout = min(DEFAULT_STALL_RETRY_SECONDS, stall_evict)
                     while True:
-                        event = await progress.get()
+                        if admitted or eviction_exhausted:
+                            event = await progress.get()
+                        else:
+                            try:
+                                event = await asyncio.wait_for(progress.get(), timeout=wait_timeout)
+                            except asyncio.TimeoutError:
+                                if admitted:
+                                    continue
+                                if await evict_one_for_room():
+                                    wait_timeout = retry_timeout
+                                else:
+                                    eviction_exhausted = True
+                                continue
+                        admitted = True
                         cache_seen = event['cache']
                         # A retained-cache miss may replay a bounded tail. Do not
                         # discard a 44k prefix merely because its latest 64 tokens
@@ -251,6 +324,7 @@ def install(app, tok, engine, max_owners=None, max_tokens=None):
                             drafter=1, sample=sample, penalty=penalty,
                             keep=next_handle, keep_end=op == 'think',
                             progress=progress, ctl=ctl):
+                        admitted = True
                         if tid is not None:
                             new.append(tid)
                             if emit is not None and op == 'think':

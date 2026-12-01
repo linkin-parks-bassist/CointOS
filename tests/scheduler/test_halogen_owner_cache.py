@@ -313,3 +313,93 @@ class HalogenOwnerCacheTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((handles_a | handles_b).issubset(set(engine.released)))
         self.assertEqual(set(engine.handles), handles_c)
         self.assertEqual(len(engine.released), len(set(engine.released)))
+
+    async def test_stall_evicts_lru_owners_until_engine_admits_request(self):
+        unblock = asyncio.Event()
+        wait_for_free = False
+        target_handles = 0
+
+        class BlockingPoolEngine(FakeEngine):
+            async def release(self, handle):
+                await super().release(handle)
+                if wait_for_free and len(self.handles) <= target_handles:
+                    unblock.set()
+
+            async def generate(self, ids, maximum, stops, **kw):
+                if wait_for_free:
+                    await unblock.wait()
+                async for item in super().generate(ids, maximum, stops, **kw):
+                    yield item
+
+        engine = BlockingPoolEngine()
+        call = install_fake(engine, max_owners=10, stall_evict_seconds=0.02)
+
+        await self._run_owner_turn(call, 'client-a', list(range(10, 30)))
+        handles_a = set(engine.handles)
+        await self._run_owner_turn(call, 'client-b', list(range(100, 120)))
+        handles_b = set(engine.handles) - handles_a
+        await self._run_owner_turn(call, 'client-c', list(range(200, 220)))
+        handles_c = set(engine.handles) - handles_a - handles_b
+        self.assertEqual((await call('info'))['result']['owners'], ['client-a', 'client-b', 'client-c'])
+
+        # Simulate KV-pool fragmentation requiring client-a and client-b to retire before client-d is admitted.
+        await call('select', lane=0, owner='client-d')
+        wait_for_free = True
+        target_handles = len(handles_c)
+        reply = await call('prefill', lane=0, tokens=list(range(300, 320)), held=0, max_input_tokens=1024)
+        self.assertNotIn('error', reply)
+        self.assertTrue(handles_a.issubset(set(engine.released)))
+        self.assertTrue(handles_b.issubset(set(engine.released)))
+        self.assertTrue(handles_c.issubset(set(engine.handles)))
+        self.assertEqual((await call('info'))['result']['owners'], ['client-c', 'client-d'])
+
+    async def test_admitted_slow_generation_does_not_trigger_stall_eviction(self):
+        async def slow_after_progress(ids, maximum, kw):
+            await asyncio.sleep(0.06)
+
+        engine = FakeEngine(on_generate=slow_after_progress)
+        call = install_fake(engine, max_owners=10, stall_evict_seconds=0.02)
+
+        await self._run_owner_turn(call, 'client-a', list(range(10, 30)))
+        handles_a = set(engine.handles)
+        await call('select', lane=0, owner='client-b')
+        reply = await call('prefill', lane=0, tokens=list(range(100, 120)), held=0, max_input_tokens=1024)
+        self.assertNotIn('error', reply)
+        self.assertEqual((await call('info'))['result']['owners'], ['client-a', 'client-b'])
+        self.assertTrue(handles_a.issubset(set(engine.handles)))
+
+    async def test_stall_eviction_skips_failed_victim_and_evicts_next(self):
+        unblock = asyncio.Event()
+        wait_for_free = False
+        fail_handles = set()
+
+        class PartiallyFailingPoolEngine(FakeEngine):
+            async def release(self, handle):
+                if handle in fail_handles:
+                    raise RuntimeError('transient release failure')
+                await super().release(handle)
+                if wait_for_free and not (handles_b & set(self.handles)):
+                    unblock.set()
+
+            async def generate(self, ids, maximum, stops, **kw):
+                if wait_for_free:
+                    await unblock.wait()
+                async for item in super().generate(ids, maximum, stops, **kw):
+                    yield item
+
+        engine = PartiallyFailingPoolEngine()
+        call = install_fake(engine, max_owners=10, stall_evict_seconds=0.02)
+
+        await self._run_owner_turn(call, 'client-a', list(range(10, 30)))
+        handles_a = set(engine.handles)
+        await self._run_owner_turn(call, 'client-b', list(range(100, 120)))
+        handles_b = set(engine.handles) - handles_a
+
+        fail_handles.update(handles_a)
+        await call('select', lane=0, owner='client-c')
+        wait_for_free = True
+        reply = await call('prefill', lane=0, tokens=list(range(200, 220)), held=0, max_input_tokens=1024)
+        self.assertNotIn('error', reply)
+        self.assertTrue(handles_b.issubset(set(engine.released)))
+        self.assertGreaterEqual((await call('info'))['result']['cache_cleanup_errors'], 1)
+        self.assertNotIn('client-b', (await call('info'))['result']['owners'])
