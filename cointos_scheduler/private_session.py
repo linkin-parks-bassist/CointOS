@@ -196,8 +196,34 @@ def main(argv=None) -> int:
             command += ['run', '--standalone', '--log-level', 'none', *native[1:]]
         else:
             command += ['--standalone', '--log-level', 'none', *native]
+        # Install forwarding before the session starts: a signal that arrives before the
+        # process exists is held and forwarded once it does, never handled by default.
+        previous = {}
+        shutdown = None
+        state = {'process': None, 'pending': []}
+        def stop(signum, _frame):
+            nonlocal shutdown
+            process = state['process']
+            if process is None:
+                state['pending'].append(signum)
+                return
+            if signum in (signal.SIGTERM,signal.SIGHUP):
+                if shutdown is None:
+                    shutdown=threading.Thread(target=processes.stop,args=(process.pid,),kwargs={'process':process,'group':True},daemon=True)
+                    shutdown.start()
+                return
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
+        def restore():
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGWINCH):
+            previous[signum] = signal.signal(signum, stop)
         try:process = subprocess.Popen(command, env=env, start_new_session=True)
         except BaseException:
+            restore()
             call(url,token,'instances/'+binding_id+'/delete',{})
             raise
         read_fd, cleanup_fd = os.pipe()
@@ -208,27 +234,16 @@ def main(argv=None) -> int:
                 pass_fds=(read_fd,), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         except BaseException:
+            restore()
             processes.stop(process.pid,process=process,group=True)
             os.close(cleanup_fd)
             call(url,token,'instances/'+binding_id+'/delete',{})
             raise
         finally:
             os.close(read_fd)
-        previous = {}
-        shutdown = None
-        def stop(signum, _frame):
-            nonlocal shutdown
-            if signum in (signal.SIGTERM,signal.SIGHUP):
-                if shutdown is None:
-                    shutdown=threading.Thread(target=processes.stop,args=(process.pid,),kwargs={'process':process,'group':True},daemon=True)
-                    shutdown.start()
-                return
-            try:
-                os.killpg(process.pid, signum)
-            except ProcessLookupError:
-                pass
-        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGWINCH):
-            previous[signum] = signal.signal(signum, stop)
+        state['process'] = process
+        for signum in state['pending']:
+            stop(signum, None)
         try:
             return process.wait()
         finally:
@@ -237,8 +252,7 @@ def main(argv=None) -> int:
             os.write(cleanup_fd, b'done')
             os.close(cleanup_fd)
             janitor.wait()
-            for signum, handler in previous.items():
-                signal.signal(signum, handler)
+            restore()
 
 
 if __name__ == '__main__':
