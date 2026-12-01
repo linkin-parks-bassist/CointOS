@@ -239,19 +239,27 @@ def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.
         probe_id = f"probe_{int(time.time() * 1000)}"
         pub_req = urllib.request.Request(
             f"{base}/events",
-            data=json.dumps({"stream": PROBE_STREAM, "type": "health.probe", "id": probe_id, "payload": {"ts": time.time()}}).encode("utf-8"),
+            data=json.dumps({"stream": PROBE_STREAM, "type": "health.probe", "id": probe_id, "payload": {"ts": time.time(), "probe_id": probe_id}}).encode("utf-8"),
             method="POST",
             headers=headers,
         )
         with urllib.request.urlopen(pub_req, timeout=timeout) as resp:
             posted = json.loads(resp.read().decode("utf-8"))
+        event_id = posted.get("id")
+        if not isinstance(event_id, str) or not event_id:
+            return False, f"POST /events missing event id for {probe_id}"
         seq = int(posted.get("seq") or 0)
         get_req = urllib.request.Request(f"{base}/events?stream={PROBE_STREAM}&after={max(0, seq - 1)}", headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(get_req, timeout=timeout) as resp:
             items = json.loads(resp.read().decode("utf-8"))
-        if any(isinstance(it, dict) and it.get("id") == probe_id for it in items):
+        if any(
+            isinstance(it, dict)
+            and it.get("id") == event_id
+            and (not isinstance(it.get("payload"), dict) or it["payload"].get("probe_id") in (None, probe_id))
+            for it in items
+        ):
             return True, f"seq={seq}"
-        return False, f"published {probe_id} not returned by GET /events"
+        return False, f"published {event_id} ({probe_id}) not returned by GET /events"
     except Exception as exc:
         return False, str(exc)[:200]
 

@@ -246,6 +246,62 @@ class HealthSidecarTests(unittest.TestCase):
             health_sidecar.ensure_knowledge_tree(state)
             self.assertEqual(orient.read_text(encoding='utf-8'), 'custom orientation\n')
 
+    def test_flex_events_pipeline_matches_server_assigned_event_id(self):
+        class _FakeResp:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload).encode('utf-8')
+            def read(self):
+                return self._raw
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        captured = {}
+        def _fake_urlopen(req, timeout=5.0):
+            if req.full_url.endswith('/streams') and req.method == 'POST':
+                return _FakeResp({'id': health_sidecar.PROBE_STREAM})
+            if req.full_url.endswith('/events') and req.method == 'POST':
+                body = json.loads(req.data.decode('utf-8'))
+                captured['op'] = body['id']
+                captured['payload'] = body['payload']
+                # agent-events treats request `id` as idempotency operation key and assigns `evt_<hex>`
+                return _FakeResp({
+                    'id': 'evt_serverassigned1234',
+                    'seq': 42,
+                    'stream': body['stream'],
+                    'type': body['type'],
+                    'payload': body['payload'],
+                })
+            if '/events?stream=' in req.full_url:
+                return _FakeResp([{
+                    'id': 'evt_serverassigned1234',
+                    'seq': 42,
+                    'stream': health_sidecar.PROBE_STREAM,
+                    'type': 'health.probe',
+                    'payload': captured['payload'],
+                }])
+            raise AssertionError(f'unexpected URL {req.full_url}')
+
+        with patch.object(health_sidecar.urllib.request, 'urlopen', side_effect=_fake_urlopen):
+            ok, info = health_sidecar.flex_events_pipeline('http://127.0.0.1:4222', 'tok')
+        self.assertTrue(ok, info)
+        self.assertEqual(info, 'seq=42')
+        self.assertEqual(captured['payload'].get('probe_id'), captured['op'])
+
+        # Missing event from GET /events still fails cleanly
+        def _fake_urlopen_missing(req, timeout=5.0):
+            if req.full_url.endswith('/streams'):
+                return _FakeResp({'id': health_sidecar.PROBE_STREAM})
+            if req.full_url.endswith('/events') and req.method == 'POST':
+                return _FakeResp({'id': 'evt_missing999', 'seq': 43})
+            return _FakeResp([])
+
+        with patch.object(health_sidecar.urllib.request, 'urlopen', side_effect=_fake_urlopen_missing):
+            ok2, info2 = health_sidecar.flex_events_pipeline('http://127.0.0.1:4222', 'tok')
+        self.assertFalse(ok2)
+        self.assertIn('evt_missing999', info2)
+
 
 if __name__ == '__main__':
     unittest.main()
