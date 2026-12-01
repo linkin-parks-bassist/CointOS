@@ -364,6 +364,47 @@ def probe_http(url: str, token: str | None = None, timeout: float = 5.0) -> tupl
         return False, str(exc)[:200]
 
 
+def is_unit_intentionally_stopped(unit: str, *, timeout: float = 5.0) -> bool:
+    """Return True when a systemd user unit is cleanly stopped (loaded, inactive/dead, Result=success).
+
+    Used so intentionally stopped local inference (e.g. while a user GPU benchmark holds /dev/kfd)
+    does not trigger false-positive critical `service.unresponsive` alerts. Fails safe (False) on
+    failed units, active/activating units, or systemctl errors.
+    """
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return False
+    try:
+        proc = subprocess.run(
+            [
+                systemctl,
+                "--user",
+                "show",
+                unit,
+                "--property=LoadState,ActiveState,SubState,Result",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except Exception:
+        return False
+    if proc.returncode != 0:
+        return False
+    props: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            props[k.strip()] = v.strip()
+    return (
+        props.get("LoadState") == "loaded"
+        and props.get("ActiveState") == "inactive"
+        and props.get("SubState") == "dead"
+        and props.get("Result") == "success"
+    )
+
+
 def check_kv_cache_misses(
     runtime_db: Path,
     last_rowid: int,
@@ -704,6 +745,8 @@ class HealthSidecar:
             if ok and name == "agent-events":
                 ok, info = flex_events_pipeline(DEFAULT_EVENTS_URL, ev_tok, timeout=5.0)
             if ok:
+                self._unresponsive_since.pop(name, None)
+            elif name == "halogen" and is_unit_intentionally_stopped("agent-inference.service"):
                 self._unresponsive_since.pop(name, None)
             else:
                 since = self._unresponsive_since.setdefault(name, now)
