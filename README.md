@@ -1,41 +1,32 @@
 # CointOS
 
-CointOS is a Linux-native operating environment for persistent, event-driven AI agents. It gives long-lived agents their own identities, private knowledge trees, stations, messaging and event streams, so they can run reliably across restarts and stay confined to explicit workspace boundaries. CointOS can drive agents through externally hosted backends on its own, or use the standalone CointOS Scheduler for local and hosted inference.
+CointOS runs AI agents that stay alive on a Linux machine for weeks or months, where an ordinary coding assistant lasts for one chat session. Each agent has a stable identity, a private knowledge tree it keeps notes in, a set of event streams it subscribes to, and a mailbox for messages from you and from other agents. When something the agent cares about happens, such as a file changing in a watched folder, a cron timer firing, a Telegram message arriving or another agent writing to it, CointOS wakes the agent with that event in its context. The agent then works in its own OpenCode session until it goes idle again. Sessions, pending inputs and pause/stop holds are stored in SQLite, so a reboot or a crashed controller interrupts an agent's work without losing it.
 
-The **CointOS Scheduler** (`cointos_scheduler`) is a pre-emptive, priority-weighted, time-slice based inference scheduler and KV-cache manager. It aims to create an impression of long-term parallelism by mimicking traditional CPU scheduling at much larger scales, including timescale. It is deliberately standalone for modularity: CointOS reaches it only through the public `cointos_scheduler.client` contract, and the scheduler runs with CointOS stopped or absent.
+The repository contains two programs that run as separate services.
 
-## What It Does
+**CointOS** (`cointos`) is the agent environment. It decides who the agents are, what they may touch, which events reach them and when they should wake.
 
-- **Persistent identities and one-job ephemera**: Run long-lived agents with their own private knowledge trees, subscriptions, and explicit pause/stop holds, and let them recursively spawn short-lived ephemeral child jobs with scoped grants and explicit completion reporting.
-- **Pluggable event streams and semantic triggers**: Drive agents from filesystem watches, interval/calendar/cron timers, machine startup, Telegram bot updates, custom poll modules, or agent-created durable streams. Plain-English conditions can trigger two-stage evaluation where an ephemeral evaluator inspects evidence before emitting a derived event.
-- **Durable execution with native sessions**: Each managed agent runs inside an independent OpenCode daemon whose canonical transcript and tool results survive controller restarts. Execution state, holds, input acceptance, and lifecycle transitions are persisted in SQLite WAL.
-- **Stations and Linux confinement**: Separate where an agent works from who it is. Stations define working directories, tool grants, and filesystem boundaries enforced with Linux Landlock and optional bubblewrap (`bwrap`) root masking.
-- **Local and hosted inference scheduling**: Route agents to hosted OpenAI-compatible APIs or local inference backends, including an optional standalone Halogen container engine with step-level preemption and KV-cache prefix reuse.
-- **Live inspection and private local sessions**: Attach directly to a running native OpenCode TUI, monitor live event and lifecycle state from the terminal or authenticated local web dashboard, or launch `cointos-private` for a local-only OpenCode session backed by an in-memory database and `/dev/shm` tmpfs storage.
+**The CointOS Scheduler** (`cointos_scheduler`) runs the agents' OpenCode sessions and shares inference capacity between them. It treats agents the way an operating system treats processes: every agent has a priority and a weight, the scheduler hands out time slices of generation, it can pre-empt a running agent between generation steps, and it keeps each agent's KV cache so that a paused agent resumes without recomputing its prompt. Because this happens over minutes and hours, a single local model can serve many agents that all appear to be running at once. The scheduler has its own authenticated HTTP API and also runs with CointOS stopped or absent. CointOS reaches it only through `cointos_scheduler.client`, and a deployment whose agents all use hosted APIs can leave the scheduler out.
 
-## Architecture
+## Concepts
 
-CointOS is split into two packages with a strict boundary. `cointos` is the CointOS environment: identities, stations, messaging and event policy. `cointos_scheduler` is the standalone CointOS Scheduler. CointOS consumes the scheduler exclusively through its authenticated HTTP client (`cointos_scheduler.client`) and never imports scheduler internals; a CointOS deployment with externally hosted agents needs no scheduler at all.
+**Identities** are the persistent agents. An identity outlives any process, scheduler handle or native session that happens to be running it, so its knowledge, subscriptions and holds carry over when the backing worker is replaced. Pausing or stopping an identity is an explicit hold that survives restarts.
 
-### `cointos_scheduler` — The CointOS Scheduler
+**Ephemera** are one-job agents with no persistent identity. An identity can spawn one to do a piece of work, ephemera can spawn their own children, and each job reports a result to its parent when it finishes. Grants to the parent's knowledge and tools are scoped per job.
 
-`cointos_scheduler` is a pre-emptive, priority-weighted, time-slice based inference scheduler and KV-cache manager. It creates an impression of long-term parallelism by mimicking traditional CPU scheduling at much larger scales, including timescale. It is the sole authority for execution lifecycle state, native worker processes, and inference scheduling, with no identity or event policy of its own:
+**Stations** describe where an agent works: a working directory, the tools and MCP servers it has, and any filesystem limits. A station is separate from the identity, so one agent can move between stations and several agents can share one. Access is permissive by default. Explicit restrictions are enforced with Linux Landlock, and protected directories can be hidden entirely with bubblewrap (`bwrap`).
 
-- **Controller and durable store** (`service.py`, `store.py`, `execution_status.py`): Exposes an authenticated HTTP API (`POST /instances`, `/inputs`, `/control`, `/status`, `/events` SSE lifecycle stream, `/metrics`) backed by SQLite WAL. Tracks queued, active, interrupted, and terminal states and preserves explicit holds across restarts.
-- **Native workers and context projection** (`worker.py`, `context.py`, `processes.py`): Supervises independent OpenCode daemons, reconciles canonical transcripts and tool results on recovery, projects episode-anchored context windows for prefix-cache reuse, and cancels unattended interactive prompts automatically.
-- **Station confinement** (`confinement.py`, `sandbox.py`): Enforces explicit path restrictions via Linux Landlock and masks forbidden directory roots with `bwrap` user/mount/PID namespaces.
-- **Inference scheduling and local engine** (`scheduler.py`, `model.py`, `control_socket.py`, `native_http.py`, `engine.py`, `halogen_control.py`, `inference_control.py`): Supports both ordinary OpenAI-compatible request backends (`mode: "request"`) and step-preemption native backends (`mode: "step"`) supervised via `cointos_scheduler.engine`.
-- **External and private local clients** (`local_client.py`, `private_session.py`, `privacy.py`): Allows independently running OpenCode clients to share the scheduler's local inference capacity via `driver: "external"` without persisting diagnostics.
+**Event streams** carry everything that wakes an agent. Built-in sources cover filesystem watches, interval, calendar and cron timers, machine startup, Telegram bots and custom Python poll modules, and agents can create their own durable streams and publish into them. A subscription can also carry a plain-English condition. In that case CointOS first launches a short-lived evaluator agent to check the evidence, and only a confirmed report produces the event that wakes the subscriber.
 
-### `cointos` — CointOS Identities, Stations, and Event Streams
+**Backends** are where inference happens. A backend can be any OpenAI-compatible endpoint, hosted or local, served by ordinary requests. A local engine that supports step-level control, such as the bundled Halogen container, additionally lets the scheduler pre-empt generation and reuse KV-cache prefixes. An identity can be restricted to local providers, which also keeps its semantic evaluators on local backends.
 
-`cointos` is the CointOS environment itself. It layers persistent agency and policy on top of an optional scheduler:
+You can watch all of this live. `cointos tui` attaches to an agent's running OpenCode session, `cointos monitor` shows its events and lifecycle in the terminal, and an authenticated local web dashboard shows queues, generation speed and GPU memory across all agents. `cointos-private` starts a standalone OpenCode session on the local scheduler that keeps its database in memory and its files in `/dev/shm`, so nothing from it is written to disk.
 
-- **Identities, stations, and durable messaging** (`service.py`, `storage.py`, `context.py`, `grants.py`, `knowledge.py`): Manages persistent identities, private knowledge trees, station grants, caller-bound MCP tools, addressed agent-to-agent and user messaging, and ongoing user obligations.
-- **Ephemeral jobs and lifecycle routing** (`spawning.py`, `parentage.py`, `job_lifecycle.py`, `lifecycle.py`, `execution.py`): Reconciles desired control intents against scheduler state, spawns recursive one-job children with parent-scoped idempotency, and routes completion, context-exhaustion, and worker-death events.
-- **Event sources, streams, and semantic triggers** (`sources.py`, `cron.py`, `event_resources.py`, `scheduled_ephemera.py`): Polls filesystem snapshots, timezone-aware timers/cron schedules, Linux boot events, Telegram bots, and custom Python poll modules; supports agent-created streams and two-stage semantic evaluation.
-- **Transports, interactive harnesses, and portability** (`transports.py`, `telegram.py`, `interactive_mcp.py`, `opencode_mcp.py`, `codex_mcp.py`, `bundles.py`, `handoff.py`): Handles external delivery, session-aware stdio MCP registration for OpenCode and Codex, and portable bundle import/export with guarded ownership handoff.
-- **Operator visibility** (`dashboard.py`, `dashboard_session.py`, `monitor.py`, `trial.py`, `transcript_cli.py`): Provides the authenticated local web dashboard, terminal monitor, native TUI attachment, and `cointos` CLI.
+## How the code is organised
+
+`cointos_scheduler/` owns execution. `service.py` is the HTTP controller and `store.py` its SQLite WAL store, which together are the single authority on whether an agent's work is queued, active, interrupted or finished. `worker.py` supervises the OpenCode daemons and reconciles their transcripts after a crash, `context.py` builds the context window each agent sees so that cache prefixes stay reusable, `scheduler.py` decides who generates next, and `control_socket.py`, `engine.py` and `halogen_control.py` drive the step-capable local engine. `confinement.py` and `sandbox.py` apply Landlock and `bwrap`. `local_client.py` and `private_session.py` let independently launched OpenCode clients share the scheduler's local capacity.
+
+`cointos/` owns policy. `service.py` holds identities, subscriptions, messaging and the MCP tools agents call, `sources.py` and `cron.py` produce events, `event_resources.py` manages agent-created streams, and `execution.py` turns what CointOS wants each agent to be doing into commands for the scheduler. `spawning.py`, `parentage.py` and `job_lifecycle.py` handle ephemera, `telegram.py` and `transports.py` deliver messages outside the machine, `bundles.py` and `handoff.py` export and import agents between installations, and `dashboard.py`, `monitor.py` and `cli.py` provide the operator views.
 
 ## Install
 
@@ -112,7 +103,7 @@ Starter templates live in `examples/`:
 - `examples/runtime-native.json` and `examples/inference.json`: Step-preemption local backend (`cointos_scheduler.control_socket`) paired with the standalone Halogen container on port `8731`.
 - `examples/events.json` and `examples/identity.json`: Minimal CointOS service and identity definitions.
 
-Identities marked `local_only` reject hosted inference backends and constrain semantic evaluators to local backends as well. Optional privacy policies (`privacy: {diagnostics: false, completed_turns: "retain" | "discard"}`) suppress diagnostic log copies and reclaim SQLite space while retaining unfinished work.
+An identity or station with `allowed_providers: ["local"]` rejects hosted inference backends and keeps its semantic evaluators on local backends as well (the older `local_only: true` flag is accepted and converted to this). Optional privacy policies (`privacy: {diagnostics: false, completed_turns: "retain" | "discard"}`) suppress diagnostic log copies and reclaim SQLite space while retaining unfinished work.
 
 ## Day-to-Day Operation
 
@@ -190,7 +181,7 @@ setup.py         Build hooks bundling .knowledge leaves into distributions
 
 ## Status and Scope
 
-CointOS is under active development and targets single-host Linux workstations and servers running persistent local or hybrid-hosted agents. It is intentionally **not** a multi-tenant cloud service, a distributed cluster scheduler, or a hosted SaaS control plane. Automated tests exercise CointOS and CointOS Scheduler mechanisms using temporary SQLite state and scripted providers; hardware GPU throughput and sustained external-provider outages are qualified separately.
+CointOS is under active development. It is built for one Linux workstation or server that runs persistent agents on local models, hosted APIs or a mix of both, and it has no support for multiple tenants or for scheduling across several machines. Automated tests exercise CointOS and CointOS Scheduler mechanisms using temporary SQLite state and scripted providers; hardware GPU throughput and sustained external-provider outages are qualified separately.
 
 ## License
 
