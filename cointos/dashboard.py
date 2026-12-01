@@ -13,7 +13,7 @@ _TERMINAL_JOB_PHASES = {'complete', 'failed', 'deleted', 'cancelled', 'stopped'}
 _TOKEN_KEYS = ('prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens')
 _METRIC_KEYS = ('requests', 'completed', 'failed', 'uncertain', 'queued',
                 'wall_seconds_avg', 'first_output_seconds_avg', 'cache_reuse_ratio',
-                'native_decode_tps_avg')
+                'generation_tps_avg')
 _GRANT_KEYS = {'scope', 'mode', 'path', 'access', 'read', 'write', 'execute'}
 _COUNT_KEYS = ('queued', 'running', 'completed', 'failed')
 
@@ -624,11 +624,11 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
   <!-- Compact Unified Instrument Bar -->
   <section class="inst-bar" aria-label="Live telemetry">
     <div class="inst-seg">
-      <div class="inst-top"><span class="inst-k">Decode Speed</span><span id="inst-ewma" class="inst-meta">EWMA —</span></div>
+      <div class="inst-top"><span class="inst-k">Local Generation</span><span id="inst-ewma" class="inst-meta">—</span></div>
       <div class="inst-row">
         <div>
           <div id="inst-tps" class="inst-v">unavailable</div>
-          <div id="inst-tps-sub" class="inst-sub">Last completed native chunk</div>
+          <div id="inst-tps-sub" class="inst-sub">Sum of active local agents</div>
         </div>
         <svg class="spark" viewBox="0 0 76 24" preserveAspectRatio="none" aria-hidden="true">
           <path id="spark-tps-area" class="spark-area" d=""></path>
@@ -895,7 +895,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       if (isNum(ic.reading) && ic.reading > 0) return 'active prefill';
       return 'active · unavailable';
     }
-    if (im && isNum(im.native_decode_tps_avg)) return 'completed avg ' + fmtRate(im.native_decode_tps_avg);
+    if (im && isNum(im.generation_tps_avg)) return (im.location ? im.location + ' ' : '') + 'avg ' + fmtRate(im.generation_tps_avg);
     if (ic && isNum(ic.native_chunk_tps)) return 'last chunk ' + fmtRate(ic.native_chunk_tps);
     return 'unavailable';
   }
@@ -994,13 +994,15 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     const h = t && t.host;
     const mem = t && t.memory;
 
-    // 1. Decode speed
-    $('inst-tps').textContent = g && g.available ? fmtRate(g.native_chunk_tps) : 'unavailable';
-    $('inst-ewma').textContent = 'EWMA ' + (g && g.available && isNum(g.live_ewma_tps) ? g.live_ewma_tps.toFixed(1) : '—');
+    // 1. Local generation: sum of each active local agent's own decode speed
+    const lg = t && t.local_generation;
+    const lgTps = lg && isNum(lg.tps) ? lg.tps : (g && g.available ? 0 : null);
+    $('inst-tps').textContent = isNum(lgTps) ? fmtRate(lgTps) : 'unavailable';
+    $('inst-ewma').textContent = lg && isNum(lg.agents) ? lg.agents + ' active' : '—';
     const qr = g && g.available && (isNum(g.queued) || isNum(g.running)) ? ' · ' + fmtNum(g.queued) + 'Q/' + fmtNum(g.running) + 'R' : '';
-    $('inst-tps-sub').textContent = ((g && g.native_chunk_label) || 'Last completed native chunk') + qr;
-    if (g && g.available && isNum(g.native_chunk_tps)) {
-      tpsHist.push(g.native_chunk_tps);
+    $('inst-tps-sub').textContent = 'Sum of active local agents' + qr;
+    if (isNum(lgTps)) {
+      tpsHist.push(lgTps);
       if (tpsHist.length > MAX_HIST) tpsHist.shift();
       updateSpark('spark-tps-line', 'spark-tps-area', tpsHist, null);
     }
@@ -1034,7 +1036,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     $('inst-reuse').textContent = mt && isNum(mt.cache_reuse_ratio) ? (mt.cache_reuse_ratio * 100).toFixed(1) + '% cache' : 'unavailable';
     $('inst-src').textContent = 'Sources ' + (isNum(src.healthy) ? src.healthy : '—') + '/' + (isNum(src.total) ? src.total : '—');
     const pending = (c.pending_deliveries || 0) + (c.pending_controls || 0);
-    $('inst-rt-sub').textContent = (mt ? 'Avg ' + fmtRate(mt.native_decode_tps_avg) + ' · ' + fmtNum(mt.requests) + ' reqs' : 'Metrics unavailable') + (pending ? ' · ' + pending + ' pending' : '');
+    $('inst-rt-sub').textContent = (mt ? fmtNum(mt.requests) + ' reqs' : 'Metrics unavailable') + (pending ? ' · ' + pending + ' pending' : '');
   }
 
   function renderCards(data) {
@@ -1217,7 +1219,6 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     };
     const tok = (mt && mt.tokens && mt.tokens.total) || {};
     addKv('Runtime EWMA', g && g.available ? fmtRate(g.live_ewma_tps) : 'unavailable', 'Runtime native-chunk EWMA');
-    addKv('Completed Decode Avg', mt && isNum(mt.native_decode_tps_avg) ? fmtRate(mt.native_decode_tps_avg) : 'unavailable');
     addKv('Avg Latency', mt && isNum(mt.wall_seconds_avg) ? mt.wall_seconds_avg.toFixed(2) + 's (first ' + (isNum(mt.first_output_seconds_avg) ? mt.first_output_seconds_avg.toFixed(2) + 's' : '—') + ')' : 'unavailable');
     addKv('Runtime Tokens', isNum(tok.total_tokens) ? fmtCompact(tok.total_tokens) + ' (' + fmtCompact(tok.cached_tokens) + ' cached)' : 'unavailable', isNum(tok.total_tokens) ? tok.total_tokens.toLocaleString() + ' total' : '');
 

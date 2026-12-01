@@ -71,7 +71,7 @@ class MetricsCollectorTests(unittest.TestCase):
         self.assertEqual(result['total_tokens'], 250)
         self.assertEqual(result['cached_tokens'], 120)
         self.assertAlmostEqual(result['cache_reuse_ratio'], 0.6)
-        self.assertAlmostEqual(result['tokens_per_second'], 25.0)
+        self.assertAlmostEqual(result['generation_tps'], 50 / (2.0 - 0.35))
 
         serialized = json.dumps(result)
         for forbidden in (prompt_secret, content_secret, cred_secret):
@@ -139,7 +139,7 @@ class MetricsCollectorTests(unittest.TestCase):
         self.assertIsNone(r3['total_tokens'])
         self.assertIsNone(r3['cached_tokens'])
         self.assertIsNone(r3['cache_reuse_ratio'])
-        self.assertIsNone(r3['tokens_per_second'])
+        self.assertIsNone(r3['generation_tps'])
 
     def test_queued_and_uncertain_states_never_invent_throughput(self):
         for state in ('queued', 'uncertain', 'failed'):
@@ -147,12 +147,12 @@ class MetricsCollectorTests(unittest.TestCase):
             metrics.observe(m, b'data: {"usage":{"prompt_tokens":50,"completion_tokens":25,"total_tokens":75}}\n', 0.5)
             res = metrics.finish(m, 1.0, state)
             self.assertEqual(res['state'], state)
-            self.assertIsNone(res['tokens_per_second'])
+            self.assertIsNone(res['generation_tps'])
 
         # Complete without usage also never invents throughput or reuse ratio.
         m_empty = metrics.new('inf-2', instance='run-a', backend='local-llm', location='local')
         res_empty = metrics.finish(m_empty, 1.5, 'complete')
-        self.assertIsNone(res_empty['tokens_per_second'])
+        self.assertIsNone(res_empty['generation_tps'])
         self.assertIsNone(res_empty['cache_reuse_ratio'])
 
     def test_non_streaming_json_payload_supported(self):

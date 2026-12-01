@@ -76,6 +76,13 @@ def instances(raw):
     return result
 
 
+def local_generation(agents):
+    """Total local generation speed: the sum of each actively decoding local agent's own speed."""
+    speeds=[item['active_decode_tps'] for item in agents.values()
+            if item.get('active') and item.get('active_decode_tps') is not None]
+    return {'tps':sum(speeds) if speeds else None,'agents':len(speeds)}
+
+
 def memory(raw):
     raw=raw if isinstance(raw,dict) else {}
     return {'available':raw.get('available') is True,
@@ -96,9 +103,10 @@ async def snapshot(service):
                 except Exception:return {}
             machine,raw=await asyncio.gather(asyncio.to_thread(host),runtime())
             raw=raw if isinstance(raw,dict) else {}
+            agents=instances(raw.get('instances'))
             view={'sampled_at':time.time(),'host':machine,'generation':generation(raw.get('generation')),
                   'memory':memory(raw.get('memory')),'scheduler':scheduler_view(raw.get('scheduler')),
-                  'instances':instances(raw.get('instances'))}
+                  'instances':agents,'local_generation':local_generation(agents)}
             service['dashboard_telemetry']=(time.monotonic(),view)
             return view
         task=service['dashboard_telemetry_task']=asyncio.create_task(collect())

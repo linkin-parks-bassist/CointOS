@@ -36,9 +36,17 @@ def _summary(raw):
     result['native_decode_tps']=count/seconds if count is not None and seconds else None
     prompt, cached = result['prompt_tokens'], result['cached_tokens']
     result['cache_reuse_ratio'] = cached / prompt if cached is not None and prompt else None
-    output, wall = result['completion_tokens'], result['wall_seconds']
-    result['tokens_per_second'] = (output / wall if result['state'] == 'complete'
-                                   and output is not None and wall else None)
+    # Generation speed of this one request: native decode timing when the local runtime reports it,
+    # otherwise output tokens over the time after the first output token (excludes queueing and prefill).
+    output, wall, first = result['completion_tokens'], result['wall_seconds'], result['first_output_seconds']
+    if result['state'] != 'complete':
+        result['generation_tps'] = None
+    elif result['native_decode_tps'] is not None:
+        result['generation_tps'] = result['native_decode_tps']
+    elif output and wall is not None and first is not None and wall > first:
+        result['generation_tps'] = output / (wall - first)
+    else:
+        result['generation_tps'] = None
     return result
 
 
@@ -148,7 +156,7 @@ def _aggregate(items):
                               sum(item['prompt_tokens'] for item in paired)) if paired else None,
         'wall_seconds_avg': _average(items, 'wall_seconds'),
         'first_output_seconds_avg': _average(items, 'first_output_seconds'),
-        'native_decode_tps_avg':_average(items,'native_decode_tps'),
+        'generation_tps_avg': _average(items, 'generation_tps'),
         'backend': latest.get('backend'), 'location': latest.get('location'),
     }
 
@@ -165,5 +173,7 @@ def snapshot(root):
     totals = _aggregate(records)
     totals.pop('backend')
     totals.pop('location')
+    # A speed averaged across local and hosted agents means nothing; speed is reported per agent.
+    totals.pop('generation_tps_avg')
     return {'totals': totals, 'instances': {
         ident: {'instance': ident, **_aggregate(items)} for ident, items in sorted(groups.items())}}

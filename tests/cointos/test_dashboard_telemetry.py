@@ -30,6 +30,12 @@ class HostTelemetry(unittest.TestCase):
         self.assertFalse(telemetry.scheduler_view(None)['available'])
         self.assertIsNone(telemetry.generation(None)['native_chunk_tps'])
 
+    def test_local_generation_sums_each_active_agent(self):
+        agents=telemetry.instances({'a':{'active':True,'active_decode_tps':40.0},'b':{'active':True,'active_decode_tps':25.5},
+                                    'c':{'active':False,'active_decode_tps':90.0},'d':{'active':True}})
+        self.assertEqual(telemetry.local_generation(agents),{'tps':65.5,'agents':2})
+        self.assertEqual(telemetry.local_generation({}),{'tps':None,'agents':0})
+
 
 class SchedulerControls(unittest.IsolatedAsyncioTestCase):
     async def test_authenticated_dashboard_controls_use_the_runtime_only(self):

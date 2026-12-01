@@ -145,7 +145,7 @@ class LiveTelemetryTests(unittest.TestCase):
                         'totals': {
                             'requests': 3, 'completed': 3, 'failed': 0, 'uncertain': 0, 'queued': 0,
                             'wall_seconds_avg': 1.5, 'first_output_seconds_avg': 0.2,
-                            'cache_reuse_ratio': 0.75, 'native_decode_tps_avg': 55.2,
+                            'cache_reuse_ratio': 0.75, 'generation_tps_avg': 55.2,
                             'tokens': {'total': {'prompt_tokens': 1000, 'completion_tokens': 200, 'total_tokens': 1200, 'cached_tokens': 750},
                                        'latest': {'prompt_tokens': 400, 'completion_tokens': 80, 'total_tokens': 480, 'cached_tokens': 300}},
                         },
@@ -153,7 +153,7 @@ class LiveTelemetryTests(unittest.TestCase):
                             'inst-beta': {
                                 'instance': 'inst-beta', 'backend': 'local', 'location': 'local',
                                 'requests': 2, 'completed': 2, 'failed': 0, 'uncertain': 0, 'queued': 0,
-                                'cache_reuse_ratio': 0.8, 'native_decode_tps_avg': 61.5,
+                                'cache_reuse_ratio': 0.8, 'generation_tps_avg': 61.5,
                                 'tokens': {'total': {'prompt_tokens': 800, 'completion_tokens': 150, 'total_tokens': 950, 'cached_tokens': 640},
                                            'latest': {'prompt_tokens': 400, 'completion_tokens': 80, 'total_tokens': 480, 'cached_tokens': 320}},
                                 'secret_transcript': 'CANARY_METRICS_LEAK',
@@ -192,9 +192,9 @@ class LiveTelemetryTests(unittest.TestCase):
             beta_t = view['telemetry']['instances']['inst-beta']
             self.assertNotIn('active', beta_t)
             beta_m = view['metrics']['instances']['inst-beta']
-            self.assertAlmostEqual(beta_m['native_decode_tps_avg'], 61.5)
+            self.assertAlmostEqual(beta_m['generation_tps_avg'], 61.5)
             self.assertEqual(beta_m['tokens']['latest']['cached_tokens'], 320)
-            self.assertAlmostEqual(view['metrics']['totals']['native_decode_tps_avg'], 55.2)
+            self.assertAlmostEqual(view['metrics']['totals']['generation_tps_avg'], 55.2)
 
             html = dashboard.page()
             self.assertIn('last completed', html)
