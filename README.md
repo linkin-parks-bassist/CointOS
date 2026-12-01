@@ -152,11 +152,11 @@ cointos replies --profile NAME
 
 ## Development and Tests
 
-Run the unit and integration test suites using the repository virtual environment:
+Run the consolidated suites using the repository virtual environment:
 
 ```bash
-.venv/bin/python -m unittest discover -s tests/runtime -p 'test_*.py'
-.venv/bin/python -m unittest discover -s tests/events -p 'test_*.py'
+.venv/bin/python -m unittest discover -s tests/runtime -p 'test_runtime.py'
+.venv/bin/python -m unittest discover -s tests/events -p 'test_events.py'
 ```
 
 To run an opt-in end-to-end smoke test against a real OpenAI-compatible endpoint with a native OpenCode worker and generated workspace content:
