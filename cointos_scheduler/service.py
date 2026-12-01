@@ -519,6 +519,20 @@ def _retire_backend_config(service, instance, backend_name):
     return retire_backend
 
 
+async def _release_compaction_resident(service, instance, backend_name, client_id):
+    if service['closing']:
+        return
+    release_backend = _retire_backend_config(service, instance, backend_name)
+    if release_backend is None:
+        return
+    lock = service['backend_locks'].setdefault(pool_name(release_backend, backend_name), asyncio.Lock())
+    try:
+        async with lock:
+            await asyncio.to_thread(control_socket.release, release_backend, client_id)
+    except Exception:
+        pass
+
+
 def _owns_retire_pending(instance, pending):
     return (
         instance is not None
@@ -1201,6 +1215,8 @@ async def inference(request, service):
             service['pools'].get(active_pool, {}).pop(ident, None)
         if active_future is not None and not active_future.done():
             active_future.cancel()
+        if compacting:
+            await _release_compaction_resident(service, instance, instance['backend'], scheduling_client)
         try:
             if receipts:await receipts.close()
         finally:
