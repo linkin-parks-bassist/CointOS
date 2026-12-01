@@ -359,7 +359,7 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
             return None
         reset_state = dbs.get(db, 'context_resets', identity['id'])
     folder = context.identity_directory(service['root'], identity)
-    config, _ = context.configuration(folder, service['config'].get('global_tree'))
+    config, instructions = context.configuration(folder, service['config'].get('global_tree'))
     threshold = config.get('context_reset_threshold')
     if threshold is None:
         return None
@@ -427,8 +427,9 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
         "jot down any durable facts, active work state, or open threads in your personal knowledge tree. "
         "Do not send Telegram messages unless genuinely needed. Reply briefly once saved."
     )
-    with contextlib.closing(dbs.connect(service['root'])) as db:
-        _, instructions = context.configuration(folder, service['config'].get('global_tree'))
+    continuation = context.validate_continuation_seconds(
+        config.get('continuation_seconds', context.DEFAULT_CONTINUATION_SECONDS)
+    )
     with dbs.transaction(service['root']) as db:
         dbs.put(db, 'context_resets', identity['id'], {
             'id': identity['id'],
@@ -444,6 +445,13 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
         'id': flush_req_id,
         'mode': 'queue',
         'text': flush_text,
-        'context': {'version': 1, 'instructions': instructions, 'messages': [], 'preserve_native_history': True},
+        'context': {
+            'version': 1,
+            'instructions': instructions,
+            'history': [],
+            'wake': '',
+            'preserve_native_history': continuation <= 0,
+            'continuation_seconds': continuation,
+        },
     })
     return {'action': 'flush_queued', 'ratio': ratio, 'flush_request': flush_req_id}
