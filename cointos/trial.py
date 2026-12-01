@@ -27,12 +27,10 @@ def _service_units(profile, targets):
         'messenger': 'cointos-messenger.service',
         'sidecar': 'cointos-health-sidecar.service',
     }
-    aliases = {'events': 'cointos', 'runtime': 'scheduler'}
     if not targets:
         return [unit_map['cointos']]
     resolved = []
     for t in targets:
-        t = aliases.get(t, t)
         if t == 'all':
             for key in ('inference', 'scheduler', 'cointos', 'messenger', 'sidecar'):
                 if unit_map[key] not in resolved:
@@ -142,7 +140,7 @@ def main():
         'status', 'replies', 'pause', 'resume', 'stop', 'tui', 'monitor',
         'handoff', 'rollback', 'transcript', 'log', 'checks',
     ])
-    parser.add_argument('targets', nargs='*', help='optional service targets (events|runtime|inference|messenger|sidecar|all|<unit>.service) or notify text')
+    parser.add_argument('targets', nargs='*', help='optional service targets (cointos|scheduler|inference|messenger|sidecar|all|<unit>.service) or notify text')
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--json', action='store_true', help='print complete JSON output')
     parser.add_argument('--bot', default='default', help='configured bot name for cointos notify')

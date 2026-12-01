@@ -46,16 +46,15 @@ units=home/'.config/systemd/user';units.mkdir(parents=True,exist_ok=True)
 for unit in ('cointos-scheduler@.service', 'cointos@.service'):
     shutil.copyfile(Path(__file__).resolve().parents[1]/'systemd'/unit,units/unit)
 subprocess.run(['systemctl','--user','daemon-reload'],check=True)
-for component,url in [('runtime',rurl),('events',eurl)]:
-    subprocess.run(['systemctl','--user','start','agent-'+component+'@'+name+'.service'],check=True)
+for unit,url,root in [(f'cointos-scheduler@{name}.service',rurl,runtime_root),(f'cointos@{name}.service',eurl,events_root)]:
+    subprocess.run(['systemctl','--user','start',unit],check=True)
     deadline=time.monotonic()+20
     while time.monotonic()<deadline:
         try:
-            root=runtime_root if component=='runtime' else events_root
             token=(root/'token').read_text().strip()
             call(url,token,'health');break
         except (OSError,ValueError):time.sleep(.2)
-    else:raise RuntimeError('profile service did not become healthy: '+component)
+    else:raise RuntimeError('profile service did not become healthy: '+unit)
 token=(events_root/'token').read_text().strip()
 print(json.dumps(call(eurl,token,'imports/check',bundle),indent=2))
 print(json.dumps(call(eurl,token,'imports',bundle),indent=2))
