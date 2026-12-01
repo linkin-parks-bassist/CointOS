@@ -128,6 +128,7 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(second, {
             'events_tombstoned': 0,
             'delivery_requests_scrubbed': 0,
+            'ephemera_compacted': 0,
             'event_files_deleted': 0,
             'obligations_scrubbed': 0,
             'sources_scrubbed': 0,
@@ -296,6 +297,29 @@ class RetentionTests(unittest.TestCase):
         # Result contains metadata-only counts/flags (no strings or payloads).
         for value in result.values():
             self.assertIsInstance(value, (int, bool))
+
+    def test_nonprivate_prune_checkpoints_wal_without_vacuum(self):
+        import time
+
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alice', _make_identity('alice', diagnostics=False))
+            dbs.put(db, 'identities', 'bob', _make_identity('bob', diagnostics=True))
+            ev = svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'bob', 'text': 'hello'}, 'bob', 'op-nonpriv-1', at=10.0,
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('del_nonpriv', ev['id'], 'bob', 'sub_bob', 'accepted', dbs.canonical({'id': 'req_np_1'}), None),
+            )
+        self.service['_last_nonprivate_vacuum_at'] = time.monotonic()
+
+        with mock.patch.object(retention, '_vacuum_and_checkpoint') as vacuum_mock:
+            result = retention.prune(self.service, completed_requests={'req_np_1'})
+
+        self.assertEqual(result['delivery_requests_scrubbed'], 1)
+        self.assertFalse(result['vacuumed'])
+        vacuum_mock.assert_not_called()
 
 
 if __name__ == '__main__':
