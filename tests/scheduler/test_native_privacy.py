@@ -1,4 +1,5 @@
 """Generated private turns leave neither diagnostics nor completed canonical copies."""
+import pytest
 import asyncio
 import contextlib
 from pathlib import Path
@@ -8,6 +9,8 @@ from aiohttp import web
 from cointos_scheduler import service,store,execution_status
 from tests.scheduler.test_runtime import start
 from tests.scheduler.test_injection_boundaries import chunk
+
+pytestmark = pytest.mark.slow
 
 class NativePrivacy(unittest.IsolatedAsyncioTestCase):
     async def test_completed_turn_rotates_and_can_handle_a_second_input(self):

@@ -3,7 +3,7 @@ import contextlib
 import json
 import time
 from pathlib import Path
-from . import context, storage as dbs, job_lifecycle
+from . import context, storage as dbs, job_lifecycle, priorities
 
 
 def current_job(db, subject):
@@ -280,7 +280,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
                     station=dbs.require(db,'stations',identity['station'])
                 body = {'id': new, 'backend': identity['backend'], 'station': binding(service, station, new, context.identity_knowledge(service['root'], identity)),
                     'compaction': compaction, 'priority': identity['definition'].get('priority', 0),
-                    'weight': identity['definition'].get('weight', 1), 'title': identity['definition'].get('name', identity['id'])}
+                    'weight': priorities.identity(service['config'], identity['definition']), 'title': identity['definition'].get('name', identity['id'])}
                 if 'privacy' in identity['definition']:
                     body['privacy'] = identity['definition']['privacy']
                 try:
@@ -380,7 +380,7 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
             'station': binding(service, station, new_id, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),
             'compaction': compaction,
             'priority': identity['definition'].get('priority', 0),
-            'weight': identity['definition'].get('weight', 1),
+            'weight': priorities.identity(service['config'], identity['definition']),
             'title': identity['id'][:1].upper() + identity['id'][1:],
             **({'privacy': identity['definition']['privacy']} if 'privacy' in identity['definition'] else {}),
         }

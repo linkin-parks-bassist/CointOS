@@ -1,4 +1,5 @@
 """Real native job completion with queued input and an explicit pause race."""
+import pytest
 import asyncio
 import contextlib
 from pathlib import Path
@@ -8,6 +9,8 @@ from aiohttp import web
 from cointos_scheduler import service,store,execution_status
 from tests.scheduler.test_runtime import start
 from tests.scheduler.test_injection_boundaries import chunk
+
+pytestmark = pytest.mark.slow
 
 class NativeJobs(unittest.IsolatedAsyncioTestCase):
     async def exercise(self,pause=False):

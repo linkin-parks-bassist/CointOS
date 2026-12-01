@@ -37,13 +37,14 @@ def resolve(db, identity, parent_job=None):
                 'station': station_id,
                 'backend': job.get('backend'),
                 'definition': {},
+                'spawn_class': 'interactive',
             }
             return parent, stations, job
         owner = {'id': '__interactive__', 'state': 'active', 'definition': {}}
     else:
         owner = dbs.require(db, 'identities', identity)
         if parent_job is None:
-            return owner, stations, None
+            return {**owner, 'spawn_class': 'ephemera'}, stations, None
         job = lifecycle.current_job(db, dbs.require(db, 'ephemera', parent_job))
         if job['parent'] != identity:
             raise ValueError('parent job belongs to another identity')

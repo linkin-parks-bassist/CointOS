@@ -1,5 +1,8 @@
 """CointOS weighted-lottery policy distilled into generic data/functions.
 
+Every eligible contender is in one pool: each slice, contender n wins with
+probability weight(n) / sum(weights), so low-weight work is slowed, never
+starved. `priority` is accepted for compatibility and does not affect selection.
 No cumulative usage/debt. Scheduling occurs only between safe backend calls.
 """
 import math
@@ -19,8 +22,6 @@ def pick(contenders, now, slice_seconds, holder=None, since=0):
         validate(item.get('priority', 0), item.get('weight', 1))
     if not eligible:
         return None
-    top = min(item.get('priority', 0) for item in eligible)
-    eligible = [item for item in eligible if item.get('priority', 0) == top]
     current = next((item for item in eligible if item['id'] == holder), None)
     if current and now - since < slice_seconds:
         return holder

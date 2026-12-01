@@ -1,6 +1,8 @@
 """Private launcher abnormal-exit teardown and tmpfs cleanup while runtime is offline."""
 from __future__ import annotations
 
+import pytest
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -15,6 +17,8 @@ import unittest
 from unittest import mock
 
 from cointos_scheduler import private_session
+
+pytestmark = pytest.mark.slow
 
 PROMPT_CANARY = "GENERATED-PRIVATE-PROMPT-CANARY-9812"
 TMPFS_CANARY = "GENERATED-PRIVATE-TMPFS-CANARY-7654"

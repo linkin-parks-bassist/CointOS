@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 import contextlib
 import json
@@ -8,6 +9,8 @@ import unittest
 from aiohttp import web
 from cointos_scheduler import service, store, worker
 from tests.scheduler.test_runtime import start
+
+pytestmark = pytest.mark.slow
 
 
 class History(unittest.IsolatedAsyncioTestCase):

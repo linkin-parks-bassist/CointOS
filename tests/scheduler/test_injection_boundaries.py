@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 import contextlib
 import json
@@ -70,6 +71,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
     async def test_hosted_keeps_provider_response_boundary(self):await self.exercise('hosted')
 
 
+@pytest.mark.slow
 class NativeInjection(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless((Path.home()/'.opencode/bin/opencode').is_file(),'native OpenCode unavailable')
     async def exercise_native(self, reasoning=False):

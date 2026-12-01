@@ -20,7 +20,7 @@ class RevivalUnavailable(ValueError):
 
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
-from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names
+from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
 
 
 def _clean_title(value):
@@ -2031,7 +2031,7 @@ def _identity_instance_payload(service, record, station):
     return {'id': record['instance'], 'backend': record['backend'],
         'station': station_binding(service, station, record['instance'], event_context.identity_knowledge(service['root'], record), lineage=[record['id']]),
         'compaction': record['compaction'],
-        'priority': body.get('priority', 0), 'weight': body.get('weight', 1), 'title': body.get('name', record['id']),
+        'priority': body.get('priority', 0), 'weight': priorities.identity(service['config'], body), 'title': body.get('name', record['id']),
         **({'privacy': body['privacy']} if 'privacy' in body else {}),
         **({'history': body['history']} if 'history' in body else {})}
 
@@ -2064,6 +2064,33 @@ def _cleanup_creating_identity(service, ident, instance):
         if current and current.get('admission', current.get('state')) == 'creating':
             db.execute("DELETE FROM objects WHERE kind='identities' AND id=?", (ident,))
             db.execute("DELETE FROM objects WHERE kind='actors' AND id=?", (instance,))
+
+
+IDENTITY_SCHEDULING_RETRY_SECONDS = 60
+
+
+async def reconcile_identity_scheduling(service):
+    """Push configured identity lottery weights onto live executions once per start."""
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        live = [item for item in dbs.objects(db, 'identities')
+                if item.get('state') not in ('creating', 'deleted') and item.get('admission') != 'creating']
+    try:
+        for record in live:
+            try:
+                await runtime(service, 'instances/' + record['instance'] + '/configuration',
+                              {'weight': priorities.identity(service['config'], record['definition'])})
+            except Exception as error:
+                if not lifecycle.not_found(error):
+                    raise
+    except Exception as error:
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db, 'service_status', 'identity_scheduling',
+                    {'ok': False, 'error': str(error), 'at': time.time()})
+        service['identity_scheduling_retry_at'] = time.monotonic() + IDENTITY_SCHEDULING_RETRY_SECONDS
+        return
+    with dbs.transaction(service['root']) as db:
+        dbs.put(db, 'service_status', 'identity_scheduling', {'ok': True, 'at': time.time()})
+    service['identity_scheduling_synced'] = True
 
 
 async def reconcile_creating_identities(service):
@@ -2618,6 +2645,8 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
         with dbs.transaction(service['root']) as db:
             db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
     await reconcile_creating_identities(service)
+    if not service.get('identity_scheduling_synced') and time.monotonic() >= service.get('identity_scheduling_retry_at', 0):
+        await reconcile_identity_scheduling(service)
     await reconcile_backend_changes(service)
     await execution_state.reconcile_controls(service,runtime)
     await reconcile_creating_ephemera(service)
@@ -3143,6 +3172,7 @@ def migrate_local_only(root):
 
 
 def application(root, config, url):
+    priorities.validate(config)
     root = dbs.initialize(root)
     migrate_local_only(root)
     service = {'root': root, 'config': {'poll_seconds': 0.25, **config}, 'url': url,

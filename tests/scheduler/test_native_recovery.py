@@ -1,10 +1,13 @@
 """Scripted native recovery must observe the new execution, never old terminal state."""
+import pytest
 import asyncio,contextlib,tempfile,unittest
 from pathlib import Path
 from aiohttp import web
 from cointos_scheduler import service,store,execution_status
 from tests.scheduler.test_runtime import start
 from tests.scheduler.test_injection_boundaries import chunk
+
+pytestmark = pytest.mark.slow
 
 class NativeRecovery(unittest.IsolatedAsyncioTestCase):
     async def test_failed_provider_turn_resumes_in_same_native_session(self):

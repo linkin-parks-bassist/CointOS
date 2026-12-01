@@ -1,10 +1,13 @@
 """A dormant worker wakes on native process death without maintenance polling."""
+import pytest
 import os
 import subprocess
 import threading
 import time
 import unittest
 from cointos_scheduler.worker import _wait_for_commit
+
+pytestmark = pytest.mark.slow
 
 @unittest.skipUnless(hasattr(os,'pidfd_open'),'Linux pidfd required')
 class IdleNativeExit(unittest.TestCase):

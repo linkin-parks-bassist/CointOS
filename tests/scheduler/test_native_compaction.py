@@ -1,4 +1,5 @@
 """Generated provider rejection through the real native compaction lifecycle."""
+import pytest
 import asyncio
 import contextlib
 import json
@@ -9,6 +10,8 @@ from aiohttp import web
 from cointos_scheduler import service,store,worker
 from tests.scheduler.test_runtime import start
 from tests.scheduler.test_injection_boundaries import chunk
+
+pytestmark = pytest.mark.slow
 
 class NativeCompaction(unittest.IsolatedAsyncioTestCase):
     async def test_size_rejection_compacts_and_retains_selected_context(self):

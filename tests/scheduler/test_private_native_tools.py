@@ -1,4 +1,5 @@
 """Qualification test for standard OpenCode private-client MCP/tool roundtrip."""
+import pytest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,6 +13,8 @@ import unittest
 from unittest.mock import patch
 
 from cointos_scheduler import private_session
+
+pytestmark = pytest.mark.slow
 
 PROMPT_MARKER = 'GENERATED-PRIVATE-PROMPT-MARKER'
 MCP_RESULT_MARKER = 'GENERATED-MCP-RESULT-CANARY'

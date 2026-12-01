@@ -1,4 +1,5 @@
 """Permissive-by-default tools, OpenCode permissions, and bubblewrap forbidden-root masking."""
+import pytest
 import os
 from pathlib import Path
 import shutil
@@ -89,6 +90,7 @@ class PermissiveDefaultsAndMasking(unittest.TestCase):
             self.assertEqual(cmd[idx + 2:idx + 4], ['--remount-ro', str(personal)])
             self.assertEqual(cmd[-3:], ['--', '/bin/echo', 'ok'])
 
+    @pytest.mark.slow
     @unittest.skipUnless(_bwrap_available(), 'nested bwrap userns unavailable in this sandbox; run on host')
     def test_bwrap_subprocess_allows_home_exec_and_siblings_but_denies_personal_and_symlinks(self):
         with tempfile.TemporaryDirectory() as td:

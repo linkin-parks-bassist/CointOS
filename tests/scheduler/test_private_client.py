@@ -1,4 +1,5 @@
 """Private launcher storage, restricted credentials and crash cleanup using generated fixtures."""
+import pytest
 import contextlib
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import io
@@ -46,6 +47,7 @@ class PrivateClient(unittest.TestCase):
             self.assertEqual((directory/'data/opencode/log/opencode.log').resolve(),Path('/dev/null'))
             self.assertNotIn('HOSTED-FIXTURE',(directory/'opencode.json').read_text())
 
+    @pytest.mark.slow
     def test_cleanup_after_launcher_crash_kills_child_and_removes_tmpfs_even_when_runtime_is_offline(self):
         with tempfile.TemporaryDirectory(prefix='cointos-private-',dir='/dev/shm') as temp:
             directory=Path(temp);(directory/'sensitive-fixture').write_text('generated')
@@ -100,6 +102,7 @@ Path('''+repr(str(receipt))+''').write_text(json.dumps({'private_directory':str(
             import hashlib,hmac
             self.assertEqual(info['key'],hmac.new(b'ROOT-CONTROL-FIXTURE',create['id'].encode(),hashlib.sha256).hexdigest())
 
+    @pytest.mark.slow
     def test_close_escalates_but_interrupt_preserves_the_private_session(self):
         calls,url=self.runtime_fixture()
         with tempfile.TemporaryDirectory() as temp:

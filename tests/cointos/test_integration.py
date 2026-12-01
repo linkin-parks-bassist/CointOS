@@ -1,4 +1,5 @@
 """Native OpenCode/tool execution with scripted upstream responses, not model-judgment evidence."""
+import pytest
 import asyncio
 import contextlib
 import json
@@ -13,6 +14,8 @@ from aiohttp import web
 from cointos_scheduler import service as runtime_service, store as runtime_store
 from cointos import service, storage as dbs
 from tests.cointos.test_events import start, seed_global_procedure
+
+pytestmark = pytest.mark.slow
 
 
 class NativePipeline(unittest.IsolatedAsyncioTestCase):

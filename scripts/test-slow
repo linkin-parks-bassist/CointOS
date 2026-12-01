@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Slow suite: real OpenCode, process lifecycles, sandboxes, wheel builds.
+# GPU tests may run here, but only against tiny models.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec nice -n 10 .venv/bin/python -m pytest -q -m slow "$@" tests

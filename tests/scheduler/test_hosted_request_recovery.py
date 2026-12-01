@@ -1,4 +1,5 @@
 """Focused qualification of hosted request-mode recovery with generated HTTP providers."""
+import pytest
 import asyncio
 import contextlib
 import math
@@ -117,6 +118,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Hosted 429+503 recovered.', await resp.text())
         self.assertEqual(len(timestamps), 3)
 
+    @pytest.mark.slow
     async def test_hosted_stream_interruption_recovers_automatically_with_real_pidfd_worker(self):
         # Part 1: Generated HTTP provider truncates SSE stream before [DONE].
         calls = 0
@@ -558,6 +560,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(delay, 0.0)
             self.assertLessEqual(delay, 0.03)
 
+@pytest.mark.slow
 class NativeHostedRequestRecovery(unittest.IsolatedAsyncioTestCase):
     """Real-host native fixture (no GPU required); skips when OpenCode binary is confined."""
 

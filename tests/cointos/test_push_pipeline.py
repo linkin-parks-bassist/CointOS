@@ -1,4 +1,5 @@
 """End-to-end push lifecycle SSE -> ordinary parent outbox delivery tests."""
+import pytest
 import asyncio
 import contextlib
 import json
@@ -336,6 +337,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(parent_inputs), 1)
 
 
+@pytest.mark.slow
 class RealRuntimeEventsPushPipelineTest(unittest.IsolatedAsyncioTestCase):
     """Full production pipeline: real cointos-scheduler (poll_seconds=999) + real cointos
     (poll_seconds=999) + scripted OpenAI fixture provider + native generated workspace."""

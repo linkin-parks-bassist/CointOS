@@ -1,4 +1,5 @@
 """Prompt durable daemon.died via kernel pidfd with poll_seconds=999."""
+import pytest
 import asyncio
 import contextlib
 import os
@@ -15,6 +16,8 @@ from cointos_scheduler import service, store
 from tests.scheduler.test_injection_boundaries import chunk
 from tests.scheduler.test_lifecycle_push import read_sse_frame
 from tests.scheduler.test_runtime import start
+
+pytestmark = pytest.mark.slow
 
 
 def _proc_started(pid):

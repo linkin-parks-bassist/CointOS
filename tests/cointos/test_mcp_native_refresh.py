@@ -1,8 +1,11 @@
 """Pinned native MCP refresh on a generated event stream; never sends a prompt."""
+import pytest
 import os,sys,json,tempfile,subprocess,time,socket,threading,urllib.request,base64
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import unittest
+
+pytestmark = pytest.mark.slow
 
 @unittest.skipUnless(Path('/home/david/.opencode/bin/opencode').is_file(),'native OpenCode unavailable')
 class NativeToolRefresh(unittest.TestCase):

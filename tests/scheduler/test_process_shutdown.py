@@ -1,4 +1,5 @@
 """Requested shutdown completes even when an owned process ignores SIGTERM."""
+import pytest
 import contextlib
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import time
 import unittest
 from unittest.mock import patch
 from cointos_scheduler import processes,service,store
+
+pytestmark = pytest.mark.slow
 
 STUBBORN="import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);print(os.getpid(),flush=True);time.sleep(60)"
 

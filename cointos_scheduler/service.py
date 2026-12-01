@@ -291,17 +291,22 @@ def submit_input(service, instance_id, body):
 submit = submit_input
 
 def configure(service, ident, body):
-    if set(body)!={'compaction'} or type(body['compaction']) is not bool:
-        raise ValueError('configuration accepts a compaction boolean')
+    if not isinstance(body,dict) or not body or set(body)-{'compaction','priority','weight'}:
+        raise ValueError('configuration accepts compaction, priority and weight')
+    if 'compaction' in body and type(body['compaction']) is not bool:
+        raise ValueError('compaction must be a boolean')
     with store.transaction(service['root']) as db:
         instance=store.require(db,'instances',ident)
         if instance['state']=='deleted':raise ValueError('instance is deleted')
-        if not body['compaction'] and service['config']['backends'][instance['backend']]['location']!='local':
+        if body.get('compaction') is False and service['config']['backends'][instance['backend']]['location']!='local':
             raise ValueError('only local agents may disable compaction')
-        if instance.get('compaction',True)!=body['compaction']:
-            instance['compaction']=body['compaction']
+        scheduler.validate(body.get('priority',instance.get('priority',0)),body.get('weight',instance.get('weight',1)))
+        changed={key:value for key,value in body.items()
+                 if instance.get(key,{'compaction':True,'priority':0,'weight':1}[key])!=value}
+        if changed:
+            instance.update(changed)
             store.put(db,'instances',ident,instance)
-            store.emit(db,ident,'instance.configuration',body)
+            store.emit(db,ident,'instance.configuration',changed)
     return instance
 
 
@@ -1064,7 +1069,7 @@ async def inference(request, service):
                                             'anchor': bool(selected and selected.get('text') and selected['text'] in str(m.get('content','')))}
                                            for m in body.get('messages', [])],
                         'client':scheduling_client,
-                        'priority': instance.get('priority', 0), 'weight': instance.get('weight', 1),
+                        **scheduling_tier(service, instance),
                         'future': future, 'emit': emit, 'yield_check': yield_check, 'native': None}
                     await _await_generation(future, request)
                     active_pool, active_future = None, None
@@ -1561,10 +1566,20 @@ def migrate_local_only(root):
                 store.put(db, 'instances', row['id'], row)
 
 
+def scheduling_tier(service, instance):
+    """Lottery weight for one request; configured external_client_weight overrides clients' own."""
+    weight = instance.get('weight', 1)
+    if instance.get('driver') == 'external' and 'external_client_weight' in service['config']:
+        weight = service['config']['external_client_weight']
+    return {'priority': instance.get('priority', 0), 'weight': weight}
+
+
 def application(root, config, url):
     root = store.initialize(root)
     migrate_local_only(root)
     config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, **config}
+    if 'external_client_weight' in config:
+        scheduler.validate(0, config['external_client_weight'])
     if config.get('opencode_discovery'):
         from . import discovery
         discovery.merge_discovered(config)

@@ -23,3 +23,12 @@ include = ["cointos_scheduler*", "cointos*"]
 
 [tool.setuptools.package-data]
 cointos = ["telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]
+
+[tool.pytest.ini_options]
+# Quick suite by default: synthetic, in-process providers only. `scripts/test-slow`
+# runs the slow suite (real OpenCode, process trees, sandboxes, wheel builds, and
+# GPU tests that use tiny models only).
+addopts = "-m 'not slow' -p no:cacheprovider"
+markers = [
+    "slow: real binaries, process lifecycles, sandboxes or GPU (tiny models only); excluded from the quick suite",
+]

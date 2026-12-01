@@ -1,6 +1,6 @@
 """Resolve explicit spawn controls against installed backend/station grants."""
 import math
-from . import context
+from . import context, priorities
 
 PERSONA = (
     'You are a CointOS ephemeral child agent with one assigned job and no persistent persona. '
@@ -170,8 +170,14 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         context.validate_delivery_mode(value['event_delivery'])
     if 'stream_event_delivery' in value:
         context.validate_stream_event_delivery(value['stream_event_delivery'])
+    # Lottery weight: direct children of an identity or interactive session take
+    # that class's configured priority; deeper descendants inherit their parent job's.
+    if parent.get('spawn_class'):
+        inherited_weight = priorities.weight(config, parent['spawn_class'])
+    else:
+        inherited_weight = parent['definition'].get('weight', priorities.weight(config, 'ephemera'))
     priority = value.get('priority', parent['definition'].get('priority', 0))
-    weight = value.get('weight', parent['definition'].get('weight', 1))
+    weight = value.get('weight', inherited_weight)
     if type(priority) is not int or isinstance(weight, bool) or not isinstance(weight, (float, int)) or not math.isfinite(weight) or weight <= 0:
         raise ValueError('priority must be integer and weight positive finite')
     instructions = value.get('instructions', PERSONA)

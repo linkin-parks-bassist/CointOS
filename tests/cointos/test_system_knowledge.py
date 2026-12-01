@@ -1,4 +1,5 @@
 """Generated wheel/install checks for the public documentation asset boundary."""
+import pytest
 import hashlib
 import importlib.util
 import json
@@ -39,6 +40,7 @@ class SystemKnowledge(unittest.TestCase):
             (installed / '.knowledge').symlink_to(outside, target_is_directory=True)
             self.assertEqual(module.root(), package / 'knowledge_tree')
 
+    @pytest.mark.slow
     def test_wheel_installs_current_public_tree_and_removes_stale_generated_leaves(self):
         repo = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory(prefix='generated-system-docs-') as temporary:

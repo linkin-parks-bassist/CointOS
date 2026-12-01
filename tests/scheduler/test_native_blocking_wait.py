@@ -1,4 +1,5 @@
 """Actual pinned-native harness/tool round against generated providers; no GPU."""
+import pytest
 import base64
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
@@ -13,6 +14,8 @@ import time
 import unittest
 import urllib.request
 from cointos_scheduler import worker,context,service,store
+
+pytestmark = pytest.mark.slow
 
 NATIVE=Path('/home/david/.opencode/bin/opencode')
 MCP='''import json,sys

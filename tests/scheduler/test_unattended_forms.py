@@ -1,9 +1,12 @@
 """Real OpenCode form cancellation against generated state; no inference/GPU."""
+import pytest
 from pathlib import Path
 import tempfile
 import unittest
 import uuid
 from cointos_scheduler import worker, processes
+
+pytestmark = pytest.mark.slow
 
 
 @unittest.skipUnless((Path.home()/'.opencode/bin/opencode').is_file(),'native OpenCode unavailable')

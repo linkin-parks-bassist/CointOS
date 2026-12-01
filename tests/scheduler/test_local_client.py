@@ -1,4 +1,5 @@
 """Generated provider migration and real standard OpenCode private-client roundtrip."""
+import pytest
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
 import os
@@ -34,6 +35,7 @@ class LocalClient(unittest.TestCase):
             self.assertNotEqual(settings['providers']['cointos']['settings']['apiKey'],'GENERATED-ROOT')
             self.assertEqual(path.stat().st_mode&0o777,0o600)
 
+    @pytest.mark.slow
     @unittest.skipUnless(private_session.BINARY.is_file(),'standard OpenCode unavailable')
     def test_real_private_native_client_loads_provider_plugins_and_uses_generated_upstream(self):
         headers=[];bodies=[]

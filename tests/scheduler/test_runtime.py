@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 import contextlib
 import json
@@ -46,6 +47,7 @@ class Storage(unittest.TestCase):
                 store.emit(db, 'b', 'changed', {'value': 2})
                 self.assertEqual(store.events(db, 'a', first), [])
 
+    @pytest.mark.slow
     def test_real_landlock_read_and_write_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -77,7 +79,12 @@ class Lottery(unittest.TestCase):
         a = {'id': 'a', 'owner': 'owner-a', 'priority': 5, 'weight': 1}
         b = {'id': 'b', 'owner': 'owner-b', 'priority': 5, 'weight': 1}
         self.assertEqual(scheduler.pick([a, b], 1, 10, 'a', 0), 'a')
-        self.assertEqual(scheduler.pick([a, {**b, 'priority': 0}], 1, 10, 'a', 0), 'b')
+        # One pool: priority never pre-empts or excludes; only weight changes odds.
+        self.assertEqual(scheduler.pick([a, {**b, 'priority': 0}], 1, 10, 'a', 0), 'a')
+        heavy = {**b, 'weight': 9}
+        wins = sum(scheduler.pick([a, heavy], i, 1) == 'b' for i in range(4000))
+        self.assertAlmostEqual(wins / 4000, 0.9, delta=0.03)
+        self.assertEqual({scheduler.pick([{**a, 'priority': -50}, b], i, 1) for i in range(40)}, {'a', 'b'})
         self.assertEqual(scheduler.pick([a, b], 12, 10), scheduler.pick([{**a, 'spent': 99999}, b], 12, 10))
         winners = {scheduler.pick([a, b], i, 1) for i in range(40)}
         self.assertEqual(winners, {'a', 'b'})
@@ -208,6 +215,7 @@ class API(unittest.IsolatedAsyncioTestCase):
         model.validate({'mode': 'request', 'location': 'local', 'model': 'x', 'url': 'http://localhost'})
 
 
+@pytest.mark.slow
 class NativeOpenCode(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless((Path.home() / '.opencode/bin/opencode').is_file(), 'pinned native OpenCode unavailable')
     async def test_real_daemon_real_native_session_and_controller_replacement(self):
