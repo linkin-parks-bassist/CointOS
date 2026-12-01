@@ -214,7 +214,7 @@ class ExecutionControlRecoveryTests(unittest.IsolatedAsyncioTestCase):
             if path.startswith('events?'):
                 return []
             if path == 'instances/exec_bob/status':
-                raise LookupError('not yet created')
+                raise ValueError('HTTP 404: not yet created')
             if path == 'instances':
                 created.append(body['id'])
                 return {'id': body['id'], 'state': 'idle'}

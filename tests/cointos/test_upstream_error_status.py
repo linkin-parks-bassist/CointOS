@@ -16,7 +16,8 @@ class UpstreamErrorStatus(unittest.IsolatedAsyncioTestCase):
                                              ('HTTP 429: generated retry later',429,'generated retry later'),
                                              ('invalid generated argument',400,'invalid generated argument')]:
                     with patch.object(service,'runtime',new=AsyncMock(side_effect=ValueError(error))):
-                        async with http.get(url+'/dashboard/scheduler') as response:
+                        # The dashboard snapshot degrades gracefully, so probe a route that relays runtime errors.
+                        async with http.post(url+'/backends/discover',json={}) as response:
                             self.assertEqual(response.status,expected)
                             self.assertEqual((await response.json())['error'],text)
         finally:await runner.cleanup()

@@ -94,10 +94,11 @@ class ListBackendsUnit(unittest.TestCase):
             'type': 'object', 'properties': {}, 'required': [], 'additionalProperties': False,
         })
         expected = spawning.public_backends(GENERATED_BACKENDS, local_only=True)
-        with patch.dict(os.environ, {'COINTOS_URL': 'http://fixture', 'COINTOS_TOKEN': 'tok'}), \
+        with patch.dict(os.environ, {'COINTOS_URL': 'http://fixture', 'COINTOS_TOKEN': 'tok', 'COINTOS_TIMEOUT': '120'}), \
              patch.object(mcp, 'call', return_value=expected) as mocked:
             response = mcp.respond({'method': 'tools/call', 'params': {'name': 'list_backends', 'arguments': {}}})
-        mocked.assert_called_once_with('http://fixture', 'tok', 'tools/list_backends', {}, timeout=None)
+        # Non-waiting tool calls are bounded by COINTOS_TIMEOUT; only waits are unbounded.
+        mocked.assert_called_once_with('http://fixture', 'tok', 'tools/list_backends', {}, timeout=120.0)
         self.assertFalse(response.get('isError', False))
         self.assertEqual(json.loads(response['content'][0]['text']), expected)
 

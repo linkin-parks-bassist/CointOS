@@ -13,6 +13,12 @@ async def deliver(service, row, subscription, event, publish):
     try:
         adapter = importlib.import_module(sink['module'])
         operations = adapter.plan(sink, event)
+    except (ValueError, TypeError) as error:
+        # The adapter rejected this payload: deterministic, and nothing was attempted.
+        with dbs.transaction(service['root']) as db:
+            db.execute('UPDATE deliveries SET status=?,error=? WHERE id=?',
+                ('failed', f'outbound plan rejected the payload: {error}', row['id']))
+        return
     except Exception:
         with dbs.transaction(service['root']) as db:
             db.execute('UPDATE deliveries SET status=?,error=? WHERE id=?',

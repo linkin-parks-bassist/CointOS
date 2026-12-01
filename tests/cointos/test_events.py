@@ -269,7 +269,9 @@ class Events(unittest.IsolatedAsyncioTestCase):
                 'target': 'librarian', 'condition': 'Check condition', 'result_stream': 'findings'})
             await self.post('/events', {'stream': 'files', 'type': outcome, 'payload': {}})
             await self.post('/tick', {})
-            evaluation = (await self.get('/evaluations'))[-1]
+            pending = [item for item in await self.get('/evaluations') if item.get('outcome') == 'pending']
+            self.assertEqual(len(pending), 1)
+            evaluation = pending[0]
             headers = {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], evaluation['id'])}
             await self.post('/tools/report_evaluation', {'outcome': outcome, 'evidence': []}, headers)
         self.assertEqual(await self.get('/events?stream=findings'), [])
@@ -359,7 +361,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         from tests.cointos import effect_fixture
         effect_fixture.calls.clear();effect_fixture.results.clear()
         await self.post('/streams',{'id':'receipts'})
-        await self.post('/sinks',{'id':'out','module':'tests.effect_fixture','receipt_stream':'receipts'})
+        await self.post('/sinks',{'id':'out','module':'tests.cointos.effect_fixture','receipt_stream':'receipts'})
         await self.post('/subscriptions',{'id':'out','stream':'user.messages','sink':'out'})
         await self.post('/tools/send_message',{'to':'user','text':'one'},self.actor_headers('planner'))
         await self.post('/tick',{});await self.post('/tick',{})
@@ -538,7 +540,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         await self.post('/tick',{})
         await self.admit_wait(waiting,new)
         self.assertEqual(len(self.requests[new]),2)  # exactly one delivery for each address
-        previous=await self.post('/tools/read_previous_transcript',{'execution':old},revived_headers)
+        previous=await self.post('/tools/read_previous_transcript',{'execution':old,'format':'raw'},revived_headers)
         self.assertEqual(previous['data']['messages'],transcript['data']['messages'])
         await self.post('/tools/complete_job',{'result':'Second incarnation result'},revived_headers)
         await self.post('/tick',{})

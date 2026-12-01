@@ -29,7 +29,8 @@ class ViewerFollow(unittest.TestCase):
                 env=invocation.kwargs['env']
                 self.assertEqual(json.loads(env['OPENCODE_CLI_CONFIG_CONTENT']),
                                  {'theme':'generated-theme','session':{'thinking':'show','scrollbar':True,
-                                                                      'grouping':'none','verbosity':'high'}})
+                                                                      'grouping':'none','verbosity':'high'},
+                                  'tabs':{'mode':'off'}})
                 self.assertEqual(env['XDG_CONFIG_HOME'],'/generated/normal-desktop')
                 self.assertEqual(env['OPENCODE_PASSWORD'],'generated')
             self.assertEqual(inline['session']['thinking'],'hide')

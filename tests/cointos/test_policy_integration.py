@@ -144,9 +144,14 @@ class PolicyHarness(unittest.IsolatedAsyncioTestCase):
         runner, url = await start(app)
         app['service']['url'] = url
         self.addAsyncCleanup(runner.cleanup)
+        self._services = [*getattr(self, '_services', []), app['service']]
         return app['service'], url
 
     async def api(self, url, token, method, path, body=None):
+        if path == '/tick':
+            # Production prunes retention at most once a minute; each explicit tick here
+            # exercises the pruning pass itself.
+            for svc in getattr(self, '_services', ()):svc.pop('last_prune_at', None)
         headers = {'Authorization': 'Bearer ' + token}
         async with ClientSession() as session:
             async with session.request(method, url + path, json=body, headers=headers) as resp:
@@ -205,12 +210,20 @@ class ProtectedRootsIntegrationTests(PolicyHarness):
         self.assertEqual(status, 200)
         self.assertIn(child['id'], self.instances)
 
-        # Non-allowed identities denied on exact, subpath, ancestor, symlink, and read_paths overlap.
-        for idx, st_id in enumerate(('st_protected', 'st_sub', 'st_ancestor', 'st_symlink', 'st_read_overlap')):
+        # Non-allowed identities denied on exact, subpath, symlink, and explicit read_paths overlap.
+        for idx, st_id in enumerate(('st_protected', 'st_sub', 'st_symlink', 'st_read_overlap')):
             status, payload = await self.api(url, tok, 'POST', '/identities', {
                 'id': f'intruder_{idx}', 'station': st_id, 'backend': 'local', 'context': 'nope',
             })
             self.assertEqual(status, 400, f'{st_id} should be denied: {payload}')
+
+        # A broad cwd above the protected root is allowed, with the protected root masked.
+        status, ancestor = await self.api(url, tok, 'POST', '/identities', {
+            'id': 'broad_ancestor', 'station': 'st_ancestor', 'backend': 'local', 'context': 'broad',
+        })
+        self.assertEqual(status, 200, ancestor)
+        masked = self.instances[ancestor['instance']]['station'].get('forbidden_roots', [])
+        self.assertIn(str(self.protected.resolve()), [str(Path(path).resolve()) for path in masked])
 
         # Non-allowed identity with spawn_stations pointing to protected station denied on spawn.
         status, other = await self.api(url, tok, 'POST', '/identities', {
@@ -487,7 +500,7 @@ class PrivacyLifecycleIntegrationTests(PolicyHarness):
 
         # Replacement parent reads canonical exhausted predecessor via native runtime endpoint.
         status, transcript = await self.api(
-            url, self.actor_token(svc, updated_personal['instance']), 'POST', '/tools/read_previous_transcript', {},
+            url, self.actor_token(svc, updated_personal['instance']), 'POST', '/tools/read_previous_transcript', {'format': 'raw'},
         )
         self.assertEqual(status, 200)
         self.assertEqual(transcript['data']['messages'][0]['text'], 'CANONICAL_NATIVE')

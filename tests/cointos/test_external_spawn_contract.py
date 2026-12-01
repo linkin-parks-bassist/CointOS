@@ -200,6 +200,8 @@ class ExternalSpawnContractTests(unittest.TestCase):
                 storage.put(db, 'actors', 'job_ext_1', {
                     'execution': 'job_ext_1', 'identity': '__interactive__', 'ephemeral': True,
                 })
+                # Viewers open only for live jobs.
+                storage.put(db, 'ephemera', 'job_ext_1', {'id': 'job_ext_1', 'parent': '__interactive__', 'state': 'running'})
             svc = {'root': root, 'config': {'viewer_profile': 'cointel'}}
             launched = []
 

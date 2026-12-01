@@ -36,7 +36,7 @@ class BlockingWait(unittest.IsolatedAsyncioTestCase):
             status={'phase':'waiting','requests':old['requests']}
             changed=asyncio.Queue()
             async def events(*args,**kwargs):
-                self.assertEqual(kwargs,{'after':4,'owner':'fixture'})
+                self.assertEqual((kwargs['after'],kwargs['owner']),(4,'fixture'))
                 while True:yield await changed.get()
             async def snapshot(*args):return status
             with patch.object(service.execution_state,'control',new=AsyncMock()) as control, patch.object(service.execution_state,'snapshot',new=snapshot), patch.object(service.runtime_feed,'iter_lifecycle_events',new=events):

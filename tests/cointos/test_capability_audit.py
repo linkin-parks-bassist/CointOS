@@ -379,7 +379,7 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             st = dbs.require(db, 'stations', 'st')
             st['read_paths'] = [str(self.home)]
             dbs.put(db, 'stations', 'st', st)
-        rev2 = service.tool_catalog_revision(svc)
+        rev2 = service.tool_catalog_revision(svc, force=True)  # bypass the 30 s catalog cache
         self.assertNotEqual(rev1['version'], rev2['version'])
         self.assertGreater(rev2['seq'], rev1['seq'])
 

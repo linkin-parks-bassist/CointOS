@@ -10,8 +10,11 @@ class CleanTransfer(unittest.TestCase):
         binding = service.station_binding({'root': Path('/generated'), 'url':'http://generated', 'token':'generated'},
             {'directory':'/generated/work','tools':[],'knowledge':False}, 'generated', Path('/generated/private/.knowledge'))
         self.assertEqual(set(binding['mcp']), {'cointos'})
-        self.assertNotIn('knowledge_read', binding)
-        self.assertNotIn('knowledge_write', binding)
+        # No knowledge MCP: only public system docs and the agent's own folder are reachable.
+        from cointos import knowledge
+        self.assertEqual(set(binding.get('knowledge_read', [])),
+                         {*(str(root) for root in knowledge.system_trees().values()), '/generated/private'})
+        self.assertEqual(binding.get('knowledge_write'), ['/generated/private'])
 
     def test_cursor_transfer_excludes_history_and_refuses_unresolved_delivery(self):
         with tempfile.TemporaryDirectory() as temporary:

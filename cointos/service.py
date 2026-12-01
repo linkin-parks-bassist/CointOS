@@ -242,6 +242,26 @@ async def _wait_for_event(service, seen_gen, timeout=15.0):
         waiters.discard(waiter)
 
 
+def _replayed_message(db, sender, body):
+    """A send_message retry returns its original publication even after the recipient job was revived."""
+    if not body.get('id'):
+        return None
+    row = db.execute('SELECT * FROM events WHERE operation=?', (body['id'],)).fetchone()
+    if not row:
+        return None
+    prior = dbs.event(row)
+    payload = prior.get('payload') or {}
+    if (prior.get('type') != 'message.sent' or prior.get('publisher') != sender
+            or payload.get('text') != body.get('text') or payload.get('reply_to') != body.get('reply_to')):
+        return None
+
+    def origin(address):
+        job = dbs.get(db, 'ephemera', address) if isinstance(address, str) else None
+        return job.get('origin', job['id']) if job else address
+
+    return prior if origin(payload.get('to')) == origin(body.get('to')) else None
+
+
 def publish(service, body, publisher='system'):
     if not isinstance(body.get('type'), str) or not body['type']:
         raise ValueError('event type is required')
@@ -1787,6 +1807,10 @@ async def tool(service, actor, name, body):
             if not sandbox.peer_allowed(binding['sandbox'], body['to']):
                 raise ValueError('recipient is unavailable')
         with contextlib.closing(dbs.connect(service['root'])) as db:
+            prior = _replayed_message(db, sender, body)
+            if prior is not None:
+                return {**{key:prior[key] for key in ('id','seq','stream','type','publisher','causation') if key in prior},
+                        'accepted':True,'to':prior['payload']['to'],'delivery':'not_confirmed'}
             resolved_to = body['to']
             target = dbs.get(db, 'identities', resolved_to)
             ephemeral = dbs.get(db, 'ephemera', resolved_to)

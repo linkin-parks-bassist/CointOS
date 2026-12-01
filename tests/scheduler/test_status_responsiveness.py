@@ -48,10 +48,12 @@ class StatusResponsiveness(unittest.IsolatedAsyncioTestCase):
         with store.transaction(self.app['service']['root']) as db:
             instance['server_url']='http://generated-native';store.put(db,'instances',instance['id'],instance)
         entered=threading.Event();release=threading.Event()
-        def blocked(*args):entered.set();release.wait(2);return {'data':{'messages':[]}}
+        def blocked(*args,**kwargs):entered.set();release.wait(2);return {'data':{'messages':[]}}
         with patch.object(worker,'native',side_effect=blocked):
             export=asyncio.create_task(self.call('/instances/blocked-native/transcript'))
-            await asyncio.to_thread(entered.wait)
+            # Fail rather than hang if the export never reaches the blocked native call.
+            while not entered.is_set() and not export.done():await asyncio.sleep(0.001)
+            self.assertTrue(entered.is_set(),'transcript export did not reach the native call')
             try:
                 start=time.monotonic()
                 health,status=await asyncio.gather(self.call('/health'),self.call('/instances/blocked-native/status'))

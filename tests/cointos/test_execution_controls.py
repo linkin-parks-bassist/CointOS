@@ -26,8 +26,17 @@ class StubRuntimeAPI:
             'requests': list(requests or []),
         }
 
+    @staticmethod
+    def _operation(service, runtime_id):
+        """Map the namespaced runtime command ID back to the CointOS operation the test names."""
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            row = db.execute("SELECT id FROM objects WHERE kind='control_intents' AND json_extract(body,'$.runtime_id')=?",
+                             (runtime_id,)).fetchone()
+        return row[0] if row else runtime_id
+
     async def __call__(self, service, path, body=None):
-        self.calls.append((path, body))
+        logged = {**body, 'id': self._operation(service, body['id'])} if path.endswith('/control') and body else body
+        self.calls.append((path, logged))
         parts = path.split('/')
         if len(parts) == 3 and parts[0] == 'instances' and parts[2] == 'status':
             ident = parts[1]
@@ -46,7 +55,7 @@ class StubRuntimeAPI:
             }
         if len(parts) == 3 and parts[0] == 'instances' and parts[2] == 'control':
             ident = parts[1]
-            cmd_id = body['id']
+            cmd_id = self._operation(service, body['id'])
             action = body['action']
             if ident not in self.executions:
                 raise LookupError(f'execution {ident} not found')

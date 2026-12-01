@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 import tempfile
@@ -97,6 +98,12 @@ class CompactionResidentRelease(unittest.IsolatedAsyncioTestCase):
                         }) as resp:
                             self.assertEqual(resp.status, 200)
                             await resp.read()
+                        async def released_count(count):
+                            # Release runs in the handler's finally, after the body is flushed.
+                            for _ in range(500):
+                                if len(released) >= count:return
+                                await asyncio.sleep(0.001)
+                        await released_count(1)
                         self.assertEqual(released, ['agent-1:client:compaction'])
 
                         # 3. Compaction failure MUST also release :client:compaction resident.
@@ -106,6 +113,7 @@ class CompactionResidentRelease(unittest.IsolatedAsyncioTestCase):
                         }) as resp:
                             self.assertEqual(resp.status, 400)
                             await resp.read()
+                        await released_count(2)
                         self.assertEqual(released, ['agent-1:client:compaction', 'agent-1:client:compaction'])
             finally:
                 await runner.cleanup()

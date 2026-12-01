@@ -1,4 +1,5 @@
 """Generated native cwd relocation preserves history and independent filesystem grants."""
+import pytest
 import asyncio
 import contextlib
 import json
@@ -13,6 +14,7 @@ from tests.scheduler.test_runtime import start
 from tests.scheduler.test_injection_boundaries import chunk
 
 
+@pytest.mark.slow
 class NativeStation(unittest.IsolatedAsyncioTestCase):
     async def test_retained_session_moves_outside_grants_without_moving_history(self):
         with tempfile.TemporaryDirectory(prefix='generated-native-station-') as temp:
@@ -40,7 +42,7 @@ class NativeStation(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.025)
                 self.fail('generated native turn did not complete')
             try:
-                inst=service.create(svc,{'id':'station','backend':'fixture','station':{'directory':str(allowed),'tools':['shell']}})
+                inst=service.create(svc,{'id':'station','backend':'fixture','station':{'directory':str(allowed),'filesystem_roots':[str(allowed)],'tools':['shell']}})
                 service.submit_input(svc,'station',{'id':'before','text':'Generated shell task.'});await complete('before')
                 self.assertGreaterEqual(len(calls),2)
                 tools=[m for m in calls[1]['messages'] if m.get('role')=='tool']

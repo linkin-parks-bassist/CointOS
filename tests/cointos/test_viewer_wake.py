@@ -16,6 +16,8 @@ class ViewerWake(unittest.IsolatedAsyncioTestCase):
                 storage.put(db,'identities','agent',{'id':'agent','state':'active','instance':'persistent'})
                 for owner,ephemeral in [('persistent',False),('child',True)]:
                     storage.put(db,'actors',owner,{'identity':'agent','ephemeral':ephemeral})
+                # Viewers open only for live jobs.
+                storage.put(db,'ephemera','child',{'id':'child','parent':'agent','state':'running'})
             state={'root':root,'config':{'viewer_profile':'generated'}}
             process=AsyncMock();process.returncode=0;process.communicate.return_value=(b'',b'')
             with patch.object(service.asyncio,'create_subprocess_exec',return_value=process) as launch:

@@ -28,7 +28,8 @@ class ViewerWindow(unittest.TestCase):
             self.assertFalse(self.path.exists())
             popen.assert_called_once()
             arguments=popen.call_args.args[0]
-            self.assertEqual(arguments[:3],['/generated/terminal','--','generated-command'])
+            # A dedicated window without a menubar, never a reused tab.
+            self.assertEqual(arguments[:5],['/generated/terminal','--window','--hide-menubar','--','generated-command'])
             self.assertNotIn('-fa',arguments);self.assertNotIn('-bg',arguments)
             self.assertNotIn('--geometry',arguments)
 

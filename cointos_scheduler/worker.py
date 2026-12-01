@@ -167,6 +167,19 @@ def monitor_mcp(process, url, password, station, stop, root, ident, interval=15)
         stop.wait(interval)
 
 
+def _device_reads():
+    """Device nodes a confined agent may read: all of /dev except shared-memory areas.
+
+    /dev/shm holds other processes' tmpfs state (including private sessions), so a
+    filesystem confinement must never grant it by granting /dev wholesale.
+    """
+    try:
+        names = os.listdir('/dev')
+    except OSError:
+        return []
+    return [os.path.join('/dev', name) for name in sorted(names) if name not in ('shm', 'mqueue')]
+
+
 def filesystem_roots(station):
     return station.get('filesystem_roots', [station['directory']])
 
@@ -316,7 +329,8 @@ def launch(directory, instance, config, url, credential):
         read_trees = [*roots, str(directory), str(Path(executable).parent),
                       str(Path(__file__).resolve().parents[1]), sys.prefix,
                       *station.get('knowledge_read', []), *station.get('read_paths', []),
-                      *[p for p in ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/sys', '/dev') if Path(p).exists()]]
+                      *[p for p in ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/sys') if Path(p).exists()],
+                      *_device_reads()]
         proc_files = [path for path in ('/proc/meminfo', '/proc/cpuinfo', '/proc/self/stat', '/proc/self/status', '/proc/self/maps', '/proc/self/smaps_rollup', '/proc/self/cgroup', '/proc/sys/kernel/random/boot_id') if Path(path).exists()]
         env['COINTOS_SCHEDULER_READ_PATHS'] = json.dumps({'trees': read_trees, 'files': proc_files})
         command = [sys.executable, '-m', 'cointos_scheduler.confinement', json.dumps(writes), *base_command]
