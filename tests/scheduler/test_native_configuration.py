@@ -1,4 +1,5 @@
 """The managed runner configuration is independent of station project settings."""
+import pytest
 import json
 from pathlib import Path
 import tempfile
@@ -8,6 +9,7 @@ from unittest.mock import patch
 from cointos_scheduler import worker
 
 
+@pytest.mark.slow  # drives a real native OpenCode worker
 class NativeConfiguration(unittest.TestCase):
     def test_station_config_cannot_disable_runtime_provider(self):
         with tempfile.TemporaryDirectory(prefix='runtime-native-config-') as temp:

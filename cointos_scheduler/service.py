@@ -100,7 +100,9 @@ def _replay_chunks(db, ident, record):
 
 
 def ensure_worker(service, instance):
-    if instance.get('driver')=='external':return
+    if instance.get('driver')=='external':
+        watch_client(service, instance)
+        return
     with contextlib.closing(store.connect(service['root'])) as db:
         instance=store.require(db,'instances',instance['id'])
     if instance['state'] in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
@@ -1393,6 +1395,45 @@ async def handle(request):
         raise web.HTTPNotFound()
     except (ValueError, KeyError, TypeError) as error:
         return web.json_response({'error': str(error)}, status=400)
+
+
+def watch_client(service, instance):
+    """Delete an external binding the moment its client process exits (pidfd readiness)."""
+    pid = instance.get('client_pid')
+    if not pid or instance.get('state') == 'deleted' or not hasattr(os, 'pidfd_open'):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    watchers = service.setdefault('client_watchers', {})
+    ident = instance['id']
+    if ident in watchers and watchers[ident][0] == pid:
+        return
+    try:
+        fd = os.pidfd_open(pid, 0)
+    except ProcessLookupError:
+        return  # already gone: the maintenance pass deletes it
+    if not process_alive(pid, instance.get('client_started')):
+        os.close(fd)
+        return  # pid reused by another process: the maintenance pass deletes it
+    watchers[ident] = (pid, fd)
+
+    def exited():
+        loop.remove_reader(fd)
+        os.close(fd)
+        if watchers.get(ident) == (pid, fd):
+            watchers.pop(ident, None)
+        if not service['closing']:
+            asyncio.create_task(_delete_dead_client(service, ident, pid))
+    loop.add_reader(fd, exited)
+
+
+async def _delete_dead_client(service, ident, pid):
+    with contextlib.closing(store.connect(service['root'])) as db:
+        current = store.get(db, 'instances', ident)
+    if current and current.get('driver') == 'external' and current.get('client_pid') == pid and current['state'] != 'deleted':
+        await control(service, ident, 'delete')
 
 
 def watch_worker(service,ident,pid):

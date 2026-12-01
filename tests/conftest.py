@@ -69,6 +69,29 @@ def _kt_in_process(request, monkeypatch):
     monkeypatch.setattr(knowledge, 'subprocess', _KnowledgeSubprocess(subprocess))
 
 
+@pytest.fixture(autouse=True)
+def _runtime_in_process(request, monkeypatch):
+    """Quick tests reach in-process fake schedulers without a loopback HTTP round trip."""
+    if request.node.get_closest_marker('slow'):
+        yield
+        return
+    from cointos import service
+    from tests import inprocess_http
+    inprocess_http.reset()
+    inprocess_http.install(monkeypatch)
+    real = service.runtime
+
+    async def runtime(svc, action, body=None):
+        handler = inprocess_http.handler_for(svc.get('config', {}).get('scheduler_url'))
+        if handler is None:
+            return await real(svc, action, body)
+        return await inprocess_http.call(handler, action, svc['runtime_token'], body)
+
+    monkeypatch.setattr(service, 'runtime', runtime)
+    yield
+    inprocess_http.reset()
+
+
 def pytest_runtest_logreport(report):
     if report.when == 'call' and 'slow' not in report.keywords and report.duration > LIMIT:
         _too_slow.append((report.nodeid, report.duration))

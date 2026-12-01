@@ -1,4 +1,5 @@
 """Explicit jobs survive assistant turns, wait for events, and finish authoritatively."""
+import pytest
 import asyncio
 import contextlib
 from pathlib import Path
@@ -11,6 +12,7 @@ from tests.scheduler.test_runtime import start
 from tests.scheduler.test_injection_boundaries import chunk
 
 
+@pytest.mark.slow  # drives a real native OpenCode worker
 class ExplicitJobs(unittest.IsolatedAsyncioTestCase):
     async def test_actual_native_two_turn_wait_and_explicit_completion(self):
         with tempfile.TemporaryDirectory(prefix='generated-explicit-job-') as temporary:

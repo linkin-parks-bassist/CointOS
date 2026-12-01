@@ -9,7 +9,20 @@ import subprocess
 _STARTUP = {}
 
 
+_SYSTEM_TREES = {}
+
+
 def system_trees():
+    """Public documentation trees; resolved once per process, revalidated by one stat each."""
+    cached = _SYSTEM_TREES.get('value')
+    if cached is not None and all((root / 'where/am/i.md').is_file() for root in cached.values()):
+        return dict(cached)
+    value = _resolve_system_trees()
+    _SYSTEM_TREES['value'] = value
+    return dict(value)
+
+
+def _resolve_system_trees():
     from cointos_scheduler import system_knowledge as runtime_docs
     from . import system_knowledge as event_docs
     runtime_root = runtime_docs.root().resolve()
