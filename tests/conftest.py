@@ -92,6 +92,39 @@ def _runtime_in_process(request, monkeypatch):
     inprocess_http.reset()
 
 
+FAST = 0.001
+
+
+def _fast_config(config):
+    """Near-zero poll, retry and reconnect waits for quick tests.
+
+    A poll interval of a second or more is a deliberate "no polling" setting that
+    proves a path is event-driven, so it is left alone; shorter ones become 1 ms.
+    Explicit retry backoffs are left as set, since tests assert on their pacing.
+    """
+    config = dict(config or {})
+    if isinstance(config.get('poll_seconds'), (int, float)) and config['poll_seconds'] < 1:
+        config['poll_seconds'] = FAST
+    for key in ('push_retry_seconds', 'lifecycle_reconnect_seconds'):
+        config.setdefault(key, FAST)
+    return config
+
+
+@pytest.fixture(autouse=True)
+def _fast_waits(request, monkeypatch):
+    if request.node.get_closest_marker('slow'):
+        return
+    from cointos import runtime_feed, service as events_service
+    from cointos_scheduler import service as scheduler_service
+    for module in (events_service, scheduler_service):
+        real = module.application
+        monkeypatch.setattr(module, 'application',
+                            lambda root, config, url, __real=real: __real(root, _fast_config(config), url))
+    defaults = dict(runtime_feed.iter_lifecycle_events.__kwdefaults__ or {})
+    monkeypatch.setattr(runtime_feed.iter_lifecycle_events, '__kwdefaults__',
+                        {**defaults, 'reconnect_delay': FAST, 'max_reconnect_delay': max(FAST, 0.05)})
+
+
 def pytest_runtest_logreport(report):
     if report.when == 'call' and 'slow' not in report.keywords and report.duration > LIMIT:
         _too_slow.append((report.nodeid, report.duration))

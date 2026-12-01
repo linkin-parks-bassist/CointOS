@@ -9,6 +9,9 @@ description = "CointOS persistent agent environment, identities, stations, messa
 requires-python = ">=3.11"
 dependencies = ["aiohttp>=3.10,<4"]
 
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-xdist>=3"]
+
 [project.scripts]
 cointos = "cointos.trial:main"
 cointos-console = "cointos.trial:main"
