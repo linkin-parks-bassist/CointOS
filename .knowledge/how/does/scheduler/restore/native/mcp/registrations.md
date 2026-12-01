@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-11-26T07:44:54+11:00"
+revised_at: "2026-12-01T17:08:41+11:00"
 ---
 
 worker.settings writes native mcp.servers configuration and translates enabled into disabled. Native timeout objects must not be placed in legacy mcp.<server> configuration: OpenCode 2.4.1 logs a normalization warning and skips that entry. The contract is https://opencode.ai/docs/mcp-servers.
+
+A binding that predates a credential-environment change fails before native registration starts; `how/to/repair/an/mcp/binding/that/still/uses/old/environment/names.md` owns that repair.
 
 Before the first prompt captures its tools, initialize_mcp lets native MCP startup settle in the exact station directory. It waits only for configured enabled entries to appear and leave connecting/pending, within the existing startup_seconds window. Failed/authentication-required servers do not prevent execution; transport errors or an elapsed startup window leave background recovery responsible. There is no manual-resume requirement or exact-version gate. A connected registration alone does not qualify successful native tool invocation.
 
