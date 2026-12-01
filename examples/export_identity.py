@@ -2,8 +2,8 @@
 import argparse
 import json
 from pathlib import Path
-from agent_events.importers.cointos import export
-from agent_events.context import atomic
+from cointos.importers.cointos import export
+from cointos.context import atomic
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--source-root',type=Path,required=True)

@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/Projects/CointOS
-ExecStart=%h/Projects/CointOS/.venv/bin/python -m agent_events.messenger --host 127.0.0.1 --port 4225
+ExecStart=%h/Projects/CointOS/.venv/bin/python -m cointos.messenger --host 127.0.0.1 --port 4225
 Restart=always
 RestartSec=2
 MemoryMax=64M

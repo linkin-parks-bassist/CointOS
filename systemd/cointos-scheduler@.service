@@ -1,0 +1,19 @@
+[Unit]
+Description=CointOS Scheduler profile %i
+Wants=cointos-inference.service
+After=cointos-inference.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/cointos-scheduler/%i.env
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/cointos-scheduler serve --root %h/.local/state/cointos-scheduler/%i --config %h/.config/cointos-scheduler/%i.json --port ${COINTOS_SCHEDULER_PORT}
+Restart=on-failure
+RestartSec=3
+KillMode=process
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

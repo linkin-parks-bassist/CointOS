@@ -17,17 +17,17 @@ HOME = Path.home()
 BIN_DIR = HOME / '.local/bin'
 UNIT_DIR = HOME / '.config/systemd/user'
 
-SYMLINK_COMMANDS = ('cointos', 'agent-console', 'agent-trial', 'agent-runtime', 'agent-events')
+SYMLINK_COMMANDS = ('cointos', 'cointos-console', 'cointos-trial', 'cointos-scheduler')
 UNIT_FILES = (
-    'agent-inference.service',
-    'agent-runtime@.service',
-    'agent-events@.service',
-    'agent-runtime-trial.service',
-    'agent-events-trial.service',
+    'cointos-inference.service',
+    'cointos-scheduler@.service',
+    'cointos@.service',
+    'cointos-scheduler-trial.service',
+    'cointos-trial.service',
     'cointos-repair.service',
+    'cointos-health-sidecar.service',
+    'cointos-messenger.service',
 )
-
-
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, text=True, **kwargs)
 
@@ -48,24 +48,24 @@ def install_shims(profile):
             link.unlink()
         link.symlink_to(target)
 
-    dashboard = BIN_DIR / 'agent-dashboard'
+    dashboard = BIN_DIR / 'cointos-dashboard'
     dashboard.write_text(
         '#!/bin/sh\n'
-        f'exec "{VENV}/bin/python" -m agent_events.dashboard_session "$@"\n'
+        f'exec "{VENV}/bin/python" -m cointos.dashboard_session "$@"\n'
     )
     dashboard.chmod(0o755)
 
-    runtime_url = 'http://127.0.0.1:4212'
-    events_cfg = HOME / '.config/agent-events' / f'{profile}.json'
+    scheduler_url = 'http://127.0.0.1:4212'
+    events_cfg = HOME / '.config/cointos' / f'{profile}.json'
     if events_cfg.is_file():
         try:
-            runtime_url = json.loads(events_cfg.read_text()).get('runtime_url', runtime_url)
+            scheduler_url = json.loads(events_cfg.read_text()).get('scheduler_url', scheduler_url)
         except (OSError, ValueError):
             pass
-    private = BIN_DIR / 'agent-private'
+    private = BIN_DIR / 'cointos-private'
     private.write_text(
         '#!/bin/sh\n'
-        f'exec "{VENV}/bin/agent-private" --root "$HOME/.local/state/agent-runtime/{profile}" --url "{runtime_url}" "$@"\n'
+        f'exec "{VENV}/bin/cointos-private" --root "$HOME/.local/state/cointos-scheduler/{profile}" --url "{scheduler_url}" "$@"\n'
     )
     private.chmod(0o755)
 
@@ -73,7 +73,7 @@ def install_shims(profile):
     personal.write_text(
         '#!/bin/sh\n'
         'cd "$HOME/Personal" 2>/dev/null || cd "$HOME"\n'
-        f'exec "{VENV}/bin/agent-private" --root "$HOME/.local/state/agent-runtime/{profile}" --url "{runtime_url}" "$@"\n'
+        f'exec "{VENV}/bin/cointos-private" --root "$HOME/.local/state/cointos-scheduler/{profile}" --url "{scheduler_url}" "$@"\n'
     )
     personal.chmod(0o755)
 
@@ -91,7 +91,7 @@ def install_units():
     return installed
 
 
-def wait_health(url, timeout=20.0):
+def wait_health(url, timeout=120.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -104,9 +104,9 @@ def wait_health(url, timeout=20.0):
 
 
 def profile_urls(profile):
-    events_cfg = HOME / '.config/agent-events' / f'{profile}.json'
-    events_env = HOME / '.config/agent-events' / f'{profile}.env'
-    rurl = json.loads(events_cfg.read_text())['runtime_url']
+    events_cfg = HOME / '.config/cointos' / f'{profile}.json'
+    events_env = HOME / '.config/cointos' / f'{profile}.env'
+    rurl = json.loads(events_cfg.read_text())['scheduler_url']
     port = events_env.read_text().split('=', 1)[1].strip()
     return rurl, f'http://127.0.0.1:{port}'
 
@@ -123,12 +123,12 @@ def check_linger():
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Install CointOS runtime, events, CLI shims, and user systemd units.')
+    parser = argparse.ArgumentParser(description='Install CointOS and the CointOS Scheduler, CLI shims, and user systemd units.')
     parser.add_argument('--profile', default='cointel', help='Target profile name for shims/enable/restart (default: cointel)')
     parser.add_argument('--skip-pip', action='store_true', help='Skip pip install -e . if venv is already current')
-    parser.add_argument('--enable', action='store_true', help='Enable inference, runtime, and events units for boot startup')
-    parser.add_argument('--restart', action='store_true', help='Restart runtime (preserving live workers) and events services for --profile')
-    parser.add_argument('--restart-inference', action='store_true', help='Also restart agent-inference.service (reloads local GPU model)')
+    parser.add_argument('--enable', action='store_true', help='Enable inference, scheduler, and CointOS units for boot startup')
+    parser.add_argument('--restart', action='store_true', help='Restart the scheduler (preserving live workers) and CointOS services for --profile')
+    parser.add_argument('--restart-inference', action='store_true', help='Also restart cointos-inference.service (reloads local GPU model)')
     args = parser.parse_args()
 
     if not re.fullmatch(r'[A-Za-z0-9_-]+', args.profile):
@@ -146,29 +146,34 @@ def main():
         'linger': check_linger(),
     }
 
-    has_inference_cfg = (HOME / '.config/agent-runtime/inference.json').is_file()
+    has_inference_cfg = (HOME / '.config/cointos-scheduler/inference.json').is_file()
     if args.enable:
-        to_enable = [f'agent-runtime@{args.profile}.service', f'agent-events@{args.profile}.service']
+        to_enable = [f'cointos-scheduler@{args.profile}.service', f'cointos@{args.profile}.service']
         if has_inference_cfg:
-            to_enable.insert(0, 'agent-inference.service')
+            to_enable.insert(0, 'cointos-inference.service')
         run('systemctl', '--user', 'enable', *to_enable)
         summary['enabled'] = to_enable
 
-    if args.restart or args.restart_inference:
+    restart = args.restart
+    if restart or args.restart_inference:
         if has_inference_cfg:
             if args.restart_inference:
-                run('systemctl', '--user', 'restart', 'agent-inference.service')
-            elif not service_active('agent-inference.service'):
-                run('systemctl', '--user', 'start', 'agent-inference.service')
-        run('systemctl', '--user', 'restart', f'agent-runtime@{args.profile}.service')
-        run('systemctl', '--user', 'restart', f'agent-events@{args.profile}.service')
+                run('systemctl', '--user', 'restart', 'cointos-inference.service')
+            elif not service_active('cointos-inference.service'):
+                run('systemctl', '--user', 'start', 'cointos-inference.service')
+        run('systemctl', '--user', 'restart', f'cointos-scheduler@{args.profile}.service')
+        run('systemctl', '--user', 'restart', f'cointos@{args.profile}.service')
         rurl, eurl = profile_urls(args.profile)
         r_ok = wait_health(rurl)
         e_ok = wait_health(eurl)
-        summary['health'] = {'runtime': r_ok, 'events': e_ok, 'runtime_url': rurl, 'events_url': eurl}
+        summary['health'] = {'scheduler': r_ok, 'cointos': e_ok, 'scheduler_url': rurl, 'cointos_url': eurl}
         if not (r_ok and e_ok):
             print(json.dumps(summary, indent=2), file=sys.stderr)
-            raise SystemExit('One or more CointOS services failed health check after restart.')
+            raise SystemExit('CointOS or the CointOS Scheduler failed health check after restart.')
+        for unit in ('cointos-health-sidecar.service', 'cointos-messenger.service'):
+            if service_active(unit):
+                run('systemctl', '--user', 'restart', unit)
+                summary.setdefault('restarted', []).append(unit)
 
     print(json.dumps(summary, indent=2))
 

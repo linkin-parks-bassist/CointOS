@@ -1,5 +1,5 @@
 {
-  "runtime_url": "http://127.0.0.1:4210",
-  "runtime_token_file": "~/.local/state/agent-runtime/token",
+  "scheduler_url": "http://127.0.0.1:4210",
+  "scheduler_token_file": "~/.local/state/cointos-scheduler/token",
   "global_tree": "~/.knowledge"
 }

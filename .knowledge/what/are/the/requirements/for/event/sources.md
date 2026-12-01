@@ -5,7 +5,7 @@ revised_at: "2026-11-27T11:06:47+11:00"
 
 Agents must be able to create arbitrary named streams and configure durable sources and subscriptions through scoped tools, not only emit into administrator-created streams. The toolkit must support combinations of sources, messages, agent emissions and semantic evaluators. Creating a stream is separate from starting a producer; sources must stay within actor filesystem, credential and plugin grants. Configuration, cursors and subscriptions survive service replacement and machine startup until explicitly disabled or removed.
 
-Event sources support an open-ended range of observations without changing agent-runtime: filesystem creation/edit/deletion, repeating/calendar timers, specific deadlines, machine startup, Telegram bot messages and trusted plugin polls. Agent messages, lifecycle outcomes and emit_event publications use the same stream/subscription contract. Plugins do not own daemon creation or GPU scheduling.
+Event sources support an open-ended range of observations without changing cointos-scheduler: filesystem creation/edit/deletion, repeating/calendar timers, specific deadlines, machine startup, Telegram bot messages and trusted plugin polls. Agent messages, lifecycle outcomes and emit_event publications use the same stream/subscription contract. Plugins do not own daemon creation or GPU scheduling.
 
 The durable envelope carries id, seq, stream, type, payload, publisher, at and causation. Preserve meaningful source payloads and attribution rather than reducing all observations to generic instructions. Actor-less Telegram updates do not establish user authority. With allowed_chats, missing or unlisted chats become telegram.unbound_chat rather than normal routed chat messages.
 

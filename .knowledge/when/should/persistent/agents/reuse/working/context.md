@@ -13,4 +13,4 @@ A cold wake after the idle interval uses a newly selected startup/event window; 
 
 Tool declarations refresh mechanically; system.tools does not wake dormant agents by default. Personal source/type guidance decides how events are handled. Compact job-tool receipts avoid echoing saved contexts into the model.
 
-Evidence: agent_events/context.py, service.py and tool_views.py; agent_runtime/context.py and service.py; generated/native scripted-provider continuation, cold-boundary, compaction and receipt-size tests. Native fixture evidence establishes projection and tool mechanics, not guaranteed physical cache residency or model judgment.
+Evidence: cointos/context.py, service.py and tool_views.py; cointos_scheduler/context.py and service.py; generated/native scripted-provider continuation, cold-boundary, compaction and receipt-size tests. Native fixture evidence establishes projection and tool mechanics, not guaranteed physical cache residency or model judgment.

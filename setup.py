@@ -5,7 +5,7 @@ from setuptools import setup
 from setuptools.command.build_py import build_py
 from setuptools.command.sdist import sdist
 
-PACKAGES = ("agent_runtime", "agent_events")
+PACKAGES = ("cointos_scheduler", "cointos")
 TREE = Path(__file__).resolve().parent / '.knowledge'
 
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=CointOS independent local inference engine
+After=network.target
+
+[Service]
+Type=simple
+Delegate=yes
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/python -m cointos_scheduler.engine --config %h/.config/cointos-scheduler/inference.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=90
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

@@ -11,4 +11,4 @@ Agent-facing tools must do what their names say. Waiting suspends until an event
 
 The implementation should be direct and readable. The user's request to quarter the code was explicitly hyperbolic: there is no line-count quota and no justification for minification or feature loss. Use isolated source-only Neon reviews and simulated providers. Coin logs, personal/work data and live private configurations must not be exposed to hosted code helpers. GPU inference is not the test strategy.
 
-The runtime integration, outbound transport and spawn owners specify the concrete recovery boundaries. This is the user's governing design requirement, not a claim that every live request has completed. The plan owns remaining diagnosis, deployment observation and verification.
+The scheduler integration, outbound transport and spawn owners specify the concrete recovery boundaries. This is the user's governing design requirement, not a claim that every live request has completed. The plan owns remaining diagnosis, deployment observation and verification.

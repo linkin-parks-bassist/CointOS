@@ -13,7 +13,7 @@ revised_at: "2026-11-29T21:37:31+11:00"
 
 ![[how/do/inference/transports/bound/silent/peers.md]]
 
-![[what/are/the/requirements/for/the/identity/and/event/layer.md]]
+![[what/are/the/requirements/for/cointos.md]]
 
 ![[what/are/the/requirements/for/event/sources.md]]
 
@@ -23,7 +23,7 @@ revised_at: "2026-11-29T21:37:31+11:00"
 
 ![[what/is/a/station.md]]
 
-![[what/is/the/runtime/integration/contract.md]]
+![[what/is/the/scheduler/integration/contract.md]]
 
 ![[how/does/event/history/enter/agent/context.md]]
 

@@ -1,8 +1,8 @@
 {
-  "container": "agent-inference-halogen",
+  "container": "cointos-inference-halogen",
   "image": "ghcr.io/peonist-ai/halogen-flash-server@sha256:3041272385d1ac88e5b842be3dbf4b99472bb079f22430c1ea3b3e0dbd1e1568",
   "weights": "~/.cache/halogen-models",
-  "state": "~/.local/state/agent-runtime/inference",
+  "state": "~/.local/state/cointos-scheduler/inference",
   "context": 131072,
   "port": 8731
 }

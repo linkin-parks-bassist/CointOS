@@ -17,4 +17,4 @@ Respawn is an ordinary subscription action. It requires the matching retired exe
 
 Delivery packets and modes are frozen before admission; admitting receipts retry the same deterministic input after lost acknowledgements or controller restart. Subscription removal cancels pending deliveries, while already in-flight admission cannot be retracted. Runtime owns actual execution state; upper eligibility and control intents are separate policy.
 
-Evidence: `tests/test_event_lifecycle.py`, `tests/events/test_context_rollover.py`, `agent_events/lifecycle.py`, `agent_runtime/worker.py`.
+Evidence: `tests/test_event_lifecycle.py`, `tests/cointos/test_context_rollover.py`, `cointos/lifecycle.py`, `cointos_scheduler/worker.py`.

@@ -5,7 +5,7 @@ revised_at: "2026-12-01T13:16:33+11:00"
 
 Cointelamateur runs in the shared cointel profile. Use `cointos --profile cointel status`; the retired cointelamateur profile can refuse connections while the current identity is healthy. how/to/migrate/cointel/amateur.md owns deployment placement.
 
-First check `agent-inference`, `agent-runtime@cointel` and `agent-events@cointel` user services. An enabled inference service may have been explicitly stopped by a GPU experiment; its watchdog does not restart an explicitly stopped supervisor. [Gufo profiling outage](why/did/gufo/profiling/take/cointos/offline.md) owns that failure mechanism and recovery.
+First check `cointos-inference`, `cointos-scheduler@cointel` and `cointos@cointel` user services. An enabled inference service may have been explicitly stopped by a GPU experiment; its watchdog does not restart an explicitly stopped supervisor. [Gufo profiling outage](why/did/gufo/profiling/take/cointos/offline.md) owns that failure mechanism and recovery.
 
 Check the payload-free /dashboard/data projection on loopback port 4222. Compare per-identity input counts, actual phase, telemetry timestamps and token progress over time. Stored instance state:idle can coexist with derived phase:running; canonical GET /instances/ID/status owns that distinction. Fresh native tool completions establish execution, not user-visible acknowledgement.
 

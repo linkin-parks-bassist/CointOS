@@ -23,24 +23,24 @@ def main():
     parser.add_argument('--global-tree', type=Path, default=Path.home() / '.knowledge')
     parser.add_argument('--api-key-env')
     parser.add_argument('--session-header')
-    parser.add_argument('--runtime-port', type=int, required=True)
-    parser.add_argument('--events-port', type=int, required=True)
+    parser.add_argument('--scheduler-port', type=int, required=True)
+    parser.add_argument('--cointos-port', type=int, required=True)
     parser.add_argument('--enable', action='store_true', help='Enable profile units for boot startup')
     args = parser.parse_args()
 
     if not re.fullmatch(r'[A-Za-z0-9_-]+', args.name):
         parser.error('profile names use letters, digits, underscores and hyphens')
 
-    from agent_events.context import atomic
-    from agent_runtime.client import call
+    from cointos.context import atomic
+    from cointos_scheduler.client import call
 
     home = Path.home()
     bundle = json.loads(args.bundle.read_text())
     name = args.name
-    runtime_root = home / '.local/state/agent-runtime' / name
-    events_root = home / '.local/state/agent-events' / name
-    rurl = f'http://127.0.0.1:{args.runtime_port}'
-    eurl = f'http://127.0.0.1:{args.events_port}'
+    runtime_root = home / '.local/state/cointos-scheduler' / name
+    events_root = home / '.local/state/cointos' / name
+    rurl = f'http://127.0.0.1:{args.scheduler_port}'
+    eurl = f'http://127.0.0.1:{args.cointos_port}'
 
     backend = {
         'mode': 'request',
@@ -53,14 +53,14 @@ def main():
     if args.api_key_env:
         backend['api_key_env'] = args.api_key_env
     if args.session_header:
-        backend.update(session_header=args.session_header, headers={'User-Agent': 'agent-runtime/0.1'})
+        backend.update(session_header=args.session_header, headers={'User-Agent': 'cointos-scheduler/0.1'})
 
     config = {'backends': {args.backend: backend}}
     configs = [
-        (home / '.config/agent-runtime' / f'{name}.json', config),
-        (home / '.config/agent-events' / f'{name}.json', {
-            'runtime_url': rurl,
-            'runtime_token_file': str(runtime_root / 'token'),
+        (home / '.config/cointos-scheduler' / f'{name}.json', config),
+        (home / '.config/cointos' / f'{name}.json', {
+            'scheduler_url': rurl,
+            'scheduler_token_file': str(runtime_root / 'token'),
             'global_tree': str(args.global_tree.expanduser().resolve()),
             'tool_providers': bundle.get('tool_providers', {}),
         }),
@@ -70,34 +70,33 @@ def main():
             raise ValueError('profile config differs: ' + str(path))
         atomic(path, json.dumps(value, indent=2) + '\n')
 
-    environment = home / '.config/agent-runtime' / f'{name}.env'
+    environment = home / '.config/cointos-scheduler' / f'{name}.env'
     existing = environment.read_text() if environment.exists() else ''
-    lines = [line for line in existing.splitlines() if not line.startswith('AGENT_RUNTIME_PORT=')]
-    atomic(environment, f'AGENT_RUNTIME_PORT={args.runtime_port}\n' + '\n'.join(lines) + ('\n' if lines else ''))
-    atomic(home / '.config/agent-events' / f'{name}.env', f'AGENT_EVENTS_PORT={args.events_port}\n')
+    lines = [line for line in existing.splitlines() if not line.startswith('COINTOS_SCHEDULER_PORT=')]
+    atomic(environment, f'COINTOS_SCHEDULER_PORT={args.scheduler_port}\n' + '\n'.join(lines) + ('\n' if lines else ''))
+    atomic(home / '.config/cointos' / f'{name}.env', f'COINTOS_PORT={args.cointos_port}\n')
 
     units = home / '.config/systemd/user'
     units.mkdir(parents=True, exist_ok=True)
-    for unit in ('agent-runtime@.service', 'agent-events@.service'):
+    for unit in ('cointos-scheduler@.service', 'cointos@.service'):
         shutil.copyfile(REPO / 'systemd' / unit, units / unit)
     subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
 
     if args.enable:
-        subprocess.run(['systemctl', '--user', 'enable', f'agent-runtime@{name}.service', f'agent-events@{name}.service'], check=True)
+        subprocess.run(['systemctl', '--user', 'enable', f'cointos-scheduler@{name}.service', f'cointos@{name}.service'], check=True)
 
-    for component, url in [('runtime', rurl), ('events', eurl)]:
-        subprocess.run(['systemctl', '--user', 'start', f'agent-{component}@{name}.service'], check=True)
+    for unit, url, root in [('cointos-scheduler', rurl, runtime_root), ('cointos', eurl, events_root)]:
+        subprocess.run(['systemctl', '--user', 'start', f'{unit}@{name}.service'], check=True)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             try:
-                root = runtime_root if component == 'runtime' else events_root
                 token = (root / 'token').read_text().strip()
                 call(url, token, 'health')
                 break
             except (OSError, ValueError):
                 time.sleep(0.2)
         else:
-            raise RuntimeError('profile service did not become healthy: ' + component)
+            raise RuntimeError('profile service did not become healthy: ' + unit)
 
     token = (events_root / 'token').read_text().strip()
     print(json.dumps(call(eurl, token, 'imports/check', bundle), indent=2))

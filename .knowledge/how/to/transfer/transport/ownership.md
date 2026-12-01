@@ -3,7 +3,7 @@ status: green
 revised_at: "2026-11-25T15:39:09+11:00"
 ---
 
-handoff.py transfers one configured source unit to an already staged profile. The profile migration.json names its identity, source unit, target units, ownership marker/drop-in and trusted source-format exporter. The console command is agent-console --profile NAME handoff.
+handoff.py transfers one configured source unit to an already staged profile. The profile migration.json names its identity, source unit, target units, ownership marker/drop-in and trusted source-format exporter. The console command is cointos-console --profile NAME handoff.
 
 First reconcile target queued/running/interrupted/failed validation work. Handoff stops only the named original consumer, captures fresh source state, validates and reimports it while target sources/sinks remain disabled, writes an ownership marker and a ConditionPathExists backstop for the old service, disables its autostart, enables the target profile and activates the staged import. A failed source capture restarts the original consumer; no target source was activated. If activation acknowledgement is lost, retry observes the active import rather than reseeding a live cursor. The marker prevents ordinary source-unit startup from creating duplicate bot polling.
 

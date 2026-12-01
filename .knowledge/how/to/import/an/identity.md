@@ -3,7 +3,7 @@ status: green
 revised_at: "2026-11-25T16:56:42+11:00"
 ---
 
-Use the portable agent-events.bundle.v1 interface rather than rebuilding an identity in a source-specific agent loop. bundles.py validates station/backend locality, scoped event-history policy, explicit matching controller tool-provider bindings, source/stream/sink references and historical event structure. GET runtime /capabilities must declare context-v1 and uniform input protocol2; import refuses an incompatible runtime.
+Use the portable cointos.bundle.v1 interface rather than rebuilding an identity in a source-specific agent loop. bundles.py validates station/backend locality, scoped event-history policy, explicit matching controller tool-provider bindings, source/stream/sink references and historical event structure. GET runtime /capabilities must declare context-v1 and uniform input protocol2; import refuses an incompatible runtime.
 
 POST /imports/check validates without registering an agent. POST /imports stages an identity/station, imports historical events without creating wake deliveries, seeds source cursors and stores a receipt. Sources and sinks stay disabled; provider effect calls are blocked while staged. POST /imports/ID/activate transfers them to active operation. Historical entries have stable operation IDs, so identical repeated imports do not duplicate them or replay old messages/tools. A conflicting record refuses rather than silently changing history. Registration writes agent.json and personal startup leaves. Changing staged startup/persona requires explicit KT reconciliation; a reimport cannot silently overwrite existing private guidance.
 

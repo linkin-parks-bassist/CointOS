@@ -19,7 +19,7 @@ if pwd.getpwnam(a.user).pw_uid == 0:
     p.error('user must be unprivileged')
 root = Path('/usr/local/lib/cointos-health-guardian')
 root.mkdir(mode=0o755, parents=True, exist_ok=True)
-shutil.copyfile(Path(__file__).resolve().parents[1] / 'agent_events/health_guardian.py', root / 'guardian.py')
+shutil.copyfile(Path(__file__).resolve().parents[1] / 'cointos/health_guardian.py', root / 'guardian.py')
 os.chown(root, 0, 0)
 os.chmod(root, 0o755)
 os.chown(root / 'guardian.py', 0, 0)

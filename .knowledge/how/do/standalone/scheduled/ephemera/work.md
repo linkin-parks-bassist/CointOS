@@ -9,4 +9,4 @@ Each record binds directly to a `station`, a `backend` (including discovered Ope
 
 Persistent identities calling `schedule_event` can also pass `spawn: true` with optional `backend`, `station`, `instructions`, and `notify_parent` to launch an ephemeral directly on each trigger without waking the persistent identity, and can pause/resume individual schedules with `pause_schedule` and `resume_schedule`.
 
-Evidence: `agent_events/scheduled_ephemera.py`, `agent_events/service.py`, `agent_events/mcp.py`; `tests/events/test_scheduled_ephemera_and_sources.py`.
+Evidence: `cointos/scheduled_ephemera.py`, `cointos/service.py`, `cointos/mcp.py`; `tests/cointos/test_scheduled_ephemera_and_sources.py`.

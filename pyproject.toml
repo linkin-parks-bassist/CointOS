@@ -5,21 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cointos"
 version = "2.0.0"
-description = "Durable commanded agent runtime, local/hosted inference scheduler, persistent identities, stations, messaging and agentic event streams"
+description = "CointOS persistent agent environment, identities, stations, messaging and event streams, with the standalone CointOS Scheduler for local and hosted inference"
 requires-python = ">=3.11"
 dependencies = ["aiohttp>=3.10,<4"]
 
 [project.scripts]
-cointos = "agent_events.trial:main"
-agent-runtime = "agent_runtime.cli:main"
-agent-events = "agent_events.cli:main"
-agent-private = "agent_runtime.private_session:main"
-agent-console = "agent_events.trial:main"
-agent-trial = "agent_events.trial:main"
-agent-dashboard = "agent_events.dashboard_session:main"
+cointos = "cointos.trial:main"
+cointos-console = "cointos.trial:main"
+cointos-trial = "cointos.trial:main"
+cointos-service = "cointos.cli:main"
+cointos-scheduler = "cointos_scheduler.cli:main"
+cointos-private = "cointos_scheduler.private_session:main"
+cointos-dashboard = "cointos.dashboard_session:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_runtime*", "agent_events*"]
+include = ["cointos_scheduler*", "cointos*"]
 
 [tool.setuptools.package-data]
-agent_events = ["telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]
+cointos = ["telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]

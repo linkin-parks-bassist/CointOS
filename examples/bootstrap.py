@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from agent_runtime.client import call
+from cointos_scheduler.client import call
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4220')

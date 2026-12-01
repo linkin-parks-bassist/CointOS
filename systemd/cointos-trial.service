@@ -1,0 +1,15 @@
+[Unit]
+Description=CointOS supervised local trial
+Requires=cointos-scheduler-trial.service
+After=cointos-scheduler-trial.service
+PartOf=cointos-scheduler-trial.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/cointos-service serve --root %h/.local/state/cointos/trial --config %h/.config/cointos/trial.json
+Restart=on-failure
+RestartSec=3
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1

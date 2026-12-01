@@ -12,7 +12,7 @@ from pathlib import Path
 import time
 
 from aiohttp import web
-from agent_runtime import service, store
+from cointos_scheduler import service, store
 
 
 async def run(args):
@@ -38,7 +38,7 @@ async def run(args):
         service.create(app['service'], {'id': instance, 'backend': 'selected',
             'station': {'directory': str(workspace), 'tools': []}})
         service.submit(app['service'], instance, {'id': request_id,
-            'text': 'This is an authorized generated-content smoke test. Reply exactly: agent-runtime-native-smoke. Do not use any tools.'})
+            'text': 'This is an authorized generated-content smoke test. Reply exactly: cointos-scheduler-native-smoke. Do not use any tools.'})
         while True:
             with contextlib.closing(store.connect(root / 'state')) as db:
                 request = store.require(db, 'requests', request_id)
@@ -49,7 +49,7 @@ async def run(args):
             await asyncio.sleep(.2)
         text = json.dumps(output)
         report = {'request_state': request['state'], 'instance_state': agent['state'],
-                  'elapsed_seconds': round(time.time()-started,2), 'marker_in_output': 'agent-runtime-native-smoke' in text,
+                  'elapsed_seconds': round(time.time()-started,2), 'marker_in_output': 'cointos-scheduler-native-smoke' in text,
                   'endpoint': args.endpoint, 'model': args.model,
                   'scope': 'Assisted native OpenCode + real provider, generated content, no station tools.'}
         store.atomic_json(root / 'summary.json', report)
