@@ -302,6 +302,38 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertIn('evt_missing999', info2)
 
+    def test_check_stuck_deliveries_excludes_intentionally_held(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ev_db = Path(tmp) / 'events.sqlite3'
+            conn = sqlite3.connect(ev_db)
+            conn.execute(
+                'CREATE TABLE deliveries(id TEXT PRIMARY KEY, event TEXT, target TEXT, subscription TEXT, status TEXT, request TEXT, error TEXT)'
+            )
+            rows = [
+                # Genuinely stuck deliveries (must be returned)
+                ('d_null', 'e1', 'alpha', 's1', 'pending', None, None),
+                ('d_err', 'e2', 'alpha', 's1', 'pending', None, 'connection refused'),
+                ('d_reconciling', 'e3', 'alpha', 's1', 'pending', None, 'identity admission is still reconciling; delivery retained'),
+                ('d_admitting', 'e4', '__interactive__', 's2', 'admitting', None, 'job is explicitly stopped; delivery retained'),
+                ('d_uncertain', 'e5', 'alpha', 's1', 'uncertain', None, None),
+                # Intentionally held pending deliveries (must be excluded)
+                ('d_stopped', 'e6', '__interactive__', 's2', 'pending', None, 'job is explicitly stopped; delivery retained'),
+                ('d_inactive', 'e7', 'beta', 's3', 'pending', None, 'identity is inactive; delivery retained'),
+                ('d_paused_sched', 'e8', '__standalone__', 's4', 'pending', None, 'scheduled job is paused; delivery retained'),
+                ('d_hold_sched', 'e9', 'beta', 's5', 'pending', None, 'identity hold prevents scheduled job admission'),
+                ('d_hold_revive', 'e10', 'beta', 's6', 'pending', None, 'identity hold prevents job revival'),
+                ('d_child_hold', 'e11', 'beta', 's7', 'pending', None, 'explicit child hold prevents revival; delivery retained'),
+                # Completed (must be excluded)
+                ('d_accepted', 'e12', 'alpha', 's1', 'accepted', None, None),
+            ]
+            conn.executemany('INSERT INTO deliveries VALUES (?, ?, ?, ?, ?, ?, ?)', rows)
+            conn.commit()
+            conn.close()
+
+            stuck = health_sidecar.check_stuck_deliveries(ev_db)
+            stuck_ids = {item['id'] for item in stuck}
+            self.assertEqual(stuck_ids, {'d_null', 'd_err', 'd_reconciling', 'd_admitting', 'd_uncertain'})
+
 
 if __name__ == '__main__':
     unittest.main()

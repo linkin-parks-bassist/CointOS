@@ -264,15 +264,34 @@ def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.
         return False, str(exc)[:200]
 
 
+INTENTIONALLY_HELD_DELIVERY_ERRORS: tuple[str, ...] = (
+    "job is explicitly stopped; delivery retained",
+    "identity is inactive; delivery retained",
+    "scheduled job is paused; delivery retained",
+    "identity hold prevents scheduled job admission",
+    "identity hold prevents job revival",
+    "explicit child hold prevents revival; delivery retained",
+)
+
+
 def check_stuck_deliveries(events_db: Path) -> list[dict]:
-    """Return deliveries currently in pending/admitting/uncertain states (read-only)."""
+    """Return deliveries currently stuck in pending/admitting/uncertain states (read-only).
+
+    Excludes pending deliveries that are intentionally retained by an explicit
+    user/operator hold (stopped job, inactive identity, paused scheduled job).
+    """
     if not events_db.is_file():
         return []
     try:
         conn = sqlite3.connect(f"file:{events_db}?mode=ro", uri=True, timeout=5)
         try:
+            placeholders = ",".join("?" for _ in INTENTIONALLY_HELD_DELIVERY_ERRORS)
             rows = conn.execute(
-                "SELECT id, event, target, status, error FROM deliveries WHERE status IN ('pending','admitting','uncertain') LIMIT 50"
+                f"SELECT id, event, target, status, error FROM deliveries "
+                f"WHERE status IN ('pending','admitting','uncertain') "
+                f"AND NOT (status = 'pending' AND COALESCE(error, '') IN ({placeholders})) "
+                f"LIMIT 50",
+                INTENTIONALLY_HELD_DELIVERY_ERRORS,
             ).fetchall()
             return [{"id": r[0], "event": r[1], "target": r[2], "status": r[3], "error": r[4]} for r in rows]
         finally:
