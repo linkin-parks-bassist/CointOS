@@ -212,6 +212,71 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(len(stuck), 1)
             self.assertEqual(stuck[0]['id'], 'd1')
 
+    def test_hanging_requests_excludes_actively_streaming_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            # 1. Actively streaming output -> NOT hanging despite > 15 min total runtime
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_active_output', json.dumps({'instance': 'inst_out', 'state': 'running', 'admitted_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_out', 'output', '{}', 2595.0),
+            )
+            # 2. Actively streaming chunks -> NOT hanging
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_active_chunk', json.dumps({'instance': 'inst_chunk', 'state': 'running', 'created_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_chunk', 'chunk', '{}', 2500.0),
+            )
+            # 3. Running request whose last output was >= 15 min ago -> IS hanging
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_stalled', json.dumps({'instance': 'inst_stalled', 'state': 'running', 'admitted_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_stalled', 'output', '{}', 1500.0),
+            )
+            # 4. Running request with only error/health events (no output/chunk) -> IS hanging
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_errors_only', json.dumps({'instance': 'inst_err', 'state': 'running', 'admitted_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_err', 'inference.error', '{}', 2590.0),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_err', 'mcp.health', '{}', 2595.0),
+            )
+            # 5. Queued request >= 15 min -> IS hanging even if instance recently streamed output
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_queued_old', json.dumps({'instance': 'inst_out', 'state': 'queued', 'created_at': 1000.0})),
+            )
+            conn.commit()
+            conn.close()
+
+            hanging = health_sidecar.check_hanging_requests(rt_db, max_age_seconds=900.0, now=2600.0)
+            by_id = {h['request_id']: h for h in hanging}
+            self.assertEqual(set(by_id.keys()), {'req_stalled', 'req_errors_only', 'req_queued_old'})
+            self.assertEqual(by_id['req_stalled']['idle_seconds'], 1100.0)
+            self.assertNotIn('idle_seconds', by_id['req_errors_only'])
+            self.assertNotIn('idle_seconds', by_id['req_queued_old'])
+
     def test_psi_stall_delta_filters_spurious_initial_wakeup(self):
         baseline_txt = (
             'some avg10=0.00 avg60=0.00 avg300=0.00 total=575890505\n'

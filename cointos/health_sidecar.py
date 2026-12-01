@@ -301,7 +301,7 @@ def check_stuck_deliveries(events_db: Path) -> list[dict]:
 
 
 def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, now: float | None = None) -> list[dict]:
-    """Return runtime requests stuck in queued/running for >= max_age_seconds (read-only)."""
+    """Return runtime requests stuck in queued/running without progress for >= max_age_seconds (read-only)."""
     if not runtime_db.is_file():
         return []
     ts_now = time.time() if now is None else now
@@ -318,14 +318,41 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
                     item = json.loads(raw)
                 except ValueError:
                     continue
-                started = item.get("started_at") or item.get("created_at") or item.get("at")
-                if isinstance(started, (int, float)) and (ts_now - float(started)) >= max_age_seconds:
-                    hanging.append({
-                        "request_id": req_id,
-                        "instance": item.get("instance"),
-                        "state": item.get("state"),
-                        "age_seconds": round(ts_now - float(started), 1),
-                    })
+                started = item.get("started_at") or item.get("admitted_at") or item.get("created_at") or item.get("at")
+                if not isinstance(started, (int, float)):
+                    continue
+                started_f = float(started)
+                age = ts_now - started_f
+                if age < max_age_seconds:
+                    continue
+                state = item.get("state")
+                instance = item.get("instance")
+                idle_seconds: float | None = None
+                if state == "running" and isinstance(instance, str) and instance:
+                    try:
+                        # Unary + on +kind forces SQLite to use events_owner(owner, seq)
+                        # instead of scanning events_kind across unrelated instances.
+                        ev_row = conn.execute(
+                            "SELECT at FROM events WHERE owner=? AND +kind IN ('output', 'chunk') "
+                            "ORDER BY seq DESC LIMIT 1",
+                            (instance,),
+                        ).fetchone()
+                    except sqlite3.OperationalError:
+                        ev_row = None
+                    if ev_row and isinstance(ev_row[0], (int, float)) and float(ev_row[0]) >= started_f:
+                        idle = ts_now - float(ev_row[0])
+                        if idle < max_age_seconds:
+                            continue
+                        idle_seconds = round(idle, 1)
+                entry = {
+                    "request_id": req_id,
+                    "instance": instance,
+                    "state": state,
+                    "age_seconds": round(age, 1),
+                }
+                if idle_seconds is not None:
+                    entry["idle_seconds"] = idle_seconds
+                hanging.append(entry)
         finally:
             conn.close()
     except Exception:
