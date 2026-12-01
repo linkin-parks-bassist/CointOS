@@ -410,8 +410,7 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
     used = latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
     backend_cfg = backends.get(identity['backend']) or {}
     ctx_limit = backend_cfg.get('context') or 131072
-    out_limit = backend_cfg.get('output') or 0
-    limit = (ctx_limit - out_limit) if (isinstance(out_limit, (int, float)) and 0 < out_limit < ctx_limit) else ctx_limit
+    limit = ctx_limit
     if not used or limit <= 0:
         return None
     ratio = used / float(limit)
@@ -421,12 +420,8 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
     flush_req_id = 'ctxflush_' + dbs.digest([owner, request_id or str(int(time.time()))])[:24]
     pct = int(round(ratio * 100))
     thresh_pct = int(round(threshold * 100))
-    window_pct = int(round(used * 100.0 / ctx_limit))
-    reserve = ctx_limit - limit
-    budget_note = f", input budget {limit} after a {reserve}-token output reserve" if reserve else ""
     flush_text = (
-        f"Context usage reached {used} tokens: {window_pct}% of the {ctx_limit}-token window, "
-        f"{pct}% of the input budget (reset threshold {thresh_pct}% of budget = {int(limit * threshold)} tokens{budget_note}). "
+        f"Context usage reached {pct}% ({used}/{limit} tokens, reset threshold {thresh_pct}%). "
         "Before your context resets cleanly to a fresh session (retaining your startup prompt and recent message history), "
         "jot down any durable facts, active work state, or open threads in your personal knowledge tree. "
         "Do not send Telegram messages unless genuinely needed. Reply briefly once saved."
