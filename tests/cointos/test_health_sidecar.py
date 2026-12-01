@@ -231,14 +231,32 @@ class HealthSidecarTests(unittest.TestCase):
                 'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
                 ('inst_out', 'output', '{}', 2595.0),
             )
-            # 2. Actively streaming chunks -> NOT hanging
+            # 2. Inference-owned chunks that went silent >= 15 min ago -> IS hanging
+            # (inserted in chronological seq order, matching store.emit's monotonic timestamps)
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_stalled_chunk', json.dumps({'instance': 'inst_chunk_stalled', 'state': 'running', 'created_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('inference', 'inf_chunk_stalled', json.dumps({'instance': 'inst_chunk_stalled', 'state': 'running'})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inf_chunk_stalled', 'chunk', '{}', 1500.0),
+            )
+            # 2b. Actively streaming chunks (owned by inference record, as in cointos_scheduler) -> NOT hanging
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('requests', 'req_active_chunk', json.dumps({'instance': 'inst_chunk', 'state': 'running', 'created_at': 1000.0})),
             )
             conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('inference', 'inf_chunk_active', json.dumps({'instance': 'inst_chunk', 'state': 'running'})),
+            )
+            conn.execute(
                 'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
-                ('inst_chunk', 'chunk', '{}', 2500.0),
+                ('inf_chunk_active', 'chunk', '{}', 2500.0),
             )
             # 3. Running request whose last output was >= 15 min ago -> IS hanging
             conn.execute(
@@ -272,8 +290,12 @@ class HealthSidecarTests(unittest.TestCase):
 
             hanging = health_sidecar.check_hanging_requests(rt_db, max_age_seconds=900.0, now=2600.0)
             by_id = {h['request_id']: h for h in hanging}
-            self.assertEqual(set(by_id.keys()), {'req_stalled', 'req_errors_only', 'req_queued_old'})
+            self.assertEqual(
+                set(by_id.keys()),
+                {'req_stalled', 'req_stalled_chunk', 'req_errors_only', 'req_queued_old'},
+            )
             self.assertEqual(by_id['req_stalled']['idle_seconds'], 1100.0)
+            self.assertNotIn('idle_seconds', by_id['req_stalled_chunk'])
             self.assertNotIn('idle_seconds', by_id['req_errors_only'])
             self.assertNotIn('idle_seconds', by_id['req_queued_old'])
 

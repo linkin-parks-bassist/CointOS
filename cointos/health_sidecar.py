@@ -300,12 +300,59 @@ def check_stuck_deliveries(events_db: Path) -> list[dict]:
         return []
 
 
+def _recent_inference_chunks_by_instance(
+    conn: sqlite3.Connection, *, cutoff: float
+) -> dict[str, float]:
+    """Return latest `chunk` event timestamp per instance for chunks at or after `cutoff`.
+
+    In `cointos_scheduler`, `chunk` events are emitted with `owner = inference_id`
+    (not `owner = instance_id`). Scanning `events_kind(kind, seq)` backward until
+    `at < cutoff` touches only recent chunks, then resolves each distinct inference
+    ID to its instance via primary-key lookup on `records(kind, id)`.
+    """
+    latest_by_inf: dict[str, float] = {}
+    try:
+        cur = conn.execute(
+            "SELECT owner, at FROM events WHERE kind='chunk' ORDER BY seq DESC"
+        )
+        for owner, at in cur:
+            if not isinstance(at, (int, float)):
+                continue
+            at_f = float(at)
+            if at_f < cutoff - 60.0:
+                break
+            if at_f < cutoff:
+                continue
+            if isinstance(owner, str) and owner and owner not in latest_by_inf:
+                latest_by_inf[owner] = at_f
+    except sqlite3.OperationalError:
+        return {}
+
+    latest_by_instance: dict[str, float] = {}
+    for inf_id, at_f in latest_by_inf.items():
+        try:
+            row = conn.execute(
+                "SELECT json_extract(body, '$.instance') FROM records "
+                "WHERE kind='inference' AND id=?",
+                (inf_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            continue
+        inst = row[0] if row else None
+        if isinstance(inst, str) and inst:
+            prev = latest_by_instance.get(inst)
+            if prev is None or at_f > prev:
+                latest_by_instance[inst] = at_f
+    return latest_by_instance
+
+
 def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, now: float | None = None) -> list[dict]:
     """Return runtime requests stuck in queued/running without progress for >= max_age_seconds (read-only)."""
     if not runtime_db.is_file():
         return []
     ts_now = time.time() if now is None else now
     hanging: list[dict] = []
+    recent_inf_chunks: dict[str, float] | None = None
     try:
         conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
         try:
@@ -344,6 +391,15 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
                         if idle < max_age_seconds:
                             continue
                         idle_seconds = round(idle, 1)
+                    # Check inference-owned `chunk` events (e.g. during compaction or
+                    # prefill/decode turns that stream chunks before emitting instance output).
+                    if recent_inf_chunks is None:
+                        recent_inf_chunks = _recent_inference_chunks_by_instance(
+                            conn, cutoff=ts_now - max_age_seconds
+                        )
+                    chunk_at = recent_inf_chunks.get(instance)
+                    if chunk_at is not None and chunk_at >= started_f and (ts_now - chunk_at) < max_age_seconds:
+                        continue
                 entry = {
                     "request_id": req_id,
                     "instance": instance,
