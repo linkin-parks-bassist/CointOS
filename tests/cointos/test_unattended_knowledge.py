@@ -1,4 +1,5 @@
 """Real native KT protocol checks against generated trees, with elicitation enabled."""
+import pytest
 import json
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ from cointos import knowledge, service
 
 
 class UnattendedKnowledge(unittest.TestCase):
+    @pytest.mark.slow
     def test_actor_access_respects_denies_and_never_elicits(self):
         executable=Path.home()/'.knowledge/.tools/kt-mcp'
         if not executable.is_file() or not shutil.which('kt'):

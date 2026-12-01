@@ -30,7 +30,7 @@ class LifecyclePolicyTest(unittest.IsolatedAsyncioTestCase):
         self.work = self.root / 'work'
         self.work.mkdir()
         self.config = {
-            'poll_seconds': 0.05,
+            'poll_seconds': 0.005,
             'backends': {
                 'hosted': {
                     'mode': 'request',

@@ -28,7 +28,7 @@ class NativeToolRefresh(unittest.TestCase):
      data=[{'name':name,'description':'Generated test tool','inputSchema':{'type':'object','properties':{}}} for name in names]
     else:data={}
     body=json.dumps(data).encode();self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
-  http=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=http.serve_forever,daemon=True).start()
+  http=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=http.serve_forever,kwargs={'poll_interval': 0.01},daemon=True).start()
   with tempfile.TemporaryDirectory(prefix='generated-native-mcp-refresh-') as temp:
    root=Path(temp)
    with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]

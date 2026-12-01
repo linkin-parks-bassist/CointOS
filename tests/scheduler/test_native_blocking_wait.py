@@ -51,7 +51,7 @@ class NativeBlockingWait(unittest.TestCase):
     end={**chunk,'choices':[{'index':0,'delta':{},'finish_reason':reason}]}
     raw=('data: '+json.dumps(chunk)+'\n\ndata: '+json.dumps(end)+'\n\ndata: [DONE]\n\n').encode()
     self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-  provider=ThreadingHTTPServer(('127.0.0.1',0),Provider);threading.Thread(target=provider.serve_forever,daemon=True).start()
+  provider=ThreadingHTTPServer(('127.0.0.1',0),Provider);threading.Thread(target=provider.serve_forever,kwargs={'poll_interval': 0.01},daemon=True).start()
   self.addCleanup(provider.server_close);self.addCleanup(provider.shutdown)
   with tempfile.TemporaryDirectory(prefix='generated-native-harness-') as temp:
    root=Path(temp);(root/'mcp.py').write_text(MCP)

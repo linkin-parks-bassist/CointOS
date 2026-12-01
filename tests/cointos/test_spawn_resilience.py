@@ -47,7 +47,7 @@ class SpawnResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.rt_service = {
             'root': self.rt_root,
             'token': self.rt_token,
-            'config': {'poll_seconds': 999, 'heartbeat_seconds': 999},
+            'config': {'poll_seconds': 999, 'heartbeat_seconds': 999, 'push_retry_seconds': 0.01},
             'closing': False,
         }
 
@@ -201,7 +201,7 @@ class SpawnResilienceTests(unittest.IsolatedAsyncioTestCase):
             'scheduler_url': self.rt_url,
             'scheduler_token_file': str(self.rt_token_file),
             'global_tree': str(self.global_tree),
-            'poll_seconds': poll_seconds,
+            'poll_seconds': poll_seconds, 'push_retry_seconds': 0.01,
             'protected_roots': [{'path': str(self.protected), 'allowed_identity': 'authorized_only'}],
         }
         self.app = service.application(self.root / 'state', config, 'http://placeholder')

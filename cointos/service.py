@@ -3357,7 +3357,7 @@ def application(root, config, url):
                     await tick(service,poll=False,reconcile_runtime=False,owners=None)
                 with contextlib.closing(dbs.connect(root)) as db:
                     after=(dbs.get(db,'runtime_cursors','push') or {'after':0})['after']
-                async for record in runtime_feed.iter_lifecycle_events(service['config']['scheduler_url'],service['runtime_token'],after=after,sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0)):
+                async for record in runtime_feed.iter_lifecycle_events(service['config']['scheduler_url'],service['runtime_token'],after=after,sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0),reconnect_delay=service['config'].get('lifecycle_reconnect_seconds',0.25)):
                     wake_viewer(service,record)
                     async with service['delivery_lock']:
                         # Observe jobs before committing the cursor, so a failed observation replays.
@@ -3376,7 +3376,7 @@ def application(root, config, url):
             except Exception as error:
                 with dbs.transaction(root) as db:
                     dbs.put(db,'service_status','runtime_push',{'ok':False,'error':str(error),'at':time.time()})
-                await asyncio.sleep(min(1.0,service['config']['poll_seconds']))
+                await asyncio.sleep(min(service['config'].get('push_retry_seconds',1.0),service['config']['poll_seconds']))
 
     async def startup(app):
         owner = (root / 'controller.lock').open('a')

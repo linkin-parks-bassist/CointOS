@@ -45,7 +45,7 @@ class NativeHttp(unittest.TestCase):
                 self.send(result)
             def send(self,value):
                 raw=json.dumps(value).encode();self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-        server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
+        server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,kwargs={'poll_interval':0.01},daemon=True).start()
         self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as temp:
             cfg={'url':'http://127.0.0.1:'+str(server.server_port),'model':'generated','namespace':'test','prefix_selection':True,

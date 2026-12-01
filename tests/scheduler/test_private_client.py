@@ -74,9 +74,11 @@ class PrivateClient(unittest.TestCase):
             def do_POST(self):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])));calls.append((self.path,body));self.reply(body)
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
-        threading.Thread(target=server.serve_forever,daemon=True).start()
+        threading.Thread(target=server.serve_forever,kwargs={'poll_interval': 0.01},daemon=True).start()
         self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
         return calls,'http://127.0.0.1:'+str(server.server_port)
+
+    @pytest.mark.slow
 
     def test_launcher_uses_actual_local_backend_shape_and_binding_key_then_deletes(self):
         calls,url=self.runtime_fixture()

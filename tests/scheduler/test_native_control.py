@@ -62,7 +62,7 @@ class NativeControl(unittest.TestCase):
                     if '/' in value:
                         raise AssertionError('native snapshot names are opaque basenames')
             server = socketserver.UnixStreamServer(str(root / 'control.sock'), Handler)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
             thread.start()
             config = {'socket': str(root / 'control.sock'), 'namespace': 'isolated-runtime', 'model': 'fixture',
                 'identity': 'fixture', 'snapshots': True, 'cache_directory': str(root / 'manifest'),

@@ -153,7 +153,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.events_app = service.application(
             self.root / 'events-state',
             {
-                'poll_seconds': 999,
+                'poll_seconds': 999, 'lifecycle_reconnect_seconds': 0.005, 'push_retry_seconds': 0.01,
                 'scheduler_url': self.rt_url,
                 'scheduler_token_file': str(self.rt_token_file),
                 'global_tree': str(self.global_dir),
