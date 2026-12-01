@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-30T09:24:57+11:00"
+revised_at: "2026-12-01T13:22:13+11:00"
 ---
+
+Complete privileged installation and live verification of the root-owned health guardian; installation is blocked because the remote operator cannot complete desktop sudo authentication. Reconcile the health sidecar's separately access-controlled private knowledge tree to remove the invalid clean-stop/benchmark outage exemption. Add authenticated bounded maintenance policy only if explicitly requested; clean systemd stops do not authorize suppressed monitoring.
 
 Replace active-turn input-admission polling with database notifications, multiplexing database commit, native completion and process-exit readiness. Incoming events should trigger context injection at the next safe native boundary.
 

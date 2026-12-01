@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+"""Install root-owned availability guard. Run with sudo, --user and --profile."""
+import argparse
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--user', required=True)
+p.add_argument('--profile', required=True)
+a = p.parse_args()
+if os.geteuid() != 0:
+    p.error('requires root')
+if not all(v.replace('-', '').replace('_', '').isalnum() for v in (a.user, a.profile)):
+    p.error('invalid user or profile')
+if pwd.getpwnam(a.user).pw_uid == 0:
+    p.error('user must be unprivileged')
+root = Path('/usr/local/lib/cointos-health-guardian')
+root.mkdir(mode=0o755, parents=True, exist_ok=True)
+shutil.copyfile(Path(__file__).resolve().parents[1] / 'agent_events/health_guardian.py', root / 'guardian.py')
+os.chown(root, 0, 0)
+os.chmod(root, 0o755)
+os.chown(root / 'guardian.py', 0, 0)
+os.chmod(root / 'guardian.py', 0o644)
+unit = Path('/etc/systemd/system/cointos-health-guardian.service')
+unit.write_text(f'''[Unit]
+Description=CointOS protected availability guardian
+After=systemd-user-sessions.service user@{pwd.getpwnam(a.user).pw_uid}.service
+StartLimitIntervalSec=0
+RefuseManualStop=yes
+
+[Service]
+ExecStart=/usr/bin/python3 -I {root}/guardian.py --user {a.user} --profile {a.profile}
+Restart=always
+RestartSec=2
+OOMScoreAdjust=-900
+MemoryMax=64M
+CPUQuota=5%
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+''')
+os.chown(unit, 0, 0)
+os.chmod(unit, 0o644)
+subprocess.run(['systemctl', 'daemon-reload'], check=True)
+subprocess.run(['systemctl', 'enable', '--now', unit.name], check=True)

@@ -339,41 +339,7 @@ class HealthSidecarTests(unittest.TestCase):
             stuck_ids = {item['id'] for item in stuck}
             self.assertEqual(stuck_ids, {'d_null', 'd_err', 'd_reconciling', 'd_admitting', 'd_uncertain'})
 
-    def test_is_unit_intentionally_stopped(self):
-        class _Proc:
-            def __init__(self, returncode, stdout):
-                self.returncode = returncode
-                self.stdout = stdout
-
-        with patch.object(health_sidecar.shutil, 'which', return_value='/usr/bin/systemctl'):
-            with patch.object(
-                health_sidecar.subprocess,
-                'run',
-                return_value=_Proc(0, 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\n'),
-            ):
-                self.assertTrue(health_sidecar.is_unit_intentionally_stopped('agent-inference.service'))
-
-            with patch.object(
-                health_sidecar.subprocess,
-                'run',
-                return_value=_Proc(0, 'LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n'),
-            ):
-                self.assertFalse(health_sidecar.is_unit_intentionally_stopped('agent-inference.service'))
-
-            with patch.object(
-                health_sidecar.subprocess,
-                'run',
-                return_value=_Proc(0, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n'),
-            ):
-                self.assertFalse(health_sidecar.is_unit_intentionally_stopped('agent-inference.service'))
-
-            with patch.object(health_sidecar.subprocess, 'run', return_value=_Proc(1, '')):
-                self.assertFalse(health_sidecar.is_unit_intentionally_stopped('agent-inference.service'))
-
-        with patch.object(health_sidecar.shutil, 'which', return_value=None):
-            self.assertFalse(health_sidecar.is_unit_intentionally_stopped('agent-inference.service'))
-
-    def test_halogen_probe_skips_alert_when_unit_intentionally_stopped(self):
+    def test_halogen_outage_alerts_without_consulting_clean_stop_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(
                 state_dir=Path(tmp),
@@ -397,15 +363,12 @@ class HealthSidecarTests(unittest.TestCase):
                  patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
                  patch.object(health_sidecar, 'read_meminfo', return_value={}), \
                  patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
-                # Cleanly stopped agent-inference.service -> suppressed
-                with patch.object(health_sidecar, 'is_unit_intentionally_stopped', return_value=True):
-                    self.assertEqual(sidecar.run_probes(), [])
-                    self.assertNotIn('halogen', sidecar._unresponsive_since)
-
-                # Active/failed unit with refused connection -> alerts normally
-                with patch.object(health_sidecar, 'is_unit_intentionally_stopped', return_value=False):
+                # A clean stop cannot authorize indefinite outage suppression.
+                with patch.object(health_sidecar.subprocess, 'run') as systemctl:
                     emitted = sidecar.run_probes()
                     self.assertEqual([(e['type'], e['target']) for e in emitted], [('service.unresponsive', 'halogen')])
+                    systemctl.assert_not_called()
+
 
 
 if __name__ == '__main__':

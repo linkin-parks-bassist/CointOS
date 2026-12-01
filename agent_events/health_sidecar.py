@@ -364,47 +364,6 @@ def probe_http(url: str, token: str | None = None, timeout: float = 5.0) -> tupl
         return False, str(exc)[:200]
 
 
-def is_unit_intentionally_stopped(unit: str, *, timeout: float = 5.0) -> bool:
-    """Return True when a systemd user unit is cleanly stopped (loaded, inactive/dead, Result=success).
-
-    Used so intentionally stopped local inference (e.g. while a user GPU benchmark holds /dev/kfd)
-    does not trigger false-positive critical `service.unresponsive` alerts. Fails safe (False) on
-    failed units, active/activating units, or systemctl errors.
-    """
-    systemctl = shutil.which("systemctl")
-    if not systemctl:
-        return False
-    try:
-        proc = subprocess.run(
-            [
-                systemctl,
-                "--user",
-                "show",
-                unit,
-                "--property=LoadState,ActiveState,SubState,Result",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except Exception:
-        return False
-    if proc.returncode != 0:
-        return False
-    props: dict[str, str] = {}
-    for line in proc.stdout.splitlines():
-        if "=" in line:
-            k, v = line.split("=", 1)
-            props[k.strip()] = v.strip()
-    return (
-        props.get("LoadState") == "loaded"
-        and props.get("ActiveState") == "inactive"
-        and props.get("SubState") == "dead"
-        and props.get("Result") == "success"
-    )
-
-
 def check_kv_cache_misses(
     runtime_db: Path,
     last_rowid: int,
@@ -674,6 +633,7 @@ class HealthSidecar:
             f"1. Your persistent private knowledge tree is `local:` ({self.knowledge_dir}). Check it first for prior incidents/patterns and update it with durable findings.\n"
             f"2. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state. CointOS repo path: {REPO_DIR}.\n"
             "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
+            "A clean systemd stop is not authorization for maintenance. Never suppress an outage because another agent or benchmark stopped a service. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
             "5. Notification policy — DEFAULT IS SILENT. Do NOT send a notification for routine fixes you handled, self-recovered hiccups, single KV-cache misses, or elevated swap that is not actively wedging the host.\n"
             f"   ONLY notify the operator if something genuinely CATASTROPHIC occurred (a core service remains down/unrecoverable, data corruption/loss risk, repeated OOM/model crashes requiring manual intervention, or an urgent unrecoverable outage) via:\n"
@@ -745,8 +705,6 @@ class HealthSidecar:
             if ok and name == "agent-events":
                 ok, info = flex_events_pipeline(DEFAULT_EVENTS_URL, ev_tok, timeout=5.0)
             if ok:
-                self._unresponsive_since.pop(name, None)
-            elif name == "halogen" and is_unit_intentionally_stopped("agent-inference.service"):
                 self._unresponsive_since.pop(name, None)
             else:
                 since = self._unresponsive_since.setdefault(name, now)
