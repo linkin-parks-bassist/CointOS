@@ -296,8 +296,8 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
 
     async def test_retire_failure_retains_pending_and_retries_with_paced_backoff(self):
         svc = self.app['service']
-        svc['config']['retry_base_seconds'] = 0.06
-        svc['config']['retry_max_seconds'] = 0.25
+        svc['config']['retry_base_seconds'] = 0.02
+        svc['config']['retry_max_seconds'] = 0.08
         await self.create_instance('retry-me')
         pool = service.pool_name(svc['config']['backends']['local'], 'local')
         attempts = []
@@ -322,8 +322,8 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             await self.wait_until(lambda: len(attempts) == 3, timeout=3.0)
             await self.wait_until(lambda: 'retire_pending' not in self._get_instance('retry-me'))
 
-        self.assertGreaterEqual(attempts[1] - attempts[0], 0.045)
-        self.assertGreaterEqual(attempts[2] - attempts[1], 0.09)
+        self.assertGreaterEqual(attempts[1] - attempts[0], 0.015)
+        self.assertGreaterEqual(attempts[2] - attempts[1], 0.03)
         latest = self._get_instance('retry-me')
         self.assertNotIn('retire_pending', latest)
         self.assertNotIn('cache_error', latest)
@@ -404,7 +404,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
 
     async def test_retire_retry_stops_when_instance_resumed_during_backoff(self):
         svc = self.app['service']
-        svc['config']['retry_base_seconds'] = 0.08
+        svc['config']['retry_base_seconds'] = 0.02
         await self.create_instance('cancel-retry', driver='external')
         calls = []
 
@@ -419,7 +419,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             status, resumed = await self.call('/instances/cancel-retry/control', {'id': 'c-resume', 'action': 'resume'})
             self.assertEqual(status, 200)
             self.assertEqual(resumed['status']['instance']['generation'], 1)
-            await asyncio.sleep(0.14)
+            await asyncio.sleep(0.04)
 
         self.assertEqual(calls, ['cancel-retry'])
         latest = self._get_instance('cancel-retry')

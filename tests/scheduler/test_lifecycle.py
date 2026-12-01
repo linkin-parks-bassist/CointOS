@@ -215,7 +215,7 @@ class LifecyclePolicyTest(unittest.IsolatedAsyncioTestCase):
             }
         }
 
-        def fake_native(url, password, action, body=None):
+        def fake_native(url, password, action, body=None, **_):
             if 'export' in action:
                 return fake_export
             if 'wait' in action:
@@ -337,7 +337,7 @@ class LifecyclePolicyTest(unittest.IsolatedAsyncioTestCase):
             {'type': 'assistant', 'role': 'assistant', 'finish': 'stop'}
         ]
 
-        def fake_native(url, password, action, body=None):
+        def fake_native(url, password, action, body=None, **_):
             if 'export' in action:
                 return {'data': {'info': {'id': inst['session']}, 'messages': fake_messages}}
             if 'prompt' in action:
@@ -412,7 +412,7 @@ class LifecyclePolicyTest(unittest.IsolatedAsyncioTestCase):
             }
         }
 
-        def fake_native2(url, password, action, body=None):
+        def fake_native2(url, password, action, body=None, **_):
             if 'export' in action:
                 return fake_export2
             if 'prompt' in action:

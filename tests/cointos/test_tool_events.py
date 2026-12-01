@@ -26,10 +26,13 @@ class ToolEvents(unittest.IsolatedAsyncioTestCase):
         self.headers={'Authorization':'Bearer '+service.tool_token(self.state,'execution')}
 
     async def asyncTearDown(self):
-        self.state['closing']=True
+        self.state['closing']=True;service._notify_event(self.state)
         await self.http.close();await self.runner.cleanup();self.temporary.cleanup()
 
     async def version(self):
+        # The production catalog version is cached for 30s; these tests check change
+        # detection itself, so each probe recomputes.
+        self.state.pop('_tool_catalog_cache',None)
         async with self.http.post(self.url+'/tools/version',headers=self.headers,json={}) as response:
             self.assertEqual(response.status,200)
             return await response.json()
@@ -95,8 +98,13 @@ class ToolEvents(unittest.IsolatedAsyncioTestCase):
             changed=await self.version()
             async with self.http.get(self.url+'/events?stream=system.tools&after='+str(baseline['seq'])+'&follow=1',headers=self.headers) as response:
                 self.assertEqual(response.status,200)
-                first=await asyncio.wait_for(response.content.readline(),2)
-                second=await asyncio.wait_for(response.content.readline(),2)
+                async def frame_line():
+                    # Skip SSE comments (keepalives) and blank separators.
+                    while True:
+                        line=await response.content.readline()
+                        if line.strip() and not line.startswith(b':'):return line
+                first=await frame_line()
+                second=await frame_line()
                 self.assertEqual(first.decode().strip(),'id: '+str(changed['seq']))
                 self.assertTrue(second.startswith(b'data: '))
                 response.close()

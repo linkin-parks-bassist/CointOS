@@ -642,11 +642,14 @@ async def _retire_instance(service, ident):
                 continue
             entry = backoff.get(ident)
             failures = (entry['failures'] if entry and entry.get('pending') == pending else 0) + 1
+            delay = _retry_delay(service['config'], failures)
             backoff[ident] = {
                 'pending': pending,
                 'failures': failures,
-                'retry_at': time.monotonic() + _retry_delay(service['config'], failures),
+                'retry_at': time.monotonic() + delay,
             }
+            # Retry when the backoff expires rather than on the next maintenance pass.
+            asyncio.get_running_loop().call_later(delay + 0.001, _schedule_retire, service, ident, pending)
             return
 
 

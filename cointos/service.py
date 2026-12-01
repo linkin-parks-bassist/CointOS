@@ -3378,6 +3378,8 @@ def application(root, config, url):
         service['owner_lock'].close()
     async def shutdown(app):
         service['closing'] = True
+        # Release followers parked on event/source waits so streams end with the service.
+        _notify_event(service);_notify_sources(service)
         for task in tuple(service.get('suspended_tools',())):task.cancel()
     app.on_startup.append(startup)
     app.on_shutdown.append(shutdown)
