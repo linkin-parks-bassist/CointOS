@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-26T11:43:51+11:00"
+revised_at: "2026-12-01T16:54:13+11:00"
 ---
 
-Hosted request backends use ordinary OpenAI-compatible HTTP requests and streaming, without native GPU preemption. Transient refusal, rate limiting or a truncated SSE response does not establish completion. The runtime records interrupted/uncertain inference and retries eligible work with paced backoff; native retained tool results and accepted inputs survive controller replacement.
+Hosted request backends use ordinary OpenAI-compatible HTTP requests and streaming, without native GPU preemption. Transient refusal, rate limiting or a truncated SSE response does not establish completion. The scheduler records interrupted/uncertain inference and retries eligible work with paced backoff; native retained tool results and accepted inputs survive controller replacement.
 
 Finite positive Retry-After seconds or HTTP dates supply a minimum provider delay, even above the configured maximum client backoff. Malformed and nonfinite hints are ignored. Retry waits remain interruptible by explicit pause/stop/delete holds, which refuse further inference rather than causing a retryable response. Hosted event injection respects provider response boundaries.
 

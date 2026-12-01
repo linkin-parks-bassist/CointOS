@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-11-30T18:08:39+11:00"
+revised_at: "2026-12-01T16:55:23+11:00"
 ---
 
 Persistent agents and ephemera can call `spawn_ephemeral`. Each job records its owning persistent identity separately from `parent_job`, the stable immediate-parent job origin when nested. Retry IDs are scoped to that immediate parent, and there is no nesting-depth cap. Actors retain their owning identity for protected-root and disclosure enforcement without making the persistent owner a nested job's direct parent.
 
-Each spawned ephemeral receives a unique pronounceable `name` (`cointos/names.py`) and an optional short human-readable `title` describing its purpose. Both `name` and `title` are emitted in `tool_views.job()` receipts, preserved across revivals, and combined as `"{name} — {title}"` (or `name`) for the runtime session title, TUI viewer window, and dashboard table. Callers can list their owned children with `list_ephemera(state="active"|"all"|"completed"|"failed"|"stopped"|"paused", limit=25)` and address them by either `id` or case-insensitive `name` in `ephemeral_status`, `control_ephemeral`, `revive_ephemeral`, `read_transcript`, and `send_message`.
+Each spawned ephemeral receives a unique pronounceable `name` (`cointos/names.py`) and an optional short human-readable `title` describing its purpose. Both `name` and `title` are emitted in `tool_views.job()` receipts, preserved across revivals, and combined as `"{name} — {title}"` (or `name`) for the scheduler session title, TUI viewer window, and dashboard table. Callers can list their owned children with `list_ephemera(state="active"|"all"|"completed"|"failed"|"stopped"|"paused", limit=25)` and address them by either `id` or case-insensitive `name` in `ephemeral_status`, `control_ephemeral`, `revive_ephemeral`, `read_transcript`, and `send_message`.
 
 Startup context and compact spawn/status receipts expose `ancestors` in order from persistent identity to direct parent. Every listed ID is directly messageable with `send_message`. Ancestor awareness grants no extra filesystem, knowledge, publication, or tool access. Only the direct parent receives the automatic `agent.lifecycle.ORIGIN` subscription; nested subscriptions target that parent's current execution and follow its revival/replacement. `notify_parent:false` opts out, and removed subscriptions remain removed. Lifecycle payload `parent` names the direct parent.
 

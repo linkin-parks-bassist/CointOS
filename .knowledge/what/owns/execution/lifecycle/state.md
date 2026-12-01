@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-26T11:44:08+11:00"
+revised_at: "2026-12-01T16:54:14+11:00"
 ---
 
-cointos-scheduler is the single framework authority for an execution's queued, active, interrupted and terminal state. Native OpenCode owns canonical transcript/tool content; its worker reconciles completion into runtime receipts and lifecycle events. The upper event/identity layer owns eligibility and desired commands.
+The CointOS Scheduler (`cointos_scheduler`) is the single framework authority for an execution's queued, active, interrupted and terminal state. Native OpenCode owns canonical transcript/tool content; its worker reconciles completion into scheduler receipts and lifecycle events. CointOS owns identity eligibility and desired commands.
 
 GET /instances/ID/status reads instance, inputs, derived phase and durable event revision in one SQLite snapshot. execution_status.py owns this projection. With authority, control_sequence supplies the durable command watermark; clients derive ordered commands from it. Missing observations remain unknown. [Controller responsiveness](../../../../how/does/the/controller/remain/responsive/during/sqlite/contention.md) owns contention handling and commit-driven waking without another lifecycle authority.
 

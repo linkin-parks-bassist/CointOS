@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-01T16:01:05+11:00"
+revised_at: "2026-12-01T16:54:42+11:00"
 ---
 
 CointOS is the persistent agent environment: identities, stations, messaging, event streams and semantic triggers in the `cointos/` package. The CointOS Scheduler is a separate standalone module in `cointos_scheduler/`: a pre-emptive, priority-weighted, time-slice based inference scheduler and KV-cache manager that creates an impression of long-term parallelism by mimicking traditional CPU scheduling at much larger scales, including timescale. CointOS may run without the scheduler, for example with externally hosted agents; it reaches the scheduler only through the public `cointos_scheduler.client` contract. Legacy CointOS v1 is preserved on git branch `archive/v1` (tag `archive/v1-final`) as extraction evidence only.
@@ -13,4 +13,4 @@ The repository contains `cointos_scheduler/`, `cointos/`, `scripts/install`, `sc
 
 `what/` owns requirements, public contracts, `what/is/the/spec.md` and remaining `what/is/the/plan.md`. `how/` owns operation, inference engine setup, confinement, cache reuse, event-context policy, messaging, schedules, transports, profiles and private retention. `where/` owns orientation and module mapping.
 
-`why/` owns diagnostic causality, including `why/is/cointelprofessional/not/replying.md`.
+`why/` owns diagnostic causality and design rationale, including `why/is/the/scheduler/standalone/from/cointos.md` and `why/is/cointelprofessional/not/replying.md`.
