@@ -1,6 +1,6 @@
 # CointOS
 
-CointOS is an event drive agent management system for {persistent, ephemeral} x {local, hosted} agents.
+CointOS is an event driven agent management system for {persistent, ephemeral} x {local, hosted} agents.
 
 Each agent has a stable identity, a private knowledge tree it keeps notes in, a set of event streams it subscribes to, and a mailbox for messages from you and from other agents. Event streams are daemon-managed streams of packets, called events, which are injected as json into an agent's context when it arrives from the stream - waking it if it had become idle. Each agent has a set of event streams they subscribe to, and they can add and remove from this set voluntarily, and create or delete their own event streams. The kinds of 'events' admitted by CointOS are quite flexible: they can be time-based, such as, say, an event that fires every hour on the dot, or just once after a countdown, they can be watches: fire if a new file is added to this folder. Fire if a specific agent completes its turn. Fire if i get a new email. Agents can even manually fire events, creating the possibility of a two-stage event: if an event is not triggered by a simlpe rule, an agent could span triggered by any *preconditions* there of, and then decide for itself when the even needs to fire, waking another agent.
 
