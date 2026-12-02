@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T01:12:22+00:00"
+revised_at: "2026-12-02T03:01:22+00:00"
 ---
 
-`cointos/health_sidecar.py` and `cointos/messenger.py` run as independent user services, without scheduler/CointOS dependency coupling. Monitoring uses deterministic probes; diagnostic Neon uses a hosted provider. Neither requires local inference. User services remain signalable and modifiable by processes with the same Unix identity.
+`cointos/health_sidecar.py` and `cointos/messenger.py` run as independent user services, without scheduler/CointOS dependency coupling. Monitoring uses deterministic probes; first-responder diagnostics run on `opencode-go/deepseek-v4.1-flash` and escalate alarming or complex incidents to `opencode/gemini-4-neon`. Neither requires local inference. User services remain signalable and modifiable by processes with the same Unix identity.
 
 The separate `cointos/health_guardian.py` implements a fixed availability loop intended for root-owned installation with `sudo /usr/bin/python3 scripts/install-health-guardian --user USER --profile PROFILE`. The installer copies a standalone stdlib-only snapshot into `/usr/local/lib/cointos-health-guardian` and installs `/etc/systemd/system/cointos-health-guardian.service`. It never imports the editable checkout or executes model code as root. Every 15 seconds it checks sidecar, messenger, inference, scheduler and CointOS user units and starts unavailable services through `runuser`, dropping to their ordinary owner. It preserves activating services and does not change per-identity holds or sessions. Independent failures do not prevent checks of other units.
 
