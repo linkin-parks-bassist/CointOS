@@ -1,23 +1,25 @@
 ---
 status: green
-revised_at: "2026-12-02T05:03:42+00:00"
+revised_at: "2026-12-02T13:46:56+00:00"
 ---
 
-The CointOS Scheduler runs one weighted lottery over every eligible contender. Each slice, instance n wins with probability w(n) / Σw, so low-weight work slows down but never starves. There are no priority levels. The instance field `priority` is accepted for compatibility and does not affect selection. Strict levels are a regression: an earlier scheduler rewrite (`d671f05`) silently replaced v1's weighted lottery with `min(priority)` levels, and coins then shared slices with their own jobs on equal terms.
+The CointOS Scheduler runs a weighted lottery over eligible admitted contenders. Without the initial-prefill group adjustment, each slice gives contender n probability w(n)/Σw. Positive weights give a nonzero chance, not a bounded maximum wait. Native calls are nonpreemptible, so safe scheduling opportunities can also be far apart. While both groups exist, initial-prefill weights are scaled to the configured maximum-prefill share (default 75%). The lottery accepts `priority` for compatibility but does not use it for selection; the separate local admission layer uses priority/weight when allocating slots.
 
-David's required ordering is ephemera < user-driven interactive work << coins, expressed as lottery weights. The CointOS config (for example `~/.config/cointos/cointel.json`) sets them in `priorities`, and defaults in `cointos/priorities.py` apply when keys are absent:
+David's required ordering is ephemera < user-driven interactive work << coins, expressed as weights. Strict selection priority levels are a regression: scheduler rewrite `d671f05` replaced the weighted lottery with levels and removed the intended relative shares.
+
+CointOS config `priorities` and `cointos/priorities.py` defaults are:
 
 ```json
 "priorities": {"identities": 1000, "interactive": 100, "ephemera": 2}
 ```
 
-- `identities`: persistent identities (coins). An identity definition's own `weight` overrides this class. On each start, CointOS pushes the resolved weight onto every live identity execution through the scheduler's `POST instances/ID/configuration` (`{"weight": W}`).
-- `interactive`: jobs spawned directly from an interactive session (parent `__interactive__`).
-- `ephemera`: jobs spawned directly by an identity, and scheduled jobs.
-- Deeper descendants inherit their parent job's weight. An explicit `configuration.weight` at spawn wins, so Coin keeps full control.
+- `identities` applies to persistent coins unless an identity definition overrides `weight`. At startup CointOS pushes resolved weights through scheduler `POST /instances/ID/configuration` with `{"weight": W}`.
+- `interactive` applies to jobs spawned directly by an interactive session (`__interactive__`).
+- `ephemera` applies to identity-spawned and scheduled jobs.
+- Deeper descendants inherit their parent weight; explicit spawn `configuration.weight` wins.
 
-Local interactive OpenCode bindings and private sessions are scheduler `driver: external` instances. The scheduler config key `external_client_weight` (for example `~/.config/cointos-scheduler/cointel.json`) overrides their weight at request time. Keep it equal to `priorities.interactive`, because the two configs are separate. Jobs admitted before a weight change keep their frozen weight until they finish.
+External OpenCode/private bindings use scheduler `driver:external`. Scheduler `external_client_weight` overrides their own weight at request time; keep it consistent with CointOS `priorities.interactive`. The configs are separate. `dispatch_pool` refreshes weights from instance state on each loop and updates admission tiers, so configuration changes affect live queued/native jobs without replacing the request or worker. They are not frozen until completion.
 
-More granular per-role priority configuration is wanted later but not yet designed.
+A temporary scoped weight increase can establish that a stalled owner is still executing. Restore the original value and verify resumed decode/output; temporary recovery is not a permanent liveness guarantee. Do not silently replace weighted policy with strict levels or cumulative debt. More granular per-role policy remains undesigned.
 
-Evidence: `cointos_scheduler/scheduler.py` (`pick`), `cointos_scheduler/service.py` (`scheduling_tier`, `configure`), `cointos/priorities.py`, `cointos/parentage.py` (`spawn_class`), `cointos/spawning.py`, `tests/cointos/test_priorities.py`, `tests/scheduler/test_priority_configuration.py`, `tests/scheduler/test_runtime.py` (`Lottery`).
+Evidence: `cointos_scheduler/scheduler.py:pick`, `service.py:dispatch_pool`, `scheduling_tier`, `configure`; `cointos/priorities.py`, `parentage.py:spawn_class`, `spawning.py`; `tests/cointos/test_priorities.py`, `tests/scheduler/test_priority_configuration.py`, `test_local_admission_cap.py`, and `test_runtime.py:Lottery`.

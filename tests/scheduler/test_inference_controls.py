@@ -1,8 +1,32 @@
 import tempfile
 import unittest
+from unittest import mock
 from cointos_scheduler import service,inference_control
 
 class Controls(unittest.TestCase):
+    def test_reprefill_reports_reading_without_resetting_decoder_or_hiding_stall(self):
+        svc={'config':{'backends':{},'slice_seconds':5},'pools':{'local':{}}}
+        job={'owner':'generated','native':{'prompt':[1,2],'generated':[3,4]}}
+        svc['pools']['local']['test']=job
+        with mock.patch.object(inference_control.time,'time',return_value=100):
+            inference_control.progress(svc,job,{'native_metrics':{'tokens':[3,4],'generation_seconds':1}})
+        self.assertFalse(inference_control.snapshot(svc)['requests'][0]['reading'])
+        with mock.patch.object(inference_control.time,'time',return_value=200):
+            inference_control.progress(svc,job,{'native_metrics':{'prefill_tokens':1,'cache_tokens':0}})
+        snap=inference_control.snapshot(svc)
+        self.assertTrue(snap['requests'][0]['reading'])
+        self.assertEqual(snap['requests'][0]['last_step_phase'],'prefill')
+        self.assertEqual(snap['instances']['generated']['generated_tokens'],2)
+        self.assertEqual(snap['instances']['generated']['updated_at'],200)
+        # Sampling is not progress and must not refresh the stall clock.
+        with mock.patch.object(inference_control.time,'time',return_value=900):
+            self.assertEqual(inference_control.snapshot(svc)['instances']['generated']['updated_at'],200)
+        with mock.patch.object(inference_control.time,'time',return_value=901):
+            inference_control.progress(svc,job,{'native_metrics':{'tokens':[5],'generation_seconds':1}})
+        snap=inference_control.snapshot(svc)
+        self.assertFalse(snap['requests'][0]['reading'])
+        self.assertEqual(snap['requests'][0]['last_step_phase'],'decode')
+
     def test_controls_survive_replacement_without_rebinding_backends(self):
         with tempfile.TemporaryDirectory() as root:
             config={'backends':{'local':{'mode':'step','location':'local','model':'generated','adapter':'cointos_scheduler.control_socket','socket':'/generated'}}}

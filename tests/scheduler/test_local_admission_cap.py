@@ -295,6 +295,44 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(svc['admission_pools']['local-gpu'].status()['active'], 0)
         self.assertEqual(svc['admission_pools']['local-gpu'].status()['queued'], 0)
 
+    async def test_live_weight_recovery_preserves_idle_instances_native_turn(self):
+        svc, url, work, http = await self._start_service(max_concurrent_local=1)
+        headers = self._create_instance(svc, work, 'waiting', weight=100)
+        finish = asyncio.Event()
+        state = {'prompt': [1, 2], 'generated': [3], 'prefill_tokens': 1}
+
+        async def fake_step(backend, owner, body, previous, emit):
+            await asyncio.sleep(.001)
+            if finish.is_set():
+                await emit(_ok_chunk('done'))
+            return {'state': state, 'done': finish.is_set(), 'chunks': []}
+
+        async def post():
+            async with http.post(url + '/v1/chat/completions', headers=headers,
+                                 json={'stream': True, 'messages': [{'role': 'user', 'content': 'fixture'}]}) as response:
+                return response.status, await response.text()
+
+        with mock.patch.object(service.model, 'step', side_effect=fake_step):
+            task = asyncio.create_task(post())
+            try:
+                await self._wait_for(lambda: any(
+                    job.get('native') is state for job in svc['pools'].get('local-gpu', {}).values()))
+                ident, job = next(iter(svc['pools']['local-gpu'].items()))
+                # Idle instance state does not abandon an active native request.
+                service.configure(svc, 'waiting', {'weight': 1000})
+                await self._wait_for(lambda: job['weight'] == 1000)
+                self.assertIs(svc['pools']['local-gpu'][ident], job)
+                self.assertIs(job['native'], state)
+                self.assertFalse(job['future'].done())
+                service.configure(svc, 'waiting', {'weight': 100})
+                await self._wait_for(lambda: job['weight'] == 100)
+                finish.set()
+                self.assertEqual((await asyncio.wait_for(task, 2))[0], 200)
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
     async def test_dispatch_pool_preempts_lower_weight_spills_snapshot_and_restores(self):
         svc, url, work, http = await self._start_service(max_concurrent_local=1, snapshots=True)
         low_headers = self._create_instance(svc, work, 'low', weight=1)

@@ -1,8 +1,8 @@
 """CointOS weighted-lottery policy distilled into generic data/functions.
 
 Every eligible contender is in one pool: each slice, contender n wins with
-probability weight(n) / sum(weights), so low-weight work is slowed, never
-starved. `priority` is accepted for compatibility and does not affect selection.
+probability weight(n) / sum(weights). Low-weight work has a nonzero chance,
+not a bounded maximum wait. `priority` is accepted for compatibility and does not affect selection.
 No cumulative usage/debt. Scheduling occurs only between safe backend calls.
 
 A contender that is still in its initial prefill (before its first decode

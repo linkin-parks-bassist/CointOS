@@ -80,6 +80,11 @@ def progress(service,job,result):
     if chunk_tps is not None:
         cleaned['native_chunk_tps']=chunk_tps
     cleaned['updated_at']=now
+    # A decoder can lose its resident KV and prefill again without losing its
+    # generated tokens. Report the last completed operation, not just token age.
+    phase='decode' if count else 'prefill' if prefill_tok else prev_job.get('phase')
+    if phase is not None:
+        cleaned['phase']=phase
     job['native_metrics']=cleaned
     owner=job.get('owner')
     if isinstance(owner,str) and owner:
@@ -106,7 +111,7 @@ def snapshot(service):
             native=job.get('native_metrics') if isinstance(job.get('native_metrics'),dict) else {}
             prompt_tokens=len(state['prompt']) if isinstance(state.get('prompt'),list) else 0
             generated_tokens=len(state['generated']) if isinstance(state.get('generated'),list) else 0
-            reading=prompt_tokens>0 and not generated_tokens
+            reading=native.get('phase')=='prefill' or (prompt_tokens>0 and not generated_tokens)
             prefill_tokens=_num(state.get('prefill_tokens'))
             if prefill_tokens is None:prefill_tokens=_num(native.get('prefill_tokens'))
             cache_tokens=_num(native.get('cache_tokens'))
@@ -115,6 +120,7 @@ def snapshot(service):
             active_decode_tps=generated_tokens/decode_seconds if generated_tokens>0 and decode_seconds and decode_seconds>0 else None
             chunk_tps=_num(native.get('native_chunk_tps'))
             item={'instance':owner,'purpose':job.get('purpose','generation'),'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,'reading':reading,
+                  'last_step_phase':native.get('phase'),
                   'message_shapes':job.get('message_shapes',[]),
                   'prefill_tokens':prefill_tokens if prefill_tokens is not None else 0,'cache_tokens':cache_tokens,
                   'kept_tokens':kept_tokens,'decode_seconds':decode_seconds if decode_seconds is not None else 0,
