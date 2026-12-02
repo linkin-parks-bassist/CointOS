@@ -368,6 +368,50 @@ class InferenceRecoveryTest(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(url + '/v1/chat/completions', json=payload, headers=self._auth(app)) as resp:
             self.assertEqual(resp.status, 403)
 
+    async def test_native_retry_after_controller_restart_preserves_explicit_pause(self):
+        calls = []
+
+        async def upstream(request):
+            calls.append(await request.json())
+            return web.Response(
+                body=_sse_chunk('explicitly-resumed') + _sse_chunk(finish='stop') + b'data: [DONE]\n\n',
+                content_type='text/event-stream')
+
+        provider = web.Application()
+        provider.router.add_post('/v1/chat/completions', upstream)
+        pr, pu = await start(provider)
+        self.addAsyncCleanup(pr.cleanup)
+        app, runner, _ = await self.start_runtime(pu)
+        self._create_instance(app)
+        service.submit_input(app['service'], 'agent1', {'id': 'retained', 'text': 'retained work'})
+        with store.transaction(app['service']['root']) as db:
+            retained = store.require(db, 'requests', 'retained')
+            retained.update(state='interrupted', recovery=True, retry_at=0)
+            store.put(db, 'requests', 'retained', retained)
+        await service.control(app['service'], 'agent1', 'pause')
+        with contextlib.closing(store.connect(app['service']['root'])) as db:
+            before = store.require(db, 'instances', 'agent1')
+        await runner.cleanup()
+        app, _, url = await self.start_runtime(pu)
+        payload = {'stream': True, 'messages': [{'role': 'user', 'content': 'native pending retry'}]}
+        async with self.http.post(url + '/v1/chat/completions', json=payload, headers=self._auth(app)) as resp:
+            self.assertEqual(resp.status, 403)
+            self.assertEqual(await resp.text(), 'instance is unavailable')
+        with contextlib.closing(store.connect(app['service']['root'])) as db:
+            after = store.require(db, 'instances', 'agent1')
+            self.assertEqual(store.require(db, 'requests', 'retained'), retained)
+            self.assertEqual(store.all_records(db, 'inference'), [])
+        self.assertEqual(after['state'], 'paused')
+        self.assertEqual(after['generation'], before['generation'])
+        self.assertEqual(calls, [])
+
+        # Only an explicit resume permits the same native request to reach upstream.
+        await service.control(app['service'], 'agent1', 'resume')
+        async with self.http.post(url + '/v1/chat/completions', json=payload, headers=self._auth(app)) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn('explicitly-resumed', await resp.text())
+        self.assertEqual(len(calls), 1)
+
     async def test_reconcile_death_requeues_running_work_and_avoids_permanent_failed_trap(self):
         app, _, _ = await self.start_runtime('http://127.0.0.1:1')
         self._create_instance(app)
