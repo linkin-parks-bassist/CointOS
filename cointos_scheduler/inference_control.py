@@ -35,6 +35,17 @@ def apply(service,body,*,persist=True):
         if type(value) not in (int,float) or not math.isfinite(value) or value<=0 or (key!='slice_seconds' and type(value) is not int):
             raise ValueError('scheduler values must be positive; token batches and local concurrency must be integers')
     service['config'].update(body)
+    if 'max_concurrent_local' in body:
+        limit = body['max_concurrent_local']
+        for pool_name, pool in service.get('admission_pools', {}).items():
+            promoted = pool.set_max_concurrent(limit)
+            queue = service.get('pools', {}).get(pool_name, {})
+            for item in promoted:
+                if item.restored and item.snapshot is not None:
+                    job = queue.get(item.request_id)
+                    if job is not None:
+                        job['kv_snapshot'] = item.snapshot
+                        job['snapshot_restored'] = True
     for backend in service['config']['backends'].values():
         if backend['mode']=='step' and backend['location']=='local':backend.update({key:value for key,value in body.items() if key not in ('slice_seconds','max_concurrent_local')})
     if persist:
@@ -145,7 +156,10 @@ def snapshot(service):
     except (OSError,ValueError,StopIteration):pass
     perf_state=service.get('native_performance',{})
     tracker_snap=service['perf_tracker'].snapshot() if 'perf_tracker' in service else {}
+    admission_pools={pool_name:pool.status() for pool_name,pool in service.get('admission_pools',{}).items()}
+    snapshot_mgr=service.get('snapshot_manager')
     return {'sampled_at':time.time(),'scheduler':settings(service),'instances':instances,
+        'admission':{'pools':admission_pools,'snapshots':snapshot_mgr.telemetry() if snapshot_mgr is not None else None},
         'generation':{'available':True,'native_chunk_tps':perf_state.get('native_chunk_tps'),
             'native_chunk_label':'Last completed native chunk','live_ewma_tps':perf_state.get('generation_tps'),
             'live_ewma_label':'Runtime native-chunk EWMA',

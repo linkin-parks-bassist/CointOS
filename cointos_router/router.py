@@ -109,13 +109,13 @@ def _pick_hosted(names, backends, tier, roles, station=None, standard_models=Non
         (groups[provider] for provider in ('opencode', 'github-copilot') if provider in groups),
         ranked,
     )
-    for name in group:
+    for name in (ranked if tier == 'hosted_smart' else group):
         signature = _signature(name, backends[name])
         if tier == 'hosted_smart' and _provider(name, backends[name]) == 'github-copilot' and backends[name].get('model') == 'claude-sonnet-5.5':
             return name
         if tier == 'hosted_fast' and 'deepseek' in signature and 'flash' in signature:
             return name
-    return group[0]
+    return None
 
 
 def _tier_order(tier):
@@ -213,6 +213,8 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
             selected = _pick_hosted(
                 names, eligible, candidate_tier, roles, station or {}, standard_models,
                 config.get('hosted_providers'))
+        if selected is None:
+            continue
         tier = candidate_tier
         break
 

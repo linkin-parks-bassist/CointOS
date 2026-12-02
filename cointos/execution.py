@@ -50,8 +50,8 @@ def stage_control(db, service, ident, action, operation, identity=None, result=N
         return old
     prior = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == ident]
     latest=max(prior,key=lambda row:row.get('sequence',0),default=None)
-    if action in ('wait','complete') and identity is None and latest and latest.get('identity') and latest['action'] in ('pause','stop','delete') and latest['state'] in ('pending','applied'):
-        raise ValueError('explicit parent hold prevents job wait/completion')
+    if identity is None and latest and latest.get('identity') and latest['state'] in ('pending','applied') and (latest['action'] == 'delete' and action in ('wait', 'complete') or action == 'wait' and latest['action'] in ('pause', 'stop')):
+        raise ValueError('explicit parent hold prevents job wait or completion after deletion')
     for earlier in prior:
         if earlier['state'] == 'pending':
             if action in ('wait','complete') and identity is None and earlier.get('identity') and earlier['action']=='resume':

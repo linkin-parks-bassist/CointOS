@@ -106,6 +106,29 @@ class WorkerRecoveryTests(unittest.TestCase):
         stop_patch=patch.object(worker.processes,'stop',side_effect=close_fixture)
         stop_patch.start();self.addCleanup(stop_patch.stop)
 
+    def test_provider_model_rejection_blocks_retry_and_emits_failure(self):
+        root, inst = _setup_instance(self.root, 'rejected')
+        _add_request(root, 'rejected', 'req-1', 'Generated public fixture')
+        messages = []
+        prompts = []
+
+        def fake_native(url, pw, action, body=None, method=None, **kwargs):
+            if action.endswith('/prompt'):
+                prompts.append(body)
+                messages.extend([{'id': body['id'], 'type': 'user'},
+                                 {'type': 'assistant', 'error': 'Model unavailable: fixture', 'finish': 'error'}])
+            if action.endswith('/export'):
+                return {'data': {'info': {'id': inst['session']}, 'messages': list(messages)}}
+            return {}
+
+        with patch('cointos_scheduler.worker.launch', return_value=(_make_proc(lambda: False), 'http://127.0.0.1:9992', {})), patch('cointos_scheduler.worker.native', side_effect=fake_native), patch('cointos_scheduler.worker.observe', return_value=None):
+            worker.work(root, 'rejected')
+        with store.connect(root) as db:
+            assert store.require(db, 'instances', 'rejected')['inference_blocked']
+            assert store.require(db, 'requests', 'req-1')['state'] == 'failed'
+            assert any(e['kind'] == 'inference.failed' for e in store.events(db, owner='rejected'))
+        assert len(prompts) == 1
+
     def _restore_env(self):
         if self._old_url is None:
             os.environ.pop('COINTOS_SCHEDULER_URL', None)

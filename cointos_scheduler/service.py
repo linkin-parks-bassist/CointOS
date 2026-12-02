@@ -14,7 +14,7 @@ import sys
 import time
 
 from aiohttp import web
-from . import context, history, model, scheduler, store, injection
+from . import admission, context, history, model, scheduler, snapshot_manager, store, injection
 
 from . import privacy, lifecycle_push, metrics, inference_control, processes, control_socket
 
@@ -120,6 +120,8 @@ def ensure_worker(service, instance):
         return
     pending_backoff = backoff.get(instance['id'])
     if pending_backoff and time.monotonic() < pending_backoff['retry_at']:
+        return
+    if instance.get('inference_blocked'):
         return
     if instance['state'] == 'failed':
         with store.transaction(service['root']) as db:
@@ -436,6 +438,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
             elif action == 'pause':
                 instance['state'] = 'paused'
             elif action == 'resume':
+                instance.pop('inference_blocked', None)
                 release_exhaustion_hold=previous_state=='paused' and instance.get('exhausted')
                 if not release_exhaustion_hold and (instance['state'] in ('exhausted','complete') or instance.get('exhausted')):
                     raise ValueError('instance is exhausted; respawn a new instance')
@@ -453,6 +456,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                         request.pop('cancelled_from',None)
                         request.pop('retry_at',None)
                         request.pop('attempts',None)
+                        request.pop('inference_failure',None)
                         store.put(db, 'requests', request['id'], request)
             elif action in ('stop', 'delete'):
                 instance['state'] = 'deleted' if action == 'delete' else 'stopped'
@@ -659,31 +663,113 @@ def pool_name(backend, name):
     return backend.get('pool') or ('native:' + backend.get('socket', name) if backend['mode'] == 'step' else 'local:' + backend['url'])
 
 
+def _is_local_job(job):
+    return job['backend'].get('location') == 'local'
+
+
+def _base_scheduling_client(job):
+    client = job.get('client', job['owner'])
+    if job.get('purpose') == 'compaction' and client.endswith(':client:compaction'):
+        return client.removesuffix(':client:compaction')
+    return client
+
+
+def _apply_restored_snapshot(job, result):
+    if result is not None and result.restored and result.snapshot is not None:
+        job['kv_snapshot'] = result.snapshot
+        job['snapshot_restored'] = True
+
+
+def _admission_pool(service, name):
+    pools = service.setdefault('admission_pools', {})
+    pool = pools.get(name)
+    limit = int(service['config'].get('max_concurrent_local', 4))
+    if pool is None:
+        pool = admission.LocalAdmissionPool(
+            max_concurrent=limit,
+            snapshot_manager=service.get('snapshot_manager'),
+        )
+        pools[name] = pool
+    elif pool.max_concurrent != limit:
+        promoted = pool.set_max_concurrent(limit)
+        queue = service.get('pools', {}).get(name, {})
+        for item in promoted:
+            promoted_job = queue.get(item.request_id)
+            if promoted_job is not None:
+                _apply_restored_snapshot(promoted_job, item)
+    return pool
+
+
+def _dequeue_job(service, pool, ident):
+    queue = service['pools'].get(pool, {})
+    queue.pop(ident, None)
+    admission_pool = service.get('admission_pools', {}).get(pool)
+    if admission_pool is not None:
+        promoted = admission_pool.release(ident)
+        if promoted is not None:
+            promoted_job = queue.get(promoted.request_id)
+            if promoted_job is not None:
+                _apply_restored_snapshot(promoted_job, promoted)
+
+
+async def _release_evicted_resident(service, pool, job):
+    if service['closing'] or job.get('native') is None:
+        return
+    backend = job['backend']
+    if backend.get('mode') != 'step' or backend.get('adapter') != 'cointos_scheduler.control_socket':
+        return
+    timeout = backend.get('timeout')
+    bounded = timeout if type(timeout) in (int, float) and 0 < timeout < RETIRE_TIMEOUT_SECONDS else RETIRE_TIMEOUT_SECONDS
+    release_backend = {**backend, 'timeout': bounded}
+    client_id = job.get('client', job['owner'])
+    lock = service['backend_locks'].setdefault(pool, asyncio.Lock())
+    try:
+        async with lock:
+            await asyncio.to_thread(control_socket.release, release_backend, client_id)
+    except Exception:
+        pass
+
+
 async def dispatch_pool(service, name):
     holder, since = None, 0
     queue = service['pools'][name]
     while not service['closing']:
         for stale_id in [key for key, item in list(queue.items()) if item['future'].done()]:
-            queue.pop(stale_id, None)
+            _dequeue_job(service, name, stale_id)
             if holder == stale_id:
                 holder = None
-        candidates = [item for item in queue.values() if not item['future'].done() and time.monotonic() >= item.get('retry_at', 0)]
-        if not candidates:
+        admission_pool = service.get('admission_pools', {}).get(name)
+        live_items = [item for item in list(queue.values()) if not item['future'].done()]
+        if admission_pool is not None:
+            live_ids = {item['id'] for item in live_items}
+            for tracked_id in reversed(admission_pool.tracked_ids()):
+                if tracked_id not in live_ids:
+                    promoted = admission_pool.release(tracked_id)
+                    if promoted is not None:
+                        promoted_job = queue.get(promoted.request_id)
+                        if promoted_job is not None:
+                            _apply_restored_snapshot(promoted_job, promoted)
+                    if holder == tracked_id:
+                        holder = None
+        if not live_items:
             await asyncio.sleep(service['config']['poll_seconds'])
             continue
         try:
             with contextlib.closing(store.connect(service['root'])) as db:
-                for item in list(candidates):
+                for item in list(live_items):
                     instance = store.get(db, 'instances', item['owner'])
                     if instance is None or instance['state'] in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
                         if not item['future'].done():
                             item['future'].set_exception(web.HTTPForbidden(text='instance is unavailable'))
-                        queue.pop(item['id'], None)
-                        candidates.remove(item)
+                        _dequeue_job(service, name, item['id'])
+                        live_items.remove(item)
                         if holder == item['id']:
                             holder = None
                         continue
                     item['paused'] = instance['state'] == 'paused'
+                    tier = scheduling_tier(service, instance)
+                    item['priority'] = tier['priority']
+                    item['weight'] = tier['weight']
                     # Boost only until the first decode token exists. A fresh
                     # job (native None) still needs its whole prompt prefilled.
                     item['initial_prefill'] = bool(
@@ -691,6 +777,79 @@ async def dispatch_pool(service, name):
                         and not (item.get('native') or {}).get('generated'))
         except Exception as error:
             service['last_pool_error'] = str(error)
+            await asyncio.sleep(service['config']['poll_seconds'])
+            continue
+        if any(_is_local_job(item) for item in live_items) or name in service.get('admission_pools', {}):
+            admission_pool = _admission_pool(service, name)
+            live_by_id = {item['id']: item for item in live_items}
+            for tracked_id in reversed(admission_pool.tracked_ids()):
+                tracked_job = live_by_id.get(tracked_id)
+                if tracked_job is None or tracked_job.get('paused'):
+                    promoted = admission_pool.release(tracked_id)
+                    if promoted is not None:
+                        promoted_job = live_by_id.get(promoted.request_id)
+                        if promoted_job is not None:
+                            _apply_restored_snapshot(promoted_job, promoted)
+                    if holder == tracked_id:
+                        holder = None
+            for tracked_id in admission_pool.tracked_ids():
+                tracked_job = live_by_id.get(tracked_id)
+                if tracked_job is not None:
+                    admission_pool.update_tier(
+                        tracked_id,
+                        priority=tracked_job.get('priority', 0),
+                        weight=tracked_job.get('weight', 1),
+                    )
+            claimed_clients = {
+                _base_scheduling_client(live_by_id[tracked_id])
+                for tracked_id in admission_pool.tracked_ids()
+                if tracked_id in live_by_id
+            }
+            pending_local = [
+                item for item in live_items
+                if _is_local_job(item) and not item.get('paused') and not admission_pool.contains(item['id'])
+            ]
+            pending_local.sort(key=lambda item: (
+                0 if item.get('native') is not None else 1,
+                0 if item.get('purpose') != 'compaction' else 1,
+                -item.get('priority', 0),
+                -float(item.get('weight', 1)),
+            ))
+            for item in pending_local:
+                base = _base_scheduling_client(item)
+                if base in claimed_clients:
+                    continue
+                snapshot = item.get('kv_snapshot') if item['backend'].get('snapshots') else None
+                result = admission_pool.acquire(
+                    item['id'],
+                    priority=item.get('priority', 0),
+                    weight=item.get('weight', 1),
+                    snapshot=snapshot,
+                )
+                claimed_clients.add(base)
+                _apply_restored_snapshot(item, result)
+                for victim_id in result.evicted:
+                    if holder == victim_id:
+                        holder = None
+                    victim = live_by_id.get(victim_id)
+                    if victim is not None:
+                        await _release_evicted_resident(service, name, victim)
+                        if not victim['future'].done() and not victim.get('paused'):
+                            victim_snapshot = victim.get('kv_snapshot') if victim['backend'].get('snapshots') else None
+                            requeued = admission_pool.acquire(
+                                victim['id'],
+                                priority=victim.get('priority', 0),
+                                weight=victim.get('weight', 1),
+                                snapshot=victim_snapshot,
+                            )
+                            _apply_restored_snapshot(victim, requeued)
+        now = time.monotonic()
+        candidates = [
+            item for item in live_items
+            if now >= item.get('retry_at', 0)
+            and (not _is_local_job(item) or (admission_pool is not None and admission_pool.is_active(item['id'])))
+        ]
+        if not candidates:
             await asyncio.sleep(service['config']['poll_seconds'])
             continue
         selected = scheduler.pick(candidates, time.monotonic(), service['config']['slice_seconds'], holder, since)
@@ -714,6 +873,10 @@ async def dispatch_pool(service, name):
                 if result.get('blocked'):
                     job['retry_at'] = time.monotonic() + service['config']['poll_seconds']
                 job['native'] = result['state']
+                if job['backend'].get('snapshots') and isinstance(result.get('snapshot'), (bytes, bytearray)):
+                    job['kv_snapshot'] = bytes(result['snapshot'])
+                    if admission_pool is not None:
+                        admission_pool.set_snapshot(job['id'], job['kv_snapshot'])
                 inference_control.progress(service,job,result)
                 with store.transaction(service['root']) as db:
                     record = store.require(db, 'inference', job['id'])
@@ -728,12 +891,12 @@ async def dispatch_pool(service, name):
             if done:
                 if not job['future'].done():
                     job['future'].set_result(None)
-                queue.pop(selected, None)
+                _dequeue_job(service, name, selected)
                 holder = None
         except Exception as error:
             if not job['future'].done():
                 job['future'].set_exception(error)
-            queue.pop(selected, None)
+            _dequeue_job(service, name, selected)
             holder = None
 
 
@@ -1156,7 +1319,7 @@ async def inference(request, service):
                             store.put(db, 'compactions', compaction_key, {'request': active['id'], 'accepted_at': time.time()})
                     break
                 if active_pool is not None:
-                    service['pools'].get(active_pool, {}).pop(ident, None)
+                    _dequeue_job(service, active_pool, ident)
                     active_pool, active_future = None, None
                 failures += 1
                 delay = _retry_delay(service['config'], failures)
@@ -1227,7 +1390,7 @@ async def inference(request, service):
                 break
     finally:
         if active_pool is not None:
-            service['pools'].get(active_pool, {}).pop(ident, None)
+            _dequeue_job(service, active_pool, ident)
         if active_future is not None and not active_future.done():
             active_future.cancel()
         if compacting:
@@ -1264,8 +1427,9 @@ async def handle(request):
         if parts == ['telemetry']:
             return web.json_response(inference_control.snapshot(service))
         if parts == ['backends']:
-            return web.json_response({key: {k: v for k, v in value.items() if 'key' not in k and k != 'provider_config'}
-                                      for key, value in service['config']['backends'].items()})
+            from . import inference_health
+            return web.json_response(inference_health.advertised(service['root'], {key: {k: v for k, v in value.items() if 'key' not in k and k != 'provider_config'}
+                                      for key, value in service['config']['backends'].items()}))
         if parts == ['backends', 'discover'] and request.method == 'POST':
             from . import discovery
             summary = await asyncio.to_thread(discovery.merge_discovered, service['config'])
@@ -1637,7 +1801,12 @@ def application(root, config, url):
         if backend['mode'] == 'step':
             backend.setdefault('namespace', 'cointos-scheduler-' + store.digest(str(root))[:16])
             backend.setdefault('cache_directory', str(root / 'cache' / name))
-    service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'worker_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set()}
+    snapshots = snapshot_manager.SnapshotManager(
+        root / 'snapshots' / 'ram',
+        root / 'snapshots' / 'disk',
+        budget_bytes=int(config.get('snapshot_ram_budget_bytes', 256 * 1024 * 1024)),
+    )
+    service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'worker_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set()}
     with contextlib.closing(store.connect(root)) as db:
         settings=store.get(db,'settings','scheduler')
     if settings:inference_control.apply(service,settings,persist=False)

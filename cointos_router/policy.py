@@ -59,6 +59,9 @@ def filter_permitted_backends(backends, *, allowed_providers, compaction=True):
     for name, info in backends.items():
         info = info or {}
         provider = backend_provider(name, info)
+        if info.get('available') is False:
+            excluded[name] = 'recent inference failure; backend is unavailable'
+            continue
         if allowed_providers is not None and provider not in allowed_providers:
             excluded[name] = f'provider {provider!r} is not permitted here'
             continue

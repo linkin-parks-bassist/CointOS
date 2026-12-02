@@ -251,3 +251,22 @@ class JobLifecycleTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_inference_failures_reach_parent_durably_without_phase_change(tmp_path):
+    from cointos import lifecycle, service
+    root = storage.initialize(tmp_path)
+    job = {'id': 'job', 'parent': 'planner', 'state': 'interrupted'}
+    with storage.transaction(root) as db:
+        storage.put(db, 'streams', 'agent.lifecycle', {'id': 'agent.lifecycle'})
+        storage.put(db, 'actors', 'job', {'execution': 'job', 'identity': 'planner', 'ephemeral': True})
+        storage.put(db, 'ephemera', 'job', job)
+        job_lifecycle.ensure(db, job)
+        record = {'seq': 11, 'owner': 'job', 'kind': 'inference.failed', 'at': 1,
+                  'data': {'id': 'request', 'reason': 'model_unavailable', 'retrying': False}}
+        lifecycle.materialize(db, record, service.publish_tx)
+        lifecycle.materialize(db, record, service.publish_tx)
+        events = [e for e in storage.events(db) if e['type'] == 'ephemeral.inference.failed']
+        assert len(events) == 1
+        assert events[0]['payload']['details']['reason'] == 'model_unavailable'
+        assert db.execute('SELECT COUNT(*) FROM deliveries WHERE target=?', ('planner',)).fetchone()[0] == 1

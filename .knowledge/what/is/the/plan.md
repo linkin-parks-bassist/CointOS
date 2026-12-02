@@ -1,11 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-02T04:47:59+00:00"
+revised_at: "2026-12-02T04:55:56+00:00"
 ---
-
-Migrate Sarbys, Sidun and Suvupyth’s frozen Fable bindings to Copilot/Sonnet 5.5, preserving work.
-
-Wire `cointos_scheduler/admission.py` (`LocalAdmissionPool`, `max_concurrent_local`, and `SnapshotManager` SSD KV-cache spill/restore) into the live `dispatch_pool` loop in `cointos_scheduler/service.py` so excess local requests queue and swap KV snapshots on disk automatically.
 
 Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 

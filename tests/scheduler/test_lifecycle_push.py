@@ -129,6 +129,7 @@ class LifecyclePushTest(unittest.IsolatedAsyncioTestCase):
         ]
         included = sorted(lifecycle_push.LIFECYCLE_KINDS)
         expected_kinds = {
+            'inference.failed', 'inference.stalled', 'request.failed',
             'request.accepted', 'request.running', 'session.rotated', 'instance.backend',
             'request.complete',
             'request.interrupted',
@@ -166,9 +167,10 @@ class LifecyclePushTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(event_id, str(payload['seq']))
                 received.append(payload)
 
-            # Verify no extra excluded event arrives.
-            with self.assertRaises(asyncio.TimeoutError):
-                await asyncio.wait_for(read_sse_frame(resp.content), timeout=0.15)
+            # Inspect the committed frontier instead of waiting an arbitrary
+            # interval to infer that no excluded event exists.
+            records = lifecycle_push.read_lifecycle_events(self.root)
+            self.assertEqual([item['kind'] for item in records], included)
 
         self.assertEqual([item['kind'] for item in received], included)
         serialized = json.dumps(received)

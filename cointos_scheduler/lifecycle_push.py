@@ -14,6 +14,7 @@ from . import store
 
 
 LIFECYCLE_KINDS = frozenset({
+    'inference.failed', 'inference.stalled', 'request.failed',
     'request.accepted',
     'request.running',
     'request.complete',

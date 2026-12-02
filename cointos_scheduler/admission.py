@@ -162,6 +162,53 @@ class LocalAdmissionPool:
         """Stable, path-safe snapshot key for a request."""
         return 'local_' + hashlib.sha256(request_id.encode()).hexdigest()[:24]
 
+    def is_active(self, request_id: str) -> bool:
+        """Return whether ``request_id`` currently holds an active slot."""
+        return request_id in self._active
+
+    def is_queued(self, request_id: str) -> bool:
+        """Return whether ``request_id`` is waiting in the admission queue."""
+        return request_id in self._queued
+
+    def contains(self, request_id: str) -> bool:
+        """Return whether ``request_id`` is tracked as active or queued."""
+        return request_id in self._active or request_id in self._queued
+
+    def tracked_ids(self) -> tuple[str, ...]:
+        """Return active IDs followed by queued IDs."""
+        return tuple(self._active) + tuple(self._queued)
+
+    def update_tier(self, request_id: str, *, priority: int, weight: float) -> bool:
+        """Update priority and weight on an active or queued request."""
+        self._validate(request_id, priority, weight)
+        new_weight = float(weight)
+        entry = self._active.get(request_id)
+        if entry is not None:
+            entry.priority = priority
+            entry.weight = new_weight
+            return True
+        entry = self._queued.get(request_id)
+        if entry is not None:
+            if (entry.priority, entry.weight) != (priority, new_weight):
+                entry.priority = priority
+                entry.weight = new_weight
+                self._push(entry)
+            return True
+        return False
+
+    def set_max_concurrent(self, max_concurrent: int) -> list[AdmissionResult]:
+        """Resize the concurrency cap and promote queued work if capacity grew."""
+        if type(max_concurrent) is not int or max_concurrent < 1:
+            raise ValueError('max_concurrent must be a positive integer')
+        self.max_concurrent = max_concurrent
+        promoted: list[AdmissionResult] = []
+        while len(self._active) < self.max_concurrent:
+            next_result = self._promote_next()
+            if next_result is None:
+                break
+            promoted.append(next_result)
+        return promoted
+
     def status(self) -> dict:
         """Small serializable view used by telemetry and tests."""
         return {
@@ -201,9 +248,14 @@ class LocalAdmissionPool:
 
     def _pop_next(self) -> _Request | None:
         while self._heap:
-            _, _, sequence, request_id = heapq.heappop(self._heap)
+            neg_priority, neg_weight, sequence, request_id = heapq.heappop(self._heap)
             entry = self._queued.get(request_id)
-            if entry is not None and entry.sequence == sequence:
+            if (
+                entry is not None
+                and entry.sequence == sequence
+                and neg_priority == -entry.priority
+                and neg_weight == -entry.weight
+            ):
                 del self._queued[request_id]
                 return entry
         return None

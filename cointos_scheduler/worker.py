@@ -22,7 +22,7 @@ import time
 import urllib.request
 import urllib.parse
 
-from . import confinement, processes
+from . import confinement, processes, inference_health
 from . import history as retained_history, store, model, privacy, lifecycle_push
 
 NATIVE_HARNESS = """Carry out the assigned task within granted scope and preserve existing work.
@@ -44,7 +44,7 @@ INCOMPLETE_FINISH_REASONS = (None, 'tool-calls', 'unknown', 'error', 'abort', 'c
 
 
 def is_terminal_instance(instance):
-    return instance['state'] in TERMINAL_INSTANCE_STATES or bool(instance.get('exhausted'))
+    return instance['state'] in TERMINAL_INSTANCE_STATES or bool(instance.get('exhausted')) or bool(instance.get('inference_blocked'))
 
 
 def request_message_id(request_id):
@@ -713,6 +713,15 @@ def work(root, ident):
                     current['last_error'] = str(error)
                     store.put(db, 'instances', ident, current)
                     store.emit(db, ident, 'daemon.failed', {'error': str(error), 'retrying': True, 'retry_in': delay})
+                    if inference_health.category(error) != 'inference_error':
+                        for pending in store.instance_requests(db, ident, states=('queued', 'interrupted', 'failed')):
+                            inference_health.failure(db, current, pending, error)
+                            pending.update(state='failed', last_error=str(error))
+                            store.put(db, 'requests', pending['id'], pending)
+                            store.emit(db, ident, 'request.failed', {'id': pending['id'], 'reason': pending['inference_failure']})
+                        current.update(state='failed', inference_blocked=True)
+                        store.put(db, 'instances', ident, current)
+                        return
                 if not _sleep_paced(root, ident, delay, poll_seconds):
                     return
                 continue
@@ -900,12 +909,29 @@ def work(root, ident):
                             waiter.start()
                             waited_injections = 0
                             next_form_check = 0
+                            next_progress_check = 0
+                            watchdog = inference_health.ProgressWatchdog(config.get("inference_stall_seconds", 300))
                             while process.poll() is None:
                                 while waiter.is_alive() and process.poll() is None:
                                     if time.monotonic()>=next_form_check:
                                         next_form_check=time.monotonic()+1
                                         with contextlib.suppress(OSError,ValueError,KeyError):
                                             cancel_unattended_forms(server_url,password,instance['session'])
+                                    if time.monotonic() >= next_progress_check:
+                                        next_progress_check = time.monotonic() + 15
+                                        with contextlib.closing(store.connect(root)) as db:
+                                            live = store.require(db, 'instances', ident)
+                                        waiting = live.get('awaiting_event') or live['state'] == 'paused'
+                                        try:
+                                            progress = history(server_url, password, instance['session'])
+                                            signature = store.digest(progress)
+                                        except Exception:
+                                            signature = watchdog.signature
+                                        if watchdog.observe(signature, waiting=waiting):
+                                            with store.transaction(root) as db:
+                                                store.emit(db, ident, 'inference.stalled', {
+                                                    'id': request['id'], 'backend': instance['backend'],
+                                                    'reason': 'no_native_progress', 'seconds': watchdog.seconds})
                                     admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
                                     waiter.join(poll_seconds)
                                 admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
@@ -979,7 +1005,8 @@ def work(root, ident):
                             if current['state'] != 'cancelled':
                                 attempts = int(current.get('attempts', 0)) + 1
                                 delay = retry_delay(attempts, poll_seconds, max_retry_seconds)
-                                current.update(state='interrupted', recovery=True, attempts=attempts,
+                                terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted')
+                                current.update(state='failed' if terminal_failure else 'interrupted', recovery=True, attempts=attempts,
                                                last_error=last_error or 'turn interrupted',
                                                retry_at=time.time() + delay)
                                 current.pop('completed_at', None)
@@ -1006,11 +1033,15 @@ def work(root, ident):
                                     })
                             inst = store.require(db, 'instances', ident)
                             inst.pop('active_request', None)
+                            if current.get('state') == 'failed':
+                                inst.update(state='failed', inference_blocked=True, last_error=current['last_error'])
+                                store.emit(db, ident, 'request.failed', {'id': request['id'], 'reason': current.get('inference_failure')})
                             store.put(db, 'instances', ident, inst)
                     else:
                         with store.transaction(root) as db:
                             current = store.require(db, 'requests', request['id'])
                             if current['state'] != 'cancelled':
+                                inference_health.success(db, instance)
                                 current.update(state='complete', completed_at=time.time())
                                 for transient in ('recovery', 'retry_at', 'last_error', 'attempts'):
                                     current.pop(transient, None)

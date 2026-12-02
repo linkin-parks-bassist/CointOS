@@ -14,7 +14,7 @@ CHILD_COMPLETION_CONTRACT = (
     'so `{parent}` receives your result and this job closes cleanly. '
     'If you need to message `{parent}` mid-task before finishing, use `send_message(to="{parent}", text="...")`.'
 )
-PUBLIC_BACKEND_FIELDS = ('location', 'model', 'mode', 'context', 'output', 'default', 'provider')
+PUBLIC_BACKEND_FIELDS = ('location', 'model', 'mode', 'context', 'output', 'default', 'provider', 'available', 'availability')
 
 
 def backend_provider(name, info):

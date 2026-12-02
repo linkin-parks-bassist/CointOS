@@ -299,3 +299,16 @@ class ExecutionControlsTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_completed_work_can_be_reported_under_parent_pause_or_stop(tmp_path):
+    from cointos import storage
+    root = storage.initialize(tmp_path)
+    for hold in ('pause', 'stop'):
+        with storage.transaction(root) as db:
+            ident = 'child-' + hold
+            execution.stage_control(db, {'root': root}, ident, hold, 'parent-' + hold, 'parent')
+            result = execution.stage_control(db, {'root': root}, ident, 'complete', 'complete-' + hold,
+                                             result='Already completed work')
+            assert result['action'] == 'complete'
+            assert result['result'] == 'Already completed work'

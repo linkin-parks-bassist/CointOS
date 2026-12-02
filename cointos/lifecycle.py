@@ -115,6 +115,12 @@ def materialize(db, record, publish):
         if job:
             payload['job'] = job_lifecycle.job_origin(job)
         publish(db, 'agent.lifecycle', event_type, payload, 'runtime', operations[0], at=record['at'])
+    if job and kind == 'request.interrupted' and data.get('error'):
+        job_lifecycle.publish(db, job, 'inference.failed', publish,
+                              {'runtime_revision': record['seq'], 'id': data.get('id'),
+                               'reason': 'native_interruption', 'retrying': data.get('retrying', True)})
+    if job and kind in ('inference.failed', 'inference.stalled', 'daemon.failed'):
+        job_lifecycle.publish(db, job, kind, publish, {'runtime_revision': record['seq'], **data})
     if job and kind in ('context.exhausted', 'daemon.died'):
         job_lifecycle.publish(db, job, 'exhausted' if kind == 'context.exhausted' else 'died', publish,
                               {'runtime_revision': record['seq'], **data})
