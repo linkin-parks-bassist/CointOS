@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-02T12:09:28+00:00"
+revised_at: "2026-12-02T12:52:14+00:00"
 ---
 
-Establish canonical OAuth refresh ownership for isolated workers and verify concurrent refresh behavior without copying sessions or unrelated credentials. Then qualify default routing in a fresh session: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
+Build and qualify the patched native/plugin OAuth authority, then cut over all consumers and enroll without concurrent unpatched refreshers. Qualify live concurrent refresh without copying sessions or unrelated credentials. Then qualify default routing in a fresh session: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
-Verify automatic Codex thread-metadata binding and inbox relay after a live MCP reconnection. A manually bound live relay and native post-tool delivery are qualified; keep existing active sessions and protected private workers intact while adopting updated transports.
+Verify automatic Codex thread-metadata binding and inbox relay after a live MCP reconnection. Preserve active sessions and protected private workers while adopting transports.
 
 Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 
@@ -15,7 +15,7 @@ Accept `backend="auto"` in `schedule_event` spawns; omitted backend already rout
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports the remaining timing-budget offenders, including hosted recovery, health and event delivery scenarios. Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 
-Remove CointOS polling in favour of event-driven waits (David's standing preference): the scheduler's 1 s `maintain` pass, `suspended_tool`'s 0.5 s disconnect poll, the dispatch-pool idle `poll_seconds` sleep and the active-turn input-admission polling below. Use pidfd, SQLite commit notification, waiter events and `call_later` deadlines.
+Remove CointOS polling in favour of event-driven waits (David's standing preference): the scheduler's 1 s `maintain` pass, `suspended_tool`'s 0.5 s disconnect poll, the dispatch-pool idle `poll_seconds` sleep and active-turn input admission. Use pidfd, SQLite commit notification, waiter events and `call_later` deadlines; multiplex commits, native completion and process exits, injecting incoming events at safe native boundaries.
 
 Make kt cheaper in `~/Projects/knowledgetrees` (it costs about 0.3–0.4 s CPU per call against real trees, mostly repeated root resolution). Memoise within a command and let `kt-mcp` call an already-loaded kt instead of spawning one per tool call.
 
@@ -26,8 +26,6 @@ Obtain hosted backends' context and output sizes from the provider instead of th
 Complete privileged installation and live verification of the root-owned health guardian; installation is blocked because the remote operator cannot complete desktop sudo authentication. Add authenticated bounded maintenance policy only if explicitly requested; clean systemd stops do not authorize suppressed monitoring.
 
 Verify the remaining clean-break rename paths on the next live session: confirm Codex spawns `cointos.codex_mcp` and a fresh ephemeral runs under `cointos_scheduler.worker`.
-
-Replace active-turn input-admission polling with database notifications, multiplexing database commit, native completion and process-exit readiness. Incoming events should trigger context injection at the next safe native boundary.
 
 Add bounded liveness recovery for a live-but-unresponsive native OpenCode server while preserving sessions and user holds, and add automatic idle reaping (stop, preserving transcripts and state) for `completion:explicit` ephemera that finish turns without calling completion so they do not accumulate RAM and `inotify` instances.
 

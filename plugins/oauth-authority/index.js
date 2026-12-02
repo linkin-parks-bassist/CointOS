@@ -14,7 +14,9 @@ export function refreshThroughAuthority(options, credential) {
     const chunks = []
     let size = 0
     const fail = () => reject(new Error("OAuth authority unavailable; no native refresh fallback"))
-    const timer = setTimeout(() => { child.kill("SIGKILL"); fail() }, 28000)
+    // Allow the authority's 25s lock wait plus 20s exchange and startup overhead.
+    // Killing inside that valid window can make a redeemed token ambiguous.
+    const timer = setTimeout(() => { child.kill("SIGKILL"); fail() }, 50000)
     child.on("error", fail)
     child.stdin.on("error", fail)
     child.stdout.on("data", (chunk) => {

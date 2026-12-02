@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-02T12:27:54+00:00"
+revised_at: "2026-12-02T12:51:57+00:00"
 ---
 
 `cointos_scheduler/oauth_authority.py` implements an opt-in, undeployed refresh authority for OpenCode's `openai` / `chatgpt-token-sharing` method. Credential mirroring and shutdown CAS reconciliation do not enable it or prevent concurrent native refreshes.
 
 The authority stores explicitly enrolled token families in a private SQLite database. Known refresh-token lineage selects an account and enrollment epoch. Older worker caches resolve to that account's current generation; unknown families are rejected. Explicit re-login requires enrollment CAS and rotates the epoch so old workers cannot enter the replacement account. A per-authority process lock serializes redemptions. Before its single network attempt, the authority durably commits an attempt marker. Publication checks account, epoch, generation and attempt with SQLite CAS. Uncertain transport outcomes or process crashes leave the marker and block automatic redemption until fresh enrollment; retrying a possibly consumed refresh token is unsafe.
 
-`plugins/oauth-authority` delegates refresh through a bounded secret-over-stdin subprocess. It requires the native refresh-only hook patch, preserving native login, revoke and labels. It is not installed in live configs. Every consumer of an enrolled family, including normal OpenCode and retained workers, must delegate before deployment is safe. Isolated native databases remain required; shared XDG and whole-database copying are forbidden substitutes.
+`plugins/oauth-authority` delegates refresh through a bounded secret-over-stdin subprocess. It requires the native refresh-only hook patch, preserving native login, revoke and labels. Its 50-second subprocess deadline covers the authority's 25-second lock wait, 20-second exchange and startup overhead. A virtual-time regression runs the real plugin transport with fake children: a valid 45-second operation survives, a hung process is killed, and the prior 28-second deadline fails. It is not installed in live configs. Every consumer of an enrolled family, including normal OpenCode and retained workers, must delegate before deployment is safe. Isolated native databases remain required; shared XDG and whole-database copying are forbidden substitutes.
 
 OpenCode v2.4.1's supported `integration.method.update` cannot override only refresh while preserving authorization. `tests/scheduler/test_oauth_native_hook.py` proves with an isolated native runtime and synthetic OAuth that partial updates are ignored while full implementations replace authorization. `COINTOS_TEST_OPENCODE_BINARY` must name the actual binary, never the user's XDG wrapper. The fixture replaces HOME and every XDG directory and inherits no provider secrets.
 
@@ -15,4 +15,4 @@ OpenCode v2.4.1's supported `integration.method.update` cannot override only ref
 
 `tests/scheduler/test_oauth_authority.py` covers eight-process single-flight, stale caches, account separation, enrollment replacement, in-flight CAS fencing, process death, uncertain failures, bounded lock waiting and secret-free CLI errors with fake tokens. These checks establish mechanisms, not live deployment or vendor acceptance.
 
-Remaining gates: parent review; build and qualify the patched native/plugin combination; perform an all-consumer cutover and explicit enrollment without concurrent unpatched consumers. Ordinary login remains available through the preserved callback, but a newly connected token family requires enrollment before managed refresh. Live shared services and real tokens remain untouched until review.
+Remaining gates: build and qualify the patched native/plugin combination; perform an all-consumer cutover and explicit enrollment without concurrent unpatched consumers. Ordinary login remains available through the preserved callback, but a newly connected token family requires enrollment before managed refresh. Live shared services and real tokens remain untouched until review.
