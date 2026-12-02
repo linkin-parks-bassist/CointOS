@@ -873,6 +873,29 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual([(e['type'], e['severity']) for e in emitted],
                              [('pipeline.push_lag', 'critical')])
 
+    def test_match_journal_line_ignores_sidecar_self_echo(self):
+        real_line = (
+            'Dec 02 14:00:59 halomit agent-inference-halogen[1204489]: '
+            'halogen: the engine has not answered PING for 45s: '
+            'the kernel is compacting host memory (compact_stall +1860 since the last probe).'
+        )
+        self.assertEqual(
+            health_sidecar.match_journal_line(real_line),
+            ('inference.compaction_storm', 'halogen', 'high'),
+        )
+        self_emit = (
+            'Dec 02 14:01:00 halomit python[3731803]: 2026-12-02 14:01:00 '
+            'WARNING cointos-health-sidecar: EMIT health_ed15e22c078c4202a99d1892 '
+            '[inference.compaction_storm/halogen]: halogen: ' + real_line
+        )
+        self.assertIsNone(health_sidecar.match_journal_line(self_emit))
+        diag_scope = (
+            'Dec 02 14:01:00 halomit systemd[2829]: Started '
+            'cointos-health-diag-health_abc.scope - /home/david/.local/bin/opencode '
+            'run "CointOS Health Sidecar alert (inference.model_reloaded): checkpoint: pinned "'
+        )
+        self.assertIsNone(health_sidecar.match_journal_line(diag_scope))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -154,6 +154,21 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
 ]
 
 
+_JOURNAL_SELF_IGNORE_RE = re.compile(
+    r"(cointos-health-sidecar:|cointos-health-diag-|CointOS Health Sidecar alert)"
+)
+
+
+def match_journal_line(line: str) -> tuple[str, str, str] | None:
+    """Return (event_type, target, severity) for a journal line, ignoring sidecar self-echoes."""
+    if _JOURNAL_SELF_IGNORE_RE.search(line):
+        return None
+    for ev_type, target, severity, pattern in JOURNAL_RULES:
+        if pattern.search(line):
+            return (ev_type, target, severity)
+    return None
+
+
 def _handle_signal(signum: int, _frame: object) -> None:
     LOG.info("Received signal %s; stopping.", signum)
     STOP_EVENT.set()
@@ -1549,16 +1564,16 @@ class HealthSidecar:
                 for line in proc.stdout:
                     if STOP_EVENT.is_set():
                         break
-                    for ev_type, target, severity, pattern in JOURNAL_RULES:
-                        if pattern.search(line):
-                            self.emit(
-                                ev_type,
-                                target,
-                                severity,
-                                f"{target}: {line.strip()[:220]}",
-                                {"journal_line": line.strip()[:500]},
-                            )
-                            break
+                    matched = match_journal_line(line)
+                    if matched is not None:
+                        ev_type, target, severity = matched
+                        self.emit(
+                            ev_type,
+                            target,
+                            severity,
+                            f"{target}: {line.strip()[:220]}",
+                            {"journal_line": line.strip()[:500]},
+                        )
             except Exception as exc:
                 LOG.warning("journalctl watcher error: %s", exc)
             finally:
