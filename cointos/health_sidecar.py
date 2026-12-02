@@ -448,6 +448,37 @@ def _recent_inference_chunks_by_instance(
     return latest_by_instance
 
 
+_PARKED_INSTANCE_STATES = frozenset({"paused", "stopped", "deleted", "complete"})
+
+
+def parked_instances(runtime_db: Path | None, instance_ids: set[str]) -> set[str]:
+    """Instance ids explicitly parked by control, where frozen telemetry is expected."""
+    if runtime_db is None or not instance_ids or not runtime_db.is_file():
+        return set()
+    ids = sorted(instance_ids)
+    try:
+        conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT id, body FROM records WHERE kind='instances' AND id IN ("
+                + ",".join("?" for _ in ids) + ")",
+                ids,
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return set()
+    parked = set()
+    for record_id, raw in rows:
+        try:
+            body = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(body, dict) and body.get("state") in _PARKED_INSTANCE_STATES:
+            parked.add(str(record_id))
+    return parked
+
+
 def check_stalled_inference(
     runtime_url: str,
     runtime_token: str | None,
@@ -455,8 +486,14 @@ def check_stalled_inference(
     stall_seconds: float = 180.0,
     timeout: float = 5.0,
     now: float | None = None,
+    runtime_db: Path | None = None,
 ) -> list[dict]:
-    """Return active scheduler instances with running/queued work and no token progress for >= stall_seconds."""
+    """Return active scheduler instances with running/queued work and no token progress for >= stall_seconds.
+
+    Telemetry does not expose instance state, so a paused instance keeps
+    ``running`` set and freezes ``updated_at``. Skip instances that the
+    scheduler records as explicitly parked; their silence is intentional.
+    """
     ts_now = time.time() if now is None else now
     url = runtime_url.rstrip("/") + "/telemetry"
     headers = {"Authorization": f"Bearer {runtime_token}"} if runtime_token else {}
@@ -489,6 +526,9 @@ def check_stalled_inference(
                 "generated_tokens": info.get("generated_tokens"),
                 "stale_seconds": round(stale, 1),
             })
+    if stalled:
+        parked = parked_instances(runtime_db, {item["instance"] for item in stalled})
+        stalled = [item for item in stalled if item["instance"] not in parked]
     stalled.sort(key=lambda item: item["stale_seconds"], reverse=True)
     return stalled
 
@@ -1516,7 +1556,8 @@ class HealthSidecar:
                 emitted.append(ev)
 
         stalled = check_stalled_inference(
-            DEFAULT_RUNTIME_URL, _read_token(DEFAULT_RUNTIME_TOKEN_FILE), stall_seconds=180.0, now=now
+            DEFAULT_RUNTIME_URL, _read_token(DEFAULT_RUNTIME_TOKEN_FILE), stall_seconds=180.0, now=now,
+            runtime_db=self.runtime_db,
         )
         if stalled:
             ev = self.emit(

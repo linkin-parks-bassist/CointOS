@@ -287,6 +287,7 @@ class HealthSidecarTests(unittest.TestCase):
                  patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
                  patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
                  patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
                  patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
                 # 1. Cold swap (85% full) with 85 GiB RAM available -> benign, no alert
                 with patch.object(health_sidecar, 'read_meminfo', return_value={
@@ -624,6 +625,37 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertIn('evt_missing999', info2)
 
+    def test_check_stalled_inference_skips_explicitly_parked_instances(self):
+        class _Resp:
+            def read(self):
+                return json.dumps({'instances': {
+                    'event_paused': {'running': 1, 'queued': 0, 'updated_at': 700.0},
+                    'event_live': {'running': 1, 'queued': 0, 'updated_at': 700.0},
+                }}).encode('utf-8')
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))")
+            conn.execute("INSERT INTO records VALUES('instances','event_paused',?)",
+                         (json.dumps({'id': 'event_paused', 'state': 'paused'}),))
+            conn.execute("INSERT INTO records VALUES('instances','event_live',?)",
+                         (json.dumps({'id': 'event_live', 'state': 'active'}),))
+            conn.commit()
+            conn.close()
+            with patch.object(health_sidecar.urllib.request, 'urlopen', return_value=_Resp()):
+                stalled = health_sidecar.check_stalled_inference(
+                    'http://runtime', 'tok', stall_seconds=180.0, now=1000.0, runtime_db=db)
+                unfiltered = health_sidecar.check_stalled_inference(
+                    'http://runtime', 'tok', stall_seconds=180.0, now=1000.0)
+            self.assertEqual([item['instance'] for item in stalled], ['event_live'])
+            self.assertEqual({item['instance'] for item in unfiltered},
+                             {'event_paused', 'event_live'})
+
     def test_check_stuck_deliveries_excludes_intentionally_held(self):
         with tempfile.TemporaryDirectory() as tmp:
             ev_db = Path(tmp) / 'events.sqlite3'
@@ -679,6 +711,7 @@ class HealthSidecarTests(unittest.TestCase):
                  patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
                  patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
                  patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
                  patch.object(health_sidecar, 'read_meminfo', return_value={}), \
                  patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
                 # A clean stop cannot authorize indefinite outage suppression.
@@ -1013,6 +1046,7 @@ class HealthSidecarTests(unittest.TestCase):
                  patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
                  patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
                  patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
                  patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])), \
                  patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
                 emitted = sidecar.run_probes()
