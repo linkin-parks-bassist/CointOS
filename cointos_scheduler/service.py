@@ -785,6 +785,10 @@ async def dispatch_pool(service, name):
             for tracked_id in reversed(admission_pool.tracked_ids()):
                 tracked_job = live_by_id.get(tracked_id)
                 if tracked_job is None or tracked_job.get('paused'):
+                    if tracked_job is not None:
+                        # Releasing admission alone leaves the paused turn's
+                        # KV pins competing with its replacement in the engine.
+                        await _release_evicted_resident(service, name, tracked_job)
                     promoted = admission_pool.release(tracked_id)
                     if promoted is not None:
                         promoted_job = live_by_id.get(promoted.request_id)

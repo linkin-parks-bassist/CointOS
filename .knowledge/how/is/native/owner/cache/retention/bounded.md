@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-01T16:55:24+11:00"
+revised_at: "2026-12-02T14:05:20+00:00"
 ---
 
 The Halogen frontend keeps volatile per-owner token metadata and prompt/tail pins in an LRU cache. Default max_owners is 64; HALOGEN_CONTROL_MAX_OWNERS sets a positive owner count. Optional HALOGEN_CONTROL_MAX_TOKENS bounds len(tokens)+len(prompt_tokens), independently of the engine's GB prompt-cache setting. engine.py passes these environment settings through without new process/session limits.
@@ -8,6 +8,8 @@ The Halogen frontend keeps volatile per-owner token metadata and prompt/tail pin
 Select, prefill and think refresh recency under the native gate. Currently selected lane owners are protected; simultaneous active lanes or an active owner larger than the token budget can temporarily exceed the cache budget. Info/render reads do not create owners. An evicted owner's next selection is cold and ordinary exact-prefix/cache-loss recovery rebuilds it; native transcripts remain authoritative.
 
 Inside an OpenCode instance, child subagent sessions identified by X-OpenCode-Session-Id (when X-OpenCode-Parent-Session-Id is set or the session differs from the managed instance's primary session) receive distinct `<instance>:client:<hash>` scheduling and cache owners in service.py. Primary sessions keep their existing owner identity, while concurrent parent and subagent turns keep independent resident KV handles instead of evicting each other on scheduler slices. control_socket.retire releases all `<owner>:client:*` sub-owners together with the primary owner.
+
+The dispatch pool releases a paused tracked turn's native resident before releasing its admission slot. Otherwise the replacement consumes a slot while the paused owner's KV pins still consume engine capacity. This preserves the paused future and native token state so resume can rebuild the resident. The implementation is covered by test_paused_turn_releases_native_resident_before_admission in tests.scheduler.test_local_admission_cap. Live adoption requires loading the updated scheduler service; source changes alone do not update a running interpreter.
 
 Eviction releases both prompt and generated-tail handles. A failed release keeps pin bookkeeping for retry and discards obsolete token arrays; later victims are still attempted. Subsequent operations retry pending cleanup. Optional eviction errors increment info.cache_cleanup_errors instead of converting already accepted generation into an inference failure. Explicit release_residents errors remain visible for the scheduler's durable cleanup retry. Info also reports owner_cache_limit and owner_cache_token_limit. Outstanding failed releases can temporarily retain pin-only entries until the engine accepts cleanup.
 
