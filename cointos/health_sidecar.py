@@ -65,7 +65,7 @@ DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
 DEFAULT_BOT = os.environ.get("COINTOS_HEALTH_BOT", str(_CFG.get("bot") or "default"))
 DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local/bin/opencode"))
 DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "opencode-go/deepseek-v4.1-flash"))
-DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or "opencode/gemini-4-neon"))
+DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or "openai/gpt-6.1-sol"))
 
 HEALTH_STREAM = "system.health"
 PROBE_STREAM = "system.health.probe"
@@ -874,7 +874,7 @@ def check_kv_cache_misses(
 
 
 def build_diag_command(event: dict, prompt: str) -> list[str]:
-    """Build the diagnostic Neon command, isolated in its own transient systemd user scope when available.
+    """Build the diagnostic agent command, isolated in its own transient systemd user scope when available.
 
     `cointos-health-sidecar.service` enforces tight daemon limits (`MemoryMax=128M`, `CPUQuota=15%`).
     Launching `opencode run` in a separate transient user scope prevents diagnostic agents from
@@ -1077,7 +1077,7 @@ class HealthSidecar:
         for key in list(self._active_agents):
             proc = self._active_agents[key]
             if proc.poll() is not None:
-                LOG.info("Diagnostic Neon for %s exited (rc=%s).", key, proc.returncode)
+                LOG.info("Diagnostic agent for %s exited (rc=%s).", key, proc.returncode)
                 self._active_agents.pop(key, None)
                 unit = self._active_units.pop(key, None)
                 severity = self._active_severities.pop(key, None)
@@ -1657,7 +1657,7 @@ def main() -> None:
     parser.add_argument("--cooldown", type=float, default=300.0, help="Per-alert cooldown in seconds for non-critical outage alerts (default: 300; advisory alerts floor at 900; critical alerts bypass cooldowns)")
     parser.add_argument("--spawn-cooldown", type=float, default=120.0, help="Global minimum seconds between non-critical diagnostic agent spawns (default: 120; critical alerts bypass it)")
     parser.add_argument("--once", action="store_true", help="Run a single probe pass and exit")
-    parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching Neon")
+    parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching a diagnostic agent")
     parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise alert via configured messenger and exit")
     args = parser.parse_args()
 

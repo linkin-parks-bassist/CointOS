@@ -47,7 +47,7 @@ GENERAL_TEXT = "Summarize the meeting notes for the team."
 CHECK_TEXT = "Quick check: is the service healthy?"
 BUILD_TEXT = "Build the project and report any warnings."
 
-ALL_PROVIDERS = ["local", "opencode", "github-copilot"]
+ALL_PROVIDERS = ["local", "opencode", "github-copilot", "openai"]
 WORK_PROVIDERS = ["local", "github-copilot"]
 PERSONAL_PROVIDERS = ["local"]
 
@@ -97,18 +97,18 @@ def make_backends():
             "estimated_bytes": 1 * GiB,
             "size_class": "tiny",
         },
-        "opencode/gemini-4-neon": {
+        "openai/gpt-6.1-sol": {
             "location": "hosted",
-            "provider": "opencode",
-            "model": "gemini-4-neon",
+            "provider": "openai",
+            "model": "gpt-6.1-sol",
             "mode": "opencode",
             "context": 1000000,
             "output": 65536,
         },
-        "github-copilot/gemini-4-neon": {
+        "github-copilot/claude-sonnet-5.5": {
             "location": "hosted",
             "provider": "github-copilot",
-            "model": "gemini-4-neon",
+            "model": "claude-sonnet-5.5",
             "mode": "opencode",
             "context": 1000000,
             "output": 65536,
@@ -252,7 +252,7 @@ def test_work_station_never_selects_opencode(backends):
 
     assert decision.location == "hosted"
     assert decision.provider == "github-copilot"
-    assert decision.backend == "github-copilot/gemini-4-neon"
+    assert decision.backend == "github-copilot/claude-sonnet-5.5"
     assert "opencode" not in decision.backend
     assert not any(
         "opencode" in label for label in _labels(decision.candidates_considered)
@@ -309,7 +309,7 @@ def test_allowed_providers_argument_narrows_hosted_choice(backends):
 
     assert decision.location == "hosted"
     assert decision.provider == "github-copilot"
-    assert decision.backend == "github-copilot/gemini-4-neon"
+    assert decision.backend == "github-copilot/claude-sonnet-5.5"
 
 
 def test_raises_when_no_backend_is_permitted(backends):
@@ -428,7 +428,7 @@ def test_qfn_remains_eligible_while_resident(backends):
 # ---------------------------------------------------------------------------
 
 
-def test_high_complexity_outside_work_uses_opencode_gemini(backends):
+def test_high_complexity_outside_work_uses_openai_sol(backends):
     decision = _route(
         backends,
         station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
@@ -437,12 +437,12 @@ def test_high_complexity_outside_work_uses_opencode_gemini(backends):
     )
 
     assert decision.location == "hosted"
-    assert decision.provider == "opencode"
-    assert decision.backend == "opencode/gemini-4-neon"
+    assert decision.provider == "openai"
+    assert decision.backend == "openai/gpt-6.1-sol"
     assert decision.tier == "hosted_smart"
 
 
-def test_high_complexity_inside_work_uses_github_copilot_gemini(backends):
+def test_high_complexity_inside_work_uses_github_copilot_sonnet(backends):
     decision = _route(
         backends,
         station=make_station(WORK_DIR, WORK_PROVIDERS),
@@ -452,7 +452,7 @@ def test_high_complexity_inside_work_uses_github_copilot_gemini(backends):
 
     assert decision.location == "hosted"
     assert decision.provider == "github-copilot"
-    assert decision.backend == "github-copilot/gemini-4-neon"
+    assert decision.backend == "github-copilot/claude-sonnet-5.5"
     assert decision.tier == "hosted_smart"
 
 
@@ -494,7 +494,7 @@ def test_swarm_hint_offloads_under_moderate_gpu_load(backends):
             "Build the release and research the outstanding risks.",
             "Build",
             "hosted_smart",
-            "opencode/gemini-4-neon",
+            "openai/gpt-6.1-sol",
         ),
     ],
 )
@@ -541,7 +541,7 @@ def test_fifty_agents_bias_hard_task_to_hosted_smart(backends):
 
     assert decision.location == "hosted"
     assert decision.tier == "hosted_smart"
-    assert decision.backend == "opencode/gemini-4-neon"
+    assert decision.backend == "openai/gpt-6.1-sol"
 
 
 def test_fifty_agents_under_work_policy_use_github_copilot(backends):
@@ -559,7 +559,7 @@ def test_fifty_agents_under_work_policy_use_github_copilot(backends):
         resources=contended_resources(),
     )
 
-    assert hard.backend == "github-copilot/gemini-4-neon"
+    assert hard.backend == "github-copilot/claude-sonnet-5.5"
     assert hard.tier == "hosted_smart"
     assert ordinary.backend == "github-copilot/deepseek-v4.1-flash"
     assert ordinary.tier == "hosted_fast"
@@ -678,7 +678,7 @@ def test_route_accepts_resources_parsed_from_telemetry(backends):
 
 
 def test_missing_preferred_hosted_backend_falls_back_to_available_hosted(backends):
-    del backends["opencode/gemini-4-neon"]
+    del backends["openai/gpt-6.1-sol"]
 
     decision = _route(
         backends,
@@ -690,12 +690,12 @@ def test_missing_preferred_hosted_backend_falls_back_to_available_hosted(backend
     assert decision.location == "hosted"
     assert decision.tier == "hosted_smart"
     assert decision.backend in backends
-    assert decision.backend != "opencode/gemini-4-neon"
+    assert decision.backend != "openai/gpt-6.1-sol"
 
 
 def test_missing_all_smart_hosted_backends_degrades_without_raising(backends):
-    del backends["opencode/gemini-4-neon"]
-    del backends["github-copilot/gemini-4-neon"]
+    del backends["openai/gpt-6.1-sol"]
+    del backends["github-copilot/claude-sonnet-5.5"]
 
     decision = _route(
         backends,
@@ -707,8 +707,8 @@ def test_missing_all_smart_hosted_backends_degrades_without_raising(backends):
     # A missing preferred model must degrade to something actually present,
     # never raise and never fabricate an unavailable backend name.
     assert decision.backend in backends
-    assert decision.backend != "opencode/gemini-4-neon"
-    assert decision.backend != "github-copilot/gemini-4-neon"
+    assert decision.backend != "openai/gpt-6.1-sol"
+    assert decision.backend != "github-copilot/claude-sonnet-5.5"
 
 
 # ---------------------------------------------------------------------------
@@ -779,9 +779,9 @@ def test_station_provider_list_skips_unpermitted_provider(backends):
 def test_station_explicit_standard_backend_wins(backends):
     _with_standard(backends)
     decision = _route(
-        backends, station=_station(hosted_default=True, hosted_standard="github-copilot/gemini-4-neon"),
+        backends, station=_station(hosted_default=True, hosted_standard="github-copilot/claude-sonnet-5.5"),
         text=GENERAL_TEXT, config=_cfg(), resources=idle_resources())
-    assert decision.backend == "github-copilot/gemini-4-neon"
+    assert decision.backend == "github-copilot/claude-sonnet-5.5"
 
 
 def test_no_standard_model_configured_falls_back_without_naming_a_provider(backends):

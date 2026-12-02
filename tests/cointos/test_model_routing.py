@@ -10,7 +10,7 @@ from cointos_router import ResourceSnapshot, from_telemetry, route as real_route
 LOCAL_QFN = 'local-qfn'
 LOCAL_ALT = 'local-alt'
 HOSTED_FAST = 'opencode/deepseek-v4.1-flash'
-HOSTED_SMART = 'github-copilot/gemini-4-neon'
+HOSTED_SMART = 'github-copilot/claude-sonnet-5.5'
 
 BACKENDS = {
     LOCAL_QFN: {'location': 'local', 'model': 'QFN'},
@@ -19,7 +19,7 @@ BACKENDS = {
         'location': 'hosted', 'provider': 'opencode', 'model': 'deepseek-v4.1-flash',
     },
     HOSTED_SMART: {
-        'location': 'hosted', 'provider': 'github-copilot', 'model': 'gemini-4-neon',
+        'location': 'hosted', 'provider': 'github-copilot', 'model': 'claude-sonnet-5.5',
     },
 }
 

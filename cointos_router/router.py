@@ -90,6 +90,14 @@ def _pick_hosted(names, backends, tier, roles, station=None, standard_models=Non
     if explicit in names:
         return explicit
 
+    if tier == 'hosted_smart':
+        standard = _pick_standard(names, backends, station or {}, standard_models or {}, default_providers)
+        if standard:
+            return standard
+        for name in sorted(names):
+            if _provider(name, backends[name]) == 'openai' and backends[name].get('model') == 'gpt-6.1-sol':
+                return name
+
     ranked = sorted(
         names,
         key=lambda name: (_PROVIDER_RANK.get(_provider(name, backends[name]), 2), name),
@@ -103,7 +111,7 @@ def _pick_hosted(names, backends, tier, roles, station=None, standard_models=Non
     )
     for name in group:
         signature = _signature(name, backends[name])
-        if tier == 'hosted_smart' and 'neon' in signature:
+        if tier == 'hosted_smart' and _provider(name, backends[name]) == 'github-copilot' and backends[name].get('model') == 'claude-sonnet-5.5':
             return name
         if tier == 'hosted_fast' and 'deepseek' in signature and 'flash' in signature:
             return name
