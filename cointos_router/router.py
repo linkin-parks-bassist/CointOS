@@ -55,11 +55,11 @@ def _pick_local(names, backends, default_local_backend):
     return ordered[0]
 
 
-def _pick_standard(names, backends, station, standard_models):
+def _pick_standard(names, backends, station, standard_models, default_providers=None):
     explicit = station.get('hosted_standard')
     if explicit in names:
         return explicit
-    providers = station.get('hosted_providers')
+    providers = station.get('hosted_providers', default_providers)
     if providers is None:
         providers = list(standard_models)
     for provider in providers:
@@ -69,9 +69,10 @@ def _pick_standard(names, backends, station, standard_models):
     return None
 
 
-def _pick_hosted(names, backends, tier, roles, station=None, standard_models=None):
+def _pick_hosted(names, backends, tier, roles, station=None, standard_models=None,
+                 default_providers=None):
     if tier == 'hosted_standard':
-        chosen = _pick_standard(names, backends, station or {}, standard_models or {})
+        chosen = _pick_standard(names, backends, station or {}, standard_models or {}, default_providers)
         if chosen:
             return chosen
         if roles.get(tier) in names:
@@ -189,7 +190,8 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
             if not names:
                 continue
             selected = _pick_hosted(
-                names, eligible, candidate_tier, roles, station or {}, standard_models)
+                names, eligible, candidate_tier, roles, station or {}, standard_models,
+                config.get('hosted_providers'))
         tier = candidate_tier
         break
 

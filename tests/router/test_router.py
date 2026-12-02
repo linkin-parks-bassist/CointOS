@@ -799,3 +799,17 @@ def test_hosted_default_never_leaves_personal_local(backends):
                  "hosted_default": True},
         text=GENERAL_TEXT, config=_cfg(), resources=idle_resources())
     assert decision.tier == "local"
+
+
+def test_router_level_provider_order_applies_unless_station_overrides(backends):
+    _with_standard(backends)
+    config = _cfg(hosted_default=True, hosted_providers=["openai", "github-copilot"])
+    neutral = _route(backends, station={"directory": str(NEUTRAL_DIR)}, text=GENERAL_TEXT,
+                     config=config, resources=idle_resources())
+    work = _route(backends, station=_station(hosted_providers=["github-copilot"]), text=GENERAL_TEXT,
+                  config=config, resources=idle_resources())
+    work_by_directory = _route(backends, station=_station(), text=GENERAL_TEXT,
+                               config=config, resources=idle_resources())
+    assert neutral.backend == STANDARD["openai"]
+    assert work.backend == STANDARD["github-copilot"]
+    assert work_by_directory.backend == STANDARD["github-copilot"]
