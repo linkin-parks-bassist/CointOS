@@ -53,7 +53,12 @@ def project(body, request, *, native_anchor_offset=None):
         if item.get('role') not in ('system','developer'):break
         system.append(item)
     system_end=len(system)
-    offset=native_offset(body,request) if native_anchor_offset is None else native_anchor_offset
+    try:
+        offset=native_offset(body,request) if native_anchor_offset is None else native_anchor_offset
+    except ValueError:
+        if not preserve:
+            raise  # Cold selection still requires an unambiguous episode boundary.
+        return _retain_native(body, request)
     boundary=system_end+offset
     relocated=False
     if (type(offset) is not int or not 0<=boundary<len(messages) or messages[boundary].get('role')!='user'
@@ -64,9 +69,7 @@ def project(body, request, *, native_anchor_offset=None):
         else:
             # Native compaction/recovery may remove the original boundary. Keep
             # its working summary/trace rather than stall or silently cold-reset.
-            retained=after_compaction(body,request)
-            retained['runtime_context_anchor_fallback']='missing-anchor-native-history-retained'
-            return retained
+            return _retain_native(body, request)
     if packet.get('instructions'):
         system.append({'role': 'system', 'content': packet['instructions']})
     if preserve:
@@ -129,6 +132,12 @@ def after_compaction(body, request):
         return project(body, {**request, 'context': {**packet, 'history': []}})
     except ValueError:
         pass  # The native summary replaced the exact episode anchor.
+    return _retain_native(body, request)
+
+
+def _retain_native(body, request):
+    """Preserve an accepted working trace without recursively reprojecting it."""
+    packet = validate(request['context'])
     messages = list(body['messages'])
     boundary = next((i for i, value in enumerate(messages)
                      if value.get('role') not in ('system', 'developer')), len(messages))
@@ -136,4 +145,5 @@ def after_compaction(body, request):
         messages.insert(boundary, {'role': 'system', 'content': packet['instructions']})
         boundary += 1
     return {**body, 'messages': messages, 'runtime_prefix_messages': boundary,
-            'runtime_context_digest': store.digest(packet)}
+            'runtime_context_digest': store.digest(packet),
+            'runtime_context_anchor_fallback':'missing-anchor-native-history-retained'}

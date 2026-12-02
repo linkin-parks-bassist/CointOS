@@ -81,8 +81,35 @@ class Projection(unittest.TestCase):
         self.assertEqual(result['runtime_prefix_messages'],5)
         self.assertEqual(result['messages'][5],{'role':'user','content':'continue'})
         self.assertEqual(result['messages'][4],{'role':'assistant','content':'first continuation'})
-        with self.assertRaises(ValueError):
-            project({'messages':[{'role':'system','content':'harness'},{'role':'user','content':'other'}]},request)
+        recovered = project({'messages':[{'role':'system','content':'harness'},
+            {'role':'user','content':'other'}]},request)
+        self.assertEqual(recovered['runtime_context_anchor_fallback'],
+                         'missing-anchor-native-history-retained')
+        self.assertEqual(recovered['messages'][-1]['content'], 'other')
+
+    def test_recovery_without_ephemeral_anchor_retains_completed_effect_and_summary(self):
+        tool = {'role':'tool','tool_call_id':'done','content':'EFFECT_ALREADY_COMPLETED'}
+        body = {'messages':[{'role':'system','content':'harness'},
+            {'role':'assistant','content':'NATIVE_WORKING_SUMMARY'},
+            {'role':'assistant','tool_calls':[{'id':'done'}]}, tool,
+            {'role':'user','content':'Continue the interrupted turn.'}]}
+        request = {'text':'Original admitted event removed during recovery', 'context':{
+            'version':1,'instructions':'Frozen job instructions',
+            'history':[{'role':'user','content':'DO_NOT_REIMPORT_ARCHIVED_EVENT'}],
+            'wake':'DO_NOT_REPLAY_WAKE','preserve_native_history':True}}
+        result = project(body, request)
+        self.assertEqual(result['messages'][2:], body['messages'][1:])
+        self.assertIn(tool, result['messages'])
+        self.assertNotIn('DO_NOT_REIMPORT', str(result))
+        self.assertNotIn('DO_NOT_REPLAY_WAKE', str(result))
+        # A persisted offset plus ambiguous anchors must also avoid recursion.
+        ambiguous = {**body, 'messages':body['messages'] + [
+            {'role':'user','content':request['text']}, {'role':'user','content':request['text']}]}
+        cold = {**request, 'context':{**request['context'],'preserve_native_history':False}}
+        result = project(ambiguous, cold, native_anchor_offset=-999)
+        self.assertIn(tool, result['messages'])
+        self.assertEqual(result['runtime_context_anchor_fallback'],
+                         'missing-anchor-native-history-retained')
 
     def test_provider_metadata_is_explicit_and_cannot_replace_execution_fields(self):
         from cointos_scheduler import model
