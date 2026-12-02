@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T12:06:25+00:00"
+revised_at: "2026-12-02T14:14:17+00:00"
 ---
 
 Hosted request backends use ordinary OpenAI-compatible HTTP requests and streaming, without native GPU preemption. Transient refusal, rate limiting or a truncated SSE response does not establish completion. The scheduler records interrupted/uncertain inference and retries transient failures with paced backoff; native retained tool results and accepted inputs survive controller replacement.
@@ -13,6 +13,8 @@ Generated test_hosted_request_recovery.py covers 429/503, dropped streams, holds
 
 `inference_health.py` records observed request success and failure separately from model discovery. Known model-unavailable or access-refused errors, including expired/revoked ChatGPT sign-in and rejected or reused OAuth refresh tokens, block that execution’s automatic retries until explicit resume; native session and unfinished inputs remain retained. Other errors emit `inference.failed` while retaining paced recovery. Identical categories coalesce per input. Boot-time model rejection follows the same path. Backend health is durable and exposed by `/backends`; failures exclude that backend from routing for five minutes, then availability becomes unknown and a new attempt may test it. Successful native completion clears the exclusion. Advertisement alone never establishes success.
 
-A native-wait progress watchdog samples canonical history every 15 seconds and emits `inference.stalled` after configurable `inference_stall_seconds` (default 300) without progress. It reports once per progress interval, resets on new progress, and suspends during event waits or pauses. It does not cancel long generations or tools. These inference events and daemon failures reach the owning job’s ordinary parent lifecycle subscription even when its derived phase stays unchanged. Error events carry bounded categories rather than transcript payloads.
+The native-wait watchdog samples canonical history and a session/request-scoped stream receipt every15seconds. Nonempty reasoning/text deltas advance the receipt even when projected history is unchanged. The observer retains only event identity, session and request for health independently of diagnostics; raw output remains diagnostics-gated. Heartbeats, tool-progress notices, foreign sessions, old requests, empty deltas and missing receipts do not reset the timer. Frozen history and stream still emit `inference.stalled` after configurable `inference_stall_seconds` (default300), once per progress interval. Event waits and pauses suspend it. It never cancels long generations or tools. Prefill-only progress remains outside this stream receipt. Existing worker processes require safe replacement to load changed Python code; a controller restart alone does not update them.
 
-Evidence: `tests/scheduler/test_inference_health.py`, `test_worker_recovery.py`, `test_lifecycle_push.py` and `tests/cointos/test_job_lifecycle.py` cover model rejection, retry suppression, availability feedback, watchdog reset and durable parent delivery.
+These inference events and daemon failures reach the owning job’s ordinary parent lifecycle subscription even when its derived phase stays unchanged. Error events carry bounded categories rather than transcript payloads.
+
+Evidence: `tests/scheduler/test_inference_health.py`, `test_native_error_events.py`, `test_worker_recovery.py`, `test_lifecycle_push.py` and `tests/cointos/test_job_lifecycle.py` cover model rejection, retry suppression, availability feedback, watchdog reset, private stream receipts and durable parent delivery.

@@ -30,7 +30,19 @@ def test_observer_promotes_session_error_without_running_input(tmp_path):
  with patch.object(worker.urllib.request,'urlopen',return_value=io.BytesIO(('data: '+json.dumps(event)+'\n').encode())):
   worker.observe(root,'coin','http://fixture','password')
  with store.connect(root) as db:
-  assert any(e['kind']=='context.exhausted' for e in store.events(db,'coin'))
+   assert any(e['kind']=='context.exhausted' for e in store.events(db,'coin'))
+
+
+def test_observer_records_stream_health_without_retaining_private_output(tmp_path):
+ root,inst=setup(tmp_path,active_request='input-1')
+ event={'id':'delta-1','type':'session.reasoning.delta',
+        'data':{'sessionID':'ses_1','delta':'PRIVATE_CANARY'}}
+ with patch.object(worker.privacy,'diagnostics',return_value=False):
+  with patch.object(worker.urllib.request,'urlopen',return_value=io.BytesIO(('data: '+json.dumps(event)+'\n').encode())):
+   worker.observe(root,'coin','http://fixture','password')
+ with store.connect(root) as db:
+  assert store.get(db,'native_progress','coin')=={'session':'ses_1','request':'input-1','event':'delta-1'}
+  assert not any(e['kind']=='output' for e in store.events(db,'coin'))
 
 
 def test_step_context_refusal_is_typed_before_gateway_retry():

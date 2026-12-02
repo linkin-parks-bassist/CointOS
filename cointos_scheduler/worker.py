@@ -554,6 +554,7 @@ def observe(root, ident, url, password, session=None):
                         continue
                     if key:
                         store.put(db, 'native_events', key, {'seen': True})
+                    inference_health.record_stream_progress(db, current, event)
                     if native_error:
                         native_events.failure(db, current, native_error, request=current.get('active_request'),
                                               native_type=event.get('type') if event.get('type') in ('session.error', 'session.execution.failed', 'message.updated', 'session.message.updated') else 'native.error',
@@ -848,8 +849,9 @@ def work(root, ident):
                         current = store.require(db, 'instances', ident)
                     return current.get('compaction', True) != instance.get('compaction', True)
 
-                if privacy.diagnostics(instance):
-                    threading.Thread(target=observe, args=(root, ident, server_url, password, instance['session']), daemon=True).start()
+                # Health receipts are content-free; output retention remains gated
+                # inside the observer by the diagnostics policy.
+                threading.Thread(target=observe, args=(root, ident, server_url, password, instance['session']), daemon=True).start()
 
                 while process.poll() is None:
                     if wake_fd >= 0:
@@ -993,13 +995,14 @@ def work(root, ident):
                                         next_progress_check = time.monotonic() + 15
                                         with contextlib.closing(store.connect(root)) as db:
                                             live = store.require(db, 'instances', ident)
+                                            streamed = inference_health.stream_progress(db, live, request)
                                         waiting = live.get('awaiting_event') or live['state'] == 'paused'
                                         try:
                                             progress = history(server_url, password, instance['session'])
                                             signature = store.digest(progress)
                                         except Exception:
                                             signature = watchdog.signature
-                                        if watchdog.observe(signature, waiting=waiting):
+                                        if watchdog.observe(signature, progress=streamed, waiting=waiting):
                                             with store.transaction(root) as db:
                                                 store.emit(db, ident, 'inference.stalled', {
                                                     'id': request['id'], 'backend': instance['backend'],

@@ -42,6 +42,43 @@ def test_arbitrary_alphabetical_hosted_model_is_never_a_fallback():
               selector='hosted_default')
 
 
+def test_streamed_reasoning_resets_frozen_history_but_missing_receipts_do_not():
+    watchdog = health.ProgressWatchdog(seconds=10, now=0)
+    assert not watchdog.observe('unchanged export', progress='delta-1', now=0)
+    assert not watchdog.observe('unchanged export', progress='delta-2', now=9)
+    # Loss of the observer or missing receipts cannot manufacture progress.
+    assert not watchdog.observe('unchanged export', now=10)
+    assert watchdog.observe('unchanged export', progress='delta-2', now=19)
+    assert not watchdog.observe('unchanged export', progress='delta-2', now=30)
+    assert not watchdog.observe('unchanged export', progress='delta-3', now=31)
+    assert not watchdog.observe('unchanged export', waiting=True, now=50)
+    assert watchdog.observe('unchanged export', progress='delta-3', now=60)
+
+
+def test_stream_receipts_are_content_free_and_scoped_to_session_and_request():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = store.initialize(tmp)
+        instance = {'id': 'job', 'session': 'session-1', 'active_request': 'input-1'}
+        request = {'id': 'input-1'}
+        with store.transaction(root) as db:
+            for kind in ('session.reasoning.delta', 'session.text.delta'):
+                event = {'id': kind, 'type': kind,
+                         'data': {'sessionID': 'session-1', 'delta': 'PRIVATE_CANARY'}}
+                health.record_stream_progress(db, instance, event)
+                assert health.stream_progress(db, instance, request) == kind
+                assert 'PRIVATE_CANARY' not in str(store.get(db, 'native_progress', 'job'))
+            for event in (
+                {'type': 'session.tool.progress', 'data': {'sessionID': 'session-1', 'delta': 'heartbeat'}},
+                {'type': 'session.reasoning.delta', 'data': {'sessionID': 'other', 'delta': 'text'}},
+                {'type': 'session.text.delta', 'data': {'sessionID': 'session-1', 'delta': ''}},
+                {'type': 'session.text.delta', 'data': None},
+            ):
+                health.record_stream_progress(db, instance, event)
+                assert health.stream_progress(db, instance, request) == 'session.text.delta'
+            assert health.stream_progress(db, instance, {'id': 'next-input'}) is None
+            assert health.stream_progress(db, {**instance, 'session': 'new-session'}, request) is None
+
+
 def test_expired_subscription_signin_is_terminal_access_refusal():
     errors = [
         'This ChatGPT sign-in has expired or was revoked. Connect again.',

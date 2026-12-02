@@ -45,17 +45,41 @@ def advertised(root, backends):
             for name, info in backends.items()}
 
 
+def record_stream_progress(db, instance, event):
+    """Retain a content-free receipt for actual streamed text, even without diagnostics."""
+    data = event.get('data') or {}
+    if (event.get('type') not in ('session.reasoning.delta', 'session.text.delta')
+            or not isinstance(data, dict) or not isinstance(data.get('delta'), str)
+            or not data['delta'] or data.get('sessionID') != instance.get('session')):
+        return
+    store.put(db, 'native_progress', instance['id'], {
+        'session': instance['session'], 'request': instance.get('active_request'),
+        'event': event.get('id') or store.digest(event)})
+
+
+def stream_progress(db, instance, request):
+    receipt = store.get(db, 'native_progress', instance['id'])
+    if (receipt and receipt.get('session') == instance.get('session')
+            and receipt.get('request') == request['id']):
+        return receipt.get('event')
+    return None
+
+
 class ProgressWatchdog:
     """Report a silent native wait once per progress interval; never cancel work."""
     def __init__(self, seconds=300, now=None):
         self.seconds = max(1, float(seconds))
         self.changed_at = time.monotonic() if now is None else now
         self.signature = None
+        self.progress = None
         self.reported = False
 
-    def observe(self, signature, *, waiting=False, now=None):
+    def observe(self, signature, *, progress=None, waiting=False, now=None):
         now = time.monotonic() if now is None else now
-        if waiting or signature != self.signature:
+        advanced = progress is not None and progress != self.progress
+        if progress is not None:
+            self.progress = progress
+        if waiting or signature != self.signature or advanced:
             self.signature, self.changed_at, self.reported = signature, now, False
         if not waiting and not self.reported and now - self.changed_at >= self.seconds:
             self.reported = True
