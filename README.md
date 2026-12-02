@@ -8,6 +8,8 @@ In this way one can create rather complex, responsive systems that carry out all
 
 ## Concepts
 
+External Codex sessions receive addressed events through native active-turn steering over the app-server control socket. This route never queues a follow-up or starts a turn: if the session is idle, the durable event remains pending until a turn is active. Delivery acceptance and the model reading the event are separate observations; a running tool may finish before the model reacts.
+
 **Identities** are the persistent agents. An identity outlives any process, scheduler handle or native session that happens to be running it, so its knowledge, subscriptions and holds carry over when the backing worker is replaced. Pausing or stopping an identity is an explicit hold that survives restarts.
 
 **Ephemera** are one-job agents with no persistent identity. An identity can spawn one to do a piece of work, ephemera can spawn their own children, and each job reports a result to its parent when it finishes. Grants to the parent's knowledge and tools are scoped per job.
