@@ -17,10 +17,14 @@ class ContextLengthExceededError(RuntimeError):
         self.payload = payload
 
 
-def is_context_error(data, status=None):
-    if not data:
+def is_context_error(data, status=None, _depth=0):
+    if not data or _depth > 4:
         return False
     if isinstance(data, dict):
+        if str(data.get('name','')).lower() in ('contextoverflowerror','contextlengthexceedederror'):
+            return True
+        if any(is_context_error(data.get(key), status, _depth+1) for key in ('data','error','cause','response','body') if isinstance(data.get(key),(dict,str))):
+            return True
         err = data.get('error')
         if isinstance(err, dict):
             code = str(err.get('code', '')).lower()
@@ -180,7 +184,14 @@ def adapter(backend):
 
 async def step(backend, owner, body, state, emit):
     """Adapter.step returns state/done at a backend-confirmed preemption boundary."""
-    result = await asyncio.to_thread(adapter(backend).step, backend, owner, {**body,**backend.get('body_defaults',{})}, state)
+    try:
+        result = await asyncio.to_thread(adapter(backend).step, backend, owner, {**body,**backend.get('body_defaults',{})}, state)
+    except ContextLengthExceededError:
+        raise
+    except Exception as error:
+        if is_context_error(str(error)):
+            raise ContextLengthExceededError(str(error)) from error
+        raise
     if not isinstance(result, dict) or type(result.get('done')) is not bool or 'state' not in result:
         raise RuntimeError('native adapter returned an invalid step receipt')
     for data in result.get('chunks', []):

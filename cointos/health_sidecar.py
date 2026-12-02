@@ -107,10 +107,16 @@ PUSH_LAG_EXHAUSTED_SUSTAINED_SECONDS = 30.0
 
 # A critical diagnostic that dies immediately must not respawn in a tight loop.
 CRITICAL_CRASH_FLOOR_SECONDS = 30.0
+# One terminal native failure publishes several lifecycle facts seconds apart
+# (native.error, inference.failed, context.exhausted). Alert once per
+# instance+reason inside this window instead of spawning per fact.
+RUNTIME_FAILURE_SUPPRESS_SECONDS = 60.0
 
 # Mirror of cointos_scheduler.lifecycle_push.LIFECYCLE_KINDS. Kept local so the
 # sidecar stays deployable without importing the scheduler package.
 LIFECYCLE_KINDS = frozenset({
+    "native.turn.complete",
+    "native.error", "inference.failed", "inference.stalled", "request.failed",
     "request.accepted",
     "request.running",
     "request.complete",
@@ -1667,16 +1673,64 @@ class HealthSidecar:
                     except OSError:
                         pass
 
+    def handle_runtime_event(self, payload: dict) -> None:
+        """Consume content-free failure facts even when no input is running."""
+        seq = payload.get("seq")
+        if type(seq) is not int or seq <= int(self._state.get("runtime_cursor", 0)):
+            return
+        kind = payload.get("kind")
+        if kind == "request.complete":
+            self.check_kv_misses_now()
+        if kind in {"native.error", "inference.failed", "inference.stalled", "request.failed", "daemon.failed", "context.exhausted"}:
+            data = payload.get("data") or {}
+            if not isinstance(data, dict):data = {}
+            reason = data.get("reason")
+            if reason not in {"context_limit", "model_unavailable", "access_refused", "inference_error", "no_native_progress"}:
+                reason = "native_failure"
+            owner = str(payload.get("owner", "unknown"))
+            # One terminal failure publishes several lifecycle facts (native.error,
+            # inference.failed, context.exhausted). Alert once per instance+reason
+            # so a single exhaustion does not spawn several diagnostic agents.
+            failure_key = f"{owner}:{reason}"
+            now = time.time()
+            with self._lock:
+                seen = self._state.get("runtime_failures") or {}
+                if not isinstance(seen, dict):seen = {}
+                cutoff = now - RUNTIME_FAILURE_SUPPRESS_SECONDS
+                seen = {str(k): float(v) for k, v in seen.items() if isinstance(v, (int, float)) and float(v) >= cutoff}
+                duplicate = failure_key in seen
+                if not duplicate:
+                    seen[failure_key] = now
+                self._state["runtime_failures"] = seen
+            if duplicate:
+                LOG.info("Suppressed duplicate runtime failure alert for %s within %.0fs.",
+                         failure_key, RUNTIME_FAILURE_SUPPRESS_SECONDS)
+            else:
+                self.emit("inference.failure", owner, SEVERITY_HIGH,
+                          f"Native execution needs recovery ({kind}, {reason})",
+                          {"runtime_revision": seq, "kind": kind, "reason": reason})
+        # Persist only after handling: a failed dispatch is replayed on reconnect.
+        with self._lock:
+            self._state["runtime_cursor"] = seq
+            self._save_state()
+
     def watch_runtime_sse(self) -> None:
-        """Real-time runtime lifecycle SSE follower; checks KV-cache misses immediately on request.complete."""
+        """Replay durable scheduler lifecycle facts through the supported SSE API."""
         while not STOP_EVENT.is_set():
             tok = _read_token(DEFAULT_RUNTIME_TOKEN_FILE)
             if not tok:
                 STOP_EVENT.wait(15.0)
                 continue
             try:
+                if "runtime_cursor" not in self._state:
+                    with sqlite3.connect(f"file:{self.runtime_db}?mode=ro", uri=True, timeout=5) as db:
+                        cursor = int(db.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0])
+                    with self._lock:
+                        self._state["runtime_cursor"] = cursor
+                        self._save_state()
+                after = int(self._state.get("runtime_cursor", 0))
                 req = urllib.request.Request(
-                    f"{DEFAULT_RUNTIME_URL.rstrip('/')}/lifecycle/stream?after=latest",
+                    f"{DEFAULT_RUNTIME_URL.rstrip('/')}/events?follow=1&channel=lifecycle&after={after}",
                     headers={"Authorization": f"Bearer {tok}", "Accept": "text/event-stream"},
                 )
                 with urllib.request.urlopen(req, timeout=90) as resp:
@@ -1688,9 +1742,10 @@ class HealthSidecar:
                                 payload = json.loads(raw_line[5:].decode("utf-8"))
                             except ValueError:
                                 continue
-                            if isinstance(payload, dict) and payload.get("kind") == "request.complete":
-                                self.check_kv_misses_now()
-            except Exception:
+                            if isinstance(payload, dict):
+                                self.handle_runtime_event(payload)
+            except Exception as error:
+                LOG.warning("Runtime lifecycle follower reconnecting (%s).", type(error).__name__)
                 STOP_EVENT.wait(5.0)
 
     def watch_journal(self) -> None:

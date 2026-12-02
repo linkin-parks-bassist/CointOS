@@ -3,12 +3,73 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cointos import context, lifecycle, storage as dbs
 from cointos_scheduler import context as runtime_context
 
 
 class ContextRolloverTests(unittest.IsolatedAsyncioTestCase):
+    async def check_native_usage(self, native, *, output=8192, scheduler_used=83469, busy=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = dbs.initialize(Path(tmp))
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'stations', 'st', {'id': 'st', 'directory': tmp})
+                dbs.put(db, 'identities', 'coin', {
+                    'id': 'coin', 'state': 'active', 'instance': 'old', 'station': 'st',
+                    'backend': 'local', 'compaction': False, 'definition': {},
+                })
+                dbs.put(db, 'actors', 'old', {'identity': 'coin'})
+            calls = []
+            async def api(_service, path, body=None):
+                calls.append((path, body))
+                if path == 'instances/old/status':
+                    return {'requests': [{'state': 'running'}] if busy else []}
+                if path == 'metrics':
+                    return {'instances': {'old': {'tokens': {'latest': {'total_tokens': scheduler_used}}}}}
+                if path == 'telemetry':
+                    return {'instances': {'old': native, 'other': {'last_cache_tokens': 131072}}}
+                if path == 'backends':
+                    return {'local': {'context': 131072, 'output': output}}
+                return {}
+            service = {'root': root, 'config': {}}
+            with patch.object(context, 'configuration', return_value=({'context_reset_threshold': 0.65}, 'instructions')):
+                result = await lifecycle.maybe_rollover_context(
+                    service, 'old', 'native_yield', api,
+                    lambda *args, **kwargs: {}, lambda *args: 'new',
+                )
+            return result, calls
+
+    async def test_native_usage_crosses_threshold_without_scheduler_receipt(self):
+        result, _ = await self.check_native_usage({'last_cache_tokens': 90000, 'last_prefill_tokens': 4096})
+        self.assertEqual(result['action'], 'flush_queued')
+
+    async def test_output_reservation_is_a_separate_safety_ceiling(self):
+        result, _ = await self.check_native_usage({}, scheduler_used=119000)
+        self.assertEqual(result['action'], 'rolled_over')
+        result, calls = await self.check_native_usage({}, output=0, scheduler_used=119000)
+        self.assertEqual(result['action'], 'flush_queued')
+        body = next(body for path, body in calls if path.endswith('/inputs'))
+        self.assertIn('/131072 tokens', body['text'])
+        result, _ = await self.check_native_usage({})
+        self.assertIsNone(result)  # Usage display still agrees with OpenCode.
+
+    async def test_near_budget_native_prompt_rolls_without_impossible_flush(self):
+        result, calls = await self.check_native_usage({'last_cache_tokens': 122880, 'last_prefill_tokens': 4096})
+        self.assertEqual(result['action'], 'rolled_over')
+        self.assertFalse(any(path.endswith('/inputs') for path, _ in calls))
+
+    async def test_native_activity_and_scheduler_requests_prevent_rollover(self):
+        for native, busy in (({'active': True, 'last_cache_tokens': 126976}, False), ({}, True)):
+            result, _ = await self.check_native_usage(native, busy=busy)
+            self.assertIsNone(result)
+
+    async def test_telemetry_is_scoped_to_owner_and_scheduler_remains_fallback(self):
+        result, _ = await self.check_native_usage({}, scheduler_used=1000)
+        self.assertIsNone(result)
+        result, _ = await self.check_native_usage({}, scheduler_used=90000)
+        self.assertEqual(result['action'], 'flush_queued')
+
     def test_validate_context_reset_threshold(self):
         self.assertEqual(context.validate_context_reset_threshold(0.75), 0.75)
         for bad in (0, 0.0, 1, 1.0, -0.2, 1.5, '0.75', True):

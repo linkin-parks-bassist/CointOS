@@ -1,10 +1,14 @@
 ---
 status: green
-revised_at: "2026-12-01T21:46:57+11:00"
+revised_at: "2026-12-02T05:51:14+00:00"
 ---
 
-**Proactive context rollover (`context_reset_threshold`, commit `b8a4396`):** Persistent identities may set `context_reset_threshold` in `agent.json` (a float strictly between 0 and 1, e.g. `0.75`, typically paired with `compaction: false`). On `request.complete` when no other requests are queued/running, `lifecycle.maybe_rollover_context()` checks latest token usage from runtime `/metrics` against the backend's full `context` window, the same denominator the OpenCode status bar uses; the backend `output` limit is deliberately not subtracted, so both displays report the same percentage. Once usage crosses the threshold, it queues a pre-reset flush turn so the identity can jot durable notes and open threads into its personal knowledge tree; when that flush turn completes, it retires the old instance and binds a fresh runtime instance with clean context and configured history.
+Persistent identities may set `context_reset_threshold` in `agent.json` to a finite float strictly between 0 and 1, typically with `compaction: false`. `lifecycle.maybe_rollover_context()` runs on scheduler `request.complete` and content-free `native.turn.complete` events. Workers publish the latter on matching-session `session.execution.succeeded` (the deployed Go OpenCode event), `session.idle`, or idle `session.status`, including native steers that have no scheduler request. A scheduler bridge also promotes retained workers' diagnostic output events; event IDs deduplicate observer and bridge publications. Workers without that retained output path need replacement or worker restart to acquire the new observer.
 
-The idle-only check is a deliberate design choice (David): rollover never interrupts a running turn, so usage at flush time can exceed the threshold after a long turn.
+Rollover waits until no scheduler request is queued/running and owner-scoped engine telemetry reports no active generation. Usage is the greater of the latest scheduler receipt and native telemetry (`prompt_tokens`, or `last_cache_tokens + last_prefill_tokens`). Another owner's telemetry cannot trigger this identity. Percentages retain the full backend `context` denominator to agree with OpenCode. A separate safety ceiling subtracts configured backend `output` and reserves 4096 additional tokens for flush-prompt growth. At that ceiling, rollover skips the flush rather than waiting for an impossible successful flush. The configured reservation can be more conservative than the engine's actual per-request `max_tokens`.
 
-Evidence: `cointos/lifecycle.py`, `tests/cointos/test_context_rollover.py`.
+Below the safety ceiling, crossing the configured threshold queues one pre-reset flush turn so the identity can save durable facts and open threads into its own knowledge tree. Completing that scheduler flush request retires the old instance, binds a fresh instance with configured compaction, and clears the reset marker. The fresh instance receives startup context and configured history on its next admitted input; creating it alone does not replay an unanswered native message.
+
+The idle-only policy remains deliberate: a long native turn can exceed the threshold before yielding. Confirmed native context refusals use the scheduler's typed exhaustion and normal respawn path; lowering a scheduler-only threshold cannot reliably prevent them.
+
+Evidence: `cointos/lifecycle.py`, `cointos/service.py`, `cointos_scheduler/native_events.py`, `cointos_scheduler/worker.py`, `tests/cointos/test_context_rollover.py`, `tests/scheduler/test_native_error_events.py`.

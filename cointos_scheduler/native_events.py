@@ -1,0 +1,101 @@
+"""Promote native failures to content-free durable lifecycle and recovery facts."""
+from . import store, model, inference_health
+
+
+def turn_complete(db, instance, event):
+    """Publish a content-free native yield even when no scheduler input exists."""
+    data = event.get('data') or event.get('properties') or {}
+    if event.get('type') not in ('session.execution.succeeded', 'session.idle') and not (
+        event.get('type') == 'session.status' and (data.get('status') or {}).get('type') == 'idle'
+    ):
+        return False
+    if instance.get('driver') == 'external' or instance.get('state') in ('paused', 'stopped', 'deleted', 'exhausted', 'complete'):
+        return False
+    key = store.digest([instance['id'], instance.get('session'), event.get('id')]) if event.get('id') else None
+    if key and store.get(db, 'native_yields', key):
+        return False
+    if key:
+        store.put(db, 'native_yields', key, {'instance': instance['id']})
+    store.emit(db, instance['id'], 'native.turn.complete', {'id': event.get('id')})
+    return True
+
+
+def event_failure(event):
+    data = event.get('data') or event.get('properties') or {}
+    if not isinstance(data, dict):return None, None
+    info = data.get('info') or data.get('message') or {}
+    if not isinstance(info, dict):info = {}
+    session = data.get('sessionID') or info.get('sessionID')
+    error = data.get('error') or info.get('error')
+    if not error and event.get('type') in ('session.error', 'session.execution.failed'):
+        error = {'message': 'native execution failed'}
+    return session, error
+
+
+def failure(db, instance, error, *, request=None, native_type='native.error', message=None, terminal=True):
+    """No transcript/error payload crosses the lifecycle/sidecar boundary."""
+    instance = store.require(db, 'instances', instance['id'])
+    serialized = store.canonical(error)
+    reason = 'context_limit' if model.is_context_error(error) or model.is_context_error(serialized) else inference_health.category(serialized)
+    if terminal and reason == 'context_limit' and instance.get('exhausted'):return False
+    key = store.digest([instance['id'], instance.get('session'), request, message, reason, serialized])
+    if store.get(db, 'native_failures', key):return False
+    store.put(db, 'native_failures', key, {'instance': instance['id'], 'reason': reason})
+    details = {'id': request, 'backend': instance['backend'], 'reason': reason,
+               'native_type': native_type, 'retrying': reason == 'inference_error'}
+    store.emit(db, instance['id'], 'native.error', details)
+    store.emit(db, instance['id'], 'inference.failed', details)
+    if terminal and reason == 'context_limit' and instance.get('driver') != 'external' and instance.get('state') not in ('paused', 'stopped', 'deleted', 'complete'):
+        current = store.require(db, 'instances', instance['id'])
+        if not current.get('exhausted'):
+            current.update(state='exhausted', exhausted=True)
+            current.pop('active_request', None)
+            store.put(db, 'instances', current['id'], current)
+            for pending in store.instance_requests(db, current['id'], states=('running', 'queued', 'interrupted', 'failed')):
+                pending['state'] = 'exhausted'
+                store.put(db, 'requests', pending['id'], pending)
+                store.emit(db, current['id'], 'request.exhausted', {'id': pending['id']})
+            store.emit(db, current['id'], 'context.exhausted', {'request': request, 'reason': reason, 'session': current.get('session')})
+            store.emit(db, current['id'], 'instance.exhausted', {'id': current['id']})
+    return True
+
+
+def drain(service, after, limit=256):
+    """Promote outputs from retained older workers without restarting them."""
+    with store.transaction(service['root']) as db:
+        rows = db.execute('SELECT seq,owner,kind,body FROM events WHERE seq>? ORDER BY seq LIMIT ?', (after,limit)).fetchall()
+        for row in rows:
+            if row['kind'] != 'output':continue
+            import json
+            event = json.loads(row['body']).get('output', {})
+            if not isinstance(event,dict):continue
+            session,error = event_failure(event)
+            current = store.get(db,'instances',row['owner'])
+            if current and session == current.get('session') and error:
+                failure(db,current,error,request=current.get('active_request'),
+                        native_type='native.error',message=(event.get('data',{}).get('info') or {}).get('id'))
+            elif current and session == current.get('session'):
+                turn_complete(db,current,event)
+        if rows:
+            after=rows[-1]['seq']
+            store.put(db,'native_event_cursor','push',{'after':after})
+    return after,len(rows)
+
+
+async def follow(service):
+    import asyncio
+    from . import lifecycle_push
+    watcher=lifecycle_push.get_watcher(service)
+    dirty=watcher.subscribe()
+    try:
+        with store.transaction(service['root']) as db:
+            saved=store.get(db,'native_event_cursor','push')
+            after=saved['after'] if saved else int(db.execute('SELECT COALESCE(MAX(seq),0) FROM events').fetchone()[0])
+            if saved is None:store.put(db,'native_event_cursor','push',{'after':after})
+        while not service.get('closing'):
+            dirty.clear()
+            after,count=await asyncio.to_thread(drain,service,after)
+            if count==256:continue
+            await dirty.wait()
+    finally:
+        watcher.unsubscribe(dirty)

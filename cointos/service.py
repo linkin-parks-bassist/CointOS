@@ -3728,7 +3728,7 @@ def application(root, config, url):
                         # Observe jobs before committing the cursor, so a failed observation replays.
                         await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},respect_backoff=True,raise_on_observation_error=True)
                         lifecycle.consume(service,record,publish_tx)
-                        if record.get('kind')=='request.complete':
+                        if record.get('kind') in ('request.complete', 'native.turn.complete'):
                             try:
                                 await lifecycle.maybe_rollover_context(service,record['owner'],(record.get('data') or {}).get('id',''),runtime,station_binding,execution)
                             except Exception as rollover_err:

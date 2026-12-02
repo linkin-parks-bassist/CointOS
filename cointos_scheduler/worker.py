@@ -22,7 +22,7 @@ import time
 import urllib.request
 import urllib.parse
 
-from . import confinement, processes, inference_health
+from . import confinement, processes, inference_health, native_events
 from . import history as retained_history, store, model, privacy, lifecycle_push
 
 NATIVE_HARNESS = """Carry out the assigned task within granted scope and preserve existing work.
@@ -535,7 +535,7 @@ def observe(root, ident, url, password, session=None):
                 if not line.startswith(b'data:'):
                     continue
                 event = json.loads(line[5:])
-                event_session = event.get('data', {}).get('sessionID')
+                event_session, native_error = native_events.event_failure(event)
                 if not event_session:
                     continue
                 with store.transaction(root) as db:
@@ -549,7 +549,14 @@ def observe(root, ident, url, password, session=None):
                         continue
                     if key:
                         store.put(db, 'native_events', key, {'seen': True})
-                    store.emit(db, ident, 'output', {'request': current.get('active_request'), 'output': event})
+                    if native_error:
+                        native_events.failure(db, current, native_error, request=current.get('active_request'),
+                                              native_type=event.get('type') if event.get('type') in ('session.error', 'session.execution.failed', 'message.updated', 'session.message.updated') else 'native.error',
+                                              message=(event.get('data', {}).get('info') or {}).get('id'))
+                    else:
+                        native_events.turn_complete(db, current, event)
+                    if privacy.diagnostics(current):
+                        store.emit(db, ident, 'output', {'request': current.get('active_request'), 'output': event})
     except (OSError, ValueError):
         # Completion is reconciled against the native session export, never this observer alone.
         return
@@ -951,15 +958,17 @@ def work(root, ident):
 
                             assistants = [item for item in final[last_user + 1:] if item.get('type') == 'assistant']
                             last_assistant = assistants[-1] if assistants else None
-                            if is_terminal_context_exhausted(last_assistant):
+                            scoped, _ = reconcile_native_request(final, request)
+                            injected_outcomes = {key: reconcile_native_request(final, {'id': key})[0] for key in active_injected}
+                            if scoped == 'exhausted' or 'exhausted' in injected_outcomes.values() or is_terminal_context_exhausted(last_assistant):
                                 state = 'exhausted'
-                            elif interrupted(final):
+                            elif scoped == 'interrupted' or interrupted(final):
                                 state = 'interrupted'
                                 last_error = str(last_assistant.get('error')) if last_assistant and last_assistant.get('error') else 'turn interrupted before completion'
                             else:
                                 state = 'complete'
                     except Exception as error:
-                        state = 'interrupted'
+                        state = 'exhausted' if model.is_context_error(str(error)) else 'interrupted'
                         last_error = type(error).__name__ + ': ' + str(error)
                         output({'type': 'error', 'message': last_error})
 

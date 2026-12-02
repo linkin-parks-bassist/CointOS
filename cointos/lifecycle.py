@@ -119,7 +119,7 @@ def materialize(db, record, publish):
         job_lifecycle.publish(db, job, 'inference.failed', publish,
                               {'runtime_revision': record['seq'], 'id': data.get('id'),
                                'reason': 'native_interruption', 'retrying': data.get('retrying', True)})
-    if job and kind in ('inference.failed', 'inference.stalled', 'daemon.failed'):
+    if job and kind in ('inference.failed', 'inference.stalled', 'request.failed', 'daemon.failed', 'native.error'):
         job_lifecycle.publish(db, job, kind, publish, {'runtime_revision': record['seq'], **data})
     if job and kind in ('context.exhausted', 'daemon.died'):
         job_lifecycle.publish(db, job, 'exhausted' if kind == 'context.exhausted' else 'died', publish,
@@ -129,7 +129,7 @@ def materialize(db, record, publish):
 async def poll(service, api, publish):
     with dbs.transaction(service['root']) as db:
         ensure_subscriptions(db)
-    for kind in ('context.exhausted', 'daemon.died', 'request.complete'):
+    for kind in ('context.exhausted', 'daemon.died', 'request.complete', 'inference.failed', 'inference.stalled', 'request.failed', 'request.interrupted', 'daemon.failed', 'native.error'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             cursor = dbs.get(db, 'runtime_cursors', kind) or (
                 dbs.get(db, 'runtime_cursors', 'exhaustion') if kind == 'context.exhausted' else None) or {'after': 0}
@@ -370,16 +370,9 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
     if threshold is None:
         return None
 
-    # Phase 2: Pre-reset flush turn just finished -> cleanly roll over to a fresh runtime instance.
-    if (
-        isinstance(reset_state, dict)
-        and reset_state.get('instance') == owner
-        and reset_state.get('phase') == 'flushing'
-        and request_id
-        and reset_state.get('flush_request') == request_id
-    ):
+    async def rollover():
         compaction = config.get('compaction', identity.get('compaction', False))
-        new_id = execution(service, 'reset:' + identity['id'] + ':' + request_id)
+        new_id = execution(service, 'reset:' + identity['id'] + ':' + (request_id or str(time.time_ns())))
         payload = {
             'id': new_id,
             'backend': identity['backend'],
@@ -401,6 +394,16 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
         await retire(service, owner, api)
         return {'action': 'rolled_over', 'previous': owner, 'execution': new_id}
 
+    # Phase 2: Pre-reset flush turn just finished.
+    if (
+        isinstance(reset_state, dict)
+        and reset_state.get('instance') == owner
+        and reset_state.get('phase') == 'flushing'
+        and request_id
+        and reset_state.get('flush_request') == request_id
+    ):
+        return await rollover()
+
     # Already flushing this instance; wait for the flush turn to complete.
     if isinstance(reset_state, dict) and reset_state.get('instance') == owner and reset_state.get('phase') == 'flushing':
         return None
@@ -415,11 +418,29 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
     latest = (metrics_snap.get('instances', {}).get(owner) or {}).get('tokens', {}).get('latest') or {}
     used = latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
     backend_cfg = backends.get(identity['backend']) or {}
+    # Scheduler receipts omit native steers and tool-loop turns. Engine telemetry
+    # is owner-scoped and remains available after the native request finishes.
+    telemetry = await api(service, 'telemetry')
+    native = (telemetry.get('instances', {}).get(owner) or {})
+    if native.get('active'):
+        return None
+    native_used = max(
+        native.get('prompt_tokens') or 0,
+        (native.get('last_cache_tokens') or 0) + (native.get('last_prefill_tokens') or 0),
+    )
+    used = max(used, native_used)
     ctx_limit = backend_cfg.get('context') or 131072
+    # Keep usage percentages comparable with OpenCode; apply the engine's
+    # output reservation as a separate safety ceiling.
     limit = ctx_limit
+    prompt_limit = ctx_limit - (backend_cfg.get('output') or 0)
     if not used or limit <= 0:
         return None
     ratio = used / float(limit)
+    # A flush adds another native prompt. Skip it if there is no safe room,
+    # rather than requiring an impossible successful flush to unlock rollover.
+    if used + 4096 >= prompt_limit:
+        return await rollover()
     if ratio < threshold:
         return None
 

@@ -1287,6 +1287,9 @@ async def inference(request, service):
                     record = store.require(db, 'inference', ident)
                     record.update(state='failed', last_error=str(error) if privacy.diagnostics(instance) else type(error).__name__, last_error_at=time.time())
                     store.put(db, 'inference', ident, record)
+                    from . import native_events
+                    native_events.failure(db, instance, {'code': 'context_length_exceeded'},
+                                          request=(active or {}).get('id'), native_type='gateway.context_rejected', terminal=False)
                 err_payload = {
                     'error': {
                         'message': str(error),
@@ -1842,6 +1845,8 @@ def application(root, config, url):
             if instance.get('retire_pending'):
                 _schedule_retire(service, instance['id'], instance.get('retire_pending'))
             ensure_worker(service, instance)
+        from . import native_events
+        service['native_events'] = asyncio.create_task(native_events.follow(service))
         service['maintenance'] = asyncio.create_task(maintain(service))
     async def cleanup(app):
         service['closing'] = True
@@ -1849,7 +1854,7 @@ def application(root, config, url):
         for pid,fd in service.get('worker_watchers',{}).values():
             asyncio.get_running_loop().remove_reader(fd);os.close(fd)
         service.get('worker_watchers',{}).clear()
-        tasks = [service['maintenance'], *service['pool_tasks'], *service.get('retire_tasks', {}).values()]
+        tasks = [service['maintenance'], service['native_events'], *service['pool_tasks'], *service.get('retire_tasks', {}).values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
