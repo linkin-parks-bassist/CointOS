@@ -42,11 +42,37 @@ def info(config):
     with urllib.request.urlopen(request,timeout=3) as response:return json.load(response)['result']
 
 
+def compact_stalls():
+    """Read the host compaction counter; missing evidence must not defer recovery."""
+    try:
+        for line in Path('/proc/vmstat').read_text().splitlines():
+            key,value=line.split()
+            if key=='compact_stall':return int(value)
+    except (OSError,ValueError):
+        pass
+    return None
+
+
 def control_health(config):
     """Probe the same serialized gate as inference, without changing model state."""
     request=urllib.request.Request(f"http://127.0.0.1:{config.get('port',8731)}/control",
         b'{"op":"health"}',{'Content-Type':'application/json'})
-    with urllib.request.urlopen(request,timeout=config.get('control_health_timeout',120)) as response:
+    timeout=config.get('control_health_timeout',120)
+    started=time.monotonic();before=compact_stalls()
+    try:
+        response=urllib.request.urlopen(request,timeout=timeout)
+    except TimeoutError:
+        after=compact_stalls()
+        # Halogen's native watchdog already tolerates host compaction for 900s.
+        # Preserve that bounded grace only with evidence of compaction during
+        # this probe; an ordinary wedged gate still uses the short timeout.
+        grace=float(config.get('compaction_health_timeout',
+            config.get('environment',{}).get('HALOGEN_ENGINE_WATCHDOG_DEFER_S',900)))
+        remaining=grace-(time.monotonic()-started)
+        if before is None or after is None or after<=before or remaining<=0:raise
+        print(f'Native health probe timed out during host compaction; retrying within {grace:g}s total budget',flush=True)
+        response=urllib.request.urlopen(request,timeout=remaining)
+    with response:
         if json.load(response).get('result',{}).get('ok') is not True:
             raise RuntimeError('native control health probe failed')
 
@@ -89,7 +115,9 @@ def main():
                 print(f'Inference service retrying: {type(error).__name__}: {error}',flush=True)
                 try:running=bool((state(config['container']) or {}).get('State',{}).get('Running'))
                 except Exception:running=False
-                failures=0 if running else failures+1
+                # Loading is not recovery: retain failed-start history until
+                # the serialized health probe actually succeeds.
+                if not running:failures+=1
                 delay=retry_delay(config,failures,running)
             stop.wait(delay)
     finally:
