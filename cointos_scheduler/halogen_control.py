@@ -90,6 +90,11 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
         DEFAULT_STALL_EVICT_SECONDS,
     )
     owners = OrderedDict()
+    # Token prefixes of owners whose hard KV pins were released during a
+    # pre-admission stall. Halogen may retain their unpinned KV region in its
+    # prompt cache; keeping the prefix lets the returning owner probe warm reuse
+    # and fall back cleanly via the existing `lost:` guard if Halogen evicted it.
+    soft_owners = OrderedDict()
     active = {}
     gate = asyncio.Lock()
     epoch = secrets.token_hex(16)
@@ -117,6 +122,7 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
             raise first_error
 
     async def release_owner(owner):
+        soft_owners.pop(owner, None)
         state = owners.get(owner)
         if state is None:
             return
@@ -179,9 +185,13 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                     active[body['lane']] = owner
                     state = owners.get(owner)
                     if state is None:
-                        state = {'tokens': [], 'handle': None}
+                        soft = soft_owners.pop(owner, None)
+                        state = {'tokens': soft['tokens'] if soft else [], 'handle': None}
+                        if soft and soft.get('prompt_tokens'):
+                            state['prompt_tokens'] = soft['prompt_tokens']
                         owners[owner] = state
                     else:
+                        soft_owners.pop(owner, None)
                         owners.move_to_end(owner)
                         if state.get('releasing'):
                             await release_state(state)
@@ -257,10 +267,25 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                             for lane, current in list(active.items()):
                                 if lane != body['lane'] and current == candidate:
                                     active.pop(lane, None)
+                            snapshot = owners.get(candidate)
+                            soft_entry = None
+                            if snapshot and not snapshot.get('releasing') and (
+                                snapshot.get('tokens') or snapshot.get('prompt_tokens')
+                            ):
+                                soft_entry = {
+                                    'tokens': list(snapshot.get('tokens', ())),
+                                    'prompt_tokens': list(snapshot.get('prompt_tokens', ())),
+                                }
                             try:
                                 await release_owner(candidate)
                             except Exception:
                                 cleanup_errors += 1
+                            else:
+                                if soft_entry is not None:
+                                    soft_owners[candidate] = soft_entry
+                                    soft_owners.move_to_end(candidate)
+                                    while len(soft_owners) > owner_limit:
+                                        soft_owners.popitem(last=False)
                             return True
                     # Last resort: release this owner's non-resumed pin if it holds
                     # a second handle (e.g. tail handle during prompt prefill).

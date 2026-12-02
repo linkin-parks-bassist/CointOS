@@ -403,3 +403,93 @@ class HalogenOwnerCacheTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(handles_b.issubset(set(engine.released)))
         self.assertGreaterEqual((await call('info'))['result']['cache_cleanup_errors'], 1)
         self.assertNotIn('client-b', (await call('info'))['result']['owners'])
+
+    async def test_stall_unpinned_owner_resumes_warm_if_engine_kept_region_or_falls_back_on_eviction(self):
+        unblock = asyncio.Event()
+        wait_for_free = False
+        unpinned_regions = []
+
+        class SoftCachePoolEngine(FakeEngine):
+            async def release(self, handle):
+                tokens = self.handles.get(handle)
+                if tokens:
+                    unpinned_regions.append(list(tokens))
+                await super().release(handle)
+                if wait_for_free and not self.handles:
+                    unblock.set()
+
+            async def generate(self, ids, maximum, stops, **kw):
+                if wait_for_free:
+                    await unblock.wait()
+                candidates = [self.current, *self.handles.values(), *unpinned_regions]
+                cached = max((len(t) for t in candidates if ids[:len(t)] == t), default=0)
+                await kw['progress'].put({'cache': cached})
+                await asyncio.sleep(0)
+                if kw.get('ctl', {}).get('stop'):
+                    yield None, {'reason': 'cancelled', 'kept': 0, 'decode_ms': 0, 'prefill_ms': 0}, None
+                    return
+                new = [999] if maximum else []
+                self.current = [*ids, *new]
+                self.handles[kw['keep']] = list(self.current)
+                for token in new:
+                    yield token, None, None
+                yield None, {
+                    'reason': 'eos' if maximum else 'length',
+                    'kept': len(self.current),
+                    'decode_ms': 1,
+                    'prefill_ms': 1,
+                }, None
+
+        engine = SoftCachePoolEngine()
+        call = install_fake(engine, max_owners=10, stall_evict_seconds=0.02)
+
+        tokens_a = list(range(10, 40))
+        await self._run_owner_turn(call, 'client-a', tokens_a)
+        handles_a = set(engine.handles)
+        full_a = tokens_a + [999]
+
+        # Stall on client-b unpins client-a's handles, but Halogen keeps client-a's region unpinned.
+        await call('select', lane=0, owner='client-b')
+        wait_for_free = True
+        reply_b = await call('prefill', lane=0, tokens=list(range(200, 220)), held=0, max_input_tokens=1024)
+        self.assertNotIn('error', reply_b)
+        self.assertTrue(handles_a.issubset(set(engine.released)))
+        self.assertEqual((await call('info'))['result']['owners'], ['client-b'])
+
+        # client-a returns: select restores its soft prefix and prefill gets a warm cache hit.
+        extended_a = full_a + [500, 501, 502]
+        sel_a = await call('select', lane=0, owner='client-a', tokens=extended_a)
+        self.assertEqual(sel_a['result']['tokens'], full_a)
+        prefill_a = await call(
+            'prefill', lane=0, tokens=extended_a, held=len(full_a), max_input_tokens=16, keep_prefix=False
+        )
+        self.assertNotIn('error', prefill_a)
+        self.assertEqual(prefill_a['result']['cache_tokens'], len(full_a))
+        self.assertEqual(prefill_a['result']['prefill_tokens'], 3)
+
+        # Now unpin client-a again, and this time Halogen actually evicts its unpinned KV region.
+        wait_for_free = False
+        await call('select', lane=0, owner='client-c')
+        unblock.clear()
+        # Clear client-b first so only client-a is pinned before stalling client-c.
+        await call('release_residents', owners=['client-b'])
+        wait_for_free = True
+        reply_c = await call('prefill', lane=0, tokens=list(range(300, 320)), held=0, max_input_tokens=1024)
+        self.assertNotIn('error', reply_c)
+        unpinned_regions.clear()
+        engine.current = []
+
+        # client-a returns after Halogen evicted the region: lost: guard triggers clean rebuild.
+        extended_a2 = extended_a + [503, 504]
+        sel_a2 = await call('select', lane=0, owner='client-a', tokens=extended_a2)
+        self.assertEqual(sel_a2['result']['tokens'], extended_a)
+        wait_for_free = False
+        prefill_lost = await call(
+            'prefill', lane=0, tokens=extended_a2, held=len(extended_a), max_input_tokens=16, keep_prefix=False
+        )
+        self.assertIn('error', prefill_lost)
+        self.assertTrue(prefill_lost['error'].startswith('lost:'))
+        # Explicit release_residents also clears any soft entry.
+        await call('release_residents', owners=['client-a'])
+        sel_after = await call('select', lane=0, owner='client-a', tokens=extended_a2)
+        self.assertEqual(sel_after['result']['tokens'], [])
