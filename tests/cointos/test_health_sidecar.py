@@ -327,11 +327,11 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertIn('RuntimeMaxSec=1800', cmd)
         self.assertIn('TimeoutStopSec=15', cmd)
         self.assertEqual(health_sidecar._extract_scope_unit(cmd), 'cointos-health-diag-health_abc123.scope')
-        self.assertEqual(cmd[-6:], ['--', health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
+        self.assertEqual(cmd[-8:], ['--', 'env', 'KT_ACTOR=cointos-health', health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
 
         with patch.object(health_sidecar.shutil, 'which', return_value=None):
             fallback = health_sidecar.build_diag_command(event, 'diagnose this')
-        self.assertEqual(fallback, [health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
+        self.assertEqual(fallback, ['env', 'KT_ACTOR=cointos-health', health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
         self.assertIsNone(health_sidecar._extract_scope_unit(fallback))
 
     def test_reap_agents_stops_transient_scope_on_exit(self):
@@ -655,6 +655,22 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual([item['instance'] for item in stalled], ['event_live'])
             self.assertEqual({item['instance'] for item in unfiltered},
                              {'event_paused', 'event_live'})
+
+    def test_hanging_requests_skip_parked_instances(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))")
+            for ident, state in (('event_paused', 'paused'), ('event_live', 'active')):
+                conn.execute("INSERT INTO records VALUES('instances',?,?)",
+                             (ident, json.dumps({'id': ident, 'state': state})))
+            for request_id, instance in (('req_paused', 'event_paused'), ('req_live', 'event_live')):
+                conn.execute("INSERT INTO records VALUES('requests',?,?)", (request_id, json.dumps({
+                    'id': request_id, 'instance': instance, 'state': 'queued', 'admitted_at': 100.0})))
+            conn.commit()
+            conn.close()
+            hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1000.0)
+        self.assertEqual([item['request_id'] for item in hanging], ['req_live'])
 
     def test_check_stuck_deliveries_excludes_intentionally_held(self):
         with tempfile.TemporaryDirectory() as tmp:

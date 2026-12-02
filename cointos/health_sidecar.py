@@ -600,6 +600,12 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
             conn.close()
     except Exception:
         return []
+    if hanging:
+        parked = parked_instances(
+            runtime_db,
+            {item["instance"] for item in hanging if isinstance(item.get("instance"), str)},
+        )
+        hanging = [item for item in hanging if item.get("instance") not in parked]
     return hanging
 
 
@@ -943,7 +949,7 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
     Bounding swap (`MemorySwapMax=512M`) and runtime (`RuntimeMaxSec=1800`) prevents an orphaned or
     runaway diagnostic child from exhausting host swap and driving system-wide memory PSI stalls.
     """
-    base_cmd = [DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
+    base_cmd = ["env", "KT_ACTOR=cointos-health", DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
     systemd_run = shutil.which("systemd-run")
     if systemd_run and (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
         unit = _diag_scope_unit(event)
