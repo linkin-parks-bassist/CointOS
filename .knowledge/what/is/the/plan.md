@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T04:44:44+00:00"
+revised_at: "2026-12-02T04:47:59+00:00"
 ---
 
-Verify live `hosted_default` spawning after CointOS reloads the selector fix.
+Migrate Sarbys, Sidun and Suvupyth’s frozen Fable bindings to Copilot/Sonnet 5.5, preserving work.
 
 Wire `cointos_scheduler/admission.py` (`LocalAdmissionPool`, `max_concurrent_local`, and `SnapshotManager` SSD KV-cache spill/restore) into the live `dispatch_pool` loop in `cointos_scheduler/service.py` so excess local requests queue and swap KV snapshots on disk automatically.
 
