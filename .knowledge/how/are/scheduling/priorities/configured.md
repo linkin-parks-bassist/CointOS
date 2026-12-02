@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T07:55:42+11:00"
+revised_at: "2026-12-02T05:03:42+00:00"
 ---
 
-The CointOS Scheduler runs one weighted lottery over every eligible contender. Each slice, instance n wins with probability w(n) / Σw, so low-weight work slows down but never starves. There are no priority levels. The instance field `priority` is accepted for compatibility and does not affect selection. Strict levels are a regression: the agent-runtime rewrite (agent-runtime `d671f05`) silently replaced v1's weighted lottery with `min(priority)` levels, and coins then shared slices with their own jobs on equal terms.
+The CointOS Scheduler runs one weighted lottery over every eligible contender. Each slice, instance n wins with probability w(n) / Σw, so low-weight work slows down but never starves. There are no priority levels. The instance field `priority` is accepted for compatibility and does not affect selection. Strict levels are a regression: an earlier scheduler rewrite (`d671f05`) silently replaced v1's weighted lottery with `min(priority)` levels, and coins then shared slices with their own jobs on equal terms.
 
 David's required ordering is ephemera < user-driven interactive work << coins, expressed as lottery weights. The CointOS config (for example `~/.config/cointos/cointel.json`) sets them in `priorities`, and defaults in `cointos/priorities.py` apply when keys are absent:
 

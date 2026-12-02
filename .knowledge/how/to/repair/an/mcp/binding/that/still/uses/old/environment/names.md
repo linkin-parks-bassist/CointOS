@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-01T17:22:52+11:00"
+revised_at: "2026-12-02T05:18:17+00:00"
 ---
 
-Symptom: an identity still works but its CointOS tools are missing, and scheduler status for its execution shows `instance.mcp_health` as `{"state":"retrying","error_type":"ValueError"}`. `GET /instances/ID/status` shows `instance.station.mcp.cointos.environment` containing superseded keys such as `AGENT_EVENTS_URL` and `AGENT_EVENTS_TOKEN`.
+Symptom: an identity still works but its CointOS tools are missing, and scheduler status for its execution shows `instance.mcp_health` as `{"state":"retrying","error_type":"ValueError"}`. `GET /instances/ID/status` shows `instance.station.mcp.cointos.environment` missing the current `COINTOS_URL` and `COINTOS_TOKEN` keys.
 
 Cause: the station payload is frozen into the execution when it is created or rebound, and the scheduler reuses it across controller restarts. An execution bound before a credential-environment rename keeps the old keys. The current `cointos.mcp` reads `COINTOS_URL` and `COINTOS_TOKEN`, so it starts without an endpoint or token and exits before serving tools.
 
@@ -26,3 +26,5 @@ A context flush can replace an execution around the same time and produce a fres
 
 
 A binding repair does not replay work the agent already completed without tools; `how/to/recover/events/an/agent/never/answered/after/an/mcp/outage.md` owns that recovery.
+
+Namespace confusion can also come from authored startup guidance and retained context packets even when the live MCP binding is correct. Search the freshly rendered startup and its actual stored owners, including common-event and coordination leaves; copied inline-looking text can retain old instructions after the separately named leaf is current. Repair those owners and the retained packet copies rather than adding contradictory corrective guidance. Retired documentation trees must not remain active retrieval sources. Verify both fresh startup and stored context report zero obsolete namespace occurrences. Process professional/private text locally and expose only aggregate counts and operational metadata to unauthorized providers. If migration needs a stopped identity, use CointOS’s ordered stop/resume controls so the scheduler and parent hold intents agree, preserving the native session and completed effects.

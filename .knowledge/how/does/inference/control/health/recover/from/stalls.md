@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T05:04:44+00:00"
+revised_at: "2026-12-02T05:16:14+00:00"
 ---
 
 The Halogen frontend's info endpoint bypasses its serialized control gate. Successful info, tokenization or HTTP health does not establish that native inference can proceed. The content-free control operation health acquires the same gate as render/prefill/think, returns ok:true, and changes no owners or model state. Info exposes operation, phase and age without prompts or token arrays.
@@ -11,4 +11,4 @@ A failed control probe stops only the inference container with a five-second gra
 
 The 2 December 2026 restart storm combined host-compaction PING deferral with a supervisor timeout at 120 seconds. Repeated restarts then encountered memory-admission pin refusals. Container-namespace reports of no KFD holders are insufficient evidence of a GPU leak; inspect host `/sys/class/kfd/kfd/proc`. Rootless podman's holders may also be absent from host fuser output. Do not disable pinning or its admission floor to force startup.
 
-Regression coverage: `tests/scheduler/test_engine_health.py` checks serialization, unchanged owner state, bounded recycling and recreation backoff. `tests/scheduler/test_engine_compaction.py` checks bounded compaction grace, configured budgets, ordinary failure behavior, unavailable evidence, and preservation/reset of failed-start history. Owner-cache and prompt-guard suites cover adjacent state behavior. A deployed process must be restarted in an authorized maintenance window to load supervisor changes; a source edit alone does not update the running supervisor.
+Regression coverage: `tests/scheduler/test_engine_health.py` checks serialization, unchanged owner state, bounded recycling and recreation backoff. `tests/scheduler/test_engine_compaction.py` checks bounded compaction grace, configured budgets, ordinary failure behavior, unavailable evidence, and preservation/reset of failed-start history. Owner-cache and prompt-guard suites cover adjacent state behavior. A deployed process must be restarted to load supervisor changes; a source edit alone does not update it. Systemd can recycle the inference container even when only the supervisor process is killed, so this is not a cache-preserving reload procedure. Verify the actual container ID, native engine PID and container start timestamp; an unchanged service PID does not establish engine or KV continuity. After deployment, require serialized health and a generated-only inference response through the scheduler before claiming recovery.
