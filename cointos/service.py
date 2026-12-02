@@ -714,6 +714,84 @@ def wake_viewer(service, record):
     tasks[owner]=asyncio.create_task(show())
 
 
+def _context_guard_threshold(service):
+    value = (service.get('config') or {}).get('context_guard_threshold', 0.80)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0 < value <= 1):
+        return 0.80
+    return float(value)
+
+
+def _usage_tokens(latest):
+    if not isinstance(latest, dict):
+        return None
+    used = latest.get('total_tokens')
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        used = None
+    if used is None or used <= 0:
+        prompt, completion = latest.get('prompt_tokens'), latest.get('completion_tokens')
+        if (isinstance(prompt, (int, float)) and not isinstance(prompt, bool)
+                and isinstance(completion, (int, float)) and not isinstance(completion, bool)):
+            used = prompt + completion
+    return used if isinstance(used, (int, float)) and not isinstance(used, bool) and used > 0 else None
+
+
+async def _context_guard_state(service, subject, recipient):
+    """Return pressure info when a non-compacting execution is near its context limit."""
+    config = service.get('config') or {}
+    if config.get('context_guard_enabled', True) is False:
+        return None
+    threshold = _context_guard_threshold(service)
+    try:
+        metrics = await runtime(service, 'metrics')
+    except Exception:
+        return None
+    latest = (((metrics or {}).get('instances') or {}).get(recipient) or {}).get('tokens', {}).get('latest')
+    used = _usage_tokens(latest)
+    if used is None:
+        return None
+    limit = None
+    try:
+        backends = await runtime(service, 'backends')
+        backend = ((backends or {}).get((subject or {}).get('backend')) or {})
+        limit = backend.get('context')
+    except Exception:
+        limit = None
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
+        limit = 131072
+    ratio = used / float(limit)
+    notices = service.setdefault('context_guard_notices', {})
+    if ratio < threshold:
+        # A fresh context window clears the one-notice-per-window marker.
+        notices.pop(recipient, None)
+        return None
+    return {'ratio': ratio, 'used': used, 'limit': limit, 'threshold': threshold}
+
+
+async def _hold_injection_for_context(service, row, recipient, held):
+    """Keep the full event queued and send at most one lightweight waiting notice."""
+    notices = service.setdefault('context_guard_notices', {})
+    prior = notices.get(recipient)
+    if isinstance(prior, dict) and prior.get('ratio', 0) >= held['threshold']:
+        return
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        count = db.execute(
+            "SELECT COUNT(*) FROM deliveries WHERE target=? AND status IN ('pending','uncertain')",
+            (row['target'],),
+        ).fetchone()[0]
+    count = max(1, int(count or 0))
+    noun = 'event' if count == 1 else 'events'
+    text = (f'You have {count} {noun} waiting after you yield this turn; '
+            'they will appear in your next context window.')
+    request_id = 'ctxguard_' + dbs.digest([recipient, row['target'], row['subscription'], count])[:24]
+    try:
+        await runtime(service, 'instances/' + recipient + '/inputs',
+                      {'id': request_id, 'mode': 'inject', 'text': text})
+    except Exception:
+        return
+    notices[recipient] = {'ratio': held['ratio'], 'used': held['used'], 'limit': held['limit'],
+                          'waiting': count, 'at': time.time()}
+
+
 async def deliver(service, row):
     with contextlib.closing(dbs.connect(service['root'])) as db:
         configured = dbs.get(db, 'subscriptions', row['subscription'])
@@ -836,13 +914,32 @@ async def deliver(service, row):
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
             return
+    projection_folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if ephemeral else event_context.identity_directory(service['root'], identity)
+    projection_config = None
+    if not subscription.get('condition'):
+        projection_config, _ = await asyncio.to_thread(
+            event_context.configuration, projection_folder, service['config'].get('global_tree'))
+        guard_subject = ephemeral if subscription.get('execution') else identity
+        guard_compaction = projection_config.get('compaction', guard_subject.get('compaction', True))
+        if guard_compaction is False:
+            # Non-compacting agents cannot shed history: stop delivering full payloads
+            # near the limit so the current turn can yield instead of overflowing.
+            guard_observed = observed
+            if guard_observed is None or (ephemeral and guard_observed['instance'].get('id') != recipient):
+                guard_observed = await execution_state.snapshot(service, recipient, runtime)
+            held = await _context_guard_state(service, guard_subject, recipient)
+            if held is not None:
+                await _hold_injection_for_context(service, row, recipient, held)
+                return
+            if guard_observed is not None:
+                observed = guard_observed
     if not prior_request and not subscription.get('condition'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             observations = [
                 item for item in dbs.events(db)
                 if disclosure.readable(db, item, target_location, target_provider)
             ]
-        folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if ephemeral else event_context.identity_directory(service['root'], identity)
+        folder=projection_folder
         definition=identity['definition'] if not ephemeral else json.loads((folder/'agent.json').read_text())
         if ephemeral:
             definition={key:value for key,value in definition.items() if key not in ('startup_knowledge','instructions')}
@@ -872,8 +969,10 @@ async def deliver(service, row):
             if evaluation['outcome'] == 'pending':
                 db.execute('UPDATE deliveries SET status=?,error=NULL WHERE id=?', ('evaluating', row['id']))
     else:
-        folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if subscription.get('execution') else event_context.identity_directory(service['root'], identity)
-        config, _ = await asyncio.to_thread(event_context.configuration, folder, service['config'].get('global_tree'))
+        folder=projection_folder
+        config = projection_config
+        if config is None:
+            config, _ = await asyncio.to_thread(event_context.configuration, folder, service['config'].get('global_tree'))
         if 'mode' not in request:
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 stream = dbs.require(db, 'streams', event['stream'])
@@ -2608,6 +2707,80 @@ def _clear_delivery_backoff(service, delivery_id=None):
         backoff.pop(delivery_id, None)
 
 
+def _positive_limit(value, default):
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value if value > 0 else default
+    if isinstance(value, float) and value > 0:
+        return int(value)
+    return default
+
+
+def _burst_window(service):
+    value = (service.get('config') or {}).get('delivery_burst_window_seconds', 10.0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 10.0
+    return float(value) if value > 0 else 0.0
+
+
+def _delivery_is_critical(subscription):
+    """System/lifecycle/respawn deliveries must never wait behind a flood budget."""
+    if not isinstance(subscription, dict):
+        return False
+    if subscription.get('action') == 'respawn' or subscription.get('system_default'):
+        return True
+    stream = str(subscription.get('stream') or '')
+    subscription_id = str(subscription.get('id') or '')
+    return (stream.startswith('agent.lifecycle') or stream == 'system.tools'
+            or subscription_id.startswith(('exhaustion.', 'lifecycle.')))
+
+
+def _delivery_budget(service, row, now):
+    """Return (ready, entries) for one target/subscription burst window."""
+    window = _burst_window(service)
+    if window <= 0:
+        return True, []
+    config = service.get('config') or {}
+    limits = (
+        ('target:' + str(row.get('target')), _positive_limit(config.get('delivery_burst_limit'), 8)),
+        ('subscription:' + str(row.get('subscription')),
+         _positive_limit(config.get('delivery_subscription_burst_limit'), 6)),
+    )
+    pacing = service.setdefault('delivery_pacing', {})
+    entries = []
+    ready = True
+    for key, limit in limits:
+        entry = pacing.get(key)
+        if entry is None or now - entry.get('start', now) >= window:
+            entry = {'start': now, 'count': 0}
+            pacing[key] = entry
+        entries.append(entry)
+        if entry['count'] >= limit:
+            ready = False
+    return ready, entries
+
+
+def _fair_delivery_order(rows, subs):
+    """Interleave ordinary deliveries by target so one flooded target cannot starve others."""
+    critical = []
+    groups = {}
+    for row in rows:
+        subscription = subs.get(row['subscription']) or {}
+        if _delivery_is_critical(subscription):
+            critical.append(row)
+        else:
+            groups.setdefault(row['target'], []).append(row)
+    queues = [list(queue) for queue in groups.values()]
+    ordered = []
+    while queues:
+        for queue in list(queues):
+            ordered.append(queue.pop(0))
+            if not queue:
+                queues.remove(queue)
+    return critical + ordered
+
+
 def _pending_deliveries(db, exclude=None):
     rows = [dict(row) for row in db.execute("SELECT * FROM deliveries WHERE status IN ('pending','uncertain') ORDER BY rowid")]
     if exclude:
@@ -2634,9 +2807,18 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
     failed = set()
     respawn_succeeded = False
     now = time.monotonic()
-    for row in rows:
+    for row in _fair_delivery_order(rows, subs):
         if respect_backoff and not _delivery_backoff_ready(service, row['id'], now):
             continue
+        subscription = subs.get(row['subscription']) or {}
+        if not _delivery_is_critical(subscription):
+            ready, budget = _delivery_budget(service, row, now)
+            if not ready:
+                # Leave the delivery pending; it is retried when the burst window
+                # reopens. Other targets keep flowing thanks to fair ordering.
+                continue
+            for entry in budget:
+                entry['count'] += 1
         attempted.add(row['id'])
         try:
             await deliver(service, row)
