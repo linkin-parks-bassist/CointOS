@@ -144,6 +144,12 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
         "high",
         re.compile(r"(halogen: the engine has not answered PING|compact_stall \+[0-9]{2,}|Out of memory: Killed process|oom_kill|cointos watchdog: RSS)", re.IGNORECASE),
     ),
+    (
+        "inference.context_refusal",
+        "halogen",
+        "high",
+        re.compile(r"refused: prompt longer than the context", re.IGNORECASE),
+    ),
 ]
 
 

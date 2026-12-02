@@ -99,6 +99,27 @@ def restore_prefix(config, lane, desired, native_owner):
     return None
 
 
+def _repetition_loop_detected(tokens, text=''):
+    """Detect degenerate consecutive token or line repetition loops in generated output."""
+    n = len(tokens)
+    if n >= 96:
+        for period in range(4, 65):
+            need = max(64, period * 8)
+            if n < need:
+                continue
+            tail = tokens[-need:]
+            unit = tail[-period:]
+            if all(tail[i] == unit[i % period] for i in range(len(tail))):
+                return True
+    if text and len(text) >= 240:
+        lines = [line.strip() for line in text.splitlines() if len(line.strip()) >= 12]
+        if len(lines) >= 12:
+            tail_lines = lines[-12:]
+            if len(set(tail_lines)) <= 2:
+                return True
+    return False
+
+
 def step(config, ident, body, state):
     lane = config.get('lane', 0)
     info = call(config, 'info')
@@ -222,6 +243,10 @@ def step(config, ident, body, state):
             state[key]=state.get(key,0)+result.get(key,0)
     done = result['done'] or len(state['generated']) >= limit
     text = call(config, 'text', tokens=state['generated'])['content'] if state['generated'] else ''
+    loop_stopped = False
+    if not done and _repetition_loop_detected(state['generated'], text):
+        done = True
+        loop_stopped = True
     parsed = chat.read(state['reader'], text, done)
     delta = {}
     for source, target in [('content', 'content'), ('reasoning', 'reasoning_content')]:
@@ -235,7 +260,7 @@ def step(config, ident, body, state):
     calls = parsed.get('tool_calls', [])
     if done and calls:
         delta['tool_calls'] = [{**item, 'index': index} for index, item in enumerate(calls)]
-    finish = ('tool_calls' if calls else 'length' if len(state['generated']) >= limit else 'stop') if done else None
+    finish = ('tool_calls' if calls else 'length' if (len(state['generated']) >= limit or loop_stopped) else 'stop') if done else None
     response = {'id': 'chatcmpl-' + store.digest([ident, state['started']])[:24], 'object': 'chat.completion.chunk',
                 'created': state['started'], 'model': config['model'],
                 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}

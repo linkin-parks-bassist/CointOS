@@ -1,0 +1,30 @@
+import unittest
+
+from cointos_scheduler import control_socket, model
+
+
+class InferenceHardeningTests(unittest.TestCase):
+    def test_halogen_prompt_longer_than_context_is_context_error(self):
+        msg = 'HTTPException: 400: the engine refused this request: prompt longer than the context'
+        self.assertTrue(model.is_context_error(msg))
+        self.assertTrue(model.is_context_error({'error': {'message': msg}}))
+
+    def test_repetition_loop_detector_catches_token_and_alternating_line_loops(self):
+        # Exact repeating token cycle (period 10 repeated 10 times)
+        unit = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010]
+        self.assertTrue(control_socket._repetition_loop_detected(unit * 10))
+        # Alternating 2-line reasoning loop (like the Aehr Test Systems / Aehr loop)
+        alt_lines = '\n'.join(
+            'Also: "ADS1000" from "Aehr Test Systems"? Hmm.' if i % 2 == 0
+            else 'Also: "ADS1000" from "Aehr"? Hmm.'
+            for i in range(14)
+        )
+        self.assertTrue(control_socket._repetition_loop_detected([1, 2, 3], alt_lines))
+        # Normal diverse prose and token stream should never trigger
+        normal_tokens = list(range(1, 200))
+        normal_text = '\n'.join(f'Step {i}: checking unique item number {i * 7}.' for i in range(20))
+        self.assertFalse(control_socket._repetition_loop_detected(normal_tokens, normal_text))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -39,6 +39,7 @@ def is_context_error(data, status=None):
     if 'context_length_exceeded' in code or 'context_length_exceeded' in msg:
         return True
     markers = ('context_length_exceeded','context exhausted','prompt is too long','prompt too long',
+               'prompt longer than the context','longer than the context',
                'maximum context length','too many tokens')
     if any(marker in msg for marker in markers):return True
     return any(noun in msg for noun in ('context length','context window','context limit')) and any(
