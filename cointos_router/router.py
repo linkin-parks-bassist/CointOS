@@ -55,15 +55,31 @@ def _pick_local(names, backends, default_local_backend):
     return ordered[0]
 
 
-def _pick_hosted(names, backends, tier, roles):
+def _pick_standard(names, backends, station, standard_models):
+    explicit = station.get('hosted_standard')
+    if explicit in names:
+        return explicit
+    providers = station.get('hosted_providers')
+    if providers is None:
+        providers = list(standard_models)
+    for provider in providers:
+        model = standard_models.get(provider)
+        if model in names and _provider(model, backends[model]) == provider:
+            return model
+    return None
+
+
+def _pick_hosted(names, backends, tier, roles, station=None, standard_models=None):
+    if tier == 'hosted_standard':
+        chosen = _pick_standard(names, backends, station or {}, standard_models or {})
+        if chosen:
+            return chosen
+        if roles.get(tier) in names:
+            return roles[tier]
+        tier = 'hosted_fast'
     explicit = roles.get(tier)
     if explicit in names:
         return explicit
-    if tier == 'hosted_standard':
-        for name in sorted(names):
-            if _provider(name, backends[name]) == 'github-copilot' and 'sonnet' in _signature(name, backends[name]):
-                return name
-        tier = 'hosted_fast'
 
     ranked = sorted(
         names,
@@ -100,6 +116,8 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
     """Return the best permitted backend for the described task."""
     config = config or {}
     roles = config.get('roles') or {}
+    standard_models = config.get('standard_models') or {}
+    station = station or {}
 
     permitted_providers = policy.effective_providers(
         station, allowed_providers, config.get('directory_rules'))
@@ -151,9 +169,9 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
         tier_reason = (
             f'swarm task with GPU load {load} at or above soft threshold '
             f'{gpu_soft_threshold}; using the hosted fast tier')
-    elif cfg.get('hosted_default') and profile.prefer_hosted is not False and profile.prefer_local is not True:
+    elif station.get('hosted_default', cfg.get('hosted_default')) and profile.prefer_hosted is not False and profile.prefer_local is not True:
         tier = 'hosted_standard'
-        tier_reason = 'router config hosted_default is set; using the hosted standard tier'
+        tier_reason = 'hosted_default is set for this station or router; using the hosted standard tier'
     else:
         tier = 'local'
         tier_reason = 'local-first baseline: task is neither urgent nor intelligence-heavy'
@@ -170,7 +188,8 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
             names = hosted_names
             if not names:
                 continue
-            selected = _pick_hosted(names, eligible, candidate_tier, roles)
+            selected = _pick_hosted(
+                names, eligible, candidate_tier, roles, station or {}, standard_models)
         tier = candidate_tier
         break
 

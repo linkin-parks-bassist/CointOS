@@ -716,54 +716,86 @@ def test_missing_all_smart_hosted_backends_degrades_without_raising(backends):
 # ---------------------------------------------------------------------------
 
 
-def _with_sonnet(backends):
-    backends["github-copilot/claude-sonnet-5.5"] = {
-        "location": "hosted",
-        "provider": "github-copilot",
-        "model": "claude-sonnet-5.5",
-        "mode": "opencode",
-        "context": 131072,
-        "output": 32768,
-    }
+STANDARD = {"github-copilot": "github-copilot/claude-sonnet-5.5", "openai": "openai/gpt-6.1-sol"}
+
+
+def _with_standard(backends):
+    for name in STANDARD.values():
+        provider = name.split("/")[0]
+        backends[name] = {
+            "location": "hosted", "provider": provider, "model": name.split("/")[1],
+            "mode": "opencode", "context": 131072, "output": 32768,
+        }
     return backends
 
 
-def _work_station():
-    return {"directory": str(WORK_DIR), "allowed_providers": WORK_PROVIDERS}
+def _station(**extra):
+    return {"directory": str(WORK_DIR), "allowed_providers": WORK_PROVIDERS, **extra}
 
 
-def test_prefer_hosted_hint_selects_copilot_sonnet(backends):
+def _cfg(**extra):
+    return {"standard_models": STANDARD, **extra}
+
+
+def test_prefer_hosted_hint_uses_configured_standard_model(backends):
     decision = _route(
-        _with_sonnet(backends), station=_work_station(), text=GENERAL_TEXT,
-        hints={"prefer_hosted": True}, resources=idle_resources())
-    assert decision.backend == "github-copilot/claude-sonnet-5.5"
+        _with_standard(backends), station=_station(), text=GENERAL_TEXT,
+        hints={"prefer_hosted": True}, config=_cfg(), resources=idle_resources())
+    assert decision.backend == STANDARD["github-copilot"]
     assert decision.tier == "hosted_standard"
 
 
-def test_hosted_default_config_replaces_local_baseline(backends):
-    decision = _route(
-        _with_sonnet(backends), station=_work_station(), text=GENERAL_TEXT,
-        config={"hosted_default": True}, resources=idle_resources())
-    assert decision.backend == "github-copilot/claude-sonnet-5.5"
-    explicit_local = _route(
-        _with_sonnet(make_backends()), station=_work_station(), text=GENERAL_TEXT,
-        config={"hosted_default": True}, hints={"prefer_local": True},
-        resources=idle_resources())
-    assert explicit_local.tier == "local"
+def test_station_hosted_default_is_station_specific(backends):
+    _with_standard(backends)
+    on = _route(backends, station=_station(hosted_default=True), text=GENERAL_TEXT,
+                config=_cfg(), resources=idle_resources())
+    off = _route(backends, station=_station(), text=GENERAL_TEXT,
+                 config=_cfg(), resources=idle_resources())
+    local = _route(backends, station=_station(hosted_default=True), text=GENERAL_TEXT,
+                   hints={"prefer_local": True}, config=_cfg(), resources=idle_resources())
+    assert on.tier == "hosted_standard"
+    assert off.tier == "local"
+    assert local.tier == "local"
 
 
-def test_hosted_standard_role_overrides_sonnet_default(backends):
+def test_station_provider_choice_selects_that_providers_standard(backends):
+    _with_standard(backends)
     decision = _route(
-        _with_sonnet(backends), station=_work_station(), text=GENERAL_TEXT,
-        hints={"prefer_hosted": True},
-        config={"roles": {"hosted_standard": "github-copilot/gemini-4-neon"}},
-        resources=idle_resources())
+        backends,
+        station={"directory": str(NEUTRAL_DIR), "hosted_default": True,
+                 "hosted_providers": ["openai", "github-copilot"]},
+        text=GENERAL_TEXT, config=_cfg(), resources=idle_resources())
+    assert decision.backend == STANDARD["openai"]
+
+
+def test_station_provider_list_skips_unpermitted_provider(backends):
+    _with_standard(backends)
+    decision = _route(
+        backends, station=_station(hosted_default=True, hosted_providers=["openai", "github-copilot"]),
+        text=GENERAL_TEXT, config=_cfg(), resources=idle_resources())
+    assert decision.backend == STANDARD["github-copilot"]
+
+
+def test_station_explicit_standard_backend_wins(backends):
+    _with_standard(backends)
+    decision = _route(
+        backends, station=_station(hosted_default=True, hosted_standard="github-copilot/gemini-4-neon"),
+        text=GENERAL_TEXT, config=_cfg(), resources=idle_resources())
     assert decision.backend == "github-copilot/gemini-4-neon"
+
+
+def test_no_standard_model_configured_falls_back_without_naming_a_provider(backends):
+    decision = _route(
+        _with_standard(backends), station=_station(hosted_default=True), text=GENERAL_TEXT,
+        resources=idle_resources())
+    assert decision.backend not in STANDARD.values()
+    assert decision.provider != "local"
 
 
 def test_hosted_default_never_leaves_personal_local(backends):
     decision = _route(
-        _with_sonnet(backends),
-        station={"directory": str(PERSONAL_DIR), "allowed_providers": PERSONAL_PROVIDERS},
-        text=GENERAL_TEXT, config={"hosted_default": True}, resources=idle_resources())
+        _with_standard(backends),
+        station={"directory": str(PERSONAL_DIR), "allowed_providers": PERSONAL_PROVIDERS,
+                 "hosted_default": True},
+        text=GENERAL_TEXT, config=_cfg(), resources=idle_resources())
     assert decision.tier == "local"
