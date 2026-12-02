@@ -540,8 +540,8 @@ class Events(unittest.IsolatedAsyncioTestCase):
         await self.post('/tick',{})
         await self.admit_wait(waiting,new)
         self.assertEqual(len(self.requests[new]),2)  # exactly one delivery for each address
-        previous=await self.post('/tools/read_previous_transcript',{'execution':old,'format':'raw'},revived_headers)
-        self.assertEqual(previous['data']['messages'],transcript['data']['messages'])
+        previous=await self.post('/tools/read_previous_transcript',{'execution':old,'format':'raw','index':0},revived_headers)
+        self.assertEqual(previous['transcript'],transcript['data']['messages'][:1])
         await self.post('/tools/complete_job',{'result':'Second incarnation result'},revived_headers)
         await self.post('/tick',{})
         events=await self.get('/events?stream=agent.lifecycle.'+old)

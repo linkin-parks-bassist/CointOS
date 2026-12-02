@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-11-26T17:13:00+11:00"
+revised_at: "2026-12-02T06:16:01+00:00"
 ---
 
 The CointOS Scheduler preserves CointOS Coin's context/prefix reuse contract. CointOS selects scoped event windows and continuation policy; the scheduler projects that commanded context without making cache state conversation authority. Compatible shared system/tool prefixes remain reusable across front trims. Exact rendered-token identity determines restoration; divergence never permits pretending a stale cache matches.
@@ -8,6 +8,8 @@ The CointOS Scheduler preserves CointOS Coin's context/prefix reuse contract. Co
 context-v1 continuation_seconds is optional, finite and nonnegative, defaulting to zero for ordinary runtime clients. Opting in creates a durable context_episodes pointer to the first cold request and its native boundary after leading native system messages. That request's startup and selected-history prefix remain frozen while native assistant/tool work and new events accumulate after the same boundary. Events within the commanded interval since durable request.complete reuse this anchor; the active request never expires mid-run. Expiry begins a new cold packet and excludes earlier native working context. Ephemeral preserve_native_history:true retains its separate semantics. Rebuilding from a new packet at every event instead discards earlier assistant/tool work; blindly preserving every new packet would resurrect pre-cold history.
 
 ![[how/does/scheduler/compaction/preserve/the/active/episode.md]]
+
+Direct native UI prompts without active scheduler input retain the same episode anchor and compaction marker; foreign native sessions and external drivers remain separate. Rendered prompts exceeding effective backend/engine capacity fail with a typed context error before native select or prefill. Generated tests in `tests/scheduler/test_context.py` and `test_native_error_events.py` cover both cases.
 
 The pointer survives controller replacement and can bootstrap from recent contexts metadata. Shifted offsets re-find a unique anchor. If compaction/recovery removed it, preserve the native summary/trace plus anchored startup and expose anchor_fallback rather than repeatedly failing or silently cold-resetting. Accepted compaction markers use the episode anchor. Logical continuity is independent of optional physical KV-residency hints.
 

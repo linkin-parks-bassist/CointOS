@@ -1,5 +1,5 @@
 [Unit]
-Description=CointOS independent health sidecar (failure event stream + Neon diagnostics)
+Description=CointOS independent health sidecar (failure event stream + diagnostic responders)
 After=network-online.target
 
 [Service]

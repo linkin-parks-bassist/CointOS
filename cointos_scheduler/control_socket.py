@@ -36,7 +36,10 @@ def call(config, op, **body):
                     streamed.extend(tokens)
                     continue
                 if message.get('error'):
-                    raise RuntimeError('native control: ' + message['error'])
+                    from .model import is_context_error, extract_error_message, ContextLengthExceededError
+                    if is_context_error(message['error']):
+                        raise ContextLengthExceededError(extract_error_message(message['error']), message['error'])
+                    raise RuntimeError('native control: ' + extract_error_message(message['error']))
                 if 'result' not in message:
                     raise RuntimeError('native result missing')
                 result = message['result']
@@ -154,6 +157,11 @@ def step(config, ident, body, state):
         if template:conversation['template']=template
         prepared = chat.prepare(conversation)
         rendered = call(config, 'render', **prepared)
+        capacities = [value for value in (config.get('context'), info.get('context')) if type(value) is int and value > 0]
+        capacity = min(capacities) if capacities else None
+        if capacity is not None and len(rendered['tokens']) > capacity:
+            from .model import ContextLengthExceededError
+            raise ContextLengthExceededError(f'rendered prompt has {len(rendered["tokens"])} tokens; context limit is {capacity}')
         tokenize = lambda text: call(config, 'tokenize', text=text)['tokens']
         shared = 0
         system = []

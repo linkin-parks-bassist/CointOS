@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-11-30T18:08:39+11:00"
+revised_at: "2026-12-02T06:15:06+00:00"
 ---
 
 Codex uses `python -m cointos.codex_mcp` to launch the shared `interactive_mcp` transport and cointos MCP tool catalog. OpenCode's `opencode_mcp` retains its installer and delegates session transport to the same owner. Codex registration uses `client:codex`, hosted locality, and `provider:openai` by default, taking `CODEX_THREAD_ID` when inherited or generating a process-session ID. OpenCode retains its own session key, provider default, and parent-server adoption. External IDs and temporary scratch-tree orientations carry the actual harness name.
 
-Both harnesses expose identical schemas for all 15 external tools: `session_info`, `list_identities`, `list_backends`, `list_streams`, `send_message`, `inbox`, `emit_event`, `subscribe_events`, `unsubscribe_events`, `list_subscriptions`, `spawn_ephemeral`, `list_ephemera`, `ephemeral_status`, `control_ephemeral`, and `read_transcript`. Tokens are session-scoped and derived locally, so admin credentials never appear in Codex configuration. Existing sandbox visibility and provider/local-only disclosure rules remain in force, and Codex never adopts an OpenCode session merely because they share an OS parent.
+Both harnesses expose identical external tool schemas, including `ack_event`: `session_info`, `list_identities`, `list_backends`, `list_streams`, `send_message`, `inbox`, `emit_event`, `subscribe_events`, `unsubscribe_events`, `list_subscriptions`, `spawn_ephemeral`, `list_ephemera`, `ephemeral_status`, `control_ephemeral`, and `read_transcript`. Transcript reads require an explicit `index` or half-open `span:{start,end}` in every format; implicit and whole-history spans fail. Tokens are session-scoped and derived locally, so admin credentials never appear in Codex configuration. Existing sandbox visibility and provider/local-only disclosure rules remain in force, and Codex never adopts an OpenCode session merely because they share an OS parent.
 
 The OpenCode `cointos-inbox` plugin additionally injects arriving messages into its conversation, whereas the Codex stdio integration receives messages through explicit `inbox` calls. An already-running Codex tool registry may require reconnection before a newly configured server becomes available.
 

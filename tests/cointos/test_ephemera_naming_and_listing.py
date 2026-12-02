@@ -87,7 +87,7 @@ class EphemeraNamingAndListingTests(unittest.TestCase):
                     self.assertEqual(status['id'], spawned['id'])
                     self.assertEqual(status['name'], spawned['name'])
 
-                    transcript = await service.tool(svc, alpha_actor, 'read_transcript', {'id': lower_name, 'format': 'text'})
+                    transcript = await service.tool(svc, alpha_actor, 'read_transcript', {'id': lower_name, 'format': 'text', 'index': -1})
                     self.assertEqual(transcript['id'], spawned['id'])
 
                     sent = await service.tool(svc, alpha_actor, 'send_message', {'to': lower_name, 'text': 'ping'})

@@ -1111,6 +1111,20 @@ async def inference(request, service):
     native_body = body
     compacting = body.get('runtime_purpose') == 'compaction'
     selected=active
+    # Direct native UI turns still belong to the retained managed episode.
+    # Absence of a queued scheduler input must not resurrect pre-episode history.
+    if active is None and instance.get('driver') != 'external' and not (
+            request.headers.get('X-OpenCode-Session-Id') and request.headers['X-OpenCode-Session-Id'] != instance.get('session')):
+        with contextlib.closing(store.connect(service['root'])) as db:
+            episode = store.get(db, 'context_episodes', instance['id'])
+            previous = store.get(db, 'contexts', instance['id']) or {}
+            anchor = store.get(db, 'requests', (episode or {}).get('request', previous.get('anchor_request', '')))
+            compacted = store.get(db, 'compactions', store.digest([instance['id'], anchor['id']])) if anchor else None
+        if anchor and anchor.get('context'):
+            selected = anchor
+            body = (context.for_compaction(body, anchor) if compacting else
+                    context.after_compaction(body, anchor) if compacted else
+                    context.project(body, anchor, native_anchor_offset=(episode or {}).get('native_offset')))
     if active and active.get('context'):
         selected,anchor_offset,compaction_key,compacted=await asyncio.to_thread(
             _context_episode,service['root'],instance,active,body,time.time())

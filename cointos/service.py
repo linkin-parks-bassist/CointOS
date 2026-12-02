@@ -1505,6 +1505,17 @@ async def wait_for_admission(service, actor, body, observed):
 
 
 async def tool(service, actor, name, body):
+    from . import tool_results
+    if name in ('read_transcript', 'read_previous_transcript'):
+        from . import transcript_cli
+        transcript_cli.require_agent_selection(body)
+    value = await _tool(service, actor, name, body)
+    if name in ('catalog', 'provider_tools', 'version'):
+        return value
+    return tool_results.present(service, actor, name, value)
+
+
+async def _tool(service, actor, name, body):
     catalog_request=name in ('catalog','provider_tools','version')
     if actor.get('external'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -1697,10 +1708,7 @@ async def tool(service, actor, name, body):
                         raise ValueError('restricted transcript cannot be read from an unauthorized hosted session')
             data = await runtime(service, f'instances/{jid}/transcript')
             messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
-            fmt = body.get('format', 'log')
-            if fmt == 'log':
-                return {'id': jid, 'format': 'log', 'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 20))}
-            return {'id': jid, 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
+            return {'id': jid, **transcript_cli.agent_selection(messages, body)}
         if name == 'control_ephemeral':
             from . import tool_views as _tool_views
             action = body['action']
@@ -1891,38 +1899,11 @@ async def tool(service, actor, name, body):
             raw = {**data,'unfinished_inputs':[r for r in inputs if r['state'] not in ('complete','cancelled')]}
         else:
             raw = json.loads(Path(selected['path']).read_text())
-        fmt = body.get('format') or ('log' if ('format' not in body and 'index' not in body and 'limit' not in body) else body.get('format', 'log'))
-        if fmt == 'raw':
-            return raw
         messages = (raw.get('data') or raw).get('messages', []) if isinstance(raw, dict) else raw
-        total_turns = len(transcript_cli._unwrap_messages(messages))
         raw_unfinished = raw.get('unfinished_inputs', []) if isinstance(raw, dict) else []
-        unfinished = [
-            {
-                'id': r.get('id'),
-                'state': r.get('state'),
-                'mode': r.get('mode'),
-                'created_at': r.get('created_at'),
-                'text': transcript_cli._stringify(r.get('text', ''), 500),
-            }
-            if isinstance(r, dict) else r
-            for r in raw_unfinished[-10:]
-        ]
-        if fmt == 'log':
-            return {
-                'execution': selected['execution'],
-                'format': 'log',
-                'total_turns': total_turns,
-                'unfinished_inputs': unfinished,
-                'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 25)),
-            }
-        return {
-            'execution': selected['execution'],
-            'format': fmt,
-            'total_turns': total_turns,
-            'unfinished_inputs': unfinished,
-            'transcript': transcript_cli.format_transcript(messages, fmt=fmt),
-        }
+        unfinished = [{key:r.get(key) for key in ('id','state','mode','created_at')} for r in raw_unfinished if isinstance(r,dict)]
+        return {'execution': selected['execution'], 'unfinished_inputs': unfinished,
+                **transcript_cli.agent_selection(messages, body)}
     if name in ('schedule_event', 'schedules', 'cancel_schedule', 'pause_schedule', 'resume_schedule'):
         if actor['ephemeral']:
             raise ValueError('persistent schedules require a persistent identity')
@@ -2056,8 +2037,7 @@ async def tool(service, actor, name, body):
         if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')
         operation='complete:'+actor['execution']+':'+str(body.get('id') or 'job')
         status=await execution_state.control(service,actor['execution'],'complete',operation,runtime,result=result)
-        from . import tool_views
-        return {**tool_views.job(ephemeral,status),'result':result}
+        return {'id': actor['execution'], 'state': status['phase']}
     if name == 'emit_event':
         if '*' not in identity['publish'] and body['stream'] not in identity['publish']:
             raise ValueError('stream publication is not granted')
@@ -2209,10 +2189,7 @@ async def tool(service, actor, name, body):
             current = lifecycle.current_job(db, child)
         data = await runtime(service, f"instances/{current['id']}/transcript")
         messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
-        fmt = body.get('format', 'log')
-        if fmt == 'log':
-            return {'id': current['id'], 'format': 'log', 'transcript': transcript_cli.format_turn_log(messages, index=body.get('index'), limit=body.get('limit', 20))}
-        return {'id': current['id'], 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
+        return {'id': current['id'], **transcript_cli.agent_selection(messages, body)}
     if name == 'spawn_ephemeral':
         from . import tool_views
         return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=_spawn_configuration(body), parent_job=actor['execution'] if actor['ephemeral'] else None, title=body.get('title')))

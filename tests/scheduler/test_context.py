@@ -140,6 +140,28 @@ class PreservedNativeHistoryGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200, text)
             return text
 
+    async def test_direct_native_ui_input_keeps_episode_when_no_scheduler_input_is_active(self):
+        ident = 'direct-ui'
+        service.create(self.app['service'], {'id':ident,'backend':'hosted',
+            'station':{'directory':str(self.work),'tools':[]}})
+        anchor={'id':'anchor','instance':ident,'text':'episode anchor','state':'complete',
+                'context':{'version':1,'instructions':'Current identity','history':[],
+                           'wake':'','continuation_seconds':900}}
+        with store.transaction(self.app['service']['root']) as db:
+            store.put(db,'requests','anchor',anchor)
+            store.put(db,'context_episodes',ident,{'request':'anchor','native_offset':2})
+        await self._infer(ident,{'stream':True,'messages':[
+            {'role':'system','content':'Native system'},
+            {'role':'user','content':'ANCIENT-USER'},
+            {'role':'assistant','content':'ANCIENT-ASSISTANT'},
+            {'role':'user','content':'episode anchor'},
+            {'role':'assistant','content':'Retained current work'},
+            {'role':'user','content':'Direct typed follow-up'}]})
+        delivered=self.received[-1]['messages']
+        self.assertNotIn('ANCIENT-',str(delivered))
+        self.assertIn('Retained current work',str(delivered))
+        self.assertEqual(delivered[-1]['content'],'Direct typed follow-up')
+
     async def test_revived_ephemeral_followup_sends_prior_assistant_and_tool_trace_to_provider(self):
         # 1. Original job records a distinctive assistant + completed tool trace, then completes.
         service.create(self.app['service'], {

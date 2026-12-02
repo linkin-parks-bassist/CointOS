@@ -56,7 +56,8 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         identity=next(r for r in await self.get('/identities') if r['id']=='librarian')
         new=identity['instance'];self.assertNotEqual(new,old)
         headers={'Authorization':'Bearer '+service.tool_token(self.app['service'],new)}
-        value=await self.post('/tools/read_previous_transcript',{},headers)
+        await self.post('/tools/read_previous_transcript',{},headers,status=400)
+        value=await self.post('/tools/read_previous_transcript',{'index':0},headers)
         self.assertIn('retained generated evidence',str(value))
         await self.post('/tools/read_previous_transcript',{'execution':old},self.actor_headers('planner'),status=400)
         self.assertEqual(len(self.requests[new]),1)

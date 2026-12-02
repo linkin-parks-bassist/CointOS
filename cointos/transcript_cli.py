@@ -226,3 +226,45 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
+
+def require_agent_selection(body):
+    """Agent reads must name a turn or a deliberate half-open turn span."""
+    has_index = 'index' in body
+    has_span = 'span' in body
+    if has_index == has_span:
+        raise ValueError('Choose index (e.g. -1 for latest turn) or span {start,end}; implicit full transcript reads are forbidden')
+    if has_index and type(body['index']) is not int:
+        raise ValueError('index must be an integer')
+    if has_span:
+        span = body['span']
+        if not isinstance(span, dict) or set(span) != {'start','end'} or any(type(span[k]) is not int for k in span):
+            raise ValueError('span must contain integer start and end (end exclusive)')
+
+
+def agent_selection(messages, body):
+    require_agent_selection(body)
+    messages = _unwrap_messages(messages)
+    total = len(messages)
+    fmt = body.get('format','log')
+    if fmt not in ('log','text','markdown','json','raw'):
+        raise ValueError('unsupported transcript format')
+    if 'index' in body:
+        start = body['index'] if body['index'] >= 0 else total + body['index']
+        end = start + 1
+    else:
+        start,end = (body['span'][key] for key in ('start','end'))
+        start = total + start if start < 0 else start
+        end = total + end if end < 0 else end
+    if not 0 <= start < end <= total:
+        raise ValueError(f'turn selection out of range; transcript has {total} turns')
+    if 'span' in body and total > 1 and start == 0 and end == total:
+        raise ValueError('span selects the full transcript; choose a narrower turn span or index')
+    selected = messages[start:end]
+    if fmt == 'log':
+        content = '\n\n'.join(format_turn_log(messages,index=index) for index in range(start,end))
+    elif fmt == 'raw':
+        content = selected
+    else:
+        content = format_transcript(selected,fmt=fmt)
+    return {'format':fmt,'total_turns':total,'span':{'start':start,'end':end},'transcript':content}

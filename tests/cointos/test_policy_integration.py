@@ -500,10 +500,10 @@ class PrivacyLifecycleIntegrationTests(PolicyHarness):
 
         # Replacement parent reads canonical exhausted predecessor via native runtime endpoint.
         status, transcript = await self.api(
-            url, self.actor_token(svc, updated_personal['instance']), 'POST', '/tools/read_previous_transcript', {'format': 'raw'},
+            url, self.actor_token(svc, updated_personal['instance']), 'POST', '/tools/read_previous_transcript', {'format': 'raw', 'index': 0},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(transcript['data']['messages'][0]['text'], 'CANONICAL_NATIVE')
+        self.assertEqual(transcript['transcript'][0]['text'], 'CANONICAL_NATIVE')
 
     async def test_defect_d5_second_idle_identity_blocks_all_event_tombstoning(self):
         svc, url, personal = await self._setup_private_parent()

@@ -83,3 +83,17 @@ def test_retained_worker_yield_is_promoted_once_and_wrong_session_ignored(tmp_pa
  with store.connect(root) as db:
   events=[e for e in store.events(db,'coin') if e['kind']=='native.turn.complete']
   assert len(events)==2
+
+
+def test_oversized_render_is_rejected_before_select_or_prefill():
+ from cointos_scheduler import control_socket
+ calls=[]
+ def call(config,op,**body):
+  calls.append(op)
+  if op=='info':return {'resident_switch':True,'identity':'fixture','context':4}
+  if op=='render':return {'tokens':[1,2,3,4,5],'prompt':'generated'}
+  raise AssertionError('must reject before native state or prefill')
+ with patch.object(control_socket,'call',side_effect=call):
+  with pytest.raises(model.ContextLengthExceededError):
+   control_socket.step({'context':4},'owner',{'messages':[{'role':'user','content':'generated'}]},None)
+ assert calls==['info','render']
