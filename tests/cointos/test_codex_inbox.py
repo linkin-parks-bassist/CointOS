@@ -1,0 +1,59 @@
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from cointos import codex_inbox, interactive_mcp, mcp
+
+
+class CodexInboxTests(unittest.TestCase):
+    def event(self, seq=1):
+        return dict(id=f'evt_{seq}', seq=seq, stream='agent.messages', type='message.sent',
+                    publisher='worker', at=1, payload=dict(text='Result ready', to='codex_thread'))
+
+    def test_replayed_event_is_not_redelivered_after_hook_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex_inbox.publish(root, 'thread', self.event())
+            source = next((root/'thread/new').iterdir())
+            source.rename(root/'thread/cur'/source.name)
+            codex_inbox.publish(root, 'thread', self.event())
+            self.assertEqual(list((root/'thread/new').iterdir()), [])
+            message = json.loads(next((root/'thread/cur').iterdir()).read_text())
+            self.assertIn('Result ready', message['text'])
+            self.assertIn('event observation', message['text'])
+
+    def test_stream_publishes_then_commits_cursor(self):
+        stop = threading.Event()
+        stream = io.BytesIO(('data: '+json.dumps(self.event())+'\n\n').encode())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(codex_inbox.urllib.request, 'urlopen', return_value=stream):
+            original = codex_inbox.publish
+            def publish(*args):
+                original(*args)
+                stop.set()
+            with patch.object(codex_inbox, 'publish', side_effect=publish):
+                codex_inbox.follow('http://fixture', 'generated', 'codex_thread', 'thread', stop, root=tmp)
+            self.assertEqual(json.loads((Path(tmp)/'thread/cointos-relay/codex_thread.json').read_text())['after'], 1)
+
+    def test_thread_metadata_binds_separate_tokens_and_relays(self):
+        def register(profile, *, client, session_id):
+            return dict(id='codex_'+session_id, token='token-'+session_id), '', ''
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(interactive_mcp, 'register_session', side_effect=register), \
+             patch.object(interactive_mcp.threading, 'Thread') as thread, \
+             patch.object(interactive_mcp, 'call'):
+            bindings = interactive_mcp.CodexBindings('fixture', 'http://fixture', 'generated-admin')
+            tokens = [bindings.bind(dict(method='tools/call', params=dict(_meta=dict(threadId=t)))) for t in ['a', 'b', 'a']]
+            self.assertEqual(tokens, ['token-a', 'token-b', 'token-a'])
+            self.assertEqual(thread.call_count, 2)
+            self.assertIsNone(bindings.bind(dict(method='tools/call', params={})))
+            bindings.close()
+
+    def test_request_scoped_token_is_used_without_global_identity(self):
+        with patch.dict(os.environ, {'COINTOS_URL': 'http://fixture'}, clear=True), patch.object(mcp, 'call', return_value={}) as call:
+            mcp.respond(dict(method='tools/call', params=dict(name='inbox', arguments={})), token='thread-specific')
+            self.assertEqual(call.call_args.args[1], 'thread-specific')
+            self.assertIn('capabilities', mcp.respond(dict(method='initialize')))

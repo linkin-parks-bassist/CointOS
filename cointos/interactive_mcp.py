@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import threading
 from cointos_scheduler.client import call
 from . import mcp
 
@@ -34,12 +35,12 @@ def _events_endpoint(profile='cointel'):
     return url, admin_token
 
 
-def register_session(profile='cointel', *, client='opencode'):
+def register_session(profile='cointel', *, client='opencode', session_id=None):
     url, admin_token = _events_endpoint(profile)
     if not admin_token:
         return None, url, admin_token
     session_key = 'CODEX_THREAD_ID' if client == 'codex' else 'OPENCODE_SESSION_ID'
-    session_id = os.environ.get(session_key) or ('interactive_' + secrets.token_hex(8))
+    session_id = session_id or os.environ.get(session_key) or ('interactive_' + secrets.token_hex(8))
     label = 'Codex' if client == 'codex' else 'OpenCode'
     locality = os.environ.get('COINTOS_SESSION_LOCALITY', 'hosted')
     provider = os.environ.get('COINTOS_SESSION_PROVIDER', 'local' if locality == 'local' else 'openai' if client == 'codex' else 'github-copilot')
@@ -58,6 +59,40 @@ def register_session(profile='cointel', *, client='opencode'):
         return reg, url, admin_token
     except Exception:
         return None, url, admin_token
+
+
+class CodexBindings:
+    """Bind each host-supplied thread ID independently of an MCP process lifetime."""
+    def __init__(self, profile, url, admin_token):
+        self.profile, self.url, self.admin_token = profile, url, admin_token
+        self.relays = {}
+        self.stop = threading.Event()
+
+    def bind(self, request):
+        if request.get('method') != 'tools/call':
+            return None
+        meta = request.get('params', {}).get('_meta', {})
+        thread = meta.get('threadId') or os.environ.get('CODEX_THREAD_ID')
+        if not thread:
+            return None
+        if thread not in self.relays:
+            from . import codex_inbox
+            bound, _, _ = register_session(self.profile, client='codex', session_id=thread)
+            if not bound:
+                raise ValueError('Could not bind Codex thread to CointOS')
+            relay = threading.Thread(target=codex_inbox.follow,
+                args=(self.url, self.admin_token, bound['id'], thread, self.stop), daemon=True)
+            self.relays[thread] = (bound, relay)
+            relay.start()
+        return self.relays[thread][0]['token']
+
+    def close(self):
+        self.stop.set()
+        for bound, relay in self.relays.values():
+            try:
+                call(self.url, self.admin_token, f"external_sessions/{bound['id']}/disconnect", {}, timeout=3)
+            except Exception:
+                pass
 
 
 def main(client='opencode', argv=None):
@@ -82,7 +117,12 @@ def main(client='opencode', argv=None):
                 pass
 
         atexit.register(_cleanup)
-        mcp.main()
+        bindings = CodexBindings(args.profile, url, admin_token) if client == 'codex' else None
+        try:
+            mcp.main(request_observer=bindings.bind if bindings else None)
+        finally:
+            if bindings:
+                bindings.close()
         return
 
     # Graceful offline fallback: still speak MCP without crashing harness startup.

@@ -241,6 +241,7 @@ def settings(instance, url, credential, config):
         model_ref = f"{backend['provider']}/{backend['model']}"
         value = {
             'model': model_ref,
+            'plugins': [str(Path(__file__).with_name('native_context_plugin'))],
             'mcp': {'servers': servers}, 'permission': permissions,
             'tools': {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins},
             'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled',
@@ -285,6 +286,10 @@ def environment(directory, instance, config):
         PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(directory / 'tmp'),
         OPENCODE_DISABLE_CLAUDE_CODE_SKILLS='1', OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER='1',
         OPENCODE_CONFIG_PROJECT_DISABLE='1')
+    if selected.get('mode') == 'opencode':
+        env['COINTOS_NATIVE_CONTEXT'] = str(directory / 'native-context.json')
+    else:
+        env.pop('COINTOS_NATIVE_CONTEXT', None)
     if selected.get('mode') != 'opencode':
         env.update(OPENCODE_DISABLE_MODELS_FETCH='1', OPENCODE_MODELS_PATH=str(directory / 'models.json'))
     else:
@@ -560,6 +565,16 @@ def observe(root, ident, url, password, session=None):
     except (OSError, ValueError):
         # Completion is reconciled against the native session export, never this observer alone.
         return
+
+
+def prepare_native_context(directory, request, backend):
+    """Publish prepared instructions before admitting a direct-provider prompt."""
+    if backend.get('mode') != 'opencode':
+        return
+    from . import context
+    packet = context.validate(request['context'])
+    store.atomic_json(Path(directory) / 'native-context.json',
+                      {'version': 1, 'instructions': packet.get('instructions', '')})
 
 
 def admit_and_inject(root, ident, url, password, session, active_injected):
@@ -875,6 +890,7 @@ def work(root, ident):
                             if privacy.diagnostics(instance):
                                 store.emit(db, ident, 'output', {'request': request['id'], 'output': value})
 
+                    prepare_native_context(root / 'instances' / ident, request, config['backends'][instance['backend']])
                     active_injected = []
                     last_error = None
                     try:

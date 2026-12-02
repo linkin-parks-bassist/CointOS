@@ -114,18 +114,20 @@ def _token():
     return os.environ['COINTOS_TOKEN']
 
 
-def respond(request):
+def respond(request, token=None):
     method = request['method']
     if method == 'initialize':
         return {'protocolVersion': request.get('params', {}).get('protocolVersion', '2024-11-05'),
                 'capabilities': {'tools': {'listChanged': True}}, 'serverInfo': {'name': 'cointos', 'version': '2.0.0'}}
     if method == 'tools/list':
+        token = token or _token()
         list_timeout = float(os.environ.get('COINTOS_TIMEOUT', '30'))
-        catalog = call(os.environ['COINTOS_URL'], _token(), 'tools/catalog', {}, timeout=list_timeout)
+        catalog = call(os.environ['COINTOS_URL'], token, 'tools/catalog', {}, timeout=list_timeout)
         return {'tools': catalog}
     if method == 'ping':
         return {}
     if method == 'tools/call':
+        token = token or _token()
         parameters = request['params']
         raw_args = parameters.get('arguments')
         if raw_args is None:
@@ -142,7 +144,7 @@ def respond(request):
             retry_delay = 0.25
             while True:
                 try:
-                    result = call(os.environ['COINTOS_URL'], _token(),
+                    result = call(os.environ['COINTOS_URL'], token,
                                   'tools/' + parameters['name'], arguments, timeout=call_timeout)
                     break
                 except (OSError,ValueError) as error:
@@ -189,15 +191,15 @@ def watch_tools(stop, send, interval=1):
         stop.wait(interval)
 
 
-def main():
+def main(request_observer=None):
     lock=threading.Lock()
     stop=threading.Event()
     watcher=None
     def send(message):
         with lock:print(json.dumps(message),flush=True)
-    def dispatch(request):
+    def dispatch(request, token=None):
         try:
-            send({'jsonrpc':'2.0','id':request['id'],'result':respond(request)})
+            send({'jsonrpc':'2.0','id':request['id'],'result':respond(request, token)})
         except Exception as error:
             send({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32602,'message':str(error)}})
     try:
@@ -205,15 +207,16 @@ def main():
             request = None
             try:
                 request = json.loads(line)
+                token = request_observer(request) if request_observer else None
                 if 'id' not in request:
                     if request.get('method')=='notifications/initialized' and watcher is None:
                         watcher=threading.Thread(target=watch_tools,args=(stop,send),daemon=True)
                         watcher.start()
                     continue
                 if request.get('method')=='tools/call' and request.get('params',{}).get('name')=='wait_for_events':
-                    threading.Thread(target=dispatch,args=(request,),daemon=True).start()
+                    threading.Thread(target=dispatch,args=(request,token),daemon=True).start()
                     continue
-                response = {'jsonrpc': '2.0', 'id': request['id'], 'result': respond(request)}
+                response = {'jsonrpc': '2.0', 'id': request['id'], 'result': respond(request, token)}
             except Exception as error:
                 response = {'jsonrpc': '2.0', 'id': request.get('id') if isinstance(request, dict) else None,
                             'error': {'code': -32602, 'message': str(error)}}

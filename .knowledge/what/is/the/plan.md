@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T06:16:01+00:00"
+revised_at: "2026-12-02T10:47:38+00:00"
 ---
+
+Verify automatic Codex thread-metadata binding and inbox relay after a live MCP reconnection. A manually bound live relay and native post-tool delivery are qualified; keep existing active sessions and protected private workers intact while adopting updated transports.
 
 Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 
