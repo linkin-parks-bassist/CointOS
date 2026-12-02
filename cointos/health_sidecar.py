@@ -793,7 +793,7 @@ def check_push_lag(
     placeholders = ",".join("?" for _ in ordered)
     latest_rows = _read_sqlite_rows(
         runtime_db,
-        f"SELECT MAX(seq), MIN(at) FROM events WHERE kind IN ({placeholders})",
+        f"SELECT MAX(seq) FROM events WHERE kind IN ({placeholders})",
         ordered,
     )
     latest_seq = latest_rows[0][0] if latest_rows else None
@@ -803,24 +803,26 @@ def check_push_lag(
 
     unprocessed = _read_sqlite_rows(
         runtime_db,
-        f"SELECT MIN(at) FROM events WHERE seq > ? AND kind IN ({placeholders})",
-        (after, *ordered),
+        f"SELECT COUNT(*), MIN(at) FROM events WHERE seq > ? AND seq <= ? "
+        f"AND kind IN ({placeholders})",
+        (after, latest_seq, *ordered),
     )
-    oldest_at = unprocessed[0][0] if unprocessed else None
+    if not unprocessed:
+        return None
+    behind, oldest_at = int(unprocessed[0][0]), unprocessed[0][1]
     if not isinstance(oldest_at, (int, float)):
         oldest_at = None
 
     exhausted_rows = _read_sqlite_rows(
         runtime_db,
-        "SELECT seq, at FROM events WHERE kind='context.exhausted' AND seq > ? "
+        "SELECT seq, at FROM events WHERE kind='context.exhausted' AND seq > ? AND seq <= ? "
         "ORDER BY seq LIMIT 1",
-        (after,),
+        (after, latest_seq),
     )
     context_exhausted = None
     if exhausted_rows:
         context_exhausted = {"seq": int(exhausted_rows[0][0]), "at": exhausted_rows[0][1]}
 
-    behind = max(0, latest_seq - after)
     return {
         "cursor_after": after,
         "latest_seq": latest_seq,
@@ -1403,9 +1405,10 @@ class HealthSidecar:
     def check_push_lag_now(self, *, now: float | None = None) -> dict | None:
         """Emit a critical alert when the durable push cursor sustains lag.
 
-        General lag (>5 lifecycle events) alerts after 60s; an unprocessed
-        context.exhausted event alerts after 30s. Healthy/unknown probes clear
-        both sustain timers.
+        General lag (>5 pending lifecycle events) alerts when its oldest fact is
+        60s old; an unprocessed context.exhausted fact alerts after 30s. Observation
+        timers are fallbacks only when durable timestamps are unavailable.
+        Healthy/unknown probes clear both timers.
         """
         ts = time.time() if now is None else now
         state = check_push_lag(self.events_db, self.runtime_db)
@@ -1433,21 +1436,20 @@ class HealthSidecar:
         lag_age = ts - float(oldest_at) if isinstance(oldest_at, (int, float)) else 0.0
         exhaustion_at = (state.get("context_exhausted") or {}).get("at")
         exhaustion_age = ts - float(exhaustion_at) if isinstance(exhaustion_at, (int, float)) else 0.0
-        lag_triggered = lagging and (
-            lag_elapsed >= PUSH_LAG_SUSTAINED_SECONDS or lag_age >= PUSH_LAG_SUSTAINED_SECONDS
+        # A progressing cursor can replace the entire backlog between probes.
+        # Never assign a new fact the age of a previously observed pending fact.
+        lag_elapsed = lag_age if isinstance(oldest_at, (int, float)) else lag_elapsed
+        exhausted_elapsed = (
+            exhaustion_age if isinstance(exhaustion_at, (int, float)) else exhausted_elapsed
         )
-        exhausted_triggered = exhausted and (
-            exhausted_elapsed >= PUSH_LAG_EXHAUSTED_SUSTAINED_SECONDS
-            or exhaustion_age >= PUSH_LAG_EXHAUSTED_SUSTAINED_SECONDS
-        )
+        lag_triggered = lagging and lag_elapsed >= PUSH_LAG_SUSTAINED_SECONDS
+        exhausted_triggered = exhausted and exhausted_elapsed >= PUSH_LAG_EXHAUSTED_SUSTAINED_SECONDS
         if not (lag_triggered or exhausted_triggered):
             return None
 
         elapsed = max(
             lag_elapsed if lag_triggered else 0.0,
-            lag_age if lag_triggered else 0.0,
             exhausted_elapsed if exhausted_triggered else 0.0,
-            exhaustion_age if exhausted_triggered else 0.0,
         )
         if elapsed < 0:
             elapsed = 0.0

@@ -960,7 +960,7 @@ class HealthSidecarTests(unittest.TestCase):
         conn.close()
         return events_db, runtime_db
 
-    def test_check_push_lag_compares_cursor_with_lifecycle_seq(self):
+    def test_check_push_lag_counts_pending_lifecycle_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             lifecycle = [
                 ('request.accepted', 1000.0),
@@ -990,6 +990,61 @@ class HealthSidecarTests(unittest.TestCase):
                 other, after=None, lifecycle=lifecycle,
             )
             self.assertIsNone(health_sidecar.check_push_lag(events_db2, runtime_db2))
+
+    def test_push_lag_does_not_count_sparse_non_lifecycle_sequences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events_db, runtime_db = self._make_push_dbs(
+                tmp, after=1, lifecycle=[('request.running', 1000.0)],
+                extra_events=[('chunk', 1001.0)] * 193 + [
+                    ('request.accepted', 1060.0), ('request.running', 1060.1),
+                    ('request.accepted', 1061.0), ('request.running', 1061.1),
+                ],
+            )
+            state = health_sidecar.check_push_lag(events_db, runtime_db)
+            self.assertEqual(state['latest_seq'] - state['cursor_after'], 197)
+            self.assertEqual(state['behind'], 4)
+            self.assertEqual(state['oldest_unprocessed_at'], 1060.0)
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            # Even an old sustain timer must not turn four pending facts into >5.
+            sidecar._push_lag_since = 1000.0
+            with patch.object(health_sidecar, 'check_push_lag', return_value=state):
+                self.assertIsNone(sidecar.check_push_lag_now(now=1064.0))
+
+    def test_push_lag_ages_current_backlog_not_replaced_backlog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            snapshot = {
+                'cursor_after': 1, 'latest_seq': 9, 'behind': 8,
+                'max_behind': 5, 'oldest_unprocessed_at': 1000.0,
+                'context_exhausted': None,
+            }
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
+                self.assertIsNone(sidecar.check_push_lag_now(now=1000.0))
+                # The cursor has made progress and the oldest current fact is 4s old.
+                snapshot.update(cursor_after=200, latest_seq=208, oldest_unprocessed_at=1060.0)
+                self.assertIsNone(sidecar.check_push_lag_now(now=1064.0))
+                ev = sidecar.check_push_lag_now(now=1121.0)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev['details']['elapsed_seconds'], 61.0)
+
+    def test_push_lag_ages_current_exhaustion_not_previous_exhaustion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            snapshot = {
+                'cursor_after': 1, 'latest_seq': 2, 'behind': 1,
+                'max_behind': 5, 'oldest_unprocessed_at': 1000.0,
+                'context_exhausted': {'seq': 2, 'at': 1000.0},
+            }
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
+                self.assertIsNone(sidecar.check_push_lag_now(now=1000.0))
+                snapshot.update(cursor_after=2, latest_seq=3, oldest_unprocessed_at=1030.0,
+                                context_exhausted={'seq': 3, 'at': 1030.0})
+                self.assertIsNone(sidecar.check_push_lag_now(now=1031.0))
+                ev = sidecar.check_push_lag_now(now=1061.0)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev['details']['elapsed_seconds'], 31.0)
 
     def test_push_lag_requires_sixty_seconds_before_critical_alert(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1039,6 +1094,37 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(ev['severity'], 'critical')
             self.assertEqual(ev['details']['context_exhausted'], {'seq': 11, 'at': 1000.0})
             self.assertGreaterEqual(ev['details']['elapsed_seconds'], 30.0)
+
+    def test_push_lag_detects_old_backlog_on_first_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            snapshot = {
+                'cursor_after': 1, 'latest_seq': 9, 'behind': 8,
+                'max_behind': 5, 'oldest_unprocessed_at': 1000.0,
+                'context_exhausted': {'seq': 2, 'at': 1000.0},
+            }
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
+                ev = sidecar.check_push_lag_now(now=1061.0)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev['details']['elapsed_seconds'], 61.0)
+            self.assertIn('8 lifecycle events', ev['summary'])
+            self.assertIn('context.exhausted unprocessed', ev['summary'])
+
+    def test_push_lag_uses_observed_duration_without_durable_timestamps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            snapshot = {
+                'cursor_after': 1, 'latest_seq': 9, 'behind': 8,
+                'max_behind': 5, 'oldest_unprocessed_at': None,
+                'context_exhausted': None,
+            }
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
+                self.assertIsNone(sidecar.check_push_lag_now(now=1000.0))
+                ev = sidecar.check_push_lag_now(now=1061.0)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev['details']['elapsed_seconds'], 61.0)
 
     def test_run_probes_includes_sustained_push_lag(self):
         with tempfile.TemporaryDirectory() as tmp:
