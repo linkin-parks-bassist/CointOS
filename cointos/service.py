@@ -143,6 +143,8 @@ def save_object(service, kind, body):
         body = spawning.normalize_providers(body)
     if kind in ('streams', 'subscriptions') and 'delivery_mode' in body:
         event_context.validate_delivery_mode(body['delivery_mode'])
+    if kind == 'subscriptions' and 'require_ack' in body and not isinstance(body['require_ack'], bool):
+        raise ValueError('require_ack must be a boolean')
     if kind == 'subscriptions' and body.get('action') not in (None, 'respawn','spawn'):
         raise ValueError('unsupported subscription action')
     with dbs.transaction(service['root']) as db:
@@ -209,8 +211,16 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
             if allowed_provs is not None and subscription.get('target'):
                 disclosure.require_route(db,event,subscription['target'],subscription.get('execution'))
             delivery = dbs.digest([subscription['id'], event['id']])
+            # Acknowledgement is opt-in per subscription. Sink and spawn
+            # subscriptions complete through their own receipts, so they never
+            # enter the replayable unacked queue.
+            ack_required = int(bool(subscription.get('require_ack')) and not subscription.get('sink')
+                               and not subscription.get('condition')
+                               and subscription.get('action') not in ('spawn','respawn'))
             db.execute('INSERT OR IGNORE INTO deliveries VALUES(?,?,?,?,?,?,?)',
                        (delivery, event['id'], subscription.get('target', 'sink:' + subscription.get('sink', '')), subscription['id'], 'pending', None, None))
+            if ack_required:
+                db.execute('INSERT OR IGNORE INTO delivery_acks(delivery,ack_required) VALUES(?,1)', (delivery,))
     return event
 
 
@@ -714,6 +724,115 @@ def wake_viewer(service, record):
     tasks[owner]=asyncio.create_task(show())
 
 
+def _delivery_addressed_to(row, subscription, actor):
+    """Acknowledged authority follows the subscription's receiving execution."""
+    execution = actor.get('execution')
+    if subscription.get('execution'):
+        return bool(execution) and execution == subscription['execution']
+    if row['target'] == '__interactive__':
+        return bool(execution) and execution == subscription.get('execution')
+    if actor.get('external') or actor.get('ephemeral'):
+        return False
+    return bool(actor.get('identity')) and actor['identity'] == row['target']
+
+
+def ack_event(service, actor, body):
+    """Acknowledge one subscription's delivered event, or a list of them."""
+    values = body.get('delivery_id', body.get('delivery_ids', body.get('id')))
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, list) or not values or any(not isinstance(value, str) or not value for value in values):
+        raise ValueError('delivery_id must be a non-empty string or a non-empty list of strings')
+    results = []
+    with dbs.transaction(service['root']) as db:
+        for delivery_id in dict.fromkeys(values):
+            row = db.execute('SELECT d.*, a.acked_at FROM deliveries d '
+                             'LEFT JOIN delivery_acks a ON a.delivery=d.id WHERE d.id=?',
+                             (delivery_id,)).fetchone()
+            if row is None:
+                raise ValueError('unknown delivery: ' + delivery_id)
+            subscription = dbs.get(db, 'subscriptions', row['subscription'])
+            if subscription is None:
+                raise ValueError('delivery subscription no longer exists: ' + delivery_id)
+            if not _delivery_addressed_to(row, subscription, actor):
+                raise ValueError('delivery belongs to another agent: ' + delivery_id)
+            if row['acked_at'] is not None:
+                results.append({'delivery_id': delivery_id, 'status': 'already_acked'})
+                continue
+            db.execute('INSERT INTO delivery_acks(delivery,ack_required,acked_at,ack_execution) '
+                       'VALUES(?,0,?,?) ON CONFLICT(delivery) DO UPDATE SET '
+                       'acked_at=excluded.acked_at,ack_execution=excluded.ack_execution',
+                       (delivery_id, time.time(), actor.get('execution')))
+            results.append({'delivery_id': delivery_id, 'status': 'acked'})
+    acked = [item['delivery_id'] for item in results if item['status'] == 'acked']
+    return {'acknowledged': acked, 'acked': acked, 'deliveries': results}
+
+
+def _ack_envelope(request, delivery_id):
+    """Make the ack token visible in the delivered event without mutating the event."""
+    if request.get('delivery_id') == delivery_id:
+        return request
+    request['delivery_id'] = delivery_id
+    line = ('Delivery ' + delivery_id + ': call ack_event(delivery_id="' + delivery_id
+            + '") after processing this event so it is not replayed.')
+    text = request.get('text')
+    request['text'] = (text + '\n\n' + line) if isinstance(text, str) and text else line
+    if isinstance(request.get('context'), dict):
+        request['context']['delivery_id'] = delivery_id
+    return request
+
+
+def _delivery_recipient(db, row, subscription):
+    """The execution currently responsible for a subscription, if any."""
+    if subscription.get('execution'):
+        job = dbs.get(db, 'ephemera', subscription['execution'])
+        if job is None:
+            return None
+        try:
+            return lifecycle.current_job(db, job)['id']
+        except (KeyError, ValueError):
+            return subscription['execution']
+    if row['target'] == '__interactive__':
+        return subscription.get('execution')
+    identity = dbs.get(db, 'identities', row['target'])
+    if identity is None or identity.get('state') != 'active':
+        return None
+    return identity.get('instance')
+
+
+def replay_unacked(service, *, restart=False):
+    """Requeue delivered-but-unacknowledged deliveries for a new/restarted execution."""
+    if not restart and not service.get('ack_replay_pending'):
+        # Cheap path: no unacked deliveries means nothing to consider.
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            row = db.execute("SELECT 1 FROM deliveries d JOIN delivery_acks a ON a.delivery=d.id "
+                             "WHERE a.ack_required=1 AND a.acked_at IS NULL AND d.status='accepted' LIMIT 1").fetchone()
+        if row is None:
+            return 0
+    restarted = bool(restart or service.pop('ack_replay_pending', False))
+    requeued = 0
+    with dbs.transaction(service['root']) as db:
+        rows = [dict(item) for item in db.execute(
+            "SELECT d.*, a.ack_execution, a.replay FROM deliveries d JOIN delivery_acks a ON a.delivery=d.id "
+            "WHERE a.ack_required=1 AND a.acked_at IS NULL AND d.status='accepted' ORDER BY d.rowid")]
+        for row in rows:
+            subscription = dbs.get(db, 'subscriptions', row['subscription'])
+            if subscription is None or not subscription.get('enabled', True):
+                continue
+            recipient = _delivery_recipient(db, row, subscription)
+            if recipient is None:
+                continue
+            if not restarted and row.get('ack_execution') == recipient:
+                continue
+            # A fresh request ID forces real redelivery even if the old
+            # execution still retains the previous input and request NULL
+            # rebuilds the projection for the new execution.
+            db.execute("UPDATE deliveries SET status='pending',request=NULL,error=NULL WHERE id=?", (row['id'],))
+            db.execute("UPDATE delivery_acks SET replay=COALESCE(replay,0)+1 WHERE delivery=?", (row['id'],))
+            requeued += 1
+    return requeued
+
+
 async def deliver(service, row):
     with contextlib.closing(dbs.connect(service['root'])) as db:
         configured = dbs.get(db, 'subscriptions', row['subscription'])
@@ -775,8 +894,10 @@ async def deliver(service, row):
             identity=dbs.require(db,'identities',row['target'])
         event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
         prior_request = json.loads(row['request']) if row['request'] else None
+        replay_count = row.get('replay') or 0
+        request_id = 'delivery_' + row['id'] + (':replay:' + str(replay_count) if replay_count else '')
         request=prior_request if prior_request else {
-            'id':'delivery_'+row['id'],'text':dbs.canonical({'identity':{'id':ephemeral['id'] if standalone_target else identity['id']},'event':event})}
+            'id':request_id,'text':dbs.canonical({'identity':{'id':ephemeral['id'] if standalone_target else identity['id']},'event':event})}
         recipient=subscription.get('execution',identity['instance'])
         if ephemeral:
             ephemeral = lifecycle.current_job(db, ephemeral)
@@ -898,6 +1019,7 @@ async def deliver(service, row):
                 if 'mode' in cached:request=cached
             if awaiting:request['mode']='inject'
             request['_recipient']=recipient
+            if subscription.get('require_ack'):_ack_envelope(request, row['id'])
             db.execute("UPDATE deliveries SET request=?,status='admitting' WHERE id=?",(dbs.canonical(request),row['id']))
         try:
             subject=ephemeral if subscription.get('execution') else identity
@@ -917,6 +1039,10 @@ async def deliver(service, row):
             raise
         with dbs.transaction(service['root']) as db:
             db.execute('UPDATE deliveries SET status=?,error=NULL WHERE id=?', ('accepted', row['id']))
+            if subscription.get('require_ack'):
+                db.execute('INSERT INTO delivery_acks(delivery,ack_required,ack_execution) VALUES(?,1,?) '
+                           'ON CONFLICT(delivery) DO UPDATE SET ack_required=1,ack_execution=excluded.ack_execution',
+                           (row['id'], recipient))
 
 
 
@@ -1034,13 +1160,14 @@ def event_subscriptions(service, actor, body, *, remove=False):
     filters=body.get('equals',{})
     if event_type is not None and not isinstance(event_type,str):raise ValueError('type must be text')
     if not isinstance(filters,dict):raise ValueError('equals must be a mapping')
-    options={key:body[key] for key in ('condition','result_stream','result_type','evaluator_backend','evaluator_station','delivery_mode') if key in body}
+    options={key:body[key] for key in ('condition','result_stream','result_type','evaluator_backend','evaluator_station','delivery_mode','require_ack') if key in body}
     if 'delivery_mode' in options:event_context.validate_delivery_mode(options['delivery_mode'])
+    if 'require_ack' in options and not isinstance(options['require_ack'], bool):raise ValueError('require_ack must be a boolean')
     if 'condition' in options:
         if not isinstance(options['condition'],str) or not options['condition'].strip():raise ValueError('condition must be nonempty text')
         if not isinstance(options.get('result_stream'),str):raise ValueError('condition needs a result_stream')
         if any(not isinstance(value,str) or not value for key,value in options.items()):raise ValueError('subscription options must be nonempty text')
-    elif options.keys()-{'delivery_mode'}:raise ValueError('evaluator options require a condition')
+    elif options.keys()-{'delivery_mode','require_ack'}:raise ValueError('evaluator options require a condition')
     semantic={key:value for key,value in options.items() if key in ('condition','result_stream','result_type')}
     with dbs.transaction(service['root']) as db:
         identity=dbs.require(db,'identities',actor['identity'])
@@ -1091,15 +1218,17 @@ def event_subscriptions(service, actor, body, *, remove=False):
             if stream=='user.messages':forced={'publisher':actor['execution'] if actor['ephemeral'] else identity['id']}
             if any(key in filters and filters[key]!=value for key,value in forced.items()):raise ValueError('event filter exceeds addressed stream grant')
             equals={**filters,**forced}
+            ack_option={'require_ack':True} if options.get('require_ack') else {}
             equivalent=next((row for row in existing if owned(row) and row['stream']==stream and row.get('type')==event_type
                 and row.get('equals',{})==equals and {key:row[key] for key in ('condition','result_stream','result_type') if key in row}==semantic
+                and bool(row.get('require_ack'))==bool(options.get('require_ack'))
                 and not row.get('action')),None)
             if equivalent:
                 equivalent.update(enabled=True,**options);prepared.append(equivalent);continue
             mandatory=next((row for row in existing if row['id']=='messages.'+actor['execution']),None)
             if actor['ephemeral'] and stream=='agent.messages' and not semantic and event_type in (None,'message.sent') and equals==forced and mandatory:
                 mandatory.update(options);prepared.append(mandatory);continue
-            key='events.'+dbs.digest([actor['execution'],stream,event_type,equals,*([semantic] if semantic else [])])
+            key='events.'+dbs.digest([actor['execution'],stream,event_type,equals,*([semantic] if semantic else []),*([ack_option] if ack_option else [])])
             row={'id':key,'stream':stream,'target':identity['id'],'enabled':True,'equals':equals,**options}
             if actor['ephemeral']:row['execution']=actor['execution']
             if event_type is not None:row['type']=event_type
@@ -1275,7 +1404,7 @@ async def tool(service, actor, name, body):
             from . import mcp as mcp_module
             allowed = {
                 'session_info', 'list_identities', 'list_backends', 'list_streams',
-                'send_message', 'inbox', 'emit_event',
+                'send_message', 'inbox', 'emit_event', 'ack_event',
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
                 'spawn_ephemeral', 'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
@@ -1335,6 +1464,9 @@ async def tool(service, actor, name, body):
             equals = body.get('equals') or {}
             if not isinstance(equals, dict):
                 raise ValueError('equals must be a JSON object')
+            require_ack = body.get('require_ack', False)
+            if not isinstance(require_ack, bool):
+                raise ValueError('require_ack must be a boolean')
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
             remove = (name == 'unsubscribe_events')
@@ -1346,7 +1478,8 @@ async def tool(service, actor, name, body):
                         raise ValueError('stream provider policy refuses subscription: ' + stream_name)
                     if stream_name.startswith('mailbox.'):
                         raise ValueError('mailbox streams are not agent inboxes')
-                    sub_id = 'extsub.' + dbs.digest([sender, stream_name, event_type or '', equals])[:24]
+                    sub_id = 'extsub.' + dbs.digest([sender, stream_name, event_type or '', equals,
+                                                     bool(require_ack)])[:24]
                     existing = dbs.get(db, 'subscriptions', sub_id)
                     if remove:
                         if existing and existing.get('execution') == sender:
@@ -1369,10 +1502,13 @@ async def tool(service, actor, name, body):
                             'enabled': True,
                             **({'type': event_type} if event_type else {}),
                             **({'equals': equals} if equals else {}),
+                            **({'require_ack': True} if require_ack else {}),
                         }
                         dbs.put(db, 'subscriptions', sub_id, rec)
                         updated.append(rec)
             return {'subscriptions': updated}
+        if name == 'ack_event':
+            return ack_event(service, actor, body)
         if name == 'inbox':
             after = body.get('after', 0) or 0
             loc = actor.get('locality', 'hosted')
@@ -1591,6 +1727,8 @@ async def tool(service, actor, name, body):
         if service.get('wake'):service['wake'].set()
         _notify_sources(service)
         return result
+    if name == 'ack_event':
+        return ack_event(service, actor, body)
     for provider,adapter,catalog in providers:
         if name in {item['name'] for item in catalog}:
             with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -2581,6 +2719,7 @@ async def _reconcile_accepted_delivery(service, row_id, recipient, request_id):
     if any(item.get('id') == request_id for item in observed['requests']):
         with dbs.transaction(service['root']) as db:
             db.execute("UPDATE deliveries SET status='accepted',error=NULL WHERE id=?", (row_id,))
+            db.execute("UPDATE delivery_acks SET ack_execution=? WHERE delivery=?", (recipient, row_id))
         return True, observed
     return False, observed
 
@@ -2609,7 +2748,12 @@ def _clear_delivery_backoff(service, delivery_id=None):
 
 
 def _pending_deliveries(db, exclude=None):
-    rows = [dict(row) for row in db.execute("SELECT * FROM deliveries WHERE status IN ('pending','uncertain') ORDER BY rowid")]
+    rows = [dict(row) for row in db.execute(
+        "SELECT d.*, COALESCE(a.replay,0) AS replay FROM deliveries d "
+        "LEFT JOIN delivery_acks a ON a.delivery=d.id "
+        "WHERE d.status IN ('pending','uncertain') "
+        "AND NOT EXISTS (SELECT 1 FROM delivery_acks x WHERE x.delivery=d.id AND x.acked_at IS NOT NULL) "
+        "ORDER BY d.rowid")]
     if exclude:
         rows = [row for row in rows if row['id'] not in exclude]
     subs = {item['id']: item for item in dbs.objects(db, 'subscriptions')}
@@ -2685,6 +2829,9 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
                 dbs.put(db,'service_status','runtime_poll',{'ok':False,'error':str(error),'at':time.time()})
     if poll:
         await sources_tick(service)
+    # Replay happens after runtime reconciliation so a context-exhaustion
+    # replacement's new execution is already visible as the recipient.
+    replay_unacked(service)
     with contextlib.closing(dbs.connect(service['root'])) as db:
         pending,subscriptions=_pending_deliveries(db)
     attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
@@ -3077,7 +3224,12 @@ async def handle(request):
             with contextlib.closing(dbs.connect(service['root'])) as db:return web.json_response(dbs.objects(db,'control_intents'))
         if parts == ['deliveries']:
             with contextlib.closing(dbs.connect(service['root'])) as db:
-                return web.json_response([dict(row) for row in db.execute('SELECT * FROM deliveries ORDER BY rowid')])
+                return web.json_response([dict(row) for row in db.execute(
+                    "SELECT d.*, COALESCE(a.ack_required,0) AS ack_required, a.acked_at, "
+                    "a.ack_execution, COALESCE(a.replay,0) AS replay, "
+                    "CASE WHEN a.delivery IS NULL THEN NULL WHEN a.acked_at IS NULL THEN 'unacked' "
+                    "ELSE 'acked' END AS ack_status FROM deliveries d "
+                    "LEFT JOIN delivery_acks a ON a.delivery=d.id ORDER BY d.rowid")])
         if parts==['identities'] and request.method=='GET':
             with contextlib.closing(dbs.connect(service['root'])) as db:identities=dbs.objects(db,'identities')
             async def _identity_view(identity):
@@ -3391,6 +3543,7 @@ def application(root, config, url):
             owner.close()
             raise RuntimeError('another controller owns this state root') from None
         service['owner_lock'] = owner
+        service['ack_replay_pending'] = True
         with dbs.transaction(root) as db:
             db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
             db.execute("UPDATE deliveries SET status='uncertain',error='controller stopped during outbound delivery' WHERE status='sending'")
