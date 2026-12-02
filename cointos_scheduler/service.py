@@ -684,6 +684,11 @@ async def dispatch_pool(service, name):
                             holder = None
                         continue
                     item['paused'] = instance['state'] == 'paused'
+                    # Boost only until the first decode token exists. A fresh
+                    # job (native None) still needs its whole prompt prefilled.
+                    item['initial_prefill'] = bool(
+                        item['backend'].get('mode') == 'step' and item['backend'].get('location') == 'local'
+                        and not (item.get('native') or {}).get('generated'))
         except Exception as error:
             service['last_pool_error'] = str(error)
             await asyncio.sleep(service['config']['poll_seconds'])
@@ -1621,7 +1626,7 @@ def scheduling_tier(service, instance):
 def application(root, config, url):
     root = store.initialize(root)
     migrate_local_only(root)
-    config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, **config}
+    config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, 'max_concurrent_local': 4, **config}
     if 'external_client_weight' in config:
         scheduler.validate(0, config['external_client_weight'])
     if config.get('opencode_discovery'):

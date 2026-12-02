@@ -56,6 +56,15 @@ def verify(tokens):
     return tokens
 
 
+def _prefill_chunk(config, state):
+    read = config.get('read_chunk_tokens', 1024)
+    if state and state.get('generated'):
+        return read
+    # Initial prefill ingests the prompt in large batches; the bounded lottery
+    # share keeps decoders running while it does.
+    return config.get('initial_prefill_chunk_tokens', max(read * 4, 4096))
+
+
 def manifest(config):
     path = Path(config['cache_directory'])
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -192,14 +201,15 @@ def step(config, ident, body, state):
                 raise RuntimeError('restored cache disagrees with its token identity')
     reading = len(held) < len(tokens)
     if reading:
-        end = min(len(tokens), len(held) + config.get('read_chunk_tokens', 1024))
+        chunk = _prefill_chunk(config, state)
+        end = min(len(tokens), len(held) + chunk)
         boundaries = [value for value in (state.get('shared', 0), state.get('retained', 0), state.get('prompt_guard',0))
             if len(held) < value < end]
         if boundaries:
             end = min(boundaries)
         try:
             progress=call(config, 'prefill', lane=lane, tokens=tokens[:end], held=len(held),
-                          max_input_tokens=config.get('read_chunk_tokens', 1024),
+                          max_input_tokens=chunk,
                           **({'keep_prefix':end==state.get('prompt_guard')} if info.get('prompt_guard') else {}))
         except RuntimeError as error:
             from .native_http import CacheLost

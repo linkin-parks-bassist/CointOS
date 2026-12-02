@@ -158,6 +158,24 @@ class SnapshotManager:
 
         return spilled
 
+    def get(self, key: str) -> bytes | None:
+        """Return snapshot bytes, promoting a disk snapshot back into RAM for reuse."""
+        key = self._validate_key(key)
+        ram_path = self._ram.get(key)
+        if ram_path is not None and ram_path.is_file():
+            self._ram.move_to_end(key)
+            return ram_path.read_bytes()
+        self._ram.pop(key, None)
+
+        disk_path = self._disk.get(key)
+        if disk_path is None or not disk_path.is_file():
+            self._disk.pop(key, None)
+            return None
+        promoted = self.promote(key)
+        if promoted is None:
+            return None
+        return promoted.read_bytes()
+
     def promote(self, key: str) -> Path | None:
         """Promote a disk snapshot back into RAM, spilling older LRU entries if needed."""
         key = self._validate_key(key)
