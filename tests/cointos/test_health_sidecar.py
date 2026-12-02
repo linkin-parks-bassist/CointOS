@@ -209,6 +209,36 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertIn('k_live', sidecar._active_agents)
             self.assertIn('k_live', sidecar._active_units)
 
+    def test_spawn_agent_prompt_warns_against_unbounded_inference_fetchall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=False)
+            captured: dict = {}
+
+            class FakeProc:
+                pid = 4242
+
+                def poll(self):
+                    return None
+
+            def fake_build(event, prompt):
+                captured['prompt'] = prompt
+                return ['echo', 'ok']
+
+            event = {
+                'id': 'health_test_sqlite',
+                'type': 'inference.kv_cache_miss',
+                'target': 'local',
+                'severity': health_sidecar.SEVERITY_HIGH,
+                'summary': 'KV cache miss',
+                'details': {},
+            }
+            with patch.object(health_sidecar, 'build_diag_command', side_effect=fake_build), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=FakeProc()):
+                spawned = sidecar._launch_neon('inference.kv_cache_miss:local', event)
+            self.assertTrue(spawned)
+            self.assertIn("kind='metrics'", captured['prompt'])
+            self.assertIn("never fetchall() on kind='inference'", captured['prompt'])
+
 
     def test_hanging_requests_and_stuck_deliveries_detection(self):
         with tempfile.TemporaryDirectory() as tmp:

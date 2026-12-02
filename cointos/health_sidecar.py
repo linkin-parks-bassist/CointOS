@@ -1107,7 +1107,7 @@ class HealthSidecar:
             f"Event details:\n{json.dumps(event['details'], indent=2)}\n\n"
             "Instructions:\n"
             f"1. Your persistent private knowledge tree is `local:` ({self.knowledge_dir}). Check it first for prior incidents/patterns and update it with durable findings.\n"
-            f"2. Diagnose the root cause using journalctl, /proc, free -h, and read-only SQLite inspection of CointOS state. CointOS repo path: {REPO_DIR}.\n"
+            f"2. Diagnose the root cause using journalctl, /proc, free -h, and bounded read-only SQLite inspection of CointOS state (prefer kind='metrics' or ORDER BY rowid DESC LIMIT N; never fetchall() on kind='inference', which is multi-GiB and trips cgroup MemoryHigh). CointOS repo path: {REPO_DIR}.\n"
             "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
             "A clean systemd stop is not authorization for maintenance. Never suppress an outage because another agent or benchmark stopped a service. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
