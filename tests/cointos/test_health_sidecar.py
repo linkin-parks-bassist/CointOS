@@ -107,6 +107,41 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(misses[0]['prev_prompt_tokens'], 20000)
             self.assertEqual(misses[0]['idle_seconds'], 60.0)
 
+    def test_kv_cache_miss_slow_turn_reports_true_idle_time(self):
+        """A slow turn's own duration is not idle time between turns."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db_path)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('metrics', 'prev', json.dumps({
+                    'location': 'local', 'backend': 'local_gamma',
+                    'instance': 'pers2', 'prompt_tokens': 54000, 'cached_tokens': 53700,
+                    'cache_reuse_ratio': 0.994, 'recorded_at': 1000.0,
+                })),
+            )
+            conn.commit()
+            wm, _ = health_sidecar.check_kv_cache_misses(db_path, 0)
+
+            # This turn started 2s after the previous one ended but took 1200s, so both
+            # turns' recorded_at timestamps are 1202s apart. It must still alert.
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('metrics', 'slow_miss', json.dumps({
+                    'location': 'local', 'backend': 'local_gamma',
+                    'instance': 'pers2', 'prompt_tokens': 57000, 'cached_tokens': 0,
+                    'cache_reuse_ratio': 0.0, 'wall_seconds': 1200.0,
+                    'native_prefill_tokens': 60000, 'recorded_at': 2202.0,
+                })),
+            )
+            conn.commit()
+            conn.close()
+
+            _, misses = health_sidecar.check_kv_cache_misses(db_path, wm)
+            self.assertEqual([m['metric_id'] for m in misses], ['slow_miss'])
+            self.assertEqual(misses[0]['idle_seconds'], 2.0)
+
     def test_emit_writes_durable_jsonl_and_enforces_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=600.0, dry_run=True)

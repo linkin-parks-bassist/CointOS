@@ -796,7 +796,12 @@ def check_kv_cache_misses(
                 cur_ts = item.get("recorded_at")
                 prev_ts = prev_item.get("recorded_at")
                 if isinstance(cur_ts, (int, float)) and isinstance(prev_ts, (int, float)):
-                    idle_seconds = float(cur_ts - prev_ts)
+                    # recorded_at is end-of-turn, so idle time is measured from this turn's
+                    # start. Using both end times would count a slow turn's own duration as
+                    # idle and silently suppress genuinely slow-turn misses past the limit.
+                    wall = item.get("wall_seconds")
+                    turn_start = cur_ts - wall if isinstance(wall, (int, float)) and wall > 0 else cur_ts
+                    idle_seconds = max(0.0, float(turn_start - prev_ts))
                     if idle_seconds > max_idle_seconds:
                         # Cold episode start after continuation_seconds idle expiry.
                         continue
