@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T12:17:26+00:00"
+revised_at: "2026-12-02T12:27:14+00:00"
 ---
 
 Setting `"opencode_discovery": true` (or a dict with XDG/binary/provider overrides) in a profile's scheduler config discovers all models available in the user's OpenCode installation via `opencode --standalone models` at controller startup, and `POST /backends/discover` refreshes them live without restarting `cointos-scheduler`.
@@ -11,6 +11,6 @@ Workers keep an isolated `data/opencode/opencode.db`; sessions, message history,
 
 When the native server stops, `worker._reconcile_credentials` calls `discovery.reconcile_credential`. It adopts the worker's refreshed row back into the canonical database only when the canonical row still matches the captured baseline digest, using a `BEGIN IMMEDIATE` compare-and-swap. If another writer advanced canonical first, it returns `canonical-advanced` and leaves canonical untouched. This repairs stale clobber and stale-worker overwrite in both directions.
 
-The CAS guard is deliberately bounded: it does not serialize refreshes while multiple workers are live and therefore does not eliminate OAuth refresh-token forks. OpenCode 2.4.1 has no configurable shared credential store; `/api/credential` addresses only the receiving server's own database. The supported in-process candidate for a single refresh authority is the plugin v2 `IntegrationOAuthMethodRegistration.refresh(credential)` hook in `@opencode-ai/plugin`; cross-instance single-flight refresh still needs one broker that publishes rotated credentials before consumers redeem them.
+The CAS guard is deliberately bounded: it does not serialize refreshes while multiple workers are live and therefore does not eliminate OAuth refresh-token forks. The undeployed single-writer design, enrollment lineage, durable attempt marker, and publication CAS are owned by [the OpenCode OAuth refresh authority](../../../the/opencode/oauth/refresh/authority/work.md). It uses `cointos_scheduler/oauth_authority.py` and `plugins/oauth-authority`, requires a native refresh-only hook, and must cover normal OpenCode plus every enrolled worker before it can be called safe. OpenCode 2.4.1 still has no configurable shared credential store; `/api/credential` addresses only the receiving server's own database.
 
 Evidence: `cointos_scheduler/discovery.py`, `cointos_scheduler/model.py`, `cointos_scheduler/worker.py`, `cointos_scheduler/service.py`; `tests/scheduler/test_opencode_discovery.py` covers stale-target no-clobber, racing-native-refresh no-clobber, fail-closed account mismatch, CAS adoption, canonical-advanced refusal, unchanged-worker refusal, worker reconciliation wiring, and the original discovery/worker settings tests. These are mechanism tests; they do not establish sustained concurrent-refresh safety or live provider outage recovery.
