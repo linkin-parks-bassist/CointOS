@@ -1,5 +1,6 @@
 """A healthy info endpoint must not conceal a wedged serialized inference gate."""
 import asyncio
+import subprocess
 import threading
 import unittest
 from unittest.mock import patch
@@ -53,6 +54,32 @@ class EngineHealthTests(unittest.IsolatedAsyncioTestCase):
              patch.object(engine.subprocess,'run') as recycle:
             with self.assertRaises(RuntimeError):engine.supervise(config,stop)
             recycle.assert_not_called()
+
+
+    def test_failed_container_start_backs_off_then_caps(self):
+        self.assertEqual([engine.retry_delay({},n,False) for n in (1,2,3,4,5,6,9)],[3,6,12,24,48,60,60])
+        self.assertEqual(engine.retry_delay({'retry_seconds':1,'retry_max_seconds':10},6,False),10)
+        self.assertEqual(engine.retry_delay({},7,True),3)
+        self.assertEqual(engine.retry_delay({'poll_seconds':5},3,True),5)
+
+    def test_main_delays_recreate_while_container_is_exited(self):
+        class FakeStop:
+            def __init__(self):self.delays=[]
+            def is_set(self):return len(self.delays)>=3
+            def wait(self,delay):self.delays.append(delay)
+        fake=FakeStop()
+        import sys,tempfile
+        from pathlib import Path
+        with tempfile.NamedTemporaryFile('w',suffix='.json',delete=False) as handle:
+            handle.write('{"container":"generated-engine"}');path=handle.name
+        with patch.object(sys,'argv',['engine','--config',path]),patch.object(engine.threading,'Event',lambda:fake), \
+             patch.object(engine,'supervise',side_effect=RuntimeError('refusing to pin')), \
+             patch.object(engine,'state',return_value={'State':{'Running':False}}), \
+             patch.object(engine.subprocess,'run') as podman:
+            engine.main()
+            self.assertEqual(fake.delays,[3,6,12])
+        podman.assert_called_with(['podman','stop','--time','60','generated-engine'],stdout=subprocess.DEVNULL)
+        Path(path).unlink()
 
 
 if __name__=='__main__':unittest.main()

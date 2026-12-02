@@ -51,6 +51,15 @@ def control_health(config):
             raise RuntimeError('native control health probe failed')
 
 
+def retry_delay(config,failures,running):
+    """Seconds before the next attempt. A running container is still loading or
+    being probed, so poll quickly; an exited one failed to start (a deterministic
+    pin refusal, for example), so back off exponentially instead of recreating it
+    in a hot loop."""
+    if running:return config.get('poll_seconds',3)
+    return min(config.get('retry_max_seconds',60),config.get('retry_seconds',3)*2**max(0,failures-1))
+
+
 def supervise(config, stop):
     ensure(config)
     status=info(config)  # Readiness may take several probes while model weights load.
@@ -71,12 +80,18 @@ def main():
     args=parser.parse_args();config=json.loads(args.config.expanduser().read_text());stop=threading.Event()
     for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
     try:
+        failures=0
         while not stop.is_set():
             try:
                 supervise(config,stop)
+                failures=0;delay=config.get('poll_seconds',3)
             except Exception as error:
                 print(f'Inference service retrying: {type(error).__name__}: {error}',flush=True)
-            stop.wait(3)
+                try:running=bool((state(config['container']) or {}).get('State',{}).get('Running'))
+                except Exception:running=False
+                failures=0 if running else failures+1
+                delay=retry_delay(config,failures,running)
+            stop.wait(delay)
     finally:
         subprocess.run(['podman','stop','--time','60',config['container']],stdout=subprocess.DEVNULL)
 
