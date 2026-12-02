@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T12:01:02+00:00"
+revised_at: "2026-12-02T12:09:28+00:00"
 ---
 
-Verify the hosted standard tier live: after a fresh OpenCode session, confirm `list_backends` shows `openai/gpt-6.1-sol`, that an omitted-backend spawn outside `~/Work` selects it, and that `cointelprofessional` selects `github-copilot/claude-sonnet-5.5`. Move that station's `hosted_default`/`hosted_providers` (written straight into the database) into its source of record, and link `how/to/route/subagents.md` from the external-session spawn leaf after shortening it.
+Establish canonical OAuth refresh ownership for isolated workers and verify concurrent refresh behavior without copying sessions or unrelated credentials. Then qualify default routing in a fresh session: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
@@ -23,7 +23,7 @@ Design granular priority configuration beyond the `identities`/`interactive`/`ep
 
 Obtain hosted backends' context and output sizes from the provider instead of the 131072/32768 discovery guess, once David picks the source (why/must/cointos/and/opencode/report/the/same/token/and/context/numbers.md). Then unify the default output limit used by `local_client.py`, `control_socket.py` and `discovery.py`, and check whether OpenCode `small_model` requests can become the instance's latest usage read by rollover.
 
-Complete privileged installation and live verification of the root-owned health guardian; installation is blocked because the remote operator cannot complete desktop sudo authentication. Reconcile the health sidecar's separately access-controlled private knowledge tree to remove the invalid clean-stop/benchmark outage exemption. Add authenticated bounded maintenance policy only if explicitly requested; clean systemd stops do not authorize suppressed monitoring.
+Complete privileged installation and live verification of the root-owned health guardian; installation is blocked because the remote operator cannot complete desktop sudo authentication. Add authenticated bounded maintenance policy only if explicitly requested; clean systemd stops do not authorize suppressed monitoring.
 
 Verify the remaining clean-break rename paths on the next live session: confirm Codex spawns `cointos.codex_mcp` and a fresh ephemeral runs under `cointos_scheduler.worker`.
 
