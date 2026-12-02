@@ -71,6 +71,66 @@ PROBE_STREAM = "system.health.probe"
 PSI_STALL_THRESHOLD_US = 500_000
 PSI_WINDOW_US = 2_000_000
 
+# Alert priority tiers (critical > high > advisory). The tier decides both
+# escalation (critical outages must never be cooldown-suppressed) and the
+# anti-spam policy (advisory alerts keep their long floor).
+SEVERITY_CRITICAL = "critical"
+SEVERITY_HIGH = "high"
+SEVERITY_ADVISORY = "advisory"
+PRIORITY_TIERS = {SEVERITY_CRITICAL: 3, SEVERITY_HIGH: 2, SEVERITY_ADVISORY: 1}
+
+# Advisory alerts deliberately keep their long anti-spam floor.
+ADVISORY_EVENT_TYPES = frozenset({"inference.kv_cache_miss", "memory.high"})
+
+# A persistent identity (coin) at or above either threshold is high-priority:
+# an outage affecting it is elevated to critical.
+CRITICAL_IDENTITY_WEIGHT = 500.0
+CRITICAL_IDENTITY_PRIORITY = 500
+DEFAULT_IDENTITY_WEIGHT = 1000.0
+
+# Losing one of these services is a core outage regardless of any identity map.
+CORE_SERVICE_TARGETS = frozenset({"cointos", "cointos-scheduler", "halogen"})
+CORE_OUTAGE_EVENT_TYPES = frozenset({
+    "service.unresponsive",
+    "service.wedged",
+    "service.down",
+    "service.crashed",
+    "service.failed",
+})
+
+# Sustained push-loop lag detection.
+PUSH_LAG_EVENT_TYPE = "pipeline.push_lag"
+PUSH_LAG_MAX_BEHIND = 5
+PUSH_LAG_SUSTAINED_SECONDS = 60.0
+PUSH_LAG_EXHAUSTED_SUSTAINED_SECONDS = 30.0
+
+# A critical diagnostic that dies immediately must not respawn in a tight loop.
+CRITICAL_CRASH_FLOOR_SECONDS = 30.0
+
+# Mirror of cointos_scheduler.lifecycle_push.LIFECYCLE_KINDS. Kept local so the
+# sidecar stays deployable without importing the scheduler package.
+LIFECYCLE_KINDS = frozenset({
+    "request.accepted",
+    "request.running",
+    "request.complete",
+    "request.interrupted",
+    "request.cancelled",
+    "request.exhausted",
+    "instance.pause",
+    "instance.resume",
+    "instance.stop",
+    "instance.delete",
+    "instance.complete",
+    "instance.wait",
+    "instance.configuration",
+    "instance.backend",
+    "session.rotated",
+    "daemon.failed",
+    "daemon.died",
+    "daemon.ready",
+    "context.exhausted",
+})
+
 JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
     (
         "inference.model_reloaded",
@@ -436,6 +496,208 @@ def check_runtime_push_status(events_db: Path) -> tuple[bool, str]:
         return True, "unreadable"
 
 
+def priority_rank(severity: str) -> int:
+    """Return the numeric rank of an alert tier (critical > high > advisory)."""
+    return PRIORITY_TIERS.get(severity, 0)
+
+
+def _read_sqlite_rows(path: Path, query: str, args: tuple = ()) -> list[tuple]:
+    if not path.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            return conn.execute(query, args).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return []
+
+
+def _numeric(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def high_priority_identities(
+    events_db: Path,
+    runtime_db: Path | None = None,
+    *,
+    min_weight: float = CRITICAL_IDENTITY_WEIGHT,
+    min_priority: int = CRITICAL_IDENTITY_PRIORITY,
+) -> dict[str, dict]:
+    """Return target aliases for persistent/high-priority identities (read-only).
+
+    Reads durable identity definitions from cointos (`objects` kind='identities')
+    and live instance records from cointos-scheduler (`records` kind='instances').
+    An identity qualifies when its resolved weight or configured priority is at
+    or above the critical threshold. Aliases include the identity id, its runtime
+    instance id, and its name/title so an outage can be matched however it is
+    reported.
+    """
+    found: dict[str, dict] = {}
+
+    def _add(record_id: str, body: dict, *, default_weight: float | None) -> None:
+        if not isinstance(body, dict):
+            return
+        definition = body.get("definition") if isinstance(body.get("definition"), dict) else body
+        state = body.get("state")
+        if state in ("deleted", "stopped"):
+            return
+        weight = _numeric(definition.get("weight"))
+        priority = _numeric(definition.get("priority")) or 0.0
+        if weight is None and default_weight is not None:
+            weight = default_weight
+        if weight is None and priority <= 0:
+            return
+        if not ((weight is not None and weight >= min_weight) or priority >= min_priority):
+            return
+        entry = {
+            "id": record_id,
+            "weight": weight,
+            "priority": int(priority),
+            "state": state,
+        }
+        aliases = {
+            record_id,
+            body.get("instance"),
+            definition.get("instance"),
+            definition.get("name"),
+            definition.get("title"),
+            body.get("title"),
+        }
+        if record_id.startswith("identity:"):
+            aliases.add(record_id.split(":", 1)[1])
+        for alias in aliases:
+            if isinstance(alias, str) and alias:
+                found.setdefault(alias, entry)
+
+    for record_id, raw in _read_sqlite_rows(
+        events_db, "SELECT id, body FROM objects WHERE kind='identities'"
+    ):
+        try:
+            body = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        _add(str(record_id), body, default_weight=DEFAULT_IDENTITY_WEIGHT)
+
+    if runtime_db is not None:
+        for record_id, raw in _read_sqlite_rows(
+            runtime_db, "SELECT id, body FROM records WHERE kind='instances'"
+        ):
+            try:
+                body = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            default_weight = DEFAULT_IDENTITY_WEIGHT if str(record_id).startswith("identity:") else None
+            _add(str(record_id), body, default_weight=default_weight)
+
+    return found
+
+
+def is_high_priority_target(
+    target: str,
+    identities: dict[str, dict],
+    details: dict | None = None,
+) -> bool:
+    """True when an alert target or its details reference a high-priority identity."""
+    candidates = {target}
+    if isinstance(details, dict):
+        for field_name in ("identity", "execution", "instance"):
+            value = details.get(field_name)
+            if isinstance(value, str) and value:
+                candidates.add(value)
+    return bool(candidates & identities.keys())
+
+
+def is_critical_outage(
+    event_type: str,
+    target: str,
+    identities: dict[str, dict],
+    details: dict | None = None,
+) -> bool:
+    """Classify an alert as critical (core service, push lag, or priority identity)."""
+    if event_type == PUSH_LAG_EVENT_TYPE:
+        return True
+    if event_type in CORE_OUTAGE_EVENT_TYPES and target in CORE_SERVICE_TARGETS:
+        return True
+    return is_high_priority_target(target, identities, details)
+
+
+def check_push_lag(
+    events_db: Path,
+    runtime_db: Path,
+    *,
+    max_behind: int = PUSH_LAG_MAX_BEHIND,
+) -> dict | None:
+    """Compare cointos' durable push cursor with the scheduler's lifecycle sequence.
+
+    Returns None when either database is absent, the cursor is unset, or the
+    scheduler has no lifecycle events yet. Otherwise returns a snapshot with the
+    cursor position, latest lifecycle seq, how many lifecycle events are
+    unprocessed, and whether an unprocessed `context.exhausted` is pending.
+    """
+    if not events_db.is_file() or not runtime_db.is_file():
+        return None
+    rows = _read_sqlite_rows(
+        events_db,
+        "SELECT body FROM objects WHERE kind='runtime_cursors' AND id='push'",
+    )
+    if not rows:
+        return None
+    try:
+        cursor_body = json.loads(rows[0][0])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(cursor_body, dict):
+        return None
+    after = cursor_body.get("after")
+    if isinstance(after, bool) or not isinstance(after, int):
+        return None
+
+    ordered = tuple(sorted(LIFECYCLE_KINDS))
+    placeholders = ",".join("?" for _ in ordered)
+    latest_rows = _read_sqlite_rows(
+        runtime_db,
+        f"SELECT MAX(seq), MIN(at) FROM events WHERE kind IN ({placeholders})",
+        ordered,
+    )
+    latest_seq = latest_rows[0][0] if latest_rows else None
+    if latest_seq is None:
+        return None
+    latest_seq = int(latest_seq)
+
+    unprocessed = _read_sqlite_rows(
+        runtime_db,
+        f"SELECT MIN(at) FROM events WHERE seq > ? AND kind IN ({placeholders})",
+        (after, *ordered),
+    )
+    oldest_at = unprocessed[0][0] if unprocessed else None
+    if not isinstance(oldest_at, (int, float)):
+        oldest_at = None
+
+    exhausted_rows = _read_sqlite_rows(
+        runtime_db,
+        "SELECT seq, at FROM events WHERE kind='context.exhausted' AND seq > ? "
+        "ORDER BY seq LIMIT 1",
+        (after,),
+    )
+    context_exhausted = None
+    if exhausted_rows:
+        context_exhausted = {"seq": int(exhausted_rows[0][0]), "at": exhausted_rows[0][1]}
+
+    behind = max(0, latest_seq - after)
+    return {
+        "cursor_after": after,
+        "latest_seq": latest_seq,
+        "behind": behind,
+        "max_behind": max_behind,
+        "oldest_unprocessed_at": oldest_at,
+        "context_exhausted": context_exhausted,
+    }
+
+
 def probe_http(url: str, token: str | None = None, timeout: float = 5.0) -> tuple[bool, str]:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     req = urllib.request.Request(url, headers=headers)
@@ -646,6 +908,10 @@ class HealthSidecar:
         min_mem_avail_gb: float = 12.0,
         dry_run: bool = False,
         max_concurrent_agents: int = 2,
+        events_db: Path | None = None,
+        runtime_db: Path | None = None,
+        min_priority_weight: float = CRITICAL_IDENTITY_WEIGHT,
+        min_priority_value: int = CRITICAL_IDENTITY_PRIORITY,
     ) -> None:
         self.state_dir = state_dir
         self.knowledge_dir = ensure_knowledge_tree(state_dir)
@@ -662,13 +928,23 @@ class HealthSidecar:
         self.min_mem_avail_gb = min_mem_avail_gb
         self.dry_run = dry_run
         self.max_concurrent_agents = max_concurrent_agents
+        self.events_db = events_db if events_db is not None else DEFAULT_EVENTS_DB
+        self.runtime_db = runtime_db if runtime_db is not None else DEFAULT_RUNTIME_DB
+        self.min_priority_weight = min_priority_weight
+        self.min_priority_value = min_priority_value
         self._lock = threading.Lock()
         self._unresponsive_since: dict[str, float] = {}
         self._wedged_since: dict[str, float] = {}
         self._stuck_delivery_since: dict[str, float] = {}
         self._push_broken_since: float | None = None
+        self._push_lag_since: float | None = None
+        self._push_exhausted_since: float | None = None
         self._active_agents: dict[str, subprocess.Popen] = {}
         self._active_units: dict[str, str] = {}
+        self._active_severities: dict[str, str] = {}
+        self._agent_started: dict[str, float] = {}
+        self._critical_crash_floor: dict[str, float] = {}
+        self._high_priority_cache: tuple[float, dict[str, dict]] | None = None
         self._state = self._load_state()
 
     def _load_state(self) -> dict:
@@ -725,33 +1001,102 @@ class HealthSidecar:
             pass
 
     def _reap_agents(self) -> None:
+        now = time.time()
         for key in list(self._active_agents):
             proc = self._active_agents[key]
             if proc.poll() is not None:
                 LOG.info("Diagnostic Neon for %s exited (rc=%s).", key, proc.returncode)
                 self._active_agents.pop(key, None)
                 unit = self._active_units.pop(key, None)
+                severity = self._active_severities.pop(key, None)
+                started = self._agent_started.pop(key, None)
+                if (
+                    severity == SEVERITY_CRITICAL
+                    and proc.returncode not in (0, None)
+                    and started is not None
+                    and (now - started) < CRITICAL_CRASH_FLOOR_SECONDS
+                ):
+                    # A diagnostic that dies immediately gets a short anti-tight-loop
+                    # floor, never a normal alert cooldown.
+                    self._critical_crash_floor[key] = now + CRITICAL_CRASH_FLOOR_SECONDS
+                    LOG.info("Critical diagnostic for %s crashed in %.1fs; next spawn in %.0fs.",
+                             key, now - started, CRITICAL_CRASH_FLOOR_SECONDS)
+                elif key in self._critical_crash_floor and self._critical_crash_floor[key] <= now:
+                    self._critical_crash_floor.pop(key, None)
                 if unit:
                     _stop_diag_scope(unit)
 
-    _ADVISORY_TYPES = frozenset({"inference.kv_cache_miss", "memory.high"})
+    _ADVISORY_TYPES = ADVISORY_EVENT_TYPES
+
+    def _high_priority_targets(self, now: float | None = None) -> dict[str, dict]:
+        ts = time.time() if now is None else now
+        if self._high_priority_cache is not None and (ts - self._high_priority_cache[0]) < 30.0:
+            return self._high_priority_cache[1]
+        identities = high_priority_identities(
+            self.events_db,
+            self.runtime_db,
+            min_weight=self.min_priority_weight,
+            min_priority=self.min_priority_value,
+        )
+        self._high_priority_cache = (ts, identities)
+        return identities
+
+    def _effective_severity(
+        self,
+        event_type: str,
+        target: str,
+        severity: str,
+        details: dict | None = None,
+        *,
+        now: float | None = None,
+    ) -> str:
+        """Elevate priority outages to critical; advisory alerts keep their tier."""
+        if event_type in ADVISORY_EVENT_TYPES:
+            return severity
+        if severity == SEVERITY_CRITICAL:
+            return severity
+        if is_critical_outage(event_type, target, self._high_priority_targets(now), details):
+            return SEVERITY_CRITICAL
+        return severity
 
     def _launch_neon(self, key: str, event: dict) -> bool:
         self._reap_agents()
         now = time.time()
-        last_spawn = float(self._state.get("last_spawn_at", 0.0))
-        last_spawn_type = str(self._state.get("last_spawn_type", ""))
-        bypass_advisory_cooldown = (
-            event.get("type") not in self._ADVISORY_TYPES
-            and last_spawn_type in self._ADVISORY_TYPES
-        )
-        if not bypass_advisory_cooldown and (now - last_spawn) < self.global_spawn_cooldown_seconds:
-            LOG.info("Skipping diagnostic spawn for %s (global spawn cooldown %.0fs remaining).",
-                     key, self.global_spawn_cooldown_seconds - (now - last_spawn))
+        severity = event.get("severity")
+        critical = severity == SEVERITY_CRITICAL
+        if key in self._active_agents:
+            LOG.info("Skipping diagnostic spawn for %s (diagnostic already active).", key)
             return False
-        if key in self._active_agents or len(self._active_agents) >= self.max_concurrent_agents:
-            LOG.info("Skipping diagnostic spawn for %s (active=%d).", key, len(self._active_agents))
-            return False
+        if not critical:
+            last_spawn = float(self._state.get("last_spawn_at", 0.0))
+            last_spawn_type = str(self._state.get("last_spawn_type", ""))
+            bypass_advisory_cooldown = (
+                event.get("type") not in self._ADVISORY_TYPES
+                and last_spawn_type in self._ADVISORY_TYPES
+            )
+            if not bypass_advisory_cooldown and (now - last_spawn) < self.global_spawn_cooldown_seconds:
+                LOG.info("Skipping diagnostic spawn for %s (global spawn cooldown %.0fs remaining).",
+                         key, self.global_spawn_cooldown_seconds - (now - last_spawn))
+                return False
+            if len(self._active_agents) >= self.max_concurrent_agents:
+                LOG.info("Skipping diagnostic spawn for %s (active=%d).", key, len(self._active_agents))
+                return False
+        else:
+            floor = self._critical_crash_floor.get(key)
+            if floor is not None and now < floor:
+                LOG.info("Skipping critical diagnostic spawn for %s (crash floor %.0fs remaining).",
+                         key, floor - now)
+                return False
+            if len(self._active_agents) >= self.max_concurrent_agents:
+                # Reserve one emergency slot for critical alerts, but never more
+                # than one concurrently-running preemption of the normal bound.
+                critical_active = sum(
+                    1 for sev in self._active_severities.values() if sev == SEVERITY_CRITICAL
+                )
+                if critical_active or len(self._active_agents) >= self.max_concurrent_agents + 1:
+                    LOG.info("Skipping critical diagnostic spawn for %s (active=%d, critical=%d).",
+                             key, len(self._active_agents), critical_active)
+                    return False
         if self.dry_run:
             LOG.info("[dry-run] Would launch diagnostic agent for %s: %s", key, event["summary"])
             return False
@@ -785,6 +1130,8 @@ class HealthSidecar:
         )
         fh.close()
         self._active_agents[key] = proc
+        self._active_severities[key] = severity or SEVERITY_HIGH
+        self._agent_started[key] = now
         unit = _extract_scope_unit(cmd)
         if unit:
             self._active_units[key] = unit
@@ -797,11 +1144,14 @@ class HealthSidecar:
     def emit(self, event_type: str, target: str, severity: str, summary: str, details: dict) -> dict | None:
         key = f"{event_type}:{target}"
         now = time.time()
+        severity = self._effective_severity(event_type, target, severity, details, now=now)
+        critical = severity == SEVERITY_CRITICAL
         with self._lock:
-            last = float(self._state["cooldowns"].get(key, 0.0))
-            eff_cooldown = (max(self.cooldown_seconds, 900.0) if self.cooldown_seconds > 0 else 0.0) if event_type in self._ADVISORY_TYPES else self.cooldown_seconds
-            if (now - last) < eff_cooldown:
-                return None
+            if not critical:
+                last = float(self._state["cooldowns"].get(key, 0.0))
+                eff_cooldown = (max(self.cooldown_seconds, 900.0) if self.cooldown_seconds > 0 else 0.0) if event_type in self._ADVISORY_TYPES else self.cooldown_seconds
+                if (now - last) < eff_cooldown:
+                    return None
             ev_id = "health_" + hashlib.sha256(f"{key}|{int(now)}|{summary}".encode("utf-8")).hexdigest()[:24]
             event = {
                 "id": ev_id,
@@ -819,12 +1169,85 @@ class HealthSidecar:
             LOG.warning("EMIT %s [%s/%s]: %s", ev_id, event_type, target, summary)
             self._mirror_to_cointos(event)
             launched = self._launch_neon(key, event)
-            # Only suppress repeat outage alerts when a diagnostic agent was actually launched
-            # (or in dry-run / advisory mode), so skipped outage alerts retry on the next probe.
-            if launched or self.dry_run or event_type in self._ADVISORY_TYPES:
+            # Critical alerts are never cooldown-suppressed: the only suppression is
+            # a duplicate concurrent diagnostic for the exact same key (plus the
+            # short crash floor). Lower tiers retain their anti-spam bounds.
+            if not critical and (launched or self.dry_run or event_type in self._ADVISORY_TYPES):
                 self._state["cooldowns"][key] = now
                 self._save_state()
             return event
+
+    def check_push_lag_now(self, *, now: float | None = None) -> dict | None:
+        """Emit a critical alert when the durable push cursor sustains lag.
+
+        General lag (>5 lifecycle events) alerts after 60s; an unprocessed
+        context.exhausted event alerts after 30s. Healthy/unknown probes clear
+        both sustain timers.
+        """
+        ts = time.time() if now is None else now
+        state = check_push_lag(self.events_db, self.runtime_db)
+        if state is None:
+            self._push_lag_since = None
+            self._push_exhausted_since = None
+            return None
+
+        lagging = state["behind"] > PUSH_LAG_MAX_BEHIND
+        exhausted = state.get("context_exhausted") is not None
+        if not lagging:
+            self._push_lag_since = None
+        elif self._push_lag_since is None:
+            self._push_lag_since = ts
+        if not exhausted:
+            self._push_exhausted_since = None
+        elif self._push_exhausted_since is None:
+            self._push_exhausted_since = ts
+
+        lag_elapsed = ts - self._push_lag_since if self._push_lag_since is not None else 0.0
+        exhausted_elapsed = (
+            ts - self._push_exhausted_since if self._push_exhausted_since is not None else 0.0
+        )
+        oldest_at = state.get("oldest_unprocessed_at")
+        lag_age = ts - float(oldest_at) if isinstance(oldest_at, (int, float)) else 0.0
+        exhaustion_at = (state.get("context_exhausted") or {}).get("at")
+        exhaustion_age = ts - float(exhaustion_at) if isinstance(exhaustion_at, (int, float)) else 0.0
+        lag_triggered = lagging and (
+            lag_elapsed >= PUSH_LAG_SUSTAINED_SECONDS or lag_age >= PUSH_LAG_SUSTAINED_SECONDS
+        )
+        exhausted_triggered = exhausted and (
+            exhausted_elapsed >= PUSH_LAG_EXHAUSTED_SUSTAINED_SECONDS
+            or exhaustion_age >= PUSH_LAG_EXHAUSTED_SUSTAINED_SECONDS
+        )
+        if not (lag_triggered or exhausted_triggered):
+            return None
+
+        elapsed = max(
+            lag_elapsed if lag_triggered else 0.0,
+            lag_age if lag_triggered else 0.0,
+            exhausted_elapsed if exhausted_triggered else 0.0,
+            exhaustion_age if exhausted_triggered else 0.0,
+        )
+        if elapsed < 0:
+            elapsed = 0.0
+        reason = []
+        if lag_triggered:
+            reason.append(f"cursor lags {state['behind']} lifecycle events")
+        if exhausted_triggered:
+            reason.append("context.exhausted unprocessed")
+        details = {
+            "cursor_after": state["cursor_after"],
+            "latest_lifecycle_seq": state["latest_seq"],
+            "behind": state["behind"],
+            "elapsed_seconds": round(elapsed, 1),
+            "context_exhausted": state.get("context_exhausted"),
+            "oldest_unprocessed_at": state.get("oldest_unprocessed_at"),
+        }
+        return self.emit(
+            PUSH_LAG_EVENT_TYPE,
+            "cointos",
+            SEVERITY_CRITICAL,
+            f"Runtime push pipeline lagging for {int(elapsed)}s: " + "; ".join(reason),
+            details,
+        )
 
     def run_probes(self) -> list[dict]:
         emitted: list[dict] = []
@@ -884,7 +1307,7 @@ class HealthSidecar:
                 self._wedged_since.pop(target, None)
 
         # 1c. Stuck deliveries, hanging runtime requests, and broken runtime SSE push
-        stuck = check_stuck_deliveries(DEFAULT_EVENTS_DB)
+        stuck = check_stuck_deliveries(self.events_db)
         stuck_ids = {d["id"] for d in stuck}
         for old_id in list(self._stuck_delivery_since):
             if old_id not in stuck_ids:
@@ -905,7 +1328,7 @@ class HealthSidecar:
             if ev:
                 emitted.append(ev)
 
-        hanging = check_hanging_requests(DEFAULT_RUNTIME_DB, max_age_seconds=900.0, now=now)
+        hanging = check_hanging_requests(self.runtime_db, max_age_seconds=900.0, now=now)
         if hanging:
             ev = self.emit(
                 "pipeline.request_hanging",
@@ -917,7 +1340,7 @@ class HealthSidecar:
             if ev:
                 emitted.append(ev)
 
-        push_ok, push_info = check_runtime_push_status(DEFAULT_EVENTS_DB)
+        push_ok, push_info = check_runtime_push_status(self.events_db)
         if push_ok:
             self._push_broken_since = None
         else:
@@ -933,6 +1356,11 @@ class HealthSidecar:
                 )
                 if ev:
                     emitted.append(ev)
+
+        # 1d. Sustained runtime push-cursor lag / unprocessed exhaustion
+        ev = self.check_push_lag_now(now=now)
+        if ev:
+            emitted.append(ev)
 
         # 2. Memory & swap thresholds
         for target, substr, limit_mb in (
@@ -995,7 +1423,7 @@ class HealthSidecar:
 
     def check_kv_misses_now(self) -> list[dict]:
         emitted: list[dict] = []
-        new_rowid, misses = check_kv_cache_misses(DEFAULT_RUNTIME_DB, int(self._state.get("metrics_rowid", 0)))
+        new_rowid, misses = check_kv_cache_misses(self.runtime_db, int(self._state.get("metrics_rowid", 0)))
         if new_rowid != self._state.get("metrics_rowid", 0):
             with self._lock:
                 self._state["metrics_rowid"] = new_rowid
@@ -1136,8 +1564,8 @@ class HealthSidecar:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Independent CointOS health sidecar event stream.")
     parser.add_argument("--interval", type=float, default=60.0, help="Sparse probe interval in seconds (default: 60)")
-    parser.add_argument("--cooldown", type=float, default=300.0, help="Per-alert cooldown in seconds for outage alerts (default: 300; advisory alerts floor at 900)")
-    parser.add_argument("--spawn-cooldown", type=float, default=120.0, help="Global minimum seconds between diagnostic agent spawns (default: 120)")
+    parser.add_argument("--cooldown", type=float, default=300.0, help="Per-alert cooldown in seconds for non-critical outage alerts (default: 300; advisory alerts floor at 900; critical alerts bypass cooldowns)")
+    parser.add_argument("--spawn-cooldown", type=float, default=120.0, help="Global minimum seconds between non-critical diagnostic agent spawns (default: 120; critical alerts bypass it)")
     parser.add_argument("--once", action="store_true", help="Run a single probe pass and exit")
     parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching Neon")
     parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise alert via configured messenger and exit")

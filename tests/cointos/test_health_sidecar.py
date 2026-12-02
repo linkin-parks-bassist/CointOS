@@ -111,14 +111,14 @@ class HealthSidecarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=600.0, dry_run=True)
             with patch.object(sidecar, '_mirror_to_cointos'):
-                ev1 = sidecar.emit('service.unresponsive', 'cointos', 'critical', 'down 65s', {'elapsed_seconds': 65})
+                ev1 = sidecar.emit('pipeline.delivery_stuck', 'worker-a', 'high', 'down 65s', {'elapsed_seconds': 65})
                 self.assertIsNotNone(ev1)
-                # Second emit within cooldown is suppressed
-                ev2 = sidecar.emit('service.unresponsive', 'cointos', 'critical', 'down 95s', {'elapsed_seconds': 95})
+                # Second emit within cooldown is suppressed for a non-critical alert
+                ev2 = sidecar.emit('pipeline.delivery_stuck', 'worker-a', 'high', 'down 95s', {'elapsed_seconds': 95})
                 self.assertIsNone(ev2)
             lines = (Path(tmp) / 'events.jsonl').read_text(encoding='utf-8').splitlines()
             self.assertEqual(len(lines), 1)
-            self.assertEqual(json.loads(lines[0])['type'], 'service.unresponsive')
+            self.assertEqual(json.loads(lines[0])['type'], 'pipeline.delivery_stuck')
 
     def test_journal_patterns_match_model_reload_and_compaction_storm(self):
         lines = [
@@ -140,6 +140,7 @@ class HealthSidecarTests(unittest.TestCase):
                  patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
                  patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
                  patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
                  patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
                 # 1. Cold swap (85% full) with 85 GiB RAM available -> benign, no alert
                 with patch.object(health_sidecar, 'read_meminfo', return_value={
@@ -374,10 +375,11 @@ class HealthSidecarTests(unittest.TestCase):
                 # An actual outage alert bypasses the advisory global cooldown
                 sc.emit('pipeline.delivery_stuck', 'cointos', 'high', 'delivery stuck', {})
                 self.assertEqual(popen.call_count, 2)
-                # A second outage alert skipped during global cooldown must NOT stamp its per-alert cooldown
-                sc.emit('service.down', 'cointos', 'high', 'service down', {})
+                # A second non-critical outage alert skipped during global cooldown must
+                # NOT stamp its per-alert cooldown
+                sc.emit('service.down', 'example-service', 'high', 'service down', {})
                 self.assertEqual(popen.call_count, 2)
-                self.assertNotIn('service.down:cointos', sc._state['cooldowns'])
+                self.assertNotIn('service.down:example-service', sc._state['cooldowns'])
 
 
     def test_persistent_knowledge_tree_initialized_and_preserved(self):
@@ -500,6 +502,7 @@ class HealthSidecarTests(unittest.TestCase):
                  patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
                  patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
                  patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
                  patch.object(health_sidecar, 'read_meminfo', return_value={}), \
                  patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
                 # A clean stop cannot authorize indefinite outage suppression.
@@ -508,6 +511,337 @@ class HealthSidecarTests(unittest.TestCase):
                     self.assertEqual([(e['type'], e['target']) for e in emitted], [('service.unresponsive', 'halogen')])
                     systemctl.assert_not_called()
 
+    # --- Priority layers -------------------------------------------------
+
+    def test_priority_tiers_are_ordered(self):
+        self.assertEqual(health_sidecar.SEVERITY_CRITICAL, 'critical')
+        self.assertEqual(health_sidecar.SEVERITY_HIGH, 'high')
+        self.assertEqual(health_sidecar.SEVERITY_ADVISORY, 'advisory')
+        self.assertGreater(
+            health_sidecar.priority_rank(health_sidecar.SEVERITY_CRITICAL),
+            health_sidecar.priority_rank(health_sidecar.SEVERITY_HIGH),
+        )
+        self.assertGreater(
+            health_sidecar.priority_rank(health_sidecar.SEVERITY_HIGH),
+            health_sidecar.priority_rank(health_sidecar.SEVERITY_ADVISORY),
+        )
+
+    @staticmethod
+    def _make_identity_db(path, rows):
+        conn = sqlite3.connect(path)
+        conn.execute('CREATE TABLE objects(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))')
+        conn.executemany('INSERT INTO objects VALUES (?, ?, ?)', rows)
+        conn.commit()
+        conn.close()
+
+    def test_high_priority_identity_outage_is_elevated_to_critical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events_db = Path(tmp) / 'cointos.sqlite3'
+            self._make_identity_db(events_db, [
+                ('identities', 'coin-weight', json.dumps({
+                    'state': 'active', 'instance': 'identity:coin-weight',
+                    'definition': {'weight': 750, 'name': 'heavy-coin'},
+                })),
+                ('identities', 'coin-priority', json.dumps({
+                    'state': 'active', 'instance': 'identity:coin-priority',
+                    'definition': {'priority': 500},
+                })),
+                ('identities', 'coin-low', json.dumps({
+                    'state': 'active', 'instance': 'identity:coin-low',
+                    'definition': {'weight': 100, 'priority': 10},
+                })),
+                ('identities', 'coin-deleted', json.dumps({
+                    'state': 'deleted', 'instance': 'identity:coin-deleted',
+                    'definition': {'weight': 900, 'name': 'gone'},
+                })),
+            ])
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp) / 'state',
+                cooldown_seconds=0.0,
+                dry_run=True,
+                events_db=events_db,
+                runtime_db=Path(tmp) / 'missing-scheduler.sqlite3',
+            )
+            with patch.object(sidecar, '_mirror_to_cointos'):
+                weight_ev = sidecar.emit('service.unresponsive', 'coin-weight', 'high', 'coin down', {})
+                priority_ev = sidecar.emit('service.unresponsive', 'coin-priority', 'high', 'coin down', {})
+                alias_ev = sidecar.emit('service.unresponsive', 'heavy-coin', 'high', 'coin down', {})
+                low_ev = sidecar.emit('service.unresponsive', 'coin-low', 'high', 'coin down', {})
+                deleted_ev = sidecar.emit('service.unresponsive', 'coin-deleted', 'high', 'coin down', {})
+                core_ev = sidecar.emit('service.down', 'cointos-scheduler', 'high', 'scheduler down', {})
+                pipeline_ev = sidecar.emit('pipeline.delivery_stuck', 'coin-weight', 'high', 'stuck', {})
+            self.assertEqual(weight_ev['severity'], 'critical')
+            self.assertEqual(priority_ev['severity'], 'critical')
+            self.assertEqual(alias_ev['severity'], 'critical')
+            self.assertEqual(low_ev['severity'], 'high')
+            self.assertEqual(deleted_ev['severity'], 'high')
+            self.assertEqual(core_ev['severity'], 'critical')
+            self.assertEqual(pipeline_ev['severity'], 'critical')
+
+    def test_high_priority_identity_from_scheduler_instance_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime_db = Path(tmp) / 'scheduler.sqlite3'
+            conn = sqlite3.connect(runtime_db)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))')
+            conn.execute('INSERT INTO records VALUES (?, ?, ?)', (
+                'instances', 'identity:runtime-coin',
+                json.dumps({'priority': 600, 'title': 'runtime coin'}),
+            ))
+            conn.commit()
+            conn.close()
+            identities = health_sidecar.high_priority_identities(
+                Path(tmp) / 'absent.sqlite3', runtime_db,
+            )
+            self.assertIn('runtime-coin', identities)
+            self.assertIn('identity:runtime-coin', identities)
+
+    def test_critical_outage_bypasses_per_alert_and_global_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                cooldown_seconds=3600.0,
+                global_spawn_cooldown_seconds=3600.0,
+                dry_run=False,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            fake_proc = type('P', (), {'pid': 12345, 'returncode': None, 'poll': lambda self: None})()
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, '_stop_diag_scope'), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=fake_proc) as popen:
+                first = sidecar.emit('service.unresponsive', 'halogen', 'high', 'halogen down', {})
+                self.assertEqual(first['severity'], 'critical')
+                self.assertEqual(popen.call_count, 1)
+                # Same key: no per-alert cooldown suppression, but no duplicate concurrent spawn
+                again = sidecar.emit('service.unresponsive', 'halogen', 'high', 'halogen still down', {})
+                self.assertIsNotNone(again)
+                self.assertEqual(popen.call_count, 1)
+                # Different critical key bypasses the global spawn cooldown entirely
+                second = sidecar.emit('service.down', 'cointos', 'high', 'cointos down', {})
+                self.assertEqual(second['severity'], 'critical')
+                self.assertEqual(popen.call_count, 2)
+
+    def test_critical_uses_one_emergency_slot_when_normal_slots_are_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                cooldown_seconds=3600.0,
+                global_spawn_cooldown_seconds=3600.0,
+                max_concurrent_agents=2,
+                dry_run=False,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            live = type('P', (), {'pid': 1, 'returncode': None, 'poll': lambda self: None})()
+            for key in ('busy-1', 'busy-2'):
+                sidecar._active_agents[key] = live
+                sidecar._active_severities[key] = 'high'
+                sidecar._agent_started[key] = 0.0
+            fake_proc = type('P', (), {'pid': 12345, 'returncode': None, 'poll': lambda self: None})()
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, '_stop_diag_scope'), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=fake_proc) as popen:
+                ev = sidecar.emit('service.unresponsive', 'halogen', 'high', 'halogen down', {})
+                self.assertEqual(ev['severity'], 'critical')
+                self.assertEqual(popen.call_count, 1)
+                self.assertEqual(len(sidecar._active_agents), 3)
+                # The emergency slot is already occupied by a critical diagnostic.
+                sidecar.emit('service.unresponsive', 'cointos', 'high', 'cointos down', {})
+                self.assertEqual(popen.call_count, 1)
+                self.assertEqual(len(sidecar._active_agents), 3)
+
+    def test_critical_crash_gets_minimal_anti_tight_loop_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                cooldown_seconds=3600.0,
+                global_spawn_cooldown_seconds=3600.0,
+                max_concurrent_agents=5,
+                dry_run=False,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            crash_proc = type('P', (), {'pid': 12345, 'returncode': 1, 'poll': lambda self: 1})()
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, '_stop_diag_scope'), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=crash_proc) as popen, \
+                 patch.object(health_sidecar.time, 'time', return_value=1000.0):
+                sidecar.emit('service.unresponsive', 'halogen', 'high', 'halogen down', {})
+                self.assertEqual(popen.call_count, 1)
+                sidecar._reap_agents()
+                self.assertIn('service.unresponsive:halogen', sidecar._critical_crash_floor)
+                # Immediately after the crash the floor blocks a tight respawn loop.
+                sidecar.emit('service.unresponsive', 'halogen', 'high', 'halogen down again', {})
+                self.assertEqual(popen.call_count, 1)
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, '_stop_diag_scope'), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=crash_proc) as popen, \
+                 patch.object(health_sidecar.time, 'time', return_value=1031.0):
+                sidecar.emit('service.unresponsive', 'halogen', 'high', 'halogen down again', {})
+                self.assertEqual(popen.call_count, 1)
+
+    def test_advisory_alerts_keep_their_anti_spam_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                cooldown_seconds=60.0,
+                dry_run=True,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            with patch.object(sidecar, '_mirror_to_cointos'):
+                self.assertIsNotNone(sidecar.emit('inference.kv_cache_miss', 'local', 'high', 'miss', {}))
+                self.assertIsNone(sidecar.emit('inference.kv_cache_miss', 'local', 'high', 'miss again', {}))
+                self.assertIsNotNone(sidecar.emit('memory.high', 'host-swap', 'high', 'swap', {}))
+                self.assertIsNone(sidecar.emit('memory.high', 'host-swap', 'high', 'swap again', {}))
+            # Advisory events are never elevated even when targeting an identity.
+            self.assertEqual(
+                sidecar._effective_severity('inference.kv_cache_miss', 'coin-weight', 'high', {}),
+                'high',
+            )
+
+    # --- Push-lag detection ----------------------------------------------
+
+    @staticmethod
+    def _make_push_dbs(tmp, *, after, lifecycle, extra_events=()):
+        events_db = Path(tmp) / 'cointos-push.sqlite3'
+        conn = sqlite3.connect(events_db)
+        conn.execute('CREATE TABLE objects(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))')
+        if after is not None:
+            conn.execute(
+                'INSERT INTO objects VALUES (?, ?, ?)',
+                ('runtime_cursors', 'push', json.dumps({'after': after})),
+            )
+        conn.commit()
+        conn.close()
+
+        runtime_db = Path(tmp) / 'scheduler-push.sqlite3'
+        conn = sqlite3.connect(runtime_db)
+        conn.execute(
+            'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, '
+            'kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+        )
+        for offset, (kind, at) in enumerate(lifecycle, start=1):
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst', kind, '{}', at),
+            )
+        for kind, at in extra_events:
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst', kind, '{}', at),
+            )
+        conn.commit()
+        conn.close()
+        return events_db, runtime_db
+
+    def test_check_push_lag_compares_cursor_with_lifecycle_seq(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lifecycle = [
+                ('request.accepted', 1000.0),
+                ('request.running', 1001.0),
+                ('request.complete', 1002.0),
+                ('daemon.ready', 1003.0),
+                ('context.exhausted', 1004.0),
+                ('request.running', 1005.0),
+                ('request.complete', 1006.0),
+            ]
+            events_db, runtime_db = self._make_push_dbs(
+                tmp, after=2, lifecycle=lifecycle,
+                extra_events=(('output', 1007.0), ('chunk', 1008.0)),
+            )
+            state = health_sidecar.check_push_lag(events_db, runtime_db)
+            self.assertIsNotNone(state)
+            self.assertEqual(state['cursor_after'], 2)
+            self.assertEqual(state['latest_seq'], 7)  # output/chunk are not lifecycle
+            self.assertEqual(state['behind'], 5)
+            self.assertEqual(state['context_exhausted']['seq'], 5)
+            self.assertEqual(state['oldest_unprocessed_at'], 1002.0)
+
+            # Missing cursor is unknown, not healthy-and-alerting.
+            other = Path(tmp) / 'other'
+            other.mkdir()
+            events_db2, runtime_db2 = self._make_push_dbs(
+                other, after=None, lifecycle=lifecycle,
+            )
+            self.assertIsNone(health_sidecar.check_push_lag(events_db2, runtime_db2))
+
+    def test_push_lag_requires_sixty_seconds_before_critical_alert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp), cooldown_seconds=3600.0, dry_run=True,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            snapshot = {
+                'cursor_after': 10, 'latest_seq': 20, 'behind': 10,
+                'max_behind': 5, 'oldest_unprocessed_at': 1000.0,
+                'context_exhausted': None,
+            }
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
+                self.assertIsNone(sidecar.check_push_lag_now(now=1000.0))
+                self.assertIsNone(sidecar.check_push_lag_now(now=1059.0))
+                ev = sidecar.check_push_lag_now(now=1061.0)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev['type'], 'pipeline.push_lag')
+            self.assertEqual(ev['severity'], 'critical')
+            self.assertEqual(ev['details']['behind'], 10)
+            self.assertGreaterEqual(ev['details']['elapsed_seconds'], 60.0)
+            with patch.object(health_sidecar, 'check_push_lag', return_value=None):
+                self.assertIsNone(sidecar.check_push_lag_now(now=1062.0))
+            self.assertIsNone(sidecar._push_lag_since)
+
+    def test_push_lag_context_exhausted_alerts_after_thirty_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp), cooldown_seconds=3600.0, dry_run=True,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            snapshot = {
+                'cursor_after': 10, 'latest_seq': 11, 'behind': 1,
+                'max_behind': 5, 'oldest_unprocessed_at': 1000.0,
+                'context_exhausted': {'seq': 11, 'at': 1000.0},
+            }
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
+                self.assertIsNone(sidecar.check_push_lag_now(now=1000.0))
+                self.assertIsNone(sidecar.check_push_lag_now(now=1029.0))
+                ev = sidecar.check_push_lag_now(now=1031.0)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev['type'], 'pipeline.push_lag')
+            self.assertEqual(ev['severity'], 'critical')
+            self.assertEqual(ev['details']['context_exhausted'], {'seq': 11, 'at': 1000.0})
+            self.assertGreaterEqual(ev['details']['elapsed_seconds'], 30.0)
+
+    def test_run_probes_includes_sustained_push_lag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=True,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            snapshot = {
+                'cursor_after': 1, 'latest_seq': 9, 'behind': 8,
+                'max_behind': 5, 'oldest_unprocessed_at': 1000.0,
+                'context_exhausted': None,
+            }
+            sidecar._push_lag_since = health_sidecar.time.time() - 61.0
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'probe_http', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', return_value=[]), \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=snapshot):
+                emitted = sidecar.run_probes()
+            self.assertEqual([(e['type'], e['severity']) for e in emitted],
+                             [('pipeline.push_lag', 'critical')])
 
 
 if __name__ == '__main__':
