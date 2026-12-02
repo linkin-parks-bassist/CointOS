@@ -545,6 +545,8 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
     `cointos-health-sidecar.service` enforces tight daemon limits (`MemoryMax=128M`, `CPUQuota=15%`).
     Launching `opencode run` in a separate transient user scope prevents diagnostic agents from
     thrashing host swap under the sidecar's 128 MiB cgroup cap or being killed on sidecar restart.
+    Bounding swap (`MemorySwapMax=512M`) and runtime (`RuntimeMaxSec=1800`) prevents an orphaned or
+    runaway diagnostic child from exhausting host swap and driving system-wide memory PSI stalls.
     """
     base_cmd = [DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
     systemd_run = shutil.which("systemd-run")
@@ -561,10 +563,45 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
             "MemoryHigh=3G",
             "-p",
             "MemoryMax=4G",
+            "-p",
+            "MemorySwapMax=512M",
+            "-p",
+            "RuntimeMaxSec=1800",
+            "-p",
+            "TimeoutStopSec=15",
             "--",
             *base_cmd,
         ]
     return base_cmd
+
+
+def _extract_scope_unit(cmd: list[str]) -> str | None:
+    """Return the transient `.scope` unit name from a `systemd-run --scope` command, if present."""
+    for arg in cmd:
+        if arg == "--":
+            break
+        if arg.startswith("--unit="):
+            name = arg.split("=", 1)[1].strip()
+            if name:
+                return name if name.endswith(".scope") else f"{name}.scope"
+    return None
+
+
+def _stop_diag_scope(unit: str) -> None:
+    """Stop a finished diagnostic scope so orphaned child processes cannot linger in its cgroup."""
+    systemctl = shutil.which("systemctl")
+    if not systemctl or not unit:
+        return
+    try:
+        subprocess.run(
+            [systemctl, "--user", "stop", "--no-block", unit],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        pass
 
 
 SIDECAR_ORIENTATION = """This is the persistent private knowledge tree of the independent CointOS Health Sidecar agent.
@@ -631,6 +668,7 @@ class HealthSidecar:
         self._stuck_delivery_since: dict[str, float] = {}
         self._push_broken_since: float | None = None
         self._active_agents: dict[str, subprocess.Popen] = {}
+        self._active_units: dict[str, str] = {}
         self._state = self._load_state()
 
     def _load_state(self) -> dict:
@@ -692,6 +730,9 @@ class HealthSidecar:
             if proc.poll() is not None:
                 LOG.info("Diagnostic Neon for %s exited (rc=%s).", key, proc.returncode)
                 self._active_agents.pop(key, None)
+                unit = self._active_units.pop(key, None)
+                if unit:
+                    _stop_diag_scope(unit)
 
     _ADVISORY_TYPES = frozenset({"inference.kv_cache_miss", "memory.high"})
 
@@ -744,6 +785,9 @@ class HealthSidecar:
         )
         fh.close()
         self._active_agents[key] = proc
+        unit = _extract_scope_unit(cmd)
+        if unit:
+            self._active_units[key] = unit
         self._state["last_spawn_at"] = now
         self._state["last_spawn_type"] = event.get("type", "")
         self._save_state()

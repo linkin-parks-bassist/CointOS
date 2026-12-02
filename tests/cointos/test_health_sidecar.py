@@ -175,11 +175,38 @@ class HealthSidecarTests(unittest.TestCase):
             cmd = health_sidecar.build_diag_command(event, 'diagnose this')
         self.assertEqual(cmd[:6], ['/usr/bin/systemd-run', '--user', '--scope', '--quiet', '--collect', '--unit=cointos-health-diag-health_abc123'])
         self.assertIn('MemoryMax=4G', cmd)
+        self.assertIn('MemorySwapMax=512M', cmd)
+        self.assertIn('RuntimeMaxSec=1800', cmd)
+        self.assertIn('TimeoutStopSec=15', cmd)
+        self.assertEqual(health_sidecar._extract_scope_unit(cmd), 'cointos-health-diag-health_abc123.scope')
         self.assertEqual(cmd[-6:], ['--', health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
 
         with patch.object(health_sidecar.shutil, 'which', return_value=None):
             fallback = health_sidecar.build_diag_command(event, 'diagnose this')
         self.assertEqual(fallback, [health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
+        self.assertIsNone(health_sidecar._extract_scope_unit(fallback))
+
+    def test_reap_agents_stops_transient_scope_on_exit(self):
+        class FakeProc:
+            def __init__(self, rc):
+                self.returncode = rc
+
+            def poll(self):
+                return self.returncode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            sidecar._active_agents['k_done'] = FakeProc(0)
+            sidecar._active_units['k_done'] = 'cointos-health-diag-health_done.scope'
+            sidecar._active_agents['k_live'] = FakeProc(None)
+            sidecar._active_units['k_live'] = 'cointos-health-diag-health_live.scope'
+            with patch.object(health_sidecar, '_stop_diag_scope') as stop_mock:
+                sidecar._reap_agents()
+            stop_mock.assert_called_once_with('cointos-health-diag-health_done.scope')
+            self.assertNotIn('k_done', sidecar._active_agents)
+            self.assertNotIn('k_done', sidecar._active_units)
+            self.assertIn('k_live', sidecar._active_agents)
+            self.assertIn('k_live', sidecar._active_units)
 
 
     def test_hanging_requests_and_stuck_deliveries_detection(self):
@@ -336,7 +363,9 @@ class HealthSidecarTests(unittest.TestCase):
                 dry_run=False,
             )
             fake_proc = type('P', (), {'pid': 12345, 'returncode': 0, 'poll': lambda self: 0})()
-            with patch.object(sc, '_mirror_to_cointos'), patch.object(health_sidecar.subprocess, 'Popen', return_value=fake_proc) as popen:
+            with patch.object(sc, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, '_stop_diag_scope'), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=fake_proc) as popen:
                 sc.emit('inference.kv_cache_miss', 'local', 'high', 'cache miss', {})
                 self.assertEqual(popen.call_count, 1)
                 # Another advisory alert is blocked by global cooldown
