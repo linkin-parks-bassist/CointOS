@@ -22,6 +22,7 @@ ROUTING_PROPERTIES = {
     'needs_intelligence': {'type': 'boolean'},
     'is_swarm': {'type': 'boolean'},
     'prefer_local': {'type': 'boolean'},
+    'prefer_hosted': {'type': 'boolean'},
 }
 ROUTING_SCHEMA = {'type': 'object', 'properties': ROUTING_PROPERTIES, 'additionalProperties': False}
 

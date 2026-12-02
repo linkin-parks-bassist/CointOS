@@ -709,3 +709,61 @@ def test_missing_all_smart_hosted_backends_degrades_without_raising(backends):
     assert decision.backend in backends
     assert decision.backend != "opencode/gemini-4-neon"
     assert decision.backend != "github-copilot/gemini-4-neon"
+
+
+# ---------------------------------------------------------------------------
+# Hosted standard tier (prefer_hosted hint / hosted_default config)
+# ---------------------------------------------------------------------------
+
+
+def _with_sonnet(backends):
+    backends["github-copilot/claude-sonnet-5.5"] = {
+        "location": "hosted",
+        "provider": "github-copilot",
+        "model": "claude-sonnet-5.5",
+        "mode": "opencode",
+        "context": 131072,
+        "output": 32768,
+    }
+    return backends
+
+
+def _work_station():
+    return {"directory": str(WORK_DIR), "allowed_providers": WORK_PROVIDERS}
+
+
+def test_prefer_hosted_hint_selects_copilot_sonnet(backends):
+    decision = _route(
+        _with_sonnet(backends), station=_work_station(), text=GENERAL_TEXT,
+        hints={"prefer_hosted": True}, resources=idle_resources())
+    assert decision.backend == "github-copilot/claude-sonnet-5.5"
+    assert decision.tier == "hosted_standard"
+
+
+def test_hosted_default_config_replaces_local_baseline(backends):
+    decision = _route(
+        _with_sonnet(backends), station=_work_station(), text=GENERAL_TEXT,
+        config={"hosted_default": True}, resources=idle_resources())
+    assert decision.backend == "github-copilot/claude-sonnet-5.5"
+    explicit_local = _route(
+        _with_sonnet(make_backends()), station=_work_station(), text=GENERAL_TEXT,
+        config={"hosted_default": True}, hints={"prefer_local": True},
+        resources=idle_resources())
+    assert explicit_local.tier == "local"
+
+
+def test_hosted_standard_role_overrides_sonnet_default(backends):
+    decision = _route(
+        _with_sonnet(backends), station=_work_station(), text=GENERAL_TEXT,
+        hints={"prefer_hosted": True},
+        config={"roles": {"hosted_standard": "github-copilot/gemini-4-neon"}},
+        resources=idle_resources())
+    assert decision.backend == "github-copilot/gemini-4-neon"
+
+
+def test_hosted_default_never_leaves_personal_local(backends):
+    decision = _route(
+        _with_sonnet(backends),
+        station={"directory": str(PERSONAL_DIR), "allowed_providers": PERSONAL_PROVIDERS},
+        text=GENERAL_TEXT, config={"hosted_default": True}, resources=idle_resources())
+    assert decision.tier == "local"

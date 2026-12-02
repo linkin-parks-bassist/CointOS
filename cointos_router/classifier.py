@@ -71,6 +71,7 @@ class TaskProfile:
     time_sensitive: bool = False
     is_swarm: bool = False
     prefer_local: bool | None = None
+    prefer_hosted: bool | None = None
 
     def to_dict(self):
         return {
@@ -79,6 +80,7 @@ class TaskProfile:
             'time_sensitive': self.time_sensitive,
             'is_swarm': self.is_swarm,
             'prefer_local': self.prefer_local,
+            'prefer_hosted': self.prefer_hosted,
         }
 
 
@@ -109,6 +111,7 @@ def classify_task(text='', title='', instructions='', hints=None):
         profile.prefer_local = True
     elif _has(haystack, _PREFER_HOSTED):
         profile.prefer_local = False
+        profile.prefer_hosted = True
 
     purpose_hint = hints.get('purpose')
     if purpose_hint:
@@ -140,6 +143,10 @@ def classify_task(text='', title='', instructions='', hints=None):
     if 'prefer_local' in hints:
         value = hints['prefer_local']
         profile.prefer_local = None if value is None else _as_bool(value)
+
+    if 'prefer_hosted' in hints:
+        value = hints['prefer_hosted']
+        profile.prefer_hosted = None if value is None else _as_bool(value)
 
     if profile.purpose == 'high_complexity':
         profile.needs_intelligence = True

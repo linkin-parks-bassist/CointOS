@@ -59,6 +59,11 @@ def _pick_hosted(names, backends, tier, roles):
     explicit = roles.get(tier)
     if explicit in names:
         return explicit
+    if tier == 'hosted_standard':
+        for name in sorted(names):
+            if _provider(name, backends[name]) == 'github-copilot' and 'sonnet' in _signature(name, backends[name]):
+                return name
+        tier = 'hosted_fast'
 
     ranked = sorted(
         names,
@@ -83,6 +88,8 @@ def _pick_hosted(names, backends, tier, roles):
 def _tier_order(tier):
     if tier == 'local':
         return ('local', 'hosted_fast', 'hosted_smart')
+    if tier == 'hosted_standard':
+        return ('hosted_standard', 'hosted_smart', 'hosted_fast', 'local')
     if tier == 'hosted_smart':
         return ('hosted_smart', 'hosted_fast', 'local')
     return ('hosted_fast', 'hosted_smart', 'local')
@@ -118,6 +125,9 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
     if not hosted_names:
         tier = 'local'
         tier_reason = 'no hosted backends are eligible; using local inference'
+    elif profile.prefer_hosted is True and hosted_names and profile.prefer_local is not True:
+        tier = 'hosted_standard'
+        tier_reason = 'task prefers hosted inference; using the hosted standard tier'
     elif profile.prefer_local is True and local_names and load < gpu_hard_threshold:
         tier = 'local'
         tier_reason = (
@@ -141,6 +151,9 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
         tier_reason = (
             f'swarm task with GPU load {load} at or above soft threshold '
             f'{gpu_soft_threshold}; using the hosted fast tier')
+    elif cfg.get('hosted_default') and profile.prefer_hosted is not False and profile.prefer_local is not True:
+        tier = 'hosted_standard'
+        tier_reason = 'router config hosted_default is set; using the hosted standard tier'
     else:
         tier = 'local'
         tier_reason = 'local-first baseline: task is neither urgent nor intelligence-heavy'
@@ -171,7 +184,7 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
     reasons = [
         f'profile: purpose={profile.purpose}, needs_intelligence={profile.needs_intelligence}, '
         f'time_sensitive={profile.time_sensitive}, is_swarm={profile.is_swarm}, '
-        f'prefer_local={profile.prefer_local}',
+        f'prefer_local={profile.prefer_local}, prefer_hosted={profile.prefer_hosted}',
         tier_reason,
         f'selected {selected} from the {tier} tier',
     ]
