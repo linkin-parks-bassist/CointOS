@@ -1,0 +1,227 @@
+"""Focused tests for delivery flood pacing and non-compacting context guard."""
+import contextlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from cointos import service, storage as dbs
+
+
+def _pending(root):
+    with contextlib.closing(dbs.connect(root)) as db:
+        return [dict(row) for row in db.execute(
+            "SELECT * FROM deliveries WHERE status='pending' ORDER BY rowid")]
+
+
+class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
+    async def test_burst_pacing_fairness_and_critical_exemption(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            config = {'delivery_burst_limit': 3, 'delivery_subscription_burst_limit': 3,
+                      'delivery_burst_window_seconds': 60.0}
+            state = {'root': root, 'config': config, 'url': 'http://fixture'}
+
+            rows = []
+            with dbs.transaction(root) as db:
+                def add(delivery, target, subscription):
+                    db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                               (delivery, 'evt-' + delivery, target, subscription, 'pending', None, None))
+                    rows.append({'id': delivery, 'event': 'evt-' + delivery, 'target': target,
+                                 'subscription': subscription, 'status': 'pending', 'request': None,
+                                 'error': None})
+                for index in range(10):
+                    add('librarian-%s' % index, 'librarian', 'watch-librarian')
+                for index in range(2):
+                    add('planner-%s' % index, 'planner', 'watch-planner')
+                # Critical work arrives last but still must never wait behind the flood.
+                add('respawn', 'librarian', 'exhaustion.librarian')
+
+            subscriptions = {
+                'watch-librarian': {'id': 'watch-librarian', 'stream': 'files', 'target': 'librarian'},
+                'watch-planner': {'id': 'watch-planner', 'stream': 'files', 'target': 'planner'},
+                'exhaustion.librarian': {'id': 'exhaustion.librarian', 'stream': 'agent.lifecycle',
+                                         'target': 'librarian', 'action': 'respawn'},
+            }
+            delivered = []
+
+            async def fake_deliver(_service, row):
+                delivered.append(row['id'])
+                with dbs.transaction(root) as db:
+                    db.execute("UPDATE deliveries SET status='accepted' WHERE id=?", (row['id'],))
+
+            with patch.object(service, 'deliver', fake_deliver):
+                await service._deliver_batch(state, rows, subscriptions)
+
+            self.assertEqual(delivered[0], 'respawn')
+            self.assertEqual(sum(item.startswith('librarian-') for item in delivered), 3)
+            self.assertEqual(sum(item.startswith('planner-') for item in delivered), 2)
+            self.assertEqual(len(_pending(root)), 7)
+
+            # A second pass inside the same window makes no progress for the flooded target,
+            # but cannot consume another target's budget either.
+            with patch.object(service, 'deliver', fake_deliver):
+                await service._deliver_batch(state, _pending(root), subscriptions)
+            self.assertEqual(len(delivered), 6)
+
+            # Reopening the window resumes pacing without touching critical rows.
+            for entry in state['delivery_pacing'].values():
+                entry['start'] -= 120
+            with patch.object(service, 'deliver', fake_deliver):
+                await service._deliver_batch(state, _pending(root), subscriptions)
+            self.assertEqual(sum(item.startswith('librarian-') for item in delivered), 6)
+            self.assertEqual(len(_pending(root)), 4)
+
+    async def test_per_subscription_budget_is_independent_of_target_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state = {'root': root, 'url': 'http://fixture', 'config': {
+                'delivery_burst_limit': 10, 'delivery_subscription_burst_limit': 2,
+                'delivery_burst_window_seconds': 60.0}}
+            rows = []
+            with dbs.transaction(root) as db:
+                for subscription in ('sub-a', 'sub-b'):
+                    for index in range(3):
+                        delivery = subscription + '-' + str(index)
+                        db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                                   (delivery, 'evt-' + delivery, 'shared', subscription,
+                                    'pending', None, None))
+                        rows.append({'id': delivery, 'event': 'evt-' + delivery, 'target': 'shared',
+                                     'subscription': subscription, 'status': 'pending',
+                                     'request': None, 'error': None})
+            subscriptions = {
+                'sub-a': {'id': 'sub-a', 'stream': 'files', 'target': 'shared'},
+                'sub-b': {'id': 'sub-b', 'stream': 'files', 'target': 'shared'},
+            }
+            delivered = []
+
+            async def fake_deliver(_service, row):
+                delivered.append(row['id'])
+                with dbs.transaction(root) as db:
+                    db.execute("UPDATE deliveries SET status='accepted' WHERE id=?", (row['id'],))
+
+            with patch.object(service, 'deliver', fake_deliver):
+                await service._deliver_batch(state, rows, subscriptions)
+
+            self.assertEqual(len(delivered), 4)
+            self.assertEqual(sum(item.startswith('sub-a-') for item in delivered), 2)
+            self.assertEqual(sum(item.startswith('sub-b-') for item in delivered), 2)
+            self.assertEqual(len(_pending(root)), 2)
+
+
+class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
+    def _seed(self, root, identity='worker', compaction=False):
+        folder = root / 'identities' / identity
+        (folder / '.knowledge' / 'where' / 'am').mkdir(parents=True)
+        (folder / '.knowledge' / 'where' / 'am' / 'i.md').write_text(
+            '# Identity\n\nYou are ' + identity + '.\n')
+        (folder / 'agent.json').write_text(json.dumps({
+            'id': identity, 'context': identity + ' identity', 'compaction': compaction,
+        }))
+        instance = 'inst-' + identity
+        with dbs.transaction(root) as db:
+            dbs.put(db, 'streams', 'files', {'id': 'files'})
+            dbs.put(db, 'identities', identity, {
+                'id': identity, 'state': 'active', 'instance': instance,
+                'backend': 'local', 'backend_location': 'local', 'station': None,
+                'definition': {'id': identity}, 'compaction': compaction,
+            })
+            dbs.put(db, 'subscriptions', 'watch-' + identity, {
+                'id': 'watch-' + identity, 'stream': 'files', 'target': identity,
+            })
+        state = {'root': root, 'config': {'poll_seconds': 0.25}, 'url': 'http://fixture'}
+        service.publish(state, {'stream': 'files', 'type': 'changed',
+                                'payload': {'text': 'payload'}, 'id': 'evt-' + identity})
+        with dbs.transaction(root) as db:
+            row = dict(db.execute("SELECT * FROM deliveries").fetchone())
+            request = {'id': 'delivery_' + row['id'], 'text': 'full event payload',
+                       'mode': 'inject', '_recipient': instance}
+            db.execute("UPDATE deliveries SET request=? WHERE id=?",
+                       (dbs.canonical(request), row['id']))
+        with contextlib.closing(dbs.connect(root)) as db:
+            return state, instance, dict(db.execute("SELECT * FROM deliveries").fetchone())
+
+    def _runtime(self, usage, limit=1000):
+        calls = []
+
+        async def fake(_service, path, body=None):
+            calls.append((path, body))
+            if path == 'metrics':
+                return {'instances': {usage['instance']: {
+                    'tokens': {'latest': {'total_tokens': usage['used']}}}}}
+            if path == 'backends':
+                return {'local': {'location': 'local', 'context': limit}}
+            if path == 'instances/' + usage['instance'] + '/status':
+                return {'instance': {'id': usage['instance'], 'state': 'idle'},
+                        'requests': [], 'revision': 1, 'phase': 'idle'}
+            if path == 'instances/' + usage['instance'] + '/inputs':
+                return body
+            return {}
+        return calls, fake
+
+    def _inputs(self, calls, instance):
+        return [body for path, body in calls if path == 'instances/' + instance + '/inputs']
+
+    async def test_near_limit_holds_payload_and_sends_one_notice_then_delivers_after_rollover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state, instance, row = self._seed(root, compaction=False)
+            usage = {'instance': instance, 'used': 900}
+            calls, fake = self._runtime(usage)
+
+            with patch.object(service, 'runtime', fake):
+                await service.deliver(state, row)
+                held_inputs = self._inputs(calls, instance)
+                self.assertEqual(len(held_inputs), 1)
+                self.assertIn('waiting after you yield this turn', held_inputs[0]['text'])
+                self.assertIn('1 event', held_inputs[0]['text'])
+                self.assertNotIn('full event payload', held_inputs[0]['text'])
+                with contextlib.closing(dbs.connect(root)) as db:
+                    self.assertEqual(dict(db.execute(
+                        "SELECT * FROM deliveries").fetchone())['status'], 'pending')
+
+                # Repeated ticks in the same context window never spam the agent.
+                await service.deliver(state, row)
+                self.assertEqual(len(self._inputs(calls, instance)), 1)
+
+                # A fresh context window (usage reset) receives the retained event normally.
+                usage['used'] = 100
+                await service.deliver(state, row)
+                delivered = self._inputs(calls, instance)
+                self.assertEqual(len(delivered), 2)
+                self.assertIn('full event payload', delivered[-1]['text'])
+                with contextlib.closing(dbs.connect(root)) as db:
+                    self.assertEqual(dict(db.execute(
+                        "SELECT * FROM deliveries").fetchone())['status'], 'accepted')
+
+    async def test_non_compacting_with_headroom_receives_normal_injection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state, instance, row = self._seed(root, compaction=False)
+            calls, fake = self._runtime({'instance': instance, 'used': 100})
+            with patch.object(service, 'runtime', fake):
+                await service.deliver(state, row)
+            inputs = self._inputs(calls, instance)
+            self.assertEqual(len(inputs), 1)
+            self.assertIn('full event payload', inputs[0]['text'])
+            self.assertNotIn('waiting after you yield', inputs[0]['text'])
+
+    async def test_compacting_agent_with_high_usage_still_receives_normal_injection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state, instance, row = self._seed(root, compaction=True)
+            calls, fake = self._runtime({'instance': instance, 'used': 990})
+            with patch.object(service, 'runtime', fake):
+                await service.deliver(state, row)
+            inputs = self._inputs(calls, instance)
+            self.assertEqual(len(inputs), 1)
+            self.assertIn('full event payload', inputs[0]['text'])
+            self.assertNotIn('waiting after you yield', inputs[0]['text'])
+            with contextlib.closing(dbs.connect(root)) as db:
+                self.assertEqual(dict(db.execute(
+                    "SELECT * FROM deliveries").fetchone())['status'], 'accepted')
+
+
+if __name__ == '__main__':
+    unittest.main()
