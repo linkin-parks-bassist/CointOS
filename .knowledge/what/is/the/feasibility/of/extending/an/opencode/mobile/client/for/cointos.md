@@ -1,0 +1,14 @@
+---
+status: green
+revised_at: "2026-12-02T21:55:56+00:00"
+---
+
+Extending an existing phone client is feasible. The strongest inspected candidate is alvarolorentedev/opencode-mobile (https://github.com/alvarolorentedev/opencode-mobile), Apache-2.0, React Native/Expo/TypeScript, Android plus iOS TestFlight. Source inspected on 3 December 2026 declares app 1.0.187 and @opencode/client 2.4.2. It already implements multiple simultaneous server connections, a combined chat library, cross-connection Mission Control, live native V2 events, replies, permission forms, diffs and terminal UI. This is source-level feasibility, not a phone usability or CointOS interoperability certification.
+
+The practical extension is CointOS connection discovery plus a stable authenticated gateway, retaining each worker as a distinct upstream OpenCode server. Give each instance a stable path; resolve its current localhost URL server-side and retain worker credentials on halomit. The client already preserves reverse-proxy path prefixes and supports custom headers, certificates and OIDC. Add a discovery lifecycle that creates/removes connection runtimes as managed instances appear or disappear. Do not aggregate databases or pretend all workers are one native server. Personal OpenCode can remain another connection in the same library.
+
+The unmodified app requires manually adding each server; ordinary personal pairing does not discover CointOS. Managed instance discovery, worker replacement, completed/stopped history, runtime pause/resume and scheduler-authoritative input/control need implementation and disposable-instance tests. Existing chat sends use native OpenCode directly; managed submission semantics must be reconciled with the controller before promising correct CointOS control. Persistent phone notifications need separate platform validation, especially iOS suspension. Native private-session stores and provider disclosure rules remain boundaries; hosted research must not inspect private transcripts.
+
+Other inspected repositories: opencode-mobile/opencode-mobile is Kotlin with Android/iOS source and GPL-3.0; dzianisv/opencode-mobile is React Native/Expo, MIT, and its current README documents Android-only distribution. Both are alternatives, but the recommended candidate has explicit current V2 and multi-connection architecture evidence.
+
+Primary evidence: candidate README, package.json, features/connections/state/use-connection-profiles.ts, shared/contracts/server-url.ts, docs/architecture/api-contract.md and network-resilience.md, ADR 0040 and 0042; https://getopencode.app/docs/guides/multiple-servers/. CointOS evidence: cointos_scheduler/worker.py and viewer.py. Next engineering validation is a disposable two-worker gateway test covering session catalog, SSE, reply/approval routing and worker replacement; no app or gateway was built during this assessment.
