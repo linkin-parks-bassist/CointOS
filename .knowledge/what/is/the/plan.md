@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T02:32:22+00:00"
+revised_at: "2026-12-02T03:09:54+00:00"
 ---
 
-Add local-model routing/visibility policy so CointOS does not advertise competing local backends (e.g. `Lemonade/*` via `opencode_discovery`) alongside a resident large model like QFN that occupies the host's RAM budget.
+Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports them (24 at last count: the heavier events, spawn-contract and hosted-recovery scenarios, at 0.1–0.26 s serially). Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 

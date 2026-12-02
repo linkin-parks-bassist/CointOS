@@ -20,6 +20,7 @@ class RevivalUnavailable(ValueError):
 
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
+from cointos_router import from_telemetry
 from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
 
 
@@ -32,6 +33,19 @@ def _clean_title(value):
     if not cleaned:
         return None
     return cleaned[:120]
+
+
+def _spawn_configuration(body):
+    """Merge a top-level routing hint into the supplied spawn configuration."""
+    configuration = body.get('configuration')
+    routing = body.get('routing')
+    if routing is None:
+        return configuration
+    if configuration is None:
+        configuration = {}
+    if not isinstance(configuration, dict):
+        raise ValueError('configuration must be an object')
+    return {**configuration, 'routing': routing}
 
 
 def _derive_title(text, limit=56):
@@ -535,6 +549,8 @@ async def change_backend(service, ident, body):
 
 async def spawn(service, identity, text, operation, *, condition=None, event=None, station_id=None, evaluation=None, backend=None, include_history=False, previous=None, configuration=None, retained_history=None, start_waiting=False, revival_request=None, parent_job=None, title=None):
     backend = backend or None
+    if backend == 'auto':
+        backend = None
     station_id = station_id or None
     title = _clean_title(title)
     if (evaluation is not None or condition is not None) and (configuration is None or isinstance(configuration, dict)):
@@ -579,9 +595,19 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 resolve_parent = {**spawning.normalize_providers(parent), 'allowed_providers': merged_ap}
             else:
                 resolve_parent = parent
+            # Use cached dashboard telemetry only; never add a blocking network
+            # call to the spawn critical path.
+            resources = None
+            cached_telemetry = service.get('dashboard_telemetry')
+            if cached_telemetry:
+                try:
+                    resources = from_telemetry(cached_telemetry[1])
+                except Exception:
+                    resources = None
             options = spawning.resolve(
                 service['config'], resolve_parent, stations, await runtime(service, 'backends'),
                 backend=backend, station_id=station_id, configuration=raw_configuration,
+                text=text, title=title or '', resources=resources,
             )
             if evaluation is not None or condition is not None:
                 options['notify_parent'] = False
@@ -1640,7 +1666,7 @@ async def tool(service, actor, name, body):
                 service, '__interactive__', text, body.get('id') or dbs.identifier('spawn'),
                 backend=body.get('backend'), station_id=station_id,
                 include_history=body.get('include_event_history', False),
-                configuration=body.get('configuration'),
+                configuration=_spawn_configuration(body),
                 parent_job=sender,
                 title=body.get('title'),
             )
@@ -2189,7 +2215,7 @@ async def tool(service, actor, name, body):
         return {'id': current['id'], 'format': fmt, 'transcript': transcript_cli.format_transcript(messages, fmt=fmt)}
     if name == 'spawn_ephemeral':
         from . import tool_views
-        return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=body.get('configuration'), parent_job=actor['execution'] if actor['ephemeral'] else None, title=body.get('title')))
+        return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=_spawn_configuration(body), parent_job=actor['execution'] if actor['ephemeral'] else None, title=body.get('title')))
     if name == 'report_evaluation':
         result=evaluation_report(service, actor, body)
         if ephemeral.get('completion')=='explicit':

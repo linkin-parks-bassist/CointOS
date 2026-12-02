@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T08:02:39+11:00"
+revised_at: "2026-12-02T03:08:46+00:00"
 ---
 
 Persistent agents and ephemera can call `spawn_ephemeral`. Each job records its owning persistent identity separately from `parent_job`, the stable immediate-parent job origin when nested. Retry IDs are scoped to that immediate parent, and there is no nesting-depth cap. Actors retain their owning identity for protected-root and disclosure enforcement without making the persistent owner a nested job's direct parent.
@@ -9,7 +9,11 @@ Each spawned ephemeral receives a unique pronounceable `name` (`cointos/names.py
 
 Startup context and compact spawn/status receipts expose `ancestors` in order from persistent identity to direct parent. Every listed ID is directly messageable with `send_message`. Ancestor awareness grants no extra filesystem, knowledge, publication, or tool access. Only the direct parent receives the automatic `agent.lifecycle.ORIGIN` subscription; nested subscriptions target that parent's current execution and follow its revival/replacement. `notify_parent:false` opts out, and removed subscriptions remain removed. Lifecycle payload `parent` names the direct parent.
 
-Spawn requires job `text`. Omitted backend chooses the configured local default, then the parent's local binding, a marked local default, or the first sorted local binding. Hosted defaults refuse; explicit backend selects its configured endpoint/model. Compaction defaults on and only local agents may disable it. Station inherits from the actual parent; nested jobs inherit that parent's narrowed native and agent tool ceilings. Scheduling weight defaults by class: an identity's direct children get the configured ephemera weight, an interactive session's direct children get the interactive weight, and deeper jobs inherit their parent job's weight (how/are/scheduling/priorities/configured.md). Additional stations require a grant. Configuration exposes `instructions`, `compaction`, event-delivery policy, `priority`/`weight` (only weight affects scheduling), `parent_knowledge`, `notify_parent`, `tools`, and `agent_tools`.
+Spawn requires job `text`. Backend selection, routing hints, privacy limits, resource-aware choice and `routing_decision` are owned by:
+
+![[local:how/to/route/a/spawned/agent/to/a/model/backend/when/backend/is/omitted/or/auto.md]]
+
+Compaction defaults on and only local agents may disable it. Station inherits from the actual parent; nested jobs inherit that parent's narrowed native and agent tool ceilings. Scheduling weight defaults by class: an identity's direct children get the configured ephemera weight, an interactive session's direct children get the interactive weight, and deeper jobs inherit their parent job's weight (how/are/scheduling/priorities/configured.md). Additional stations require a grant. Configuration exposes `instructions`, `compaction`, event-delivery policy, `priority`/`weight` (only weight affects scheduling), `parent_knowledge`, `notify_parent`, `tools`, `agent_tools` and `routing`.
 
 Every job gets its own retained tree. `parent_knowledge` defaults to `read`; `none` disables it and `read_write` permits writes. The ordinary knowledgetrees MCP binds `parent:` to the immediate parent's tree. The MCP starts in the job's personal folder independently of station cwd, and local-only restrictions remain even when parent knowledge is disabled.
 

@@ -22,7 +22,7 @@ cointos-private = "cointos_scheduler.private_session:main"
 cointos-dashboard = "cointos.dashboard_session:main"
 
 [tool.setuptools.packages.find]
-include = ["cointos_scheduler*", "cointos*"]
+include = ["cointos_scheduler*", "cointos_router*", "cointos*"]
 
 [tool.setuptools.package-data]
 cointos = ["telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]

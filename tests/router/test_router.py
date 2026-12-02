@@ -1,0 +1,711 @@
+"""Unit tests for the ``cointos_router`` policy engine.
+
+The router is deliberately pure: given a backend catalog, a station, a request
+description and a resource snapshot it returns a :class:`RoutingDecision`
+without touching a GPU, the network or the filesystem.  Every test here is
+therefore synthetic and runs in well under the 100 ms quick-test budget.
+
+Synthetic catalog
+-----------------
+``qfn``                     local, high-throughput default (60 GiB resident)
+``Lemonade/Other-70B``      competing local large model (48 GiB)
+``local/whisper-tiny``      local tiny model (1 GiB, ``size_class: "tiny"``)
+``opencode/...``            hosted provider used outside ``~/Work``
+``github-copilot/...``      hosted provider authorised for ``~/Work``
+
+Station records mirror the CointOS database shape: a ``directory`` plus an
+optional ``allowed_providers`` list.  Directory policy is therefore expressed
+through a real path under the user's home, never through an ad-hoc flag.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from cointos_router import (
+    ResourceSnapshot,
+    RoutingDecision,
+    TaskProfile,
+    classify_task,
+    effective_providers,
+    from_telemetry,
+    route,
+)
+
+GiB = 1024 ** 3
+
+HOME = Path.home()
+WORK_DIR = HOME / "Work" / "proj"
+PERSONAL_DIR = HOME / "Personal" / "notes"
+NEUTRAL_DIR = HOME / "Projects" / "scratch"
+
+ARCHITECTURE_TEXT = (
+    "Design the distributed architecture for the migration and plan the phases."
+)
+ORDINARY_TEXT = "Refactor the parser module and keep the public behaviour."
+GENERAL_TEXT = "Summarize the meeting notes for the team."
+CHECK_TEXT = "Quick check: is the service healthy?"
+BUILD_TEXT = "Build the project and report any warnings."
+
+ALL_PROVIDERS = ["local", "opencode", "github-copilot"]
+WORK_PROVIDERS = ["local", "github-copilot"]
+PERSONAL_PROVIDERS = ["local"]
+
+
+# ---------------------------------------------------------------------------
+# Fixtures and helpers
+# ---------------------------------------------------------------------------
+
+
+def make_backends():
+    """Return a fresh synthetic backend catalog for one test."""
+    return {
+        "qfn": {
+            "location": "local",
+            "provider": "local",
+            "model": "qfn",
+            "mode": "step",
+            "context": 131072,
+            "output": 32768,
+            "weights_bytes": 60 * GiB,
+            "memory_bytes": 60 * GiB,
+            "estimated_bytes": 60 * GiB,
+            "size_class": "large",
+            "default": True,
+        },
+        "Lemonade/Other-70B": {
+            "location": "local",
+            "provider": "Lemonade",
+            "model": "Other-70B",
+            "mode": "opencode",
+            "context": 32768,
+            "output": 8192,
+            "weights_bytes": 48 * GiB,
+            "memory_bytes": 48 * GiB,
+            "estimated_bytes": 48 * GiB,
+            "size_class": "large",
+        },
+        "local/whisper-tiny": {
+            "location": "local",
+            "provider": "local",
+            "model": "whisper-tiny",
+            "mode": "opencode",
+            "context": 8192,
+            "output": 2048,
+            "weights_bytes": 1 * GiB,
+            "memory_bytes": 1 * GiB,
+            "estimated_bytes": 1 * GiB,
+            "size_class": "tiny",
+        },
+        "opencode/gemini-4-neon": {
+            "location": "hosted",
+            "provider": "opencode",
+            "model": "gemini-4-neon",
+            "mode": "opencode",
+            "context": 1000000,
+            "output": 65536,
+        },
+        "github-copilot/gemini-4-neon": {
+            "location": "hosted",
+            "provider": "github-copilot",
+            "model": "gemini-4-neon",
+            "mode": "opencode",
+            "context": 1000000,
+            "output": 65536,
+        },
+        "opencode/deepseek-v4.1-flash": {
+            "location": "hosted",
+            "provider": "opencode",
+            "model": "deepseek-v4.1-flash",
+            "mode": "opencode",
+            "context": 131072,
+            "output": 32768,
+        },
+        "github-copilot/deepseek-v4.1-flash": {
+            "location": "hosted",
+            "provider": "github-copilot",
+            "model": "deepseek-v4.1-flash",
+            "mode": "opencode",
+            "context": 131072,
+            "output": 32768,
+        },
+    }
+
+
+def make_station(directory, allowed_providers=None, ident="test-station"):
+    """Build a station record in the same shape CointOS stores."""
+    station = {"id": ident, "directory": str(directory)}
+    if allowed_providers is not None:
+        station["allowed_providers"] = list(allowed_providers)
+    return station
+
+
+def idle_resources():
+    return ResourceSnapshot()
+
+
+def contended_resources():
+    """Fifty local agents: ten decoding and forty queued."""
+    return ResourceSnapshot(
+        local_running=10,
+        local_queued=40,
+        local_active_instances=5,
+    )
+
+
+def _route(backends, **kwargs):
+    """Call route with the catalog's declared local default."""
+    kwargs.setdefault("default_local_backend", "qfn")
+    return route(backends, **kwargs)
+
+
+def _labels(items):
+    """Flatten a candidate collection into comparable string labels.
+
+    The contract only says these fields are collections, so tolerate backend
+    names, ``(name, reason)`` pairs or per-candidate dicts.
+    """
+    if isinstance(items, dict):
+        items = list(items.keys())
+    labels = []
+    for item in items or ():
+        if isinstance(item, str):
+            labels.append(item)
+        elif isinstance(item, dict):
+            name = item.get("backend") or item.get("name") or item.get("id")
+            labels.append(str(name if name is not None else item))
+        elif isinstance(item, (tuple, list)) and item:
+            labels.append(str(item[0]))
+        else:
+            labels.append(str(item))
+    return labels
+
+
+@pytest.fixture
+def backends():
+    return make_backends()
+
+
+def test_public_api_is_callable():
+    assert callable(route)
+    assert callable(classify_task)
+    assert callable(effective_providers)
+    assert callable(from_telemetry)
+    assert isinstance(ResourceSnapshot(), ResourceSnapshot)
+
+
+# ---------------------------------------------------------------------------
+# 1. Local-first baseline
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,title,instructions",
+    [
+        (ORDINARY_TEXT, "Parser cleanup", ""),
+        ("What does this function do?", "Explain", ""),
+        (CHECK_TEXT, "Health check", ""),
+        (BUILD_TEXT, "Build", ""),
+    ],
+)
+def test_local_first_baseline_chooses_qfn(backends, text, title, instructions):
+    decision = _route(backends, text=text, title=title, instructions=instructions)
+
+    assert isinstance(decision, RoutingDecision)
+    assert decision.backend == "qfn"
+    assert decision.provider == "local"
+    assert decision.location == "local"
+    assert isinstance(decision.profile, TaskProfile)
+    assert isinstance(decision.reason, str) and decision.reason
+    assert isinstance(decision.reasons, list) and decision.reasons
+
+
+def test_decision_exposes_candidates_and_serialises(backends):
+    decision = _route(backends, text=ORDINARY_TEXT)
+
+    assert isinstance(decision.candidates_considered, (list, tuple, set, dict))
+    assert isinstance(decision.candidates_excluded, (list, tuple, set, dict))
+
+    payload = decision.to_dict()
+    assert isinstance(payload, dict)
+    assert payload["backend"] == decision.backend
+    assert payload["provider"] == decision.provider
+    assert payload["location"] == decision.location
+    assert payload["tier"] == decision.tier
+    assert "reason" in payload
+    assert "reasons" in payload
+    assert "profile" in payload
+
+
+# ---------------------------------------------------------------------------
+# 2. Hard privacy rules
+# ---------------------------------------------------------------------------
+
+
+def test_work_station_never_selects_opencode(backends):
+    decision = _route(
+        backends,
+        station=make_station(WORK_DIR, WORK_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+    )
+
+    assert decision.location == "hosted"
+    assert decision.provider == "github-copilot"
+    assert decision.backend == "github-copilot/gemini-4-neon"
+    assert "opencode" not in decision.backend
+    assert not any(
+        "opencode" in label for label in _labels(decision.candidates_considered)
+    )
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [
+        None,
+        contended_resources(),
+    ],
+)
+def test_personal_station_stays_local_under_pressure(backends, resources):
+    decision = _route(
+        backends,
+        station=make_station(PERSONAL_DIR, PERSONAL_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+        resources=resources,
+    )
+
+    assert decision.location == "local"
+    assert decision.provider == "local"
+    assert decision.backend == "qfn"
+    assert "opencode" not in decision.backend
+    assert "github-copilot" not in decision.backend
+
+
+def test_station_and_directory_provider_policy_intersect(backends):
+    # The ~/Work directory rule permits local + github-copilot.  The station
+    # additionally permits opencode, so the intersection leaves local only.
+    decision = _route(
+        backends,
+        station=make_station(WORK_DIR, ["local", "opencode"]),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+    )
+
+    assert decision.location == "local"
+    assert decision.backend == "qfn"
+    assert "opencode" not in decision.backend
+    assert "github-copilot" not in decision.backend
+
+
+def test_allowed_providers_argument_narrows_hosted_choice(backends):
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        allowed_providers=["local", "github-copilot"],
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+    )
+
+    assert decision.location == "hosted"
+    assert decision.provider == "github-copilot"
+    assert decision.backend == "github-copilot/gemini-4-neon"
+
+
+def test_raises_when_no_backend_is_permitted(backends):
+    hosted_only = {
+        name: info
+        for name, info in backends.items()
+        if info.get("location") == "hosted"
+    }
+
+    with pytest.raises(ValueError):
+        _route(
+            hosted_only,
+            station=make_station(PERSONAL_DIR, PERSONAL_PROVIDERS),
+            text=ORDINARY_TEXT,
+        )
+
+    with pytest.raises(ValueError):
+        _route(
+            backends,
+            station=make_station(NEUTRAL_DIR, ["provider-that-does-not-exist"]),
+            text=ORDINARY_TEXT,
+        )
+
+
+def test_compaction_disabled_excludes_hosted_backends(backends):
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+        compaction=False,
+    )
+
+    assert decision.location == "local"
+    assert decision.backend == "qfn"
+
+
+def test_effective_providers_applies_directory_and_station_policy():
+    providers = effective_providers(
+        make_station(WORK_DIR, ["local", "github-copilot", "opencode"])
+    )
+
+    assert "local" in providers
+    assert "github-copilot" in providers
+    assert "opencode" not in providers
+
+
+# ---------------------------------------------------------------------------
+# 3. Physical resource awareness
+# ---------------------------------------------------------------------------
+
+
+def test_resident_large_model_excludes_competing_large_local(backends):
+    resources = ResourceSnapshot(
+        resident_models=[
+            {"id": "qfn", "weights_bytes": 60 * GiB, "memory_bytes": 60 * GiB}
+        ],
+        headroom_bytes=4 * GiB,
+        server_used_bytes=60 * GiB,
+        server_limit_bytes=64 * GiB,
+        local_running=1,
+        local_active_instances=1,
+    )
+
+    decision = _route(backends, text=ORDINARY_TEXT, resources=resources)
+
+    assert decision.location == "local"
+    assert decision.backend == "qfn"
+
+    considered = _labels(decision.candidates_considered)
+    excluded = _labels(decision.candidates_excluded)
+
+    assert any("Other-70B" in label for label in excluded)
+    assert not any("Other-70B" in label for label in considered)
+    assert any("whisper-tiny" in label for label in considered)
+    assert "Lemonade/Other-70B" not in decision.backend
+
+
+def test_no_resident_large_model_does_not_exclude_other_local(backends):
+    # Only the tiny model is resident, so the "competing large model" rule
+    # must not fire even though headroom is small.
+    resources = ResourceSnapshot(
+        resident_models=[{"id": "local/whisper-tiny", "weights_bytes": 1 * GiB}],
+        headroom_bytes=4 * GiB,
+        local_running=1,
+        local_active_instances=1,
+    )
+
+    decision = _route(backends, text=ORDINARY_TEXT, resources=resources)
+
+    assert decision.backend == "qfn"
+    assert any(
+        "Other-70B" in label for label in _labels(decision.candidates_considered)
+    )
+    assert not any(
+        "Other-70B" in label for label in _labels(decision.candidates_excluded)
+    )
+
+
+def test_qfn_remains_eligible_while_resident(backends):
+    resources = ResourceSnapshot(
+        resident_models=[{"id": "qfn", "weights_bytes": 60 * GiB}],
+        headroom_bytes=4 * GiB,
+        local_running=1,
+        local_active_instances=1,
+    )
+
+    decision = _route(backends, text=ORDINARY_TEXT, resources=resources)
+
+    assert decision.backend == "qfn"
+    assert any("qfn" in label for label in _labels(decision.candidates_considered))
+
+
+# ---------------------------------------------------------------------------
+# 4. Purpose and intelligence routing
+# ---------------------------------------------------------------------------
+
+
+def test_high_complexity_outside_work_uses_opencode_gemini(backends):
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+    )
+
+    assert decision.location == "hosted"
+    assert decision.provider == "opencode"
+    assert decision.backend == "opencode/gemini-4-neon"
+    assert decision.tier == "hosted_smart"
+
+
+def test_high_complexity_inside_work_uses_github_copilot_gemini(backends):
+    decision = _route(
+        backends,
+        station=make_station(WORK_DIR, WORK_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+    )
+
+    assert decision.location == "hosted"
+    assert decision.provider == "github-copilot"
+    assert decision.backend == "github-copilot/gemini-4-neon"
+    assert decision.tier == "hosted_smart"
+
+
+def test_swarm_hint_stays_local_when_gpu_is_idle(backends):
+    decision = _route(
+        backends,
+        hints={"purpose": "swarm"},
+        text="Coordinate the swarm workers on this batch.",
+        resources=idle_resources(),
+    )
+
+    assert decision.location == "local"
+    assert decision.backend == "qfn"
+
+
+def test_swarm_hint_offloads_under_moderate_gpu_load(backends):
+    decision = _route(
+        backends,
+        hints={"purpose": "swarm"},
+        text="Coordinate the swarm workers on this batch.",
+        resources=ResourceSnapshot(local_running=5, local_active_instances=1),
+    )
+
+    assert decision.location == "hosted"
+    assert decision.backend == "opencode/deepseek-v4.1-flash"
+    assert decision.tier == "hosted_fast"
+
+
+@pytest.mark.parametrize(
+    "text,title,tier,backend",
+    [
+        (
+            CHECK_TEXT,
+            "Health check",
+            "hosted_fast",
+            "opencode/deepseek-v4.1-flash",
+        ),
+        (
+            "Build the release and research the outstanding risks.",
+            "Build",
+            "hosted_smart",
+            "opencode/gemini-4-neon",
+        ),
+    ],
+)
+def test_time_sensitive_tasks_go_hosted(backends, text, title, tier, backend):
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        text=text,
+        title=title,
+        hints={"time_sensitive": True},
+    )
+
+    assert decision.location == "hosted"
+    assert decision.tier == tier
+    assert decision.backend == backend
+
+
+# ---------------------------------------------------------------------------
+# 5. Load balancing under heavy contention
+# ---------------------------------------------------------------------------
+
+
+def test_fifty_agents_bias_general_task_to_hosted_fast(backends):
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        text=GENERAL_TEXT,
+        resources=contended_resources(),
+    )
+
+    assert decision.location == "hosted"
+    assert decision.tier == "hosted_fast"
+    assert decision.backend == "opencode/deepseek-v4.1-flash"
+
+
+def test_fifty_agents_bias_hard_task_to_hosted_smart(backends):
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+        resources=contended_resources(),
+    )
+
+    assert decision.location == "hosted"
+    assert decision.tier == "hosted_smart"
+    assert decision.backend == "opencode/gemini-4-neon"
+
+
+def test_fifty_agents_under_work_policy_use_github_copilot(backends):
+    hard = _route(
+        backends,
+        station=make_station(WORK_DIR, WORK_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+        resources=contended_resources(),
+    )
+    ordinary = _route(
+        backends,
+        station=make_station(WORK_DIR, WORK_PROVIDERS),
+        text=GENERAL_TEXT,
+        resources=contended_resources(),
+    )
+
+    assert hard.backend == "github-copilot/gemini-4-neon"
+    assert hard.tier == "hosted_smart"
+    assert ordinary.backend == "github-copilot/deepseek-v4.1-flash"
+    assert ordinary.tier == "hosted_fast"
+
+
+# ---------------------------------------------------------------------------
+# 6. Telemetry parsing
+# ---------------------------------------------------------------------------
+
+
+def telemetry_snapshot():
+    """The dashboard-visible CointOS telemetry snapshot shape."""
+    return {
+        "sampled_at": 1700000000.0,
+        "host": {
+            "ram_total_bytes": 128 * GiB,
+            "ram_available_bytes": 8 * GiB,
+            "gpu_busy_percent": 42.0,
+        },
+        "generation": {
+            "available": True,
+            "native_chunk_tps": 77.0,
+            "live_ewma_tps": 68.5,
+            "queued": 40,
+            "running": 10,
+            "prompt_tokens": 4096,
+            "generated_tokens": 512,
+        },
+        "memory": {
+            "available": True,
+            "headroom_bytes": 4 * GiB,
+            "server_used_bytes": 60 * GiB,
+            "server_limit_bytes": 64 * GiB,
+            "models": [
+                {
+                    "id": "qfn",
+                    "weights_bytes": 60 * GiB,
+                    "memory_bytes": 60 * GiB,
+                    "weights_reclaimable": True,
+                }
+            ],
+        },
+        "scheduler": {
+            "chunk_tokens": 512,
+            "read_chunk_tokens": 2048,
+            "slice_seconds": 5,
+            "available": True,
+            "can_control": True,
+        },
+        "instances": {
+            "inst-alpha": {
+                "active": True,
+                "queued": 30,
+                "running": 6,
+                "live_ewma_tps": 68.5,
+            },
+            "inst-beta": {
+                "active": True,
+                "queued": 10,
+                "running": 4,
+                "live_ewma_tps": None,
+            },
+        },
+        "local_generation": {"tps": 68.5, "agents": 2},
+    }
+
+
+def test_from_telemetry_parses_snapshot_shape():
+    snapshot = from_telemetry(telemetry_snapshot())
+
+    assert isinstance(snapshot, ResourceSnapshot)
+    assert [model["id"] for model in snapshot.resident_models] == ["qfn"]
+    assert snapshot.headroom_bytes == 4 * GiB
+    assert snapshot.server_used_bytes == 60 * GiB
+    assert snapshot.server_limit_bytes == 64 * GiB
+    assert snapshot.local_running == 10
+    assert snapshot.local_queued == 40
+    assert snapshot.local_active_instances == 2
+    assert snapshot.live_ewma_tps == 68.5
+
+
+def test_from_telemetry_handles_none():
+    snapshot = from_telemetry(None)
+
+    assert isinstance(snapshot, ResourceSnapshot)
+    assert list(snapshot.resident_models) == []
+    assert snapshot.headroom_bytes is None
+    assert snapshot.server_used_bytes is None
+    assert snapshot.server_limit_bytes is None
+    assert snapshot.local_running == 0
+    assert snapshot.local_queued == 0
+    assert snapshot.local_active_instances == 0
+    assert snapshot.live_ewma_tps is None
+
+
+def test_route_accepts_resources_parsed_from_telemetry(backends):
+    raw = telemetry_snapshot()
+    # Keep this assertion about resource filtering, not load offloading.
+    raw["generation"].update(running=1, queued=0)
+    raw["instances"] = {"inst-alpha": {"active": True, "running": 1, "queued": 0}}
+    resources = from_telemetry(raw)
+
+    decision = _route(backends, text=GENERAL_TEXT, resources=resources)
+
+    assert decision.backend == "qfn"
+    # The snapshot reports qfn resident with only 4 GiB headroom, so the
+    # competing 48 GiB local model stays excluded through the parsed path.
+    assert any(
+        "Other-70B" in label for label in _labels(decision.candidates_excluded)
+    )
+
+
+# ---------------------------------------------------------------------------
+# 7. Graceful fallback
+# ---------------------------------------------------------------------------
+
+
+def test_missing_preferred_hosted_backend_falls_back_to_available_hosted(backends):
+    del backends["opencode/gemini-4-neon"]
+
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+    )
+
+    assert decision.location == "hosted"
+    assert decision.tier == "hosted_smart"
+    assert decision.backend in backends
+    assert decision.backend != "opencode/gemini-4-neon"
+
+
+def test_missing_all_smart_hosted_backends_degrades_without_raising(backends):
+    del backends["opencode/gemini-4-neon"]
+    del backends["github-copilot/gemini-4-neon"]
+
+    decision = _route(
+        backends,
+        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        text=ARCHITECTURE_TEXT,
+        title="Architecture",
+    )
+
+    # A missing preferred model must degrade to something actually present,
+    # never raise and never fabricate an unavailable backend name.
+    assert decision.backend in backends
+    assert decision.backend != "opencode/gemini-4-neon"
+    assert decision.backend != "github-copilot/gemini-4-neon"

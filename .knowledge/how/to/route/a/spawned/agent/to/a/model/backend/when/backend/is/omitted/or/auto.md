@@ -1,0 +1,16 @@
+---
+status: green
+revised_at: "2026-12-02T03:08:32+00:00"
+---
+
+`spawn_ephemeral` routes an omitted backend (or `backend="auto"`) through `cointos_router.route()`; an explicit backend bypasses routing.
+
+`cointos/spawning.py:resolve()` resolves the station, its directory and grants, the parent/station provider intersection and the compaction setting before selecting a backend. It passes those values plus task `text`, `title`, `instructions`, optional `routing` hints and a `ResourceSnapshot` from cached dashboard telemetry. Hints are `purpose`, `time_sensitive`, `needs_intelligence`, `is_swarm` and `prefer_local`; they may be supplied top-level or inside `configuration`.
+
+The router is local-first. It may choose a permitted hosted backend for intelligence-heavy, urgent, high-load or pressured swarm work. `~/Work` restricts hosted providers to `local` and `github-copilot`; `~/Personal` stays local. A `default_local_backend` from the parent definition or service config must identify a local backend. The resolved options include `routing_decision` (the router's `to_dict()`).
+
+Explicit backend selection keeps the original checks: unknown backend, provider/local-only permission, and the rule that only local agents may disable compaction.
+
+![[local:what/is/the/cointos/router/package.md]]
+
+Evidence: `cointos/spawning.py`, `cointos/service.py`, `cointos/mcp.py`, `tests/cointos/test_model_routing.py`.

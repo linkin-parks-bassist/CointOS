@@ -1,0 +1,69 @@
+"""Privacy and compaction policy over plain backend data."""
+import os
+
+# Longest/most specific prefixes are evaluated independently; a directory that
+# falls under several rules is restricted to the intersection of their providers.
+DEFAULT_DIRECTORY_RULES = {
+    os.path.expanduser('~/Work'): ['local', 'github-copilot'],
+    os.path.expanduser('~/Personal'): ['local'],
+}
+
+
+def backend_provider(name, info):
+    """Return the provider that owns a backend, treating local locations as ``local``."""
+    if info.get('location') == 'local':
+        return 'local'
+    return info.get('provider') or name.split('/', 1)[0]
+
+
+def directory_allowed_providers(directory, directory_rules=None):
+    """Return providers permitted below ``directory``, or ``None`` when no rule matches."""
+    if directory is None:
+        return None
+    rules = DEFAULT_DIRECTORY_RULES if directory_rules is None else directory_rules
+    path = os.path.normpath(os.path.expanduser(directory))
+    allowed = None
+    for prefix, providers in rules.items():
+        normalized = os.path.normpath(os.path.expanduser(prefix))
+        if path == normalized or path.startswith(normalized + os.sep):
+            current = set(providers)
+            allowed = current if allowed is None else allowed & current
+    return allowed
+
+
+def effective_providers(station=None, allowed_providers=None, directory_rules=None):
+    """Intersect every active provider restriction; ``None`` means unrestricted."""
+    station = station or {}
+    limits = []
+    if allowed_providers is not None:
+        limits.append(set(allowed_providers))
+    if station.get('allowed_providers') is not None:
+        limits.append(set(station['allowed_providers']))
+    elif station.get('local_only'):
+        limits.append({'local'})
+    directory_limit = directory_allowed_providers(station.get('directory'), directory_rules)
+    if directory_limit is not None:
+        limits.append(directory_limit)
+    if not limits:
+        return None
+    result = limits[0]
+    for limit in limits[1:]:
+        result &= limit
+    return result
+
+
+def filter_permitted_backends(backends, *, allowed_providers, compaction=True):
+    """Split backends into those permitted by policy and per-backend exclusion reasons."""
+    permitted = {}
+    excluded = {}
+    for name, info in backends.items():
+        info = info or {}
+        provider = backend_provider(name, info)
+        if allowed_providers is not None and provider not in allowed_providers:
+            excluded[name] = f'provider {provider!r} is not permitted here'
+            continue
+        if not compaction and provider != 'local':
+            excluded[name] = 'compaction is disabled, so hosted backends are excluded'
+            continue
+        permitted[name] = info
+    return permitted, excluded
