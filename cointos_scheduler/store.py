@@ -9,6 +9,9 @@ import time
 import uuid
 
 
+WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
+
+
 def identifier(prefix):
     return prefix + '_' + uuid.uuid4().hex
 
@@ -43,6 +46,9 @@ def connect(root):
     db = sqlite3.connect(Path(root) / 'state.sqlite3', timeout=30)
     db.execute('PRAGMA journal_mode=WAL')
     db.execute('PRAGMA synchronous=FULL')
+    # Reclaim oversized WAL allocation when SQLite can reset it. A reader that
+    # pins the WAL can still prevent reset; this is not a hard disk-usage cap.
+    db.execute(f'PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT}')
     db.row_factory = sqlite3.Row
     return db
 
