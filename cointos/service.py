@@ -2849,6 +2849,14 @@ def _clear_delivery_backoff(service, delivery_id=None):
         backoff.pop(delivery_id, None)
 
 
+def _delivery_idle_timeout(service, now):
+    deadlines = [float(entry.get('next_at', 0))
+                 for entry in (service.get('delivery_backoff') or {}).values()]
+    if service.get('delivery_retry_at') is not None:
+        deadlines.append(service['delivery_retry_at'])
+    return max(0.1, min(60.0, min(deadlines) - now)) if deadlines else 60.0
+
+
 def _positive_limit(value, default):
     if isinstance(value, bool):
         return default
@@ -2878,14 +2886,22 @@ def _delivery_is_critical(subscription):
             or subscription_id.startswith(('exhaustion.', 'lifecycle.')))
 
 
-def _delivery_budget(service, row, now):
+def _delivery_pacing_target(row, subscription):
+    """Synthetic owners route to independent executions, not one shared agent."""
+    target = row.get('target')
+    if target in ('__interactive__', '__standalone__') and subscription.get('execution'):
+        return target + ':' + str(subscription['execution'])
+    return str(target)
+
+
+def _delivery_budget(service, row, now, subscription):
     """Return (ready, entries) for one target/subscription burst window."""
     window = _burst_window(service)
     if window <= 0:
         return True, []
     config = service.get('config') or {}
     limits = (
-        ('target:' + str(row.get('target')), _positive_limit(config.get('delivery_burst_limit'), 8)),
+        ('target:' + _delivery_pacing_target(row, subscription), _positive_limit(config.get('delivery_burst_limit'), 8)),
         ('subscription:' + str(row.get('subscription')),
          _positive_limit(config.get('delivery_subscription_burst_limit'), 6)),
     )
@@ -2912,7 +2928,7 @@ def _fair_delivery_order(rows, subs):
         if _delivery_is_critical(subscription):
             critical.append(row)
         else:
-            groups.setdefault(row['target'], []).append(row)
+            groups.setdefault(_delivery_pacing_target(row, subscription), []).append(row)
     queues = [list(queue) for queue in groups.values()]
     ordered = []
     while queues:
@@ -2959,10 +2975,13 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
             continue
         subscription = subs.get(row['subscription']) or {}
         if not _delivery_is_critical(subscription):
-            ready, budget = _delivery_budget(service, row, now)
+            ready, budget = _delivery_budget(service, row, now, subscription)
             if not ready:
                 # Leave the delivery pending; it is retried when the burst window
                 # reopens. Other targets keep flowing thanks to fair ordering.
+                retry_at = max(entry['start'] + _burst_window(service) for entry in budget)
+                service['delivery_retry_at'] = min(
+                    service.get('delivery_retry_at', retry_at), retry_at)
                 continue
             for entry in budget:
                 entry['count'] += 1
@@ -2993,6 +3012,7 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
 
 
 async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respect_backoff=False, raise_on_observation_error=False):
+    service.pop('delivery_retry_at', None)
     if service.get('runtime_synced') is False:
         await sync_runtime_metadata(service)
     with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -3612,12 +3632,7 @@ def application(root, config, url):
             except Exception as error:
                 with dbs.transaction(root) as db:dbs.put(db,'service_status','poller',{'error':str(error),'at':time.time()})
             if service.get('push_enabled') and not errored:
-                backoff_entries = service.get('delivery_backoff') or {}
-                if backoff_entries:
-                    earliest = min(float(v.get('next_at', 0)) for v in backoff_entries.values())
-                    idle_timeout = max(0.1, min(60.0, earliest - time.monotonic()))
-                else:
-                    idle_timeout = 60.0
+                idle_timeout = _delivery_idle_timeout(service, time.monotonic())
             else:
                 idle_timeout = service['config']['poll_seconds']
             try:await asyncio.wait_for(service['wake'].wait(),timeout=idle_timeout)

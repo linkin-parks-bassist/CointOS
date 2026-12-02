@@ -16,6 +16,56 @@ def _pending(root):
 
 
 class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
+    def test_delivery_idle_timeout_honors_budget_expiry_and_failure_backoff(self):
+        state = {'delivery_retry_at': 110.0,
+                 'delivery_backoff': {'failed': {'next_at': 140.0}}}
+        self.assertEqual(service._delivery_idle_timeout(state, 100.0), 10.0)
+        state['delivery_backoff']['failed']['next_at'] = 105.0
+        self.assertEqual(service._delivery_idle_timeout(state, 100.0), 5.0)
+        self.assertEqual(service._delivery_idle_timeout(state, 120.0), 0.1)
+        self.assertEqual(service._delivery_idle_timeout({}, 100.0), 60.0)
+
+    async def test_synthetic_owners_pace_and_interleave_independent_executions(self):
+        for target in ('__interactive__', '__standalone__'):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = dbs.initialize(Path(directory))
+                state = {'root': root, 'config': {
+                    'delivery_burst_limit': 2, 'delivery_subscription_burst_limit': 2,
+                    'delivery_burst_window_seconds': 60.0}}
+                subscriptions = {
+                    name: {'id': name, 'stream': 'agent.messages', 'execution': execution}
+                    for name, execution in (
+                        ('held', 'stopped-job'), ('busy-a', 'busy-job'),
+                        ('busy-b', 'busy-job'), ('ready', 'ready-job'))
+                }
+                rows = []
+                with dbs.transaction(root) as db:
+                    for sub in subscriptions:
+                        for index in range(3):
+                            delivery = sub + '-' + str(index)
+                            db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                                       (delivery, 'evt-' + delivery, target, sub, 'pending', None, None))
+                            rows.append({'id': delivery, 'target': target,
+                                         'subscription': sub, 'status': 'pending', 'error': None})
+                attempted = []
+
+                async def fake_deliver(_service, row):
+                    attempted.append(row['id'])
+                    if row['subscription'] == 'held':
+                        raise ValueError('job is explicitly stopped; delivery retained')
+                    with dbs.transaction(root) as db:
+                        db.execute("UPDATE deliveries SET status='accepted' WHERE id=?", (row['id'],))
+
+                with patch.object(service, 'deliver', fake_deliver):
+                    await service._deliver_batch(state, rows, subscriptions)
+                    # Repeated held retries cannot borrow another execution's budget.
+                    await service._deliver_batch(state, _pending(root), subscriptions)
+                self.assertEqual(attempted[:3], ['held-0', 'busy-a-0', 'ready-0'])
+                self.assertEqual(len(attempted), 6)
+                self.assertEqual(sum(item.startswith('ready-') for item in attempted), 2)
+                # Separate subscriptions still share their actual execution's cap.
+                self.assertEqual(sum(item.startswith('busy-') for item in attempted), 2)
+
     async def test_burst_pacing_fairness_and_critical_exemption(self):
         with tempfile.TemporaryDirectory() as directory:
             root = dbs.initialize(Path(directory))
@@ -58,6 +108,10 @@ class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sum(item.startswith('librarian-') for item in delivered), 3)
             self.assertEqual(sum(item.startswith('planner-') for item in delivered), 2)
             self.assertEqual(len(_pending(root)), 7)
+            # Budget deferral schedules a retry even if no external event arrives.
+            expiry = min(entry['start'] + 60.0 for entry in state['delivery_pacing'].values())
+            self.assertEqual(state['delivery_retry_at'], expiry)
+            self.assertEqual(service._delivery_idle_timeout(state, expiry - 7.0), 7.0)
 
             # A second pass inside the same window makes no progress for the flooded target,
             # but cannot consume another target's budget either.

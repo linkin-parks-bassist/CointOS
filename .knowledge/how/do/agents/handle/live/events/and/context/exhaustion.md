@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-02T13:15:45+00:00"
+revised_at: "2026-12-02T13:38:56+00:00"
 ---
 
 Managed OpenCode live-event handling defaults to inject into the retained session; queue is an explicit alternative. Resolution order is subscription delivery_mode, agent.json stream_event_delivery[stream], stream delivery_mode, agent event_delivery, then inject. Messages use this same event pipeline and generic runtime inputs endpoint.
+
+![[how/are/event/deliveries/paced/fairly/across/agents.md]]
 
 External Codex sessions use strict active-turn steering without a conversation-queue fallback; [[how/does/codex/event/steering/work.md]] owns that transport.
 
