@@ -1,4 +1,6 @@
 """Discover models configured in the user's OpenCode installation."""
+import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -138,39 +140,187 @@ def merge_discovered(config):
     return {'discovered': len(added), 'backends': sorted(added)}
 
 
-def sync_credential(source_db, target_db, provider):
-    """Copy only the single matching credential row for provider into target_db."""
+_CREDENTIAL_COLUMNS = (
+    'id', 'integration_id', 'label', 'value', 'connector_id',
+    'method_id', 'active', 'time_created', 'time_updated',
+)
+
+
+def _credential_rows_from(connection, provider, credential_id=None):
+    sql = (
+        'SELECT id, integration_id, label, value, connector_id, method_id, active, time_created, time_updated '
+        'FROM credential WHERE integration_id = ?'
+    )
+    arguments = [provider]
+    if credential_id:
+        sql += ' AND id = ?'
+        arguments.append(credential_id)
+    return [dict(zip(_CREDENTIAL_COLUMNS, row)) for row in connection.execute(sql, arguments)]
+
+
+def _credential_rows(db_path, provider, credential_id=None):
+    """Read credential rows for internal comparison only; callers never log them."""
+    path = Path(db_path)
+    if not path.is_file():
+        return []
+    connection = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    try:
+        return _credential_rows_from(connection, provider, credential_id)
+    except sqlite3.Error:
+        return []
+    finally:
+        connection.close()
+
+
+def _selected_row(rows, credential_id=None):
+    """Choose the canonical row: exact ID, then active, then newest revision."""
+    if not rows:
+        return None
+    if credential_id:
+        return next((row for row in rows if row['id'] == credential_id), None)
+    active = [row for row in rows if row.get('active')]
+    return max(active or rows, key=lambda row: int(row.get('time_updated') or 0))
+
+
+def credential_digest(row):
+    """Stable digest for CAS comparison; never includes the secret in results."""
+    if not row:
+        return None
+    material = '\x00'.join(str(row.get(name) or '') for name in _CREDENTIAL_COLUMNS)
+    return hashlib.sha256(material.encode('utf-8')).hexdigest()
+
+
+def credential_baseline(source_db, provider, credential_id=None):
+    """Capture the canonical row identity and revision without copying it."""
+    row = _selected_row(_credential_rows(source_db, provider, credential_id), credential_id)
+    if not row:
+        return None
+    return {
+        'source_db': str(source_db),
+        'provider': provider,
+        'id': row['id'],
+        'time_updated': int(row['time_updated']),
+        'digest': credential_digest(row),
+    }
+
+
+class CredentialAccountMismatch(RuntimeError):
+    """The worker holds a different account for the provider than canonical."""
+
+
+def sync_credential(source_db, target_db, provider, credential_id=None):
+    """Copy the selected provider credential forward only when target is older.
+
+    The target is re-read and updated in one ``BEGIN IMMEDIATE`` transaction,
+    so a native refresh racing this copy cannot be overwritten. A target row
+    with the same credential ID but a newer revision is left alone. A target
+    row for a different account fails closed instead of silently running the
+    worker on the wrong account.
+    """
     if not source_db or not target_db or not provider:
         return False
     src_path = Path(source_db)
     dst_path = Path(target_db)
     if not src_path.is_file() or not dst_path.is_file():
         return False
-    src = sqlite3.connect(f'file:{src_path}?mode=ro', uri=True)
+    selected = _selected_row(_credential_rows(src_path, provider, credential_id), credential_id)
+    if not selected:
+        return False
+    destination = sqlite3.connect(str(dst_path), timeout=5)
     try:
-        rows = src.execute(
-            'SELECT id, integration_id, label, value, connector_id, method_id, active, time_created, time_updated '
-            'FROM credential WHERE integration_id = ?',
-            (provider,),
-        ).fetchall()
+        destination.execute('BEGIN IMMEDIATE')
+        target_rows = _credential_rows_from(destination, provider)
+        target = next((row for row in target_rows if row['id'] == selected['id']), None)
+        if target_rows and target is None:
+            others = ','.join(sorted(str(row['id']) for row in target_rows))
+            destination.rollback()
+            raise CredentialAccountMismatch(
+                f'credential account mismatch for {provider}: '
+                f'canonical {selected["id"]} is not the worker account {others}'
+            )
+        if target and int(target['time_updated']) >= int(selected['time_updated']):
+            destination.rollback()
+            return False
+        if target:
+            cursor = destination.execute(
+                'UPDATE credential SET label=?, value=?, connector_id=?, method_id=?, active=?, '
+                'time_created=?, time_updated=? WHERE id=? AND integration_id=? AND time_updated=?',
+                (
+                    selected['label'], selected['value'], selected['connector_id'],
+                    selected['method_id'], selected['active'], selected['time_created'],
+                    selected['time_updated'], selected['id'], provider, target['time_updated'],
+                ),
+            )
+            if cursor.rowcount != 1:
+                destination.rollback()
+                return False
+        else:
+            destination.execute(
+                'INSERT INTO credential '
+                '(id, integration_id, label, value, connector_id, method_id, active, time_created, time_updated) '
+                'VALUES (?,?,?,?,?,?,?,?,?)',
+                tuple(selected[name] for name in _CREDENTIAL_COLUMNS),
+            )
+        destination.commit()
+        return True
     except sqlite3.Error:
+        with contextlib.suppress(sqlite3.Error):
+            destination.rollback()
         return False
     finally:
-        src.close()
-    if not rows:
-        return False
-    dst = sqlite3.connect(str(dst_path))
+        destination.close()
+
+
+def reconcile_credential(source_db, worker_db, provider, baseline, credential_id=None):
+    """Adopt a worker-refreshed credential only if canonical is still the baseline.
+
+    This is a compare-and-swap back into the canonical database after a worker
+    has stopped. It repairs the stale-write direction of the old copy-only
+    sync. It does not serialize refreshes while more than one worker is live;
+    that remains the broker's job.
+    """
+    if not source_db or not worker_db or not provider or not baseline:
+        return {'adopted': False, 'reason': 'missing-input'}
+    credential_id = credential_id or baseline.get('id')
+    source_path = Path(source_db)
+    worker_path = Path(worker_db)
+    if not source_path.is_file() or not worker_path.is_file():
+        return {'adopted': False, 'reason': 'missing-database'}
+    worker_row = _selected_row(_credential_rows(worker_path, provider, credential_id), credential_id)
+    if not worker_row:
+        return {'adopted': False, 'reason': 'worker-missing'}
+    if int(worker_row['time_updated']) <= int(baseline.get('time_updated') or 0):
+        return {'adopted': False, 'reason': 'worker-not-newer'}
+
+    connection = sqlite3.connect(str(source_path), timeout=5)
     try:
-        dst.executemany(
-            'INSERT OR REPLACE INTO credential '
-            '(id, integration_id, label, value, connector_id, method_id, active, time_created, time_updated) '
-            'VALUES (?,?,?,?,?,?,?,?,?)',
-            rows,
+        connection.execute('BEGIN IMMEDIATE')
+        current = _selected_row(
+            _credential_rows_from(connection, provider, credential_id), credential_id
         )
-        dst.commit()
+        if not current:
+            connection.rollback()
+            return {'adopted': False, 'reason': 'canonical-missing'}
+        if credential_digest(current) != baseline.get('digest'):
+            connection.rollback()
+            return {'adopted': False, 'reason': 'canonical-advanced'}
+        connection.execute(
+            'UPDATE credential SET label=?, value=?, connector_id=?, method_id=?, active=?, '
+            'time_created=?, time_updated=? WHERE id=? AND integration_id=?',
+            (
+                worker_row['label'], worker_row['value'], worker_row['connector_id'],
+                worker_row['method_id'], worker_row['active'], worker_row['time_created'],
+                worker_row['time_updated'], credential_id, provider,
+            ),
+        )
+        connection.commit()
+        return {'adopted': True, 'reason': 'worker-refreshed'}
+    except sqlite3.Error:
+        with contextlib.suppress(sqlite3.Error):
+            connection.rollback()
+        return {'adopted': False, 'reason': 'database-error'}
     finally:
-        dst.close()
-    return True
+        connection.close()
 
 
 def discover_disk_models(directories=None):

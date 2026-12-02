@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cointos_scheduler import discovery, model, worker
+from cointos_scheduler import discovery, model, store, worker
 
 
 class OpencodeDiscoveryTests(unittest.TestCase):
@@ -90,6 +90,249 @@ class OpencodeDiscoveryTests(unittest.TestCase):
             rows = c3.execute('SELECT integration_id FROM credential').fetchall()
             c3.close()
             self.assertEqual(rows, [('github-copilot',)])
+
+    def test_sync_credential_does_not_clobber_newer_worker_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'src.db'
+            dst = Path(tmp) / 'dst.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (src, dst):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            src_db = sqlite3.connect(str(src))
+            src_db.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','canonical-old',NULL,NULL,1,1,10)")
+            src_db.commit()
+            src_db.close()
+            dst_db = sqlite3.connect(str(dst))
+            dst_db.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','worker-new',NULL,NULL,1,1,20)")
+            dst_db.commit()
+            dst_db.close()
+
+            self.assertFalse(discovery.sync_credential(src, dst, 'openai'))
+            check = sqlite3.connect(str(dst))
+            value = check.execute("SELECT value FROM credential WHERE id='c1'").fetchone()[0]
+            check.close()
+            self.assertEqual(value, 'worker-new')
+
+    def test_sync_credential_does_not_merge_a_different_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'src.db'
+            dst = Path(tmp) / 'dst.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (src, dst):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            src_db = sqlite3.connect(str(src))
+            src_db.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','account-one',NULL,NULL,1,1,10)")
+            src_db.commit()
+            src_db.close()
+            dst_db = sqlite3.connect(str(dst))
+            dst_db.execute("INSERT INTO credential VALUES ('c2','openai','OAuth','account-two',NULL,NULL,1,1,20)")
+            dst_db.commit()
+            dst_db.close()
+
+            with self.assertRaises(discovery.CredentialAccountMismatch):
+                discovery.sync_credential(src, dst, 'openai')
+            check = sqlite3.connect(str(dst))
+            rows = check.execute("SELECT id FROM credential").fetchall()
+            check.close()
+            self.assertEqual(rows, [('c2',)])
+
+    def test_sync_credential_does_not_clobber_a_racing_native_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'src.db'
+            dst = Path(tmp) / 'dst.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (src, dst):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            src_db = sqlite3.connect(str(src))
+            src_db.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','canonical-old',NULL,NULL,1,1,10)")
+            src_db.commit()
+            src_db.close()
+            dst_db = sqlite3.connect(str(dst))
+            dst_db.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','worker-old',NULL,NULL,1,1,10)")
+            dst_db.commit()
+            dst_db.close()
+
+            original = discovery._credential_rows
+
+            def racing_read(path, provider, credential_id=None):
+                rows = original(path, provider, credential_id)
+                if Path(path) == src:
+                    racer = sqlite3.connect(str(dst))
+                    racer.execute(
+                        "UPDATE credential SET value='native-racing', time_updated=30 WHERE id='c1'"
+                    )
+                    racer.commit()
+                    racer.close()
+                return rows
+
+            with patch.object(discovery, '_credential_rows', side_effect=racing_read):
+                self.assertFalse(discovery.sync_credential(src, dst, 'openai'))
+
+            check = sqlite3.connect(str(dst))
+            value = check.execute("SELECT value FROM credential WHERE id='c1'").fetchone()[0]
+            check.close()
+            self.assertEqual(value, 'native-racing')
+
+    def test_reconcile_adopts_worker_refresh_when_canonical_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canonical = Path(tmp) / 'canonical.db'
+            worker = Path(tmp) / 'worker.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (canonical, worker):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            canon = sqlite3.connect(str(canonical))
+            canon.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','baseline',NULL,NULL,1,1,10)")
+            canon.commit()
+            canon.close()
+            work = sqlite3.connect(str(worker))
+            work.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','refreshed',NULL,NULL,1,1,20)")
+            work.commit()
+            work.close()
+
+            baseline = discovery.credential_baseline(canonical, 'openai')
+            outcome = discovery.reconcile_credential(canonical, worker, 'openai', baseline)
+
+            self.assertTrue(outcome['adopted'])
+            check = sqlite3.connect(str(canonical))
+            value, updated = check.execute("SELECT value, time_updated FROM credential WHERE id='c1'").fetchone()
+            check.close()
+            self.assertEqual(value, 'refreshed')
+            self.assertEqual(updated, 20)
+
+    def test_reconcile_refuses_when_canonical_advanced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canonical = Path(tmp) / 'canonical.db'
+            worker = Path(tmp) / 'worker.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (canonical, worker):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            canon = sqlite3.connect(str(canonical))
+            canon.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','baseline',NULL,NULL,1,1,10)")
+            canon.commit()
+            canon.close()
+            work = sqlite3.connect(str(worker))
+            work.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','worker-fork',NULL,NULL,1,1,20)")
+            work.commit()
+            work.close()
+            baseline = discovery.credential_baseline(canonical, 'openai')
+
+            canon = sqlite3.connect(str(canonical))
+            canon.execute("UPDATE credential SET value='canonical-winner', time_updated=30 WHERE id='c1'")
+            canon.commit()
+            canon.close()
+
+            outcome = discovery.reconcile_credential(canonical, worker, 'openai', baseline)
+
+            self.assertFalse(outcome['adopted'])
+            self.assertEqual(outcome['reason'], 'canonical-advanced')
+            check = sqlite3.connect(str(canonical))
+            value = check.execute("SELECT value FROM credential WHERE id='c1'").fetchone()[0]
+            check.close()
+            self.assertEqual(value, 'canonical-winner')
+
+    def test_reconcile_ignores_unchanged_or_older_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canonical = Path(tmp) / 'canonical.db'
+            worker = Path(tmp) / 'worker.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (canonical, worker):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            canon = sqlite3.connect(str(canonical))
+            canon.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','baseline',NULL,NULL,1,1,10)")
+            canon.commit()
+            canon.close()
+            work = sqlite3.connect(str(worker))
+            work.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','baseline',NULL,NULL,1,1,10)")
+            work.commit()
+            work.close()
+
+            baseline = discovery.credential_baseline(canonical, 'openai')
+            outcome = discovery.reconcile_credential(canonical, worker, 'openai', baseline)
+
+            self.assertFalse(outcome['adopted'])
+            self.assertEqual(outcome['reason'], 'worker-not-newer')
+
+    def test_worker_reconcile_publishes_stopped_worker_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(Path(tmp) / 'root')
+            canonical = Path(tmp) / 'canonical.db'
+            worker_db = Path(tmp) / 'worker.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (canonical, worker_db):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            canon = sqlite3.connect(str(canonical))
+            canon.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','baseline',NULL,NULL,1,1,10)")
+            canon.commit()
+            canon.close()
+            work = sqlite3.connect(str(worker_db))
+            work.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','refreshed',NULL,NULL,1,1,20)")
+            work.commit()
+            work.close()
+            baseline = discovery.credential_baseline(canonical, 'openai')
+            with store.transaction(root) as db:
+                store.put(db, 'instances', 'i1', {
+                    'id': 'i1',
+                    'credential_sync': {**baseline, 'worker_db': str(worker_db)},
+                })
+
+            worker._reconcile_credentials(root, 'i1')
+
+            check = sqlite3.connect(str(canonical))
+            value = check.execute("SELECT value FROM credential WHERE id='c1'").fetchone()[0]
+            check.close()
+            self.assertEqual(value, 'refreshed')
+            with store.connect(root) as db:
+                outcome = store.require(db, 'instances', 'i1')['credential_reconcile']
+            self.assertTrue(outcome['adopted'])
 
     def test_worker_settings_and_model_spec_for_opencode_mode(self):
         config = {

@@ -635,7 +635,21 @@ def _setup_native_session(root, ident, instance, server_url, password, config=No
         backend = config['backends'][instance['backend']]
         if backend.get('mode') == 'opencode' and backend.get('source_db'):
             from . import discovery
-            discovery.sync_credential(backend['source_db'], root / 'instances' / ident / 'data/opencode/opencode.db', backend['provider'])
+            worker_db = root / 'instances' / ident / 'data/opencode/opencode.db'
+            baseline = discovery.credential_baseline(backend['source_db'], backend['provider'])
+            credential_id = (baseline or {}).get('id')
+            discovery.sync_credential(
+                backend['source_db'], worker_db, backend['provider'], credential_id=credential_id
+            )
+            with store.transaction(root) as db:
+                current = store.require(db, 'instances', ident)
+                if baseline:
+                    current['credential_sync'] = {
+                        **baseline, 'worker_db': str(worker_db),
+                    }
+                else:
+                    current.pop('credential_sync', None)
+                store.put(db, 'instances', ident, current)
     try:
         native(server_url, password, 'session/' + instance['session'], timeout=DEFAULT_CONTROL_TIMEOUT)
     except urllib.error.HTTPError as error:
@@ -663,6 +677,28 @@ def _setup_native_session(root, ident, instance, server_url, password, config=No
         current = store.require(db, 'instances', ident)
         current['compaction_applied'] = instance.get('compaction', True)
         store.put(db, 'instances', ident, current)
+
+
+def _reconcile_credentials(root, ident):
+    """Publish a stopped worker's refreshed credential only when canonical is unchanged."""
+    try:
+        with contextlib.closing(store.connect(root)) as db:
+            current = store.require(db, 'instances', ident)
+        sync = current.get('credential_sync')
+        if not sync:
+            return
+        from . import discovery
+        outcome = discovery.reconcile_credential(
+            sync['source_db'], sync['worker_db'], sync['provider'], sync,
+            credential_id=sync.get('id'),
+        )
+        with store.transaction(root) as db:
+            current = store.require(db, 'instances', ident)
+            current['credential_reconcile'] = outcome
+            store.put(db, 'instances', ident, current)
+    except Exception:
+        # Credential reconciliation is best-effort; it must never block teardown.
+        pass
 
 
 def work(root, ident):
@@ -768,6 +804,19 @@ def work(root, ident):
                 try:
                     _setup_native_session(root, ident, instance, server_url, password, config)
                 except Exception as error:
+                    from . import discovery
+                    if isinstance(error, discovery.CredentialAccountMismatch):
+                        with store.transaction(root) as db:
+                            current = store.require(db, 'instances', ident)
+                            if is_terminal_instance(current):
+                                return
+                            current['last_error'] = str(error)
+                            current['configuration_error'] = str(error)
+                            store.put(db, 'instances', ident, current)
+                            store.emit(db, ident, 'instance.configuration_error', {'error': str(error)})
+                        if process.poll() is None:
+                            processes.stop(process.pid, process=process)
+                        return
                     boot_attempts += 1
                     delay = retry_delay(boot_attempts, poll_seconds, max_retry_seconds)
                     with store.transaction(root) as db:
@@ -1133,6 +1182,7 @@ def work(root, ident):
                 if process_fd>=0:os.close(process_fd)
                 if process.poll() is None:
                     processes.stop(process.pid,process=process)
+                _reconcile_credentials(root, ident)
 
             if not relaunch:
                 return
