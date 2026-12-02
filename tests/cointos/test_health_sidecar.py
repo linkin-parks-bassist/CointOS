@@ -10,6 +10,116 @@ from cointos import health_sidecar
 
 
 class HealthSidecarTests(unittest.TestCase):
+    def setUp(self):
+        # Unit tests must never consult the operator's live responders.
+        self.real_scope_listing = health_sidecar._list_diag_scopes
+        patcher = patch.object(health_sidecar, '_list_diag_scopes', return_value=set())
+        self.scope_listing = patcher.start()
+        self.addCleanup(patcher.stop)
+        mirror = patch.object(health_sidecar.HealthSidecar, '_mirror_to_cointos')
+        mirror.start()
+        self.addCleanup(mirror.stop)
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        for name in ('DEFAULT_EVENTS_DB', 'DEFAULT_RUNTIME_DB'):
+            database = patch.object(health_sidecar, name, Path(state.name) / name)
+            database.start()
+            self.addCleanup(database.stop)
+
+    def test_restart_adopts_legacy_scopes_and_rebound_deduplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            first = health_sidecar.HealthSidecar(state_dir=state_dir, global_spawn_cooldown_seconds=0)
+            event = dict(id='health_before_restart', type='inference.model_reloaded',
+                         target='halogen', severity='critical', summary='reloaded', details={})
+            proc = type('P', (), {'pid': 42, 'poll': lambda self: None})()
+            with patch.object(first, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=proc), \
+                 patch.object(health_sidecar, 'build_diag_command',
+                              side_effect=lambda ev, prompt: ['run', f'--unit={health_sidecar._diag_scope_unit(ev)}']):
+                # emit writes the durable event before launching.
+                with patch.object(health_sidecar.time, 'time', return_value=1000):
+                    first.emit(event['type'], event['target'], event['severity'], event['summary'], {})
+                launched_event = json.loads(first.events_log.read_text().splitlines()[0])
+                unit = health_sidecar._diag_scope_unit(launched_event)
+            self.scope_listing.return_value = {unit}
+            restarted = health_sidecar.HealthSidecar(state_dir=state_dir, global_spawn_cooldown_seconds=0)
+            self.assertEqual(restarted._adopted_scopes[unit],
+                             ('inference.model_reloaded:halogen', 'critical'))
+            with patch.object(health_sidecar.subprocess, 'Popen', return_value=proc) as spawn, \
+                 patch.object(health_sidecar, '_stop_diag_scope') as stop:
+                self.assertFalse(restarted._launch_neon('inference.model_reloaded:halogen', event))
+                spawn.assert_not_called()
+                stop.assert_not_called()
+                # Only disappearance from systemd releases dedupe and capacity.
+                self.scope_listing.return_value = set()
+                self.assertTrue(restarted._launch_neon('inference.model_reloaded:halogen', event))
+                self.assertEqual(spawn.call_count, 1)
+                stop.assert_not_called()
+
+    def test_restart_counts_every_survivor_including_duplicate_keys(self):
+        for severities in (['high', 'high'], ['high', 'critical'], ['high'] * 5):
+            with self.subTest(severities=severities), tempfile.TemporaryDirectory() as tmp:
+                state_dir = Path(tmp)
+                events = [
+                    dict(id=f'health_{i}', type='memory.high', target='host-swap', severity=severity)
+                    for i, severity in enumerate(severities)
+                ]
+                (state_dir / 'events.jsonl').write_text(
+                    '\n'.join(json.dumps(event) for event in events) + '\n{broken\n')
+                self.scope_listing.return_value = {health_sidecar._diag_scope_unit(event) for event in events}
+                sidecar = health_sidecar.HealthSidecar(state_dir=state_dir, global_spawn_cooldown_seconds=0)
+                self.assertEqual(len(sidecar._adopted_scopes), len(events))
+                event = dict(id='health_new', type='service.down', target='other',
+                             severity='high', summary='down', details={})
+                proc = type('P', (), {'pid': 42, 'poll': lambda self: None})()
+                with patch.object(health_sidecar.subprocess, 'Popen', return_value=proc) as spawn, \
+                     patch.object(health_sidecar, '_stop_diag_scope') as stop:
+                    self.assertFalse(sidecar._launch_neon('service.down:other', event))
+                    event['severity'] = 'critical'
+                    allowed = severities == ['high', 'high']
+                    self.assertEqual(sidecar._launch_neon('service.down:other', event), allowed)
+                    # A second critical cannot exceed the single emergency slot.
+                    self.assertFalse(sidecar._launch_neon('service.down:another', event))
+                    self.assertEqual(spawn.call_count, int(allowed))
+                    stop.assert_not_called()
+
+    def test_scope_enumeration_failure_and_unknown_identity_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = 'cointos-health-diag-unknown.scope'
+            self.scope_listing.return_value = {unit}
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp))
+            event = dict(id='new', type='service.down', target='other',
+                         severity='critical', summary='down', details={})
+            with patch.object(health_sidecar.subprocess, 'Popen') as spawn, \
+                 patch.object(health_sidecar, '_stop_diag_scope') as stop:
+                self.assertFalse(sidecar._launch_neon('service.down:other', event))
+                self.scope_listing.return_value = None
+                self.assertFalse(sidecar._launch_neon('service.down:other', event))
+                self.assertIn(unit, sidecar._adopted_scopes)
+                spawn.assert_not_called()
+                stop.assert_not_called()
+
+    def test_list_diag_scopes_includes_deactivating_but_not_dead_units(self):
+        # Exercise the real helper rather than the per-test isolation mock.
+        with patch.object(health_sidecar.shutil, 'which', return_value='/usr/bin/systemctl'), \
+             patch.dict('os.environ', {'XDG_RUNTIME_DIR': '/run/user/test'}), \
+             patch.object(health_sidecar.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = '\n'.join(
+                f'cointos-health-diag-{state}.scope loaded {state} running description'
+                for state in ('active', 'activating', 'deactivating', 'inactive', 'failed')
+            )
+            # The original function is saved before patching in setUp.
+            self.assertEqual(self.real_scope_listing(), {
+                f'cointos-health-diag-{state}.scope'
+                for state in ('active', 'activating', 'deactivating')
+            })
+            run.return_value.returncode = 1
+            self.assertIsNone(self.real_scope_listing())
+            run.side_effect = health_sidecar.subprocess.TimeoutExpired('systemctl', 5)
+            self.assertIsNone(self.real_scope_listing())
+
     def test_kv_cache_miss_detection_and_watermark(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / 'state.sqlite3'

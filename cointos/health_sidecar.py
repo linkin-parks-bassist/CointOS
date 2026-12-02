@@ -879,20 +879,21 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
     `cointos-health-sidecar.service` enforces tight daemon limits (`MemoryMax=128M`, `CPUQuota=15%`).
     Launching `opencode run` in a separate transient user scope prevents diagnostic agents from
     thrashing host swap under the sidecar's 128 MiB cgroup cap or being killed on sidecar restart.
+    Surviving scopes must also be adopted by HealthSidecar to preserve spawn bounds.
     Bounding swap (`MemorySwapMax=512M`) and runtime (`RuntimeMaxSec=1800`) prevents an orphaned or
     runaway diagnostic child from exhausting host swap and driving system-wide memory PSI stalls.
     """
     base_cmd = [DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
     systemd_run = shutil.which("systemd-run")
     if systemd_run and (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
-        unit_suffix = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(event.get("id") or int(time.time()))).strip("-")[:48]
+        unit = _diag_scope_unit(event)
         return [
             systemd_run,
             "--user",
             "--scope",
             "--quiet",
             "--collect",
-            f"--unit=cointos-health-diag-{unit_suffix}",
+            f"--unit={unit.removesuffix('.scope')}",
             "-p",
             "MemoryHigh=3G",
             "-p",
@@ -907,6 +908,36 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
             *base_cmd,
         ]
     return base_cmd
+
+
+def _diag_scope_unit(event: dict) -> str:
+    suffix = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(event.get("id") or int(time.time()))).strip("-")[:48]
+    return f"cointos-health-diag-{suffix}.scope"
+
+
+def _list_diag_scopes() -> set[str] | None:
+    """Return live diagnostic scopes, or None when manager state is unknown."""
+    systemctl = shutil.which("systemctl")
+    if not systemctl or not (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
+        return set()
+    try:
+        result = subprocess.run(
+            [systemctl, "--user", "list-units", "--all", "--plain", "--no-legend",
+             "--no-pager", "cointos-health-diag-*.scope"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if result.returncode:
+            return None
+        scopes = set()
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) < 4 or not fields[0].startswith("cointos-health-diag-") or not fields[0].endswith(".scope"):
+                continue
+            if fields[2] not in ("inactive", "failed"):
+                scopes.add(fields[0])
+        return scopes
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def _extract_scope_unit(cmd: list[str]) -> str | None:
@@ -1018,6 +1049,46 @@ class HealthSidecar:
         self._critical_crash_floor: dict[str, float] = {}
         self._high_priority_cache: tuple[float, dict[str, dict]] | None = None
         self._state = self._load_state()
+        # Key by unit, not event key: legacy duplicates each consume a slot.
+        self._adopted_scopes: dict[str, tuple[str | None, str]] = {}
+        self._scopes_known = False
+        self._adopt_diag_scopes()
+
+    def _adopt_diag_scopes(self) -> None:
+        scopes = _list_diag_scopes()
+        self._scopes_known = scopes is not None
+        if scopes is None:
+            return  # Retain prior accounting and fail closed until the next refresh.
+        owned = set(self._active_units.values())
+        survivors = scopes - owned
+        self._adopted_scopes = {
+            unit: info for unit, info in self._adopted_scopes.items() if unit in survivors
+        }
+        missing = survivors - self._adopted_scopes.keys()
+        if not missing:
+            return
+        recovered = {}
+        try:
+            # Stream the durable pre-launch events; do not load the whole log.
+            with self.events_log.open(encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        event = json.loads(line)
+                        if not isinstance(event, dict) or not event.get("id"):
+                            continue
+                        unit = _diag_scope_unit(event)
+                        if unit in missing and isinstance(event.get("type"), str) and isinstance(event.get("target"), str):
+                            recovered[unit] = (
+                                f"{event['type']}:{event['target']}",
+                                event.get("severity") or SEVERITY_CRITICAL,
+                            )
+                    except ValueError:
+                        continue
+        except OSError:
+            pass
+        for unit in missing:
+            # Unknown responders consume capacity and block potential duplicates.
+            self._adopted_scopes[unit] = recovered.get(unit, (None, SEVERITY_CRITICAL))
 
     def _load_state(self) -> dict:
         if not self.state_file.is_file():
@@ -1097,6 +1168,7 @@ class HealthSidecar:
                     self._critical_crash_floor.pop(key, None)
                 if unit:
                     _stop_diag_scope(unit)
+        self._adopt_diag_scopes()
 
     _ADVISORY_TYPES = ADVISORY_EVENT_TYPES
 
@@ -1136,9 +1208,13 @@ class HealthSidecar:
         now = time.time()
         severity = event.get("severity")
         critical = severity == SEVERITY_CRITICAL
-        if key in self._active_agents:
+        if not self._scopes_known or any(info[0] is None for info in self._adopted_scopes.values()):
+            LOG.warning("Skipping diagnostic spawn for %s (surviving scope identity/state unknown).", key)
+            return False
+        if key in self._active_agents or any(info[0] == key for info in self._adopted_scopes.values()):
             LOG.info("Skipping diagnostic spawn for %s (diagnostic already active).", key)
             return False
+        active_count = len(self._active_agents) + len(self._adopted_scopes)
         if not critical:
             last_spawn = float(self._state.get("last_spawn_at", 0.0))
             last_spawn_type = str(self._state.get("last_spawn_type", ""))
@@ -1150,8 +1226,8 @@ class HealthSidecar:
                 LOG.info("Skipping diagnostic spawn for %s (global spawn cooldown %.0fs remaining).",
                          key, self.global_spawn_cooldown_seconds - (now - last_spawn))
                 return False
-            if len(self._active_agents) >= self.max_concurrent_agents:
-                LOG.info("Skipping diagnostic spawn for %s (active=%d).", key, len(self._active_agents))
+            if active_count >= self.max_concurrent_agents:
+                LOG.info("Skipping diagnostic spawn for %s (active=%d).", key, active_count)
                 return False
         else:
             floor = self._critical_crash_floor.get(key)
@@ -1159,15 +1235,18 @@ class HealthSidecar:
                 LOG.info("Skipping critical diagnostic spawn for %s (crash floor %.0fs remaining).",
                          key, floor - now)
                 return False
-            if len(self._active_agents) >= self.max_concurrent_agents:
+            if active_count >= self.max_concurrent_agents:
                 # Reserve one emergency slot for critical alerts, but never more
                 # than one concurrently-running preemption of the normal bound.
                 critical_active = sum(
-                    1 for sev in self._active_severities.values() if sev == SEVERITY_CRITICAL
+                    1 for sev in (
+                        *self._active_severities.values(),
+                        *(info[1] for info in self._adopted_scopes.values()),
+                    ) if sev == SEVERITY_CRITICAL
                 )
-                if critical_active or len(self._active_agents) >= self.max_concurrent_agents + 1:
+                if critical_active or active_count >= self.max_concurrent_agents + 1:
                     LOG.info("Skipping critical diagnostic spawn for %s (active=%d, critical=%d).",
-                             key, len(self._active_agents), critical_active)
+                             key, active_count, critical_active)
                     return False
         if self.dry_run:
             LOG.info("[dry-run] Would launch diagnostic agent for %s: %s", key, event["summary"])
