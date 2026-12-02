@@ -268,11 +268,48 @@ def main():
             print('Started: ' + ', '.join(result['started']))
             return
     elif args.action == 'status':
-        result = {'identities': [{key: item.get(key) for key in ('id', 'state', 'station', 'instance')}
-                for item in api('events', 'identities')], 'sources': api('events', 'source_status'),
-            'instances': [{key: item.get(key) for key in ('id', 'state', 'session', 'pid')}
-                for item in api('runtime', 'instances')], 'deliveries': [{key: item.get(key) for key in ('event', 'target', 'status', 'error')}
-                for item in api('events', 'deliveries')]}
+        identities = [{key: item.get(key) for key in ('id', 'state', 'station', 'instance')}
+                      for item in api('events', 'identities')]
+        sources = api('events', 'source_status')
+        raw_instances = api('runtime', 'instances')
+        inst_counts = {}
+        active_instances = []
+        for item in raw_instances:
+            st = item.get('state') or 'unknown'
+            inst_counts[st] = inst_counts.get(st, 0) + 1
+            if st not in ('complete', 'completed', 'deleted', 'stopped', 'cancelled'):
+                active_instances.append({key: item.get(key) for key in ('id', 'state', 'session', 'pid')})
+        raw_deliveries = api('events', 'deliveries')
+        deliv_counts = {}
+        recent_issues = []
+        for item in raw_deliveries:
+            st = item.get('status') or 'unknown'
+            deliv_counts[st] = deliv_counts.get(st, 0) + 1
+            if st != 'accepted' or item.get('error'):
+                recent_issues.append({key: item.get(key) for key in ('event', 'target', 'status', 'error')})
+        result = {
+            'identities': identities,
+            'sources': sources,
+            'instances': {'counts': inst_counts, 'active': active_instances[:25]},
+            'deliveries': {'total': len(raw_deliveries), 'counts': deliv_counts, 'issues': recent_issues[-10:]},
+        }
+        if not args.json:
+            print('Identities:')
+            for it in identities:
+                print(f"  {it['id']}: {it['state']} (station={it['station']}, instance={it['instance']})")
+            print(f"Instances: {inst_counts} (active shown: {len(active_instances[:25])}/{len(active_instances)})")
+            for inst in active_instances[:25]:
+                print(f"  {inst['id']}: {inst['state']} (pid={inst['pid']})")
+            src_errors = {k: v for k, v in (sources.items() if isinstance(sources, dict) else []) if isinstance(v, dict) and v.get('error')}
+            print(f"Sources: {len(sources) if isinstance(sources, (dict, list)) else 0} total, {len(src_errors)} with errors")
+            for k, v in list(src_errors.items())[:10]:
+                print(f"  {k}: {v.get('error')}")
+            print(f"Deliveries: {len(raw_deliveries)} total ({deliv_counts})")
+            if recent_issues:
+                print(f"Recent delivery issues (last {min(len(recent_issues), 10)}):")
+                for iss in recent_issues[-10:]:
+                    print(f"  {iss['target']} [{iss['status']}] {iss.get('error') or ''}")
+            return
     elif args.action == 'replies':
         result = api('events', 'events?stream=user.messages&after=' + str(args.after))
     elif args.action in ('pause', 'resume'):
