@@ -79,6 +79,7 @@ def _configuration(service,binding,body):
 
 def manage(service,actor,identity,binding,name,body):
     owner=actor['identity']
+    synthetic=owner=='__interactive__' and actor.get('ephemeral')
     baseline=None
     if name=='configure_source':
         prepared=_configuration(service,binding,body)
@@ -88,7 +89,12 @@ def manage(service,actor,identity,binding,name,body):
             else:
                 baseline={'files':{},'revision':0}
     with dbs.transaction(service['root']) as db:
-        identity=dbs.require(db,'identities',owner)
+        if synthetic:
+            job=dbs.require(db,'ephemera',actor['execution'])
+            if job['parent']!=owner:raise ValueError('job belongs to another identity')
+            owner=job.get('origin',job['id'])
+        else:
+            identity=dbs.require(db,'identities',owner)
         if name=='create_stream':
             if set(body)-{'id','local_only','allowed_providers','delivery_mode'}:raise ValueError('unknown stream arguments')
             ident=_named(body.get('id'));existing=dbs.get(db,'streams',ident)
@@ -106,7 +112,7 @@ def manage(service,actor,identity,binding,name,body):
                 record['delivery_mode']=validate_delivery_mode(body['delivery_mode'])
             dbs.put(db,'streams',ident,record)
             if '*' not in identity['publish'] and ident not in identity['publish']:identity['publish'].append(ident)
-            dbs.put(db,'identities',owner,identity)
+            if not synthetic:dbs.put(db,'identities',owner,identity)
             from .service import ensure_system_subscriptions
             ensure_system_subscriptions(db)
             return _receipt(record)

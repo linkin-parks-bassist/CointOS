@@ -1295,7 +1295,12 @@ def event_subscriptions(service, actor, body, *, remove=False):
     elif options.keys()-{'delivery_mode','require_ack'}:raise ValueError('evaluator options require a condition')
     semantic={key:value for key,value in options.items() if key in ('condition','result_stream','result_type')}
     with dbs.transaction(service['root']) as db:
-        identity=dbs.require(db,'identities',actor['identity'])
+        identity=dbs.get(db,'identities',actor['identity'])
+        if identity is None and actor['identity']=='__interactive__' and actor.get('ephemeral'):
+            job=dbs.require(db,'ephemera',actor['execution'])
+            if job['parent']!='__interactive__':raise ValueError('job belongs to another identity')
+            identity={'id':'__interactive__','publish':['*'],'definition':{}}
+        if identity is None:raise ValueError('identity does not exist')
         ceiling=identity['definition'].get('subscribe',identity['publish'])
         if options.get('condition'):
             result_stream=dbs.require(db,'streams',options['result_stream'])
@@ -1851,7 +1856,9 @@ async def _tool(service, actor, name, body):
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
-        return [item for item in TOOLS if allowed(item['name'])]+provider_catalog
+        persistent_only={'schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule'}
+        return [item for item in TOOLS if allowed(item['name']) and
+                not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
     if not allowed(name):raise ValueError('agent tool is not granted')
     if name in ('create_stream','configure_source','list_sources','remove_source'):

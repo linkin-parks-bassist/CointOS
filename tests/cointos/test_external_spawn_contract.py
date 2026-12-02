@@ -70,6 +70,46 @@ def _fake_runtime():
 
 
 class ExternalSpawnContractTests(unittest.TestCase):
+    def test_managed_interactive_child_can_create_timer_and_wait_without_identity_row(self):
+        from cointos import event_resources, sources
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            storage.initialize(root)
+            svc={'root':root,'config':{}}
+            actor={'identity':'__interactive__','execution':'child','ephemeral':True}
+            identity={'id':'__interactive__','publish':['*'],'definition':{}}
+            binding={'directory':tmp}
+            with storage.transaction(root) as db:
+                storage.put(db,'stations','station',{'id':'station',**binding})
+                storage.put(db,'ephemera','child',{'id':'child','origin':'child','parent':'__interactive__',
+                    'station':'station','backend_location':'hosted','provider':'openai'})
+                storage.put(db,'ephemera','sibling',{'id':'sibling','parent':'__interactive__'})
+            catalog=asyncio.run(service._tool(svc,actor,'catalog',{}))
+            names={item['name'] for item in catalog}
+            self.assertTrue({'create_stream','configure_source','wait_for_events'} <= names)
+            self.assertFalse({'schedule_event','schedules','cancel_schedule'} & names)
+            event_resources.manage(svc,actor,identity,binding,'create_stream',{'id':'child.wake'})
+            event_resources.manage(svc,actor,identity,binding,'configure_source',
+                {'id':'child.timer','kind':'timer','stream':'child.wake','every_seconds':60})
+            subscriptions=service.event_subscriptions(svc,actor,{'streams':['child.wake']})
+            self.assertEqual(subscriptions[0]['execution'],'child')
+            self.assertEqual(subscriptions[0]['target'],'__interactive__')
+            self.assertEqual(len(service.event_subscriptions(svc,actor,{})),1)
+            with storage.connect(root) as db:
+                self.assertIsNone(storage.get(db,'identities','__interactive__'))
+                source=storage.require(db,'sources','child.timer')
+                self.assertEqual(source['owner'],'child')
+            observations,_=sources.poll(source,None,1000)
+            # Timer baseline and deadline survive reconstruction through ordinary sources.
+            if not observations:
+                _,cursor=sources.poll(source,None,1000)
+                observations,_=sources.poll(source,cursor,1061)
+            self.assertTrue(observations)
+            other={**actor,'execution':'sibling'}
+            self.assertEqual(event_resources.manage(svc,other,identity,binding,'list_sources',{}),[])
+            with self.assertRaises(ValueError):
+                event_resources.manage(svc,other,identity,binding,'remove_source',{'id':'child.timer'})
+
     def test_external_spawn_honors_configuration_messaging_status_and_control(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
