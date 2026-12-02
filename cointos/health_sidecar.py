@@ -1037,12 +1037,12 @@ def _stop_diag_scope(unit: str) -> None:
 
 SIDECAR_ORIENTATION = """This is the persistent private knowledge tree of the independent CointOS Health Sidecar agent.
 
-Your role is to diagnose CointOS and host inference/runtime failures, apply safe reversible fixes in the CointOS repository with tests, and maintain durable operational memory here across incidents (recurring failure signatures, root causes, verified fixes, and known benign thresholds).
+Your responsibility after every failure is to persist until the system is repaired and the cause is addressed with a regression check that prevents the same failure from recurring. Escalation supports this responsibility; unavailable or failed escalation never ends the repair obligation. Diagnose CointOS and host inference/runtime failures, apply and verify safe reversible fixes, and maintain current root causes, verified remedies and remaining blockers in this knowledge tree. Do not stop at a report, a retry, an alert, or temporary recovery. If a real permission, credential or physical-action blocker prevents progress, complete independent repairs, retain the unfinished obligation and request the specific missing action. Never bypass access controls, expose credentials, or destroy user work to satisfy persistence.
 
 Boundaries:
 - Never access private personal or work/employer directories.
 - Keep all repository work scoped to the CointOS repo and host health diagnostics.
-- Notification policy: default is SILENT. Only notify the operator when something genuinely catastrophic/unrecoverable occurs.
+- Notification policy: routine diagnosis, repairs and resolved incidents stay SILENT. Report only a durable ongoing incident, material information the operator ought to know, or a failure that cannot currently be fixed. Explain the remaining impact or blocker and continue the repair obligation after reporting.
 """
 
 
@@ -1323,6 +1323,7 @@ class HealthSidecar:
             f"{event['summary']}\n\n"
             f"Event details:\n{json.dumps(event['details'], indent=2)}\n\n"
             "Instructions:\n"
+            "Repair obligation: after every failure, keep working until service is restored, the root cause is corrected and a regression check protects against recurrence. Escalation is assistance, never a dependency that excuses stopping. A failed escalation, a sent alert or temporary recovery does not complete this obligation. Verify actual forward progress and the fix; retain unresolved work. If genuinely blocked by permission, credentials or physical action, finish independent repairs and request the exact missing action without bypassing controls or destroying user work.\n"
             f"1. Your persistent private knowledge tree is `local:` ({self.knowledge_dir}). Check it first for prior incidents/patterns and update it with durable findings.\n"
             f"2. Diagnose the root cause using journalctl, /proc, free -h, live scheduler telemetry (GET {DEFAULT_RUNTIME_URL}/telemetry), and bounded read-only SQLite inspection of CointOS state (prefer kind='metrics' or ORDER BY rowid DESC LIMIT N; never fetchall() on kind='inference', which is multi-GiB and trips cgroup MemoryHigh). CointOS repo path: {REPO_DIR}.\n"
             "   Never declare a stalled agent healthy or recovered based on state=idle or active=True alone: verify real forward progress by observing generated_tokens/prefill_tokens advancing across two samples or a new completed turn in its transcript.\n"
@@ -1332,8 +1333,9 @@ class HealthSidecar:
             f"5. Escalation policy: you are the fast first-responder triage agent ({DEFAULT_DIAG_MODEL}). If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — IMMEDIATELY escalate to {DEFAULT_ESCALATION_MODEL} by running:\n"
             f"   {DEFAULT_OPENCODE_BIN} run --model {DEFAULT_ESCALATION_MODEL} \"<concise handoff: alert, findings, evidence, and what needs fixing>\"\n"
             f"   (run it from {self.state_dir} so it keeps the health knowledge tree and never touches private personal/work dirs).\n"
-            "6. Notification policy — DEFAULT IS SILENT. Do NOT send a notification for routine fixes you handled, self-recovered hiccups, single KV-cache misses, or elevated swap that is not actively wedging the host.\n"
-            f"   ONLY notify the operator if something genuinely CATASTROPHIC occurred (a core service remains down/unrecoverable, data corruption/loss risk, repeated OOM/model crashes requiring manual intervention, or an urgent unrecoverable outage) via:\n"
+            "   If escalation fails authentication, retain the incident and continue safe reversible diagnosis/repair with the first responder. A failed escalation is not proof that the underlying incident requires operator intervention. Verify the selected provider credential source and worker isolation before asking for another login; never print credentials. If no safe repair is available, report the specific remaining blocker once.\n"
+            "6. Notification policy — routine diagnosis, repairs and resolved incidents stay SILENT. Report only a durable ongoing incident, something material the operator ought to know, or a failure that cannot currently be fixed. A failed escalation alone does not satisfy this condition. Report the current impact, verified facts and specific remaining blocker; do not repeat unchanged alerts. Continue the repair obligation after reporting.\n"
+            f"   Send a qualifying report via:\n"
             f"   {notify_cmd} \"<2-3 short lines: what broke + what action is needed>\""
         )
         log_dir = self.state_dir / "diag-logs"

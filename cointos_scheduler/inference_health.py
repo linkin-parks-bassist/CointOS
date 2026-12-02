@@ -7,7 +7,9 @@ def category(error):
     text = str(error).lower()
     if any(term in text for term in ('model unavailable', 'model not found', 'model_not_found', 'unknown model', 'providermodelnotfound')):
         return 'model_unavailable'
-    if any(term in text for term in ('unauthorized', 'authentication', 'invalid api key', 'permission denied', 'access denied')):
+    if any(term in text for term in ('unauthorized', 'authentication', 'invalid api key', 'permission denied', 'access denied',
+                                     'sign-in has expired', 'sign in has expired', 'sign-in was revoked',
+                                     'invalid_grant', 'refresh_token_reused', 'refresh token has already been used')):
         return 'access_refused'
     return 'inference_error'
 

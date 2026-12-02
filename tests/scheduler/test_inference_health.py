@@ -40,3 +40,20 @@ def test_arbitrary_alphabetical_hosted_model_is_never_a_fallback():
     with pytest.raises(ValueError):
         route({'a-fable': {'location': 'hosted', 'provider': 'github-copilot', 'model': 'claude-fable-5'}},
               selector='hosted_default')
+
+
+def test_expired_subscription_signin_is_terminal_access_refusal():
+    errors = [
+        'This ChatGPT sign-in has expired or was revoked. Connect again.',
+        'OAuth invalid_grant: refresh_token_reused',
+        'Your refresh token has already been used',
+    ]
+    for error in errors:
+        assert health.category(error) == 'access_refused'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(tmp)
+            with store.transaction(root) as db:
+                assert health.failure(db, {'id': 'job', 'backend': 'openai/sol'}, {'id': 'input'}, error)
+                event = store.events(db, owner='job')[0]
+                assert event['data']['retrying'] is False
+    assert health.category('connection reset by peer') == 'inference_error'
