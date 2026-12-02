@@ -26,7 +26,7 @@ You can watch all of this live. `cointos tui` attaches to an agent's running Ope
 
 `cointos/` owns policy. `service.py` holds identities, subscriptions, messaging and the MCP tools agents call, `sources.py` and `cron.py` produce events, `event_resources.py` manages agent-created streams, and `execution.py` turns what CointOS wants each agent to be doing into commands for the scheduler. `spawning.py`, `parentage.py` and `job_lifecycle.py` handle ephemera, `telegram.py` and `transports.py` deliver messages outside the machine, `bundles.py` and `handoff.py` export and import agents between installations, and `dashboard.py`, `monitor.py` and `cli.py` provide the operator views.
 
-`cointos_router/` is a standalone, standard-library-only helper that chooses a backend from provider privacy, resident-model memory pressure and task shape. It imports neither core package. Spawns that omit `backend` or pass `"auto"` route through it; CointOS discovery and `list_backends` do not use it yet.
+`cointos_router/` is a standalone, standard-library-only helper that chooses a backend from provider privacy, resident-model memory pressure, GPU load and task shape. It imports neither core package. When spawning agents with `spawn_ephemeral`, avoid specifying `backend` unless a particular model is strongly needed: leave it blank (or `"auto"`) and optionally pass `routing` hints so the router can pick the best permitted backend, and note that explicit model requests may be refused for privacy/provider rules or replaced by the router. CointOS discovery and `list_backends` do not use it yet.
 
 ## Install
 
