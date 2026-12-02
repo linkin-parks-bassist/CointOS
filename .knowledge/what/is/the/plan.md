@@ -1,7 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-02T08:56:43+11:00"
+revised_at: "2026-12-02T01:12:36+00:00"
 ---
+
+Add per-subscription event acknowledgement, retention, and replay: retain delivered events in each subscription's durable queue until the receiving agent confirms processing via a minimal one-line MCP tool call (e.g. `ack_event`), replaying unacknowledged deliveries on crash, restart, or context-exhaustion replacement. Track acknowledgements per subscription rather than per stream.
+
+Add event-flood / DDoS protection: rate-limit, coalesce/batch, or pace bursty streams (especially `delivery_mode: "inject"`) with backpressure and load balancing so event deluges cannot blow an agent's context window or starve lifecycle processing.
+
+Add sustained `push_loop` lag/backlog detection to `cointos-health-sidecar` (liberalized cooldowns and 2-agent concurrency are live).
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports them (24 at last count: the heavier events, spawn-contract and hosted-recovery scenarios, at 0.1–0.26 s serially). Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 

@@ -598,8 +598,8 @@ class HealthSidecar:
         self,
         *,
         state_dir: Path = DEFAULT_STATE_DIR,
-        cooldown_seconds: float = 3600.0,
-        global_spawn_cooldown_seconds: float = 1800.0,
+        cooldown_seconds: float = 300.0,
+        global_spawn_cooldown_seconds: float = 120.0,
         unresponsive_seconds: float = 60.0,
         events_rss_mb: float = 900.0,
         runtime_rss_mb: float = 1500.0,
@@ -608,7 +608,7 @@ class HealthSidecar:
         swap_alert_mem_avail_gb: float = 32.0,
         min_mem_avail_gb: float = 12.0,
         dry_run: bool = False,
-        max_concurrent_agents: int = 1,
+        max_concurrent_agents: int = 2,
     ) -> None:
         self.state_dir = state_dir
         self.knowledge_dir = ensure_knowledge_tree(state_dir)
@@ -755,7 +755,8 @@ class HealthSidecar:
         now = time.time()
         with self._lock:
             last = float(self._state["cooldowns"].get(key, 0.0))
-            if (now - last) < self.cooldown_seconds:
+            eff_cooldown = (max(self.cooldown_seconds, 900.0) if self.cooldown_seconds > 0 else 0.0) if event_type in self._ADVISORY_TYPES else self.cooldown_seconds
+            if (now - last) < eff_cooldown:
                 return None
             ev_id = "health_" + hashlib.sha256(f"{key}|{int(now)}|{summary}".encode("utf-8")).hexdigest()[:24]
             event = {
@@ -771,11 +772,14 @@ class HealthSidecar:
             self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             with self.events_log.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event, sort_keys=True) + "\n")
-            self._state["cooldowns"][key] = now
-            self._save_state()
             LOG.warning("EMIT %s [%s/%s]: %s", ev_id, event_type, target, summary)
             self._mirror_to_cointos(event)
-            self._launch_neon(key, event)
+            launched = self._launch_neon(key, event)
+            # Only suppress repeat outage alerts when a diagnostic agent was actually launched
+            # (or in dry-run / advisory mode), so skipped outage alerts retry on the next probe.
+            if launched or self.dry_run or event_type in self._ADVISORY_TYPES:
+                self._state["cooldowns"][key] = now
+                self._save_state()
             return event
 
     def run_probes(self) -> list[dict]:
@@ -1088,8 +1092,8 @@ class HealthSidecar:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Independent CointOS health sidecar event stream.")
     parser.add_argument("--interval", type=float, default=60.0, help="Sparse probe interval in seconds (default: 60)")
-    parser.add_argument("--cooldown", type=float, default=3600.0, help="Per-alert cooldown in seconds (default: 3600)")
-    parser.add_argument("--spawn-cooldown", type=float, default=1800.0, help="Global minimum seconds between diagnostic agent spawns (default: 1800)")
+    parser.add_argument("--cooldown", type=float, default=300.0, help="Per-alert cooldown in seconds for outage alerts (default: 300; advisory alerts floor at 900)")
+    parser.add_argument("--spawn-cooldown", type=float, default=120.0, help="Global minimum seconds between diagnostic agent spawns (default: 120)")
     parser.add_argument("--once", action="store_true", help="Run a single probe pass and exit")
     parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching Neon")
     parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise alert via configured messenger and exit")

@@ -345,6 +345,10 @@ class HealthSidecarTests(unittest.TestCase):
                 # An actual outage alert bypasses the advisory global cooldown
                 sc.emit('pipeline.delivery_stuck', 'cointos', 'high', 'delivery stuck', {})
                 self.assertEqual(popen.call_count, 2)
+                # A second outage alert skipped during global cooldown must NOT stamp its per-alert cooldown
+                sc.emit('service.down', 'cointos', 'high', 'service down', {})
+                self.assertEqual(popen.call_count, 2)
+                self.assertNotIn('service.down:cointos', sc._state['cooldowns'])
 
 
     def test_persistent_knowledge_tree_initialized_and_preserved(self):
