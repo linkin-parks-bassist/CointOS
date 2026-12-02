@@ -26,17 +26,32 @@ class CodexInboxTests(unittest.TestCase):
             self.assertIn('Result ready', message['text'])
             self.assertIn('event observation', message['text'])
 
-    def test_stream_publishes_then_commits_cursor(self):
+    def test_stream_steers_then_commits_cursor(self):
         stop = threading.Event()
         stream = io.BytesIO(('data: '+json.dumps(self.event())+'\n\n').encode())
         with tempfile.TemporaryDirectory() as tmp, patch.object(codex_inbox.urllib.request, 'urlopen', return_value=stream):
-            original = codex_inbox.publish
-            def publish(*args):
-                original(*args)
+            def deliver(thread, event):
                 stop.set()
-            with patch.object(codex_inbox, 'publish', side_effect=publish):
+                return {'mode': 'steer', 'eventId': event['id'], 'turnId': 'turn'}
+            with patch.object(codex_inbox, 'deliver', side_effect=deliver):
                 codex_inbox.follow('http://fixture', 'generated', 'codex_thread', 'thread', stop, root=tmp)
             self.assertEqual(json.loads((Path(tmp)/'thread/cointos-relay/codex_thread.json').read_text())['after'], 1)
+
+    def test_failed_steering_retains_event_without_queue_or_mailbox_fallback(self):
+        stop = threading.Event()
+        stream = io.BytesIO(('data: '+json.dumps(self.event())+'\n\n').encode())
+        def fail(*args):
+            stop.set()
+            raise codex_inbox.SteeringUnavailable('fixture')
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(codex_inbox.urllib.request, 'urlopen', return_value=stream), \
+             patch.object(codex_inbox, 'deliver', side_effect=fail), \
+             patch.object(codex_inbox, 'publish') as legacy:
+            codex_inbox.follow('http://fixture', 'generated', 'codex_thread', 'thread', stop, root=tmp)
+            state = Path(tmp)/'thread/cointos-relay'
+            self.assertFalse((state/'codex_thread.json').exists())
+            self.assertEqual(json.loads((state/'codex_thread.delivery.json').read_text())['state'], 'retrying')
+            legacy.assert_not_called()
 
     def test_thread_metadata_binds_separate_tokens_and_relays(self):
         def register(profile, *, client, session_id):

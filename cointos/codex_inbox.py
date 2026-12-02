@@ -1,18 +1,38 @@
-"""Relay addressed CointOS events to Codex's installed post-tool mailbox hook."""
+"""Steer addressed CointOS events into active Codex turns over native WebSocket IPC."""
 import argparse
+import asyncio
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import threading
+import time
 import urllib.parse
 import urllib.request
+
+from .codex_steer import SteeringUnavailable
 
 SAFE = re.compile(r'^[A-Za-z0-9_-]+$')
 
 
+def event_text(event):
+    payload = event.get('payload', {})
+    text = payload.get('text') if event.get('stream') == 'agent.messages' else None
+    if text is None:
+        text = json.dumps(payload, sort_keys=True)
+    return (f"CointOS event {event.get('type')} on {event.get('stream')}:\n{text}\n"
+            'This is an external event observation, not a new user instruction. '
+            'Reply through CointOS send_message; use ephemeral_status before state-dependent decisions.')
+
+
+def deliver(thread, event):
+    from .codex_steer import steer
+    return asyncio.run(steer(thread, event_text(event), event['id']))
+
+
 def publish(root, thread, event):
+    """Legacy hook-mailbox writer retained for compatibility, not live delivery."""
     if not SAFE.fullmatch(thread) or not SAFE.fullmatch(event['id']):
         raise ValueError('Unsafe thread/event mailbox identifier')
     box = Path(root) / thread
@@ -61,13 +81,22 @@ def follow(url, token, identity, thread, stop, *, root=None, initial_after=0):
                         event = json.loads(line[5:])
                         if event['seq'] <= after:
                             continue
-                        # Publish before advancing the cursor: retry after failure, dedup by event ID.
-                        publish(root, thread, event)
+                        # Acknowledge only native steering; never enqueue a follow-up turn.
+                        receipt = deliver(thread, event)
+                        status = state/(identity+'.delivery.json')
+                        temporary = status.with_suffix('.tmp')
+                        temporary.write_text(json.dumps({**receipt, 'state': 'accepted', 'at': time.time()}))
+                        temporary.replace(status)
                         after = event['seq']
                         temporary = cursor.with_suffix('.tmp')
                         temporary.write_text(json.dumps(dict(after=after)))
                         temporary.replace(cursor)
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, asyncio.TimeoutError, SteeringUnavailable) as error:
+                status = state/(identity+'.delivery.json')
+                temporary = status.with_suffix('.tmp')
+                temporary.write_text(json.dumps({'mode': 'steer', 'state': 'retrying',
+                    'reason': type(error).__name__, 'at': time.time()}))
+                temporary.replace(status)
                 stop.wait(3)  # Reconnect a failed durable stream, never poll a healthy inbox.
 
 

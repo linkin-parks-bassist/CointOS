@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-11-29T21:37:31+11:00"
+revised_at: "2026-12-02T13:15:45+00:00"
 ---
 
 ![[what/are/the/requirements/for/the/standalone/scheduler.md]]
@@ -20,6 +20,8 @@ revised_at: "2026-11-29T21:37:31+11:00"
 ![[how/do/agentic/event/triggers/work.md]]
 
 ![[how/does/agent/messaging/work.md]]
+
+![[how/does/codex/event/steering/work.md]]
 
 ![[what/is/a/station.md]]
 

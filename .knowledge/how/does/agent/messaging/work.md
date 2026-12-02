@@ -1,11 +1,13 @@
 ---
 status: green
-revised_at: "2026-11-26T01:19:44+11:00"
+revised_at: "2026-12-02T13:15:45+00:00"
 ---
 
 Messages are durable events with authenticated sender, recipient, original text, operation identity and optional reply_to/causation. send_message targets an existing nondeleted identity, a retained job handle, user or mailbox:NAME. Paused/stopped identity recipients accept a durable event while their hold prevents execution; publication does not resume them. Retried operation IDs replay identical content and reject conflicts.
 
-Identity/job recipients use agent.messages/message.sent with filtered subscriptions. Matching and delivery use the same pipeline as file, timer and transport events: one deterministic POST /instances/ID/inputs, carrying the event context and resolved inject/queue policy. Runtime sees generic inputs rather than message-specific delivery semantics. Defaults and immediacy are owned by how/do/agents/handle/live/events/and/context/exhaustion.md.
+Managed identity/job recipients use agent.messages/message.sent with filtered subscriptions. Matching and delivery use the same pipeline as file, timer and transport events: one deterministic POST /instances/ID/inputs, carrying the event context and resolved inject/queue policy. Runtime sees generic inputs rather than message-specific delivery semantics. Defaults and immediacy are owned by how/do/agents/handle/live/events/and/context/exhaustion.md.
+
+External Codex recipients instead consume the addressed SSE inbox through native active-turn steering; [[how/does/codex/event/steering/work.md]] owns acceptance, retries and the no-queue contract.
 
 inbox returns the caller's addressed events after a sequence cursor. Ephemera see only their own job's execution aliases, never their parent's inbox. Exhaustion replacement retains the stable job address and rewires subscriptions to its successor. Retired execution credentials are refused. A completed execution stays terminal and its credentials stay revoked. A new parent message to its retained job handle automatically creates or follows a revival successor with the retained conversation, then delivers normally. Explicit holds and retention/deletion still apply; how/do/completed/ephemeral/jobs/revive.md owns the transition. Waiting jobs remain live recipients. The mandatory parent-message subscription survives stream unsubscription until dissolution; inactive identity holds still retain receipts.
 

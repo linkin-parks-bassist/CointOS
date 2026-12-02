@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-02T12:52:14+00:00"
+revised_at: "2026-12-02T13:15:59+00:00"
 ---
 
 Build and qualify the patched native/plugin OAuth authority, then cut over all consumers and enroll without concurrent unpatched refreshers. Qualify live concurrent refresh without copying sessions or unrelated credentials. Then qualify default routing in a fresh session: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
-Verify automatic Codex thread-metadata binding and inbox relay after a live MCP reconnection. Preserve active sessions and protected private workers while adopting transports.
+Qualify the active AoE native-steering cutover, then automatic thread binding after MCP reconnection. Preserve active sessions and protected workers.
 
 Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 
