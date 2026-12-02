@@ -149,7 +149,21 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
         "inference.compaction_storm",
         "halogen",
         "high",
-        re.compile(r"(halogen: the engine has not answered PING|compact_stall \+[0-9]{2,}|Out of memory: Killed process|oom_kill|cointos watchdog: RSS)", re.IGNORECASE),
+        re.compile(r"(compacting host memory|compact_stall \+[0-9]{2,}|Out of memory: Killed process|oom_kill|cointos watchdog: RSS)", re.IGNORECASE),
+    ),
+    (
+        # PING silence with no compaction evidence is an engine wedge (for
+        # example a HIP launch failure that leaves the process spinning), not
+        # a host-memory compaction stall. Keep it a distinct alert so triage
+        # inspects the GPU rather than waiting for compaction to finish.
+        "inference.engine_wedge",
+        "halogen",
+        "high",
+        re.compile(
+            r"halogen: the engine has not answered PING"
+            r"(?!.*(?:compacting host memory|compact_stall))",
+            re.IGNORECASE,
+        ),
     ),
     (
         "inference.context_refusal",

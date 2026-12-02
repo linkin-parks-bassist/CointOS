@@ -269,6 +269,7 @@ class HealthSidecarTests(unittest.TestCase):
         lines = [
             ('inference.model_reloaded', 'Nov 30 18:00:51 host1 podman: container died abc (name=cointos-inference-halogen)'),
             ('inference.compaction_storm', 'Nov 30 17:57:06 host1 cointos-inference-halogen: halogen: the engine has not answered PING for 45s: compact_stall +2799'),
+            ('inference.engine_wedge', 'Dec 02 22:50:56 host1 agent-inference-halogen[216669]: halogen: the engine has not answered PING for 45s (engine state R, no compaction in progress)'),
         ]
         for expected_type, sample in lines:
             matched = [ev_type for ev_type, _, _, pat in health_sidecar.JOURNAL_RULES if pat.search(sample)]
@@ -1027,6 +1028,15 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertEqual(
             health_sidecar.match_journal_line(real_line),
             ('inference.compaction_storm', 'halogen', 'high'),
+        )
+        wedge_line = (
+            'Dec 02 22:50:56 halomit agent-inference-halogen[216669]: '
+            'halogen: the engine has not answered PING for 45s '
+            '(engine state R, no compaction in progress)'
+        )
+        self.assertEqual(
+            health_sidecar.match_journal_line(wedge_line),
+            ('inference.engine_wedge', 'halogen', 'high'),
         )
         self_emit = (
             'Dec 02 14:01:00 halomit python[3731803]: 2026-12-02 14:01:00 '
