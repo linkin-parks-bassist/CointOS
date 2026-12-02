@@ -32,6 +32,8 @@ def initialize(root):
           type TEXT,payload TEXT,publisher TEXT,at REAL,causation TEXT,operation TEXT UNIQUE,fingerprint TEXT);
         CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,event TEXT,target TEXT,subscription TEXT,
           status TEXT,request TEXT,error TEXT);
+        CREATE TABLE IF NOT EXISTS delivery_acks(delivery TEXT PRIMARY KEY,ack_required INTEGER NOT NULL DEFAULT 0,
+          acked_at REAL,ack_execution TEXT,replay INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS idx_ephemera_uninit ON objects(id)
           WHERE kind='ephemera' AND COALESCE(json_extract(body, '$.lifecycle_initialized'), 0) != 1;
         CREATE INDEX IF NOT EXISTS idx_ephemera_creating ON objects(id)
@@ -43,6 +45,7 @@ def initialize(root):
         CREATE INDEX IF NOT EXISTS idx_events_stream_seq ON events(stream, seq);
         CREATE INDEX IF NOT EXISTS idx_deliveries_status ON deliveries(status);
         CREATE INDEX IF NOT EXISTS idx_deliveries_target_status ON deliveries(target, status);
+        CREATE INDEX IF NOT EXISTS idx_delivery_acks_unacked ON delivery_acks(ack_required, acked_at);
         ''')
     os.chmod(root / 'events.sqlite3', 0o600)
     return root

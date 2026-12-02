@@ -190,7 +190,9 @@ def prune(service, completed_requests=None):
         subscriptions = dbs.objects(db, 'subscriptions')
         obligations = dbs.objects(db, 'obligations')
         sources = dbs.objects(db, 'sources')
-        delivery_rows = [dict(row) for row in db.execute('SELECT * FROM deliveries ORDER BY rowid')]
+        delivery_rows = [dict(row) for row in db.execute(
+            'SELECT d.*, a.ack_required, a.acked_at FROM deliveries d '
+            'LEFT JOIN delivery_acks a ON a.delivery=d.id ORDER BY d.rowid')]
         all_events = dbs.events(db)
 
         window_by_identity = {item['id']: _window_events(root, item) for item in identities}
@@ -219,6 +221,10 @@ def prune(service, completed_requests=None):
             delivered_to.setdefault(target, set()).add(event_id)
             status = row['status']
             if status in ACTIVE_DELIVERY_STATUSES:
+                active_delivery_events.add(event_id)
+            elif status == 'accepted' and row.get('ack_required') and row.get('acked_at') is None:
+                # A retained subscription delivery must keep its event and request
+                # until the receiving agent acknowledges it.
                 active_delivery_events.add(event_id)
             elif status == 'accepted' and row['request']:
                 req_id = _parse_request_id(row['request'])
