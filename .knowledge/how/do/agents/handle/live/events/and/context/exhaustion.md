@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T06:24:04+00:00"
+revised_at: "2026-12-02T06:25:35+00:00"
 ---
 
 Live-event handling defaults to inject into the retained session; queue is an explicit alternative. Resolution order is subscription delivery_mode, agent.json stream_event_delivery[stream], stream delivery_mode, agent event_delivery, then inject. Messages use this same event pipeline and generic runtime inputs endpoint.
@@ -11,7 +11,7 @@ Native compaction defaults on for both locations; OpenCode's `agents.compaction.
 
 ![[how/does/proactive/context/rollover/work.md]]
 
-Native failures are classified before recovery: OpenCode `session.tool.failed` and error types beginning with `tool` are ordinary tool outcomes, excluded from `native.error` and `inference.failed`. Both the worker observer and retained-output bridge use this filter. Actual inference refusals retain durable failure/exhaustion routing. Evidence: `native_events.py` and `tests/scheduler/test_native_error_events.py` cover direct observation and retained replay.
+Native recovery subscribes explicitly to OpenCode `session.error` and `session.execution.failed`, rather than scooping arbitrary message or tool errors. Tool execution outcomes never become inference failures, even when wrapped in an execution event. Both the worker observer and retained-output bridge use this contract. Sidecar escalation covers actual system breakage across local and hosted inference; it is not local-only. Actual inference refusals retain durable failure/exhaustion routing. Evidence: `native_events.py` and `tests/scheduler/test_native_error_events.py` cover direct observation and retained replay.
 
 Terminal exhaustion always emits durable context.exhausted, independently of subscribers. agent.lifecycle receives it with identity/job, execution and transcript availability. Each identity/job gets a removable default respawn subscription installed once; deleting it does not suppress event creation or recreate the subscription.
 

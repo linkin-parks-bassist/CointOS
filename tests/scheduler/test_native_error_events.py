@@ -53,6 +53,7 @@ def test_external_context_failure_does_not_replace_client_and_holds_remain(tmp_p
 
 @pytest.mark.parametrize('event',[
  {'id':'tool-1','type':'session.tool.failed','data':{'sessionID':'ses_1','error':{'message':'No tool named "tools" is currently available.','type':'tool.execution'}}},
+ {'id':'tool-wrapped','type':'session.execution.failed','data':{'sessionID':'ses_1','error':{'message':'tool call rejected','type':'tool.execution'}}},
  {'id':'tool-2','type':'message.updated','data':{'sessionID':'ses_1','info':{'error':{'message':'tool call rejected','type':'tool.execution'}}}},
 ])
 def test_tool_execution_failure_is_not_promoted_to_inference_failure(tmp_path,event):
@@ -118,3 +119,15 @@ def test_oversized_render_is_rejected_before_select_or_prefill():
   with pytest.raises(model.ContextLengthExceededError):
    control_socket.step({'context':4},'owner',{'messages':[{'role':'user','content':'generated'}]},None)
  assert calls==['info','render']
+
+
+@pytest.mark.parametrize('kind',['session.tool.failed','message.updated','session.message.updated','tool.error','unknown.error'])
+def test_only_execution_failure_contracts_are_promoted(kind):
+ event={'type':kind,'data':{'sessionID':'ses_1','error':{'message':'arbitrary error','type':'APIError'}}}
+ assert native_events.event_failure(event)==('ses_1',None)
+
+
+@pytest.mark.parametrize('kind',['session.error','session.execution.failed'])
+def test_execution_failure_contracts_remain_visible(kind):
+ error={'message':'provider unavailable','type':'APIError'}
+ assert native_events.event_failure({'type':kind,'data':{'sessionID':'ses_1','error':error}})==('ses_1',error)

@@ -37,8 +37,11 @@ def event_failure(event):
     info = data.get('info') or data.get('message') or {}
     if not isinstance(info, dict):info = {}
     session = data.get('sessionID') or info.get('sessionID')
+    # Subscribe to execution failure contracts, never arbitrary message/tool errors.
+    if event.get('type') not in ('session.error', 'session.execution.failed'):
+        return session, None
     error = data.get('error') or info.get('error')
-    if not error and event.get('type') in ('session.error', 'session.execution.failed'):
+    if not error:
         error = {'message': 'native execution failed'}
     if error and _is_tool_failure(event, error):
         return session, None
