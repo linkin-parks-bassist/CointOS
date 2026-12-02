@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T03:11:31+00:00"
+revised_at: "2026-12-02T03:43:46+00:00"
 ---
+
+Cap concurrent local agents intelligently in `cointos_scheduler`, queue excess local requests, and use SSD KV-cache snapshots swapped in/out by queue position, priority/weight, and usage to avoid KV-cache eviction and massive re-prefill.
 
 Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 
