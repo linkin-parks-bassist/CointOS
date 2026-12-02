@@ -1,0 +1,216 @@
+diff --git a/packages/core/src/integration.ts b/packages/core/src/integration.ts
+index c63d00a4..1d2a344e 100644
+--- a/packages/core/src/integration.ts
++++ b/packages/core/src/integration.ts
+@@ -167,6 +167,12 @@ export type Editor = {
+   method: {
+     list: (integrationID: ID) => readonly Method[]
+     update: (implementation: Implementation) => void
++    /** Overrides only refresh, preserving authorization, revocation and labeling. */
++    refresh: (input: {
++      integrationID: ID
++      methodID: MethodID
++      refresh: NonNullable<OAuthImplementation["refresh"]>
++    }) => void
+     remove: (integrationID: ID, method: Method) => void
+   }
+ }
+@@ -346,6 +352,12 @@ const layer = Layer.effect(
+                 current.implementations.set(implementation.method.id, implementation)
+               }
+             },
++            refresh: (input) => {
++              const current = editor.integrations.get(input.integrationID)
++              const previous = current?.implementations.get(input.methodID)
++              if (!current || !previous) throw new Error("OAuth refresh override requires an existing method")
++              current.implementations.set(input.methodID, { ...previous, refresh: input.refresh })
++            },
+             remove: (integrationID, method) => {
+               const current = editor.integrations.get(integrationID)
+               if (!current) return
+diff --git a/packages/core/src/plugin/host.ts b/packages/core/src/plugin/host.ts
+index 4dcfa6f3..828f5198 100644
+--- a/packages/core/src/plugin/host.ts
++++ b/packages/core/src/plugin/host.ts
+@@ -424,6 +424,12 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
+             method: {
+               list: (id) => editor.method.list(Integration.ID.make(id)),
+               update: (input) => editor.method.update(methodImplementation(input)),
++              refresh: (input) =>
++                editor.method.refresh({
++                  integrationID: Integration.ID.make(input.integrationID),
++                  methodID: Integration.MethodID.make(input.methodID),
++                  refresh: (value) => input.refresh(value).pipe(Effect.map(credential)),
++                }),
+               remove: (id, method) =>
+                 editor.method.remove(Integration.ID.make(id), Schema.decodeUnknownSync(Integration.Method)(method)),
+             },
+diff --git a/packages/core/test/integration.test.ts b/packages/core/test/integration.test.ts
+index 2f923de7..142e86c4 100644
+--- a/packages/core/test/integration.test.ts
++++ b/packages/core/test/integration.test.ts
+@@ -37,6 +37,89 @@ const failingIt = testEffect(
+ )
+
+ describe("Integration", () => {
++  it.effect("refresh-only overrides preserve login and revoke and unwind with their scope", () =>
++    Effect.gen(function* () {
++      const integrations = yield* Integration.Service
++      const credentials = yield* Credential.Service
++      const integrationID = Integration.ID.make("refresh-authority-fixture")
++      const methodID = Integration.MethodID.make("oauth")
++      const calls = { authorize: 0, original: 0, authority: 0, revoke: 0 }
++      const expired = Credential.OAuth.make({
++        type: "oauth",
++        methodID,
++        access: "fake-access",
++        refresh: "fake-refresh",
++        expires: 1,
++      })
++      yield* integrations.transform((editor) =>
++        editor.method.update({
++          integrationID,
++          method: { id: methodID, type: "oauth", label: "Fixture" },
++          authorize: () =>
++            Effect.sync(() => {
++              calls.authorize++
++              return {
++                mode: "code" as const,
++                url: "https://invalid.example",
++                instructions: "Fake fixture",
++                callback: () => Effect.succeed(expired),
++              }
++            }),
++          refresh: (value) =>
++            Effect.sync(() => {
++              calls.original++
++              return Credential.OAuth.make({ ...value, expires: Date.now() + 3600000 })
++            }),
++          revoke: () =>
++            Effect.sync(() => {
++              calls.revoke++
++            }),
++        }),
++      )
++      const scope = yield* Scope.fork(yield* Scope.Scope)
++      yield* integrations
++        .transform((editor) =>
++          editor.method.refresh({
++            integrationID,
++            methodID,
++            refresh: (value) =>
++              Effect.sync(() => {
++                calls.authority++
++                return Credential.OAuth.make({ ...value, expires: Date.now() + 3600000 })
++              }),
++          }),
++        )
++        .pipe(Scope.provide(scope))
++      const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
++      yield* integrations.oauth.complete({ integrationID, attemptID: attempt.attemptID, code: "fake" })
++      const connection = yield* integrations.connection.active(integrationID)
++      if (!connection || connection.type !== "credential") throw new Error("Missing fixture connection")
++      yield* integrations.connection.resolve(connection)
++      expect(calls).toEqual({ authorize: 1, original: 0, authority: 1, revoke: 0 })
++      yield* Scope.close(scope, Exit.void)
++      yield* credentials.update(connection.id, { value: expired })
++      yield* integrations.connection.resolve(connection)
++      yield* integrations.connection.remove(connection.id)
++      expect(calls).toEqual({ authorize: 1, original: 1, authority: 1, revoke: 1 })
++    }),
++  )
++
++  it.effect("a missing-method refresh override cannot create an authentication method", () =>
++    Effect.gen(function* () {
++      const integrations = yield* Integration.Service
++      const result = yield* integrations
++        .transform((editor) =>
++          editor.method.refresh({
++            integrationID: Integration.ID.make("missing"),
++            methodID: Integration.MethodID.make("missing"),
++            refresh: (value) => Effect.succeed(value),
++          }),
++        )
++        .pipe(Effect.exit)
++      expect(Exit.isFailure(result)).toBe(true)
++    }),
++  )
++
+   it.effect("registers integrations through the editor", () =>
+     Effect.gen(function* () {
+       const integrations = yield* Integration.Service
+diff --git a/packages/core/test/plugin/host.ts b/packages/core/test/plugin/host.ts
+index aa2ed44a..c749c54a 100644
+--- a/packages/core/test/plugin/host.ts
++++ b/packages/core/test/plugin/host.ts
+@@ -367,6 +367,20 @@ export function integrationHost(integration: Integration.Interface): Plugin.Cont
+           update: (id, update) => editor.update(Integration.ID.make(id), update),
+           remove: (id) => editor.remove(Integration.ID.make(id)),
+           method: {
++            refresh: (input) =>
++              editor.method.refresh({
++                integrationID: Integration.ID.make(input.integrationID),
++                methodID: Integration.MethodID.make(input.methodID),
++                refresh: (value) =>
++                  input.refresh(value).pipe(
++                    Effect.map((next) =>
++                      Credential.OAuth.make({
++                        ...next,
++                        methodID: Integration.MethodID.make(next.methodID),
++                      }),
++                    ),
++                  ),
++              }),
+             list: (id) => editor.method.list(Integration.ID.make(id)),
+             update: (input) => {
+               if ("authorize" in input) {
+diff --git a/packages/plugin/src/effect/integration.ts b/packages/plugin/src/effect/integration.ts
+index 7c9e5b82..8c65b40f 100644
+--- a/packages/plugin/src/effect/integration.ts
++++ b/packages/plugin/src/effect/integration.ts
+@@ -102,6 +102,12 @@ export interface IntegrationEditor {
+   readonly method: {
+     list(integrationID: string): readonly IntegrationMethod[]
+     update(input: IntegrationMethodRegistration): void
++    /** Scoped refresh-only override; the existing login callback is preserved. */
++    refresh(input: {
++      integrationID: string
++      methodID: string
++      refresh: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
++    }): void
+     remove(integrationID: string, method: IntegrationMethod): void
+   }
+ }
+diff --git a/packages/plugin/src/promise/adapter.ts b/packages/plugin/src/promise/adapter.ts
+index d4ef8244..9e5020b0 100644
+--- a/packages/plugin/src/promise/adapter.ts
++++ b/packages/plugin/src/promise/adapter.ts
+@@ -509,6 +509,11 @@ export function fromPromise(plugin: Plugin) {
+                                   Effect.tryPromise({ try: () => revoke(credential), catch: (error) => error }),
+                         })
+                       },
++                      refresh: (input) =>
++                        editor.method.refresh({
++                          ...input,
++                          refresh: (credential) => Effect.promise(() => input.refresh(credential)),
++                        }),
+                       remove: editor.method.remove,
+                     },
+                   }),
+diff --git a/packages/plugin/src/promise/integration.ts b/packages/plugin/src/promise/integration.ts
+index 11cc7a56..b9c990f3 100644
+--- a/packages/plugin/src/promise/integration.ts
++++ b/packages/plugin/src/promise/integration.ts
+@@ -94,6 +94,12 @@ export interface IntegrationEditor {
+   readonly method: {
+     list(integrationID: string): readonly IntegrationMethod[]
+     update(input: IntegrationMethodRegistration): void
++    /** Scoped refresh-only override; the existing login callback is preserved. */
++    refresh(input: {
++      integrationID: string
++      methodID: string
++      refresh: (credential: Credential.OAuth) => Promise<Credential.OAuth>
++    }): void
+     remove(integrationID: string, method: IntegrationMethod): void
+   }
+ }

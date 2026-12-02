@@ -1,0 +1,6 @@
+{
+  "name": "cointos-opencode-oauth-authority",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./index.js" }
+}
