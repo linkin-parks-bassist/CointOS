@@ -143,3 +143,38 @@ def test_only_execution_failure_contracts_are_promoted(kind):
 def test_execution_failure_contracts_remain_visible(kind):
  error={'message':'provider unavailable','type':'APIError'}
  assert native_events.event_failure({'type':kind,'data':{'sessionID':'ses_1','error':error}})==('ses_1',error)
+
+
+def test_recovery_refuses_known_credential_failure_before_synthetic_turn():
+ messages=[{'type':'user','text':'work'}, {'type':'assistant',
+            'error':{'message':'This ChatGPT sign-in has expired or was revoked. Connect again.'}}]
+ with patch.object(worker,'history',return_value=messages), patch.object(worker,'native') as native:
+  with pytest.raises(RuntimeError,match='sign-in has expired'):
+   worker.recover('http://fixture','password','ses_1')
+  native.assert_not_called()
+
+
+def test_recovery_preserves_provider_failure_category():
+ from cointos_scheduler import inference_health
+ event={'type':'session.execution.failed','data':{'sessionID':'ses_1',
+        'error':{'message':'OAuth invalid_grant: refresh_token_reused'}}}
+ stream=io.BytesIO(('data: {}\n'+'data: '+json.dumps(event)+'\n').encode())
+ with patch.object(worker,'history',return_value=[{'type':'user','text':'work'}]), \
+      patch.object(worker,'native'), patch.object(worker.urllib.request,'urlopen',return_value=stream):
+  with pytest.raises(RuntimeError) as caught:
+   worker.recover('http://fixture','password','ses_1')
+  assert inference_health.category(caught.value)=='access_refused'
+
+
+@pytest.mark.parametrize('state',['idle','running','paused'])
+def test_native_auth_failure_gates_retry_even_without_useful_wait_error(tmp_path,state):
+ root,inst=setup(tmp_path,state=state)
+ with store.transaction(root) as db:
+  store.put(db,'requests','input',{'id':'input','instance':'coin','state':'running','retry_at':123})
+  native_events.failure(db,inst,{'message':'OAuth refresh_token_reused'},request='input')
+  current=store.require(db,'instances','coin')
+  assert current['inference_blocked']
+  assert current['state']==('paused' if state=='paused' else 'failed')
+  pending=store.require(db,'requests','input')
+  assert pending['state']=='failed' and 'retry_at' not in pending
+  assert store.require(db,'backend_health','local')['reason']=='access_refused'

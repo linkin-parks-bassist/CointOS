@@ -510,8 +510,15 @@ def cancel_unattended_forms(url, password, session):
 
 
 def recover(url, password, session):
-    if not interrupted(history(url,password,session)):
+    retained = history(url,password,session)
+    if not interrupted(retained):
         return
+    # Refused credentials/models cannot improve by submitting synthetic turns.
+    last_user = max((i for i, item in enumerate(retained) if item.get('type') == 'user'), default=-1)
+    assistants = [item for item in retained[last_user + 1:] if item.get('type') == 'assistant']
+    error = assistants[-1].get('error') if assistants else None
+    if error and inference_health.category(error) != 'inference_error':
+        raise RuntimeError(str(error))
     authorization=base64.b64encode(('opencode:'+password).encode()).decode()
     request=urllib.request.Request(url+'/api/event',headers={'Authorization':'Basic '+authorization})
     # Follow this execution's terminal event, not a snapshot of the previous failed turn.
@@ -527,6 +534,9 @@ def recover(url, password, session):
             if event.get('data',{}).get('sessionID')!=session:continue
             if event['type']=='session.execution.succeeded':return
             if event['type'] in ('session.execution.failed','session.execution.interrupted'):
+                _, error = native_events.event_failure(event)
+                if error:
+                    raise RuntimeError(store.canonical(error))
                 raise RuntimeError('native recovery did not finish; retained work will retry')
     raise RuntimeError('native recovery connection ended before completion')
 
@@ -1082,6 +1092,8 @@ def work(root, ident):
                             if current['state'] != 'cancelled':
                                 attempts = int(current.get('attempts', 0)) + 1
                                 delay = retry_delay(attempts, poll_seconds, max_retry_seconds)
+                                if current.get('inference_failure') in ('access_refused', 'model_unavailable'):
+                                    last_error = current.get('last_error') or last_error
                                 terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted')
                                 current.update(state='failed' if terminal_failure else 'interrupted', recovery=True, attempts=attempts,
                                                last_error=last_error or 'turn interrupted',
