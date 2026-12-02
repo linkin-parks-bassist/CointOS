@@ -1,13 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-02T01:18:34+00:00"
+revised_at: "2026-12-02T01:30:02+00:00"
 ---
-
-Add per-subscription event ack (`ack_event` one-line MCP call), retention, and replay on crash/restart/exhaustion (tracked per subscription, never per stream).
-
-Add event-flood protection (rate-limiting, coalescing, cross-target fairness) plus a near-context-limit injection hold-off for non-compacting agents (send one compact "N events waiting after you yield" notice instead of full payloads).
-
-Add layered sidecar priority tiers (outages on high-priority agents such as priority-1000 coins never suppressed by cooldowns) plus sustained `push_loop` lag detection.
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports them (24 at last count: the heavier events, spawn-contract and hosted-recovery scenarios, at 0.1–0.26 s serially). Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 
