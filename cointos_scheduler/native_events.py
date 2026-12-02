@@ -20,6 +20,17 @@ def turn_complete(db, instance, event):
     return True
 
 
+def _is_tool_failure(event, error):
+    """A failed tool call is a normal agent outcome, not an inference failure."""
+    if event.get('type') == 'session.tool.failed':
+        return True
+    if isinstance(error, dict):
+        kind = str(error.get('type') or error.get('name') or '').lower()
+        if kind.startswith('tool'):
+            return True
+    return False
+
+
 def event_failure(event):
     data = event.get('data') or event.get('properties') or {}
     if not isinstance(data, dict):return None, None
@@ -29,6 +40,8 @@ def event_failure(event):
     error = data.get('error') or info.get('error')
     if not error and event.get('type') in ('session.error', 'session.execution.failed'):
         error = {'message': 'native execution failed'}
+    if error and _is_tool_failure(event, error):
+        return session, None
     return session, error
 
 

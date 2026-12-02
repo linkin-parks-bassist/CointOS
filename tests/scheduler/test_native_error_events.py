@@ -51,6 +51,27 @@ def test_external_context_failure_does_not_replace_client_and_holds_remain(tmp_p
   assert not any(e['kind']=='context.exhausted' for e in store.events(db,'coin'))
 
 
+@pytest.mark.parametrize('event',[
+ {'id':'tool-1','type':'session.tool.failed','data':{'sessionID':'ses_1','error':{'message':'No tool named "tools" is currently available.','type':'tool.execution'}}},
+ {'id':'tool-2','type':'message.updated','data':{'sessionID':'ses_1','info':{'error':{'message':'tool call rejected','type':'tool.execution'}}}},
+])
+def test_tool_execution_failure_is_not_promoted_to_inference_failure(tmp_path,event):
+ root,inst=setup(tmp_path)
+ with patch.object(worker.urllib.request,'urlopen',return_value=io.BytesIO(('data: '+json.dumps(event)+'\n').encode())):
+  worker.observe(root,'coin','http://fixture','password')
+ with store.connect(root) as db:
+  assert not any(e['kind'] in ('native.error','inference.failed') for e in store.events(db,'coin'))
+
+
+def test_tool_failure_is_ignored_by_retained_drain(tmp_path):
+ root,inst=setup(tmp_path)
+ event={'id':'tool-1','type':'session.tool.failed','data':{'sessionID':'ses_1','error':{'message':'No tool named "tools" is currently available.','type':'tool.execution'}}}
+ with store.transaction(root) as db:store.emit(db,'coin','output',{'output':event})
+ native_events.drain({'root':root},0)
+ with store.connect(root) as db:
+  assert not any(e['kind'] in ('native.error','inference.failed') for e in store.events(db,'coin'))
+
+
 @pytest.mark.parametrize('kind',['session.status','session.idle','session.execution.succeeded'])
 def test_native_idle_publishes_content_free_yield_without_scheduler_input(tmp_path,kind):
  root,inst=setup(tmp_path)
