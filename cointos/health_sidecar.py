@@ -876,9 +876,9 @@ def check_kv_cache_misses(
 def build_diag_command(event: dict, prompt: str) -> list[str]:
     """Build the diagnostic agent command, isolated in its own transient systemd user scope when available.
 
-    `cointos-health-sidecar.service` enforces tight daemon limits (`MemoryMax=128M`, `CPUQuota=15%`).
+    `cointos-health-sidecar.service` enforces tight daemon limits (`MemoryMax=256M`, `CPUQuota=15%`).
     Launching `opencode run` in a separate transient user scope prevents diagnostic agents from
-    thrashing host swap under the sidecar's 128 MiB cgroup cap or being killed on sidecar restart.
+    thrashing host swap under the sidecar's 256 MiB cgroup cap or being killed on sidecar restart.
     Surviving scopes must also be adopted by HealthSidecar to preserve spawn bounds.
     Bounding swap (`MemorySwapMax=512M`) and runtime (`RuntimeMaxSec=1800`) prevents an orphaned or
     runaway diagnostic child from exhausting host swap and driving system-wide memory PSI stalls.

@@ -8,7 +8,7 @@ WorkingDirectory=%h/Projects/CointOS
 ExecStart=%h/Projects/CointOS/.venv/bin/python -m cointos.health_sidecar --interval 60 --cooldown 300 --spawn-cooldown 120
 Restart=always
 RestartSec=5
-MemoryMax=128M
+MemoryMax=256M
 CPUQuota=15%
 UMask=0077
 Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
