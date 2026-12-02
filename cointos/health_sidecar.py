@@ -64,7 +64,8 @@ DEFAULT_MESSENGER_URL = os.environ.get("COINTOS_MESSENGER_URL", str(_CFG.get("me
 DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
 DEFAULT_BOT = os.environ.get("COINTOS_HEALTH_BOT", str(_CFG.get("bot") or "default"))
 DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local/bin/opencode"))
-DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "github-copilot/gemini-4-neon"))
+DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "opencode-go/deepseek-v4.1-flash"))
+DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or "opencode/gemini-4-neon"))
 
 HEALTH_STREAM = "system.health"
 PROBE_STREAM = "system.health.probe"
@@ -1117,7 +1118,10 @@ class HealthSidecar:
             "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
             "A clean systemd stop is not authorization for maintenance. Never suppress an outage because another agent or benchmark stopped a service. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
-            "5. Notification policy — DEFAULT IS SILENT. Do NOT send a notification for routine fixes you handled, self-recovered hiccups, single KV-cache misses, or elevated swap that is not actively wedging the host.\n"
+            f"5. Escalation policy: you are the fast first-responder triage agent ({DEFAULT_DIAG_MODEL}). If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — IMMEDIATELY escalate to {DEFAULT_ESCALATION_MODEL} by running:\n"
+            f"   {DEFAULT_OPENCODE_BIN} run --model {DEFAULT_ESCALATION_MODEL} \"<concise handoff: alert, findings, evidence, and what needs fixing>\"\n"
+            f"   (run it from {self.state_dir} so it keeps the health knowledge tree and never touches private personal/work dirs).\n"
+            "6. Notification policy — DEFAULT IS SILENT. Do NOT send a notification for routine fixes you handled, self-recovered hiccups, single KV-cache misses, or elevated swap that is not actively wedging the host.\n"
             f"   ONLY notify the operator if something genuinely CATASTROPHIC occurred (a core service remains down/unrecoverable, data corruption/loss risk, repeated OOM/model crashes requiring manual intervention, or an urgent unrecoverable outage) via:\n"
             f"   {notify_cmd} \"<2-3 short lines: what broke + what action is needed>\""
         )
