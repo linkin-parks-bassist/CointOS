@@ -428,6 +428,51 @@ def _recent_inference_chunks_by_instance(
     return latest_by_instance
 
 
+def check_stalled_inference(
+    runtime_url: str,
+    runtime_token: str | None,
+    *,
+    stall_seconds: float = 180.0,
+    timeout: float = 5.0,
+    now: float | None = None,
+) -> list[dict]:
+    """Return active scheduler instances with running/queued work and no token progress for >= stall_seconds."""
+    ts_now = time.time() if now is None else now
+    url = runtime_url.rstrip("/") + "/telemetry"
+    headers = {"Authorization": f"Bearer {runtime_token}"} if runtime_token else {}
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return []
+    instances = data.get("instances") if isinstance(data, dict) else None
+    if not isinstance(instances, dict):
+        return []
+    stalled: list[dict] = []
+    for inst_id, info in instances.items():
+        if not isinstance(info, dict):
+            continue
+        running = int(info.get("running") or 0)
+        queued = int(info.get("queued") or 0)
+        if running <= 0 and queued <= 0:
+            continue
+        updated_at = info.get("updated_at")
+        if not isinstance(updated_at, (int, float)):
+            continue
+        stale = ts_now - float(updated_at)
+        if stale >= stall_seconds:
+            stalled.append({
+                "instance": inst_id,
+                "running": running,
+                "queued": queued,
+                "generated_tokens": info.get("generated_tokens"),
+                "stale_seconds": round(stale, 1),
+            })
+    stalled.sort(key=lambda item: item["stale_seconds"], reverse=True)
+    return stalled
+
+
 def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, now: float | None = None) -> list[dict]:
     """Return runtime requests stuck in queued/running without progress for >= max_age_seconds (read-only)."""
     if not runtime_db.is_file():
@@ -1134,7 +1179,8 @@ class HealthSidecar:
             f"Event details:\n{json.dumps(event['details'], indent=2)}\n\n"
             "Instructions:\n"
             f"1. Your persistent private knowledge tree is `local:` ({self.knowledge_dir}). Check it first for prior incidents/patterns and update it with durable findings.\n"
-            f"2. Diagnose the root cause using journalctl, /proc, free -h, and bounded read-only SQLite inspection of CointOS state (prefer kind='metrics' or ORDER BY rowid DESC LIMIT N; never fetchall() on kind='inference', which is multi-GiB and trips cgroup MemoryHigh). CointOS repo path: {REPO_DIR}.\n"
+            f"2. Diagnose the root cause using journalctl, /proc, free -h, live scheduler telemetry (GET {DEFAULT_RUNTIME_URL}/telemetry), and bounded read-only SQLite inspection of CointOS state (prefer kind='metrics' or ORDER BY rowid DESC LIMIT N; never fetchall() on kind='inference', which is multi-GiB and trips cgroup MemoryHigh). CointOS repo path: {REPO_DIR}.\n"
+            "   Never declare a stalled agent healthy or recovered based on state=idle or active=True alone: verify real forward progress by observing generated_tokens/prefill_tokens advancing across two samples or a new completed turn in its transcript.\n"
             "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
             "A clean systemd stop is not authorization for maintenance. Never suppress an outage because another agent or benchmark stopped a service. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
@@ -1358,14 +1404,28 @@ class HealthSidecar:
             if ev:
                 emitted.append(ev)
 
-        hanging = check_hanging_requests(self.runtime_db, max_age_seconds=900.0, now=now)
+        hanging = check_hanging_requests(self.runtime_db, max_age_seconds=300.0, now=now)
         if hanging:
             ev = self.emit(
                 "pipeline.request_hanging",
                 "cointos-scheduler",
                 "high",
-                f"{len(hanging)} runtime request(s) hanging >= 15 min (e.g. {hanging[0]['instance']} {hanging[0]['state']} for {int(hanging[0]['age_seconds'])}s)",
+                f"{len(hanging)} runtime request(s) hanging >= 5 min (e.g. {hanging[0]['instance']} {hanging[0]['state']} for {int(hanging[0]['age_seconds'])}s)",
                 {"count": len(hanging), "sample": hanging[:5]},
+            )
+            if ev:
+                emitted.append(ev)
+
+        stalled = check_stalled_inference(
+            DEFAULT_RUNTIME_URL, _read_token(DEFAULT_RUNTIME_TOKEN_FILE), stall_seconds=180.0, now=now
+        )
+        if stalled:
+            ev = self.emit(
+                "pipeline.inference_stalled",
+                "cointos-scheduler",
+                "high",
+                f"{len(stalled)} active instance(s) stalled >= 3 min with no token progress (e.g. {stalled[0]['instance']} stale {int(stalled[0]['stale_seconds'])}s)",
+                {"count": len(stalled), "sample": stalled[:5]},
             )
             if ev:
                 emitted.append(ev)
