@@ -1011,9 +1011,9 @@ def work(root, ident):
                                                retry_at=time.time() + delay)
                                 current.pop('completed_at', None)
                                 store.put(db, 'requests', request['id'], current)
-                                store.emit(db, ident, 'request.interrupted', {
+                                store.emit(db, ident, 'request.failed' if terminal_failure else 'request.interrupted', {
                                     'id': request['id'], 'error': current['last_error'],
-                                    'retrying': True, 'retry_in': delay
+                                    'retrying': not terminal_failure, 'retry_in': delay
                                 })
                             else:
                                 delay = poll_seconds
@@ -1022,20 +1022,19 @@ def work(root, ident):
                                 inj_req = store.get(db, 'requests', inj_id)
                                 if inj_req and inj_req['state'] != 'cancelled':
                                     inj_attempts = int(inj_req.get('attempts', 0)) + 1
-                                    inj_req.update(state='interrupted', recovery=True, attempts=inj_attempts,
+                                    inj_req.update(state='failed' if current.get('state') == 'failed' else 'interrupted', recovery=True, attempts=inj_attempts,
                                                    last_error=last_error or 'turn interrupted',
                                                    retry_at=time.time() + delay)
                                     inj_req.pop('completed_at', None)
                                     store.put(db, 'requests', inj_id, inj_req)
-                                    store.emit(db, ident, 'request.interrupted', {
+                                    store.emit(db, ident, 'request.failed' if inj_req['state'] == 'failed' else 'request.interrupted', {
                                         'id': inj_id, 'error': inj_req['last_error'],
-                                        'retrying': True, 'retry_in': delay
+                                        'retrying': inj_req['state'] != 'failed', 'retry_in': delay
                                     })
                             inst = store.require(db, 'instances', ident)
                             inst.pop('active_request', None)
                             if current.get('state') == 'failed':
                                 inst.update(state='failed', inference_blocked=True, last_error=current['last_error'])
-                                store.emit(db, ident, 'request.failed', {'id': request['id'], 'reason': current.get('inference_failure')})
                             store.put(db, 'instances', ident, inst)
                     else:
                         with store.transaction(root) as db:
