@@ -166,7 +166,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     allowed_provs = effective_allowed_providers(station, parent_station, parent)
     compaction = context.validate_compaction(value.get('compaction', True))
     routing_decision = None
-    if backend is None or backend == 'auto':
+    if backend is None or backend in ('auto', 'hosted_default', 'local_default', 'hosted_fast', 'hosted_smart'):
         local_backends = {name for name, item in backends.items() if item.get('location') == 'local'}
         configured_local_default = (parent['definition'].get('default_local_backend')
                                     or config.get('default_local_backend'))
@@ -182,7 +182,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
             decision = route_model(
                 backends, station=station, allowed_providers=allowed_provs,
                 text=text, title=title, instructions=value.get('instructions', ''),
-                hints=value.get('routing'), resources=resources, config=config.get('router'),
+                hints=value.get('routing'), selector=backend, resources=resources, config=config.get('router'),
                 compaction=compaction, default_local_backend=default_local_backend,
             )
         except ValueError:

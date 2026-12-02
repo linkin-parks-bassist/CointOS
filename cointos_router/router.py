@@ -11,6 +11,7 @@ _PROVIDER_RANK = {'opencode': 0, 'github-copilot': 1}
 class RoutingDecision:
     backend: str
     provider: str | None
+    model: str | None
     location: str
     tier: str
     reason: str
@@ -23,6 +24,7 @@ class RoutingDecision:
         return {
             'backend': self.backend,
             'provider': self.provider,
+            'model': self.model,
             'location': self.location,
             'tier': self.tier,
             'reason': self.reason,
@@ -64,6 +66,12 @@ def _pick_standard(names, backends, station, standard_models, default_providers=
         providers = list(standard_models)
     for provider in providers:
         model = standard_models.get(provider)
+        if isinstance(model, dict):
+            model = model.get('model')
+        matches = [name for name in names if _provider(name, backends[name]) == provider
+                   and backends[name].get('model') == model]
+        if matches:
+            return sorted(matches)[0]
         if model in names and _provider(model, backends[model]) == provider:
             return model
     return None
@@ -113,7 +121,7 @@ def _tier_order(tier):
 
 
 def route(backends, *, station=None, allowed_providers=None, text='', title='', instructions='',
-          hints=None, resources=None, config=None, compaction=True, default_local_backend=None):
+          hints=None, selector=None, resources=None, config=None, compaction=True, default_local_backend=None):
     """Return the best permitted backend for the described task."""
     config = config or {}
     roles = config.get('roles') or {}
@@ -141,7 +149,12 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
     local_names = [name for name, info in eligible.items() if _provider(name, info) == 'local']
     hosted_names = [name for name, info in eligible.items() if _provider(name, info) != 'local']
 
-    if not hosted_names:
+    if selector not in (None, 'auto', 'hosted_default', 'local_default', 'hosted_fast', 'hosted_smart'):
+        raise ValueError('unknown routing selector')
+    if selector and selector not in ('auto',):
+        tier = {'hosted_default': 'hosted_standard', 'local_default': 'local'}.get(selector, selector)
+        tier_reason = f'requested routing selector {selector}'
+    elif not hosted_names:
         tier = 'local'
         tier_reason = 'no hosted backends are eligible; using local inference'
     elif profile.prefer_hosted is True and hosted_names and profile.prefer_local is not True:
@@ -218,6 +231,7 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
     return RoutingDecision(
         backend=selected,
         provider=provider,
+        model=info.get('model'),
         location=location,
         tier=tier,
         reason=f'{tier_reason}; selected {selected}',

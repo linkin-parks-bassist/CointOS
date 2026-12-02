@@ -217,3 +217,27 @@ class ResourceSnapshotContract(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class HostedSelector(unittest.TestCase):
+    def test_hosted_default_resolves_for_requested_station(self):
+        models = {
+            'local': {'location': 'local', 'model': 'local'},
+            'copilot': {'location': 'hosted', 'provider': 'github-copilot', 'model': 'claude-sonnet-5.5'},
+            'openai': {'location': 'hosted', 'provider': 'openai', 'model': 'gpt-6.1-sol'},
+        }
+        config = {'router': {'hosted_providers': ['openai', 'github-copilot'], 'standard_models': {
+            'openai': {'model': 'gpt-6.1-sol'}, 'github-copilot': {'model': 'claude-sonnet-5.5'}}}}
+        station_map = {name: {'id': name, 'directory': directory, 'tools': ['*']}
+                       for name, directory in [('desk', '/tmp/cointos-routing'),
+                                               ('work', work_directory()), ('personal', personal_directory())]}
+        owner = parent()
+        owner['definition']['spawn_stations'] = ['work', 'personal']
+        for station_id, expected, provider in [('desk', 'openai', 'openai'),
+                                               ('work', 'copilot', 'github-copilot'),
+                                               ('personal', 'local', 'local')]:
+            with self.subTest(station=station_id):
+                result = spawning.resolve(config, owner, station_map, models,
+                                          backend='hosted_default', station_id=station_id)
+                self.assertEqual(result['backend'], expected)
+                self.assertEqual(result['routing_decision']['provider'], provider)
+                self.assertEqual(result['routing_decision']['model'], models[expected]['model'])
