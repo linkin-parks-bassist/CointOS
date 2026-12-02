@@ -781,7 +781,6 @@ async def deliver(service, row):
         if ephemeral:
             ephemeral = lifecycle.current_job(db, ephemeral)
             recipient = ephemeral['id']
-        observations=dbs.events(db) if not prior_request and not subscription.get('condition') else []
     if identity['state'] in EXPLICIT_HOLD_STATES:
         raise ValueError('identity is inactive; delivery retained')
     if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
@@ -789,7 +788,6 @@ async def deliver(service, row):
         target = identity if standalone_target else dbs.require(db,'identities',identity['id'])
         target_location=disclosure.execution_location(db,target,recipient if ephemeral else None)
         target_provider=disclosure.execution_provider(db,target,recipient if ephemeral else None)
-        observations=[item for item in observations if disclosure.readable(db,item,target_location,target_provider)]
         ev_allowed = disclosure.event_allowed_providers(db, event)
         if ev_allowed is not None:
             if standalone_target:
@@ -839,6 +837,11 @@ async def deliver(service, row):
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
             return
     if not prior_request and not subscription.get('condition'):
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            observations = [
+                item for item in dbs.events(db)
+                if disclosure.readable(db, item, target_location, target_provider)
+            ]
         folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if ephemeral else event_context.identity_directory(service['root'], identity)
         definition=identity['definition'] if not ephemeral else json.loads((folder/'agent.json').read_text())
         if ephemeral:
@@ -3354,14 +3357,16 @@ def application(root, config, url):
         while not service['closing']:
             try:
                 async with service['delivery_lock']:
-                    await tick(service,poll=False,reconcile_runtime=False,owners=None)
+                    await tick(service,poll=False,reconcile_runtime=False,owners=None,respect_backoff=True)
                 with contextlib.closing(dbs.connect(root)) as db:
                     after=(dbs.get(db,'runtime_cursors','push') or {'after':0})['after']
                 async for record in runtime_feed.iter_lifecycle_events(service['config']['scheduler_url'],service['runtime_token'],after=after,sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0),reconnect_delay=service['config'].get('lifecycle_reconnect_seconds',0.25)):
                     wake_viewer(service,record)
+                    if record.get('kind') in ('instance.resume', 'context.exhausted', 'daemon.ready'):
+                        _clear_delivery_backoff(service)
                     async with service['delivery_lock']:
                         # Observe jobs before committing the cursor, so a failed observation replays.
-                        await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},raise_on_observation_error=True)
+                        await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},respect_backoff=True,raise_on_observation_error=True)
                         lifecycle.consume(service,record,publish_tx)
                         if record.get('kind')=='request.complete':
                             try:
@@ -3369,7 +3374,7 @@ def application(root, config, url):
                             except Exception as rollover_err:
                                 with dbs.transaction(root) as db:
                                     dbs.put(db,'service_status','context_rollover',{'ok':False,'owner':record['owner'],'error':str(rollover_err),'at':time.time()})
-                        await tick(service,poll=False,reconcile_runtime=False,owners=set())
+                        await tick(service,poll=False,reconcile_runtime=False,owners=set(),respect_backoff=True)
                         with dbs.transaction(root) as db:
                             dbs.put(db,'service_status','runtime_push',{'ok':True,'revision':record['seq'],'at':time.time()})
             except asyncio.CancelledError:raise

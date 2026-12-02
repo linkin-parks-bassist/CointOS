@@ -171,6 +171,15 @@ async def _control(service, ident, action, operation, api, identity=None, result
                 current.pop('last_error_at', None)
                 dbs.put(db, 'control_intents', operation, current)
             return observed
+        elif action == 'stop' and ('instance is complete' in message or 'instance is stopped' in message):
+            observed = await snapshot(service, ident, api)
+            with dbs.transaction(service['root']) as db:
+                current = dbs.require(db, 'control_intents', operation)
+                current.update(state='applied', runtime_revision=observed['revision'])
+                current.pop('error', None)
+                current.pop('last_error_at', None)
+                dbs.put(db, 'control_intents', operation, current)
+            return observed
         else:
             with dbs.transaction(service['root']) as db:
                 current = dbs.require(db, 'control_intents', operation)

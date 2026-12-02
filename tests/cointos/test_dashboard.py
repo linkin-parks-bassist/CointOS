@@ -416,5 +416,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snap_missing['metrics']['status'], 'unavailable')
         self.assertIn('unavailable', dashboard.page())
 
+    def test_external_session_projects_live_and_dead_pid_phases(self):
+        import os
+        self._seed_state()
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'ephemera', 'ext_live', {
+                'id': 'ext_live', 'parent': '__interactive__', 'state': 'active',
+                'driver': 'external', 'pid': os.getpid(), 'backend': 'github-copilot/default',
+                'title': 'Live External',
+            })
+            dbs.put(db, 'ephemera', 'ext_dead', {
+                'id': 'ext_dead', 'parent': '__interactive__', 'state': 'active',
+                'driver': 'external', 'pid': 999999999, 'backend': 'github-copilot/default',
+                'title': 'Dead External',
+            })
+        snap = asyncio.run(dashboard.snapshot(self.service, self._fake_runtime()))
+        by_id = {c['id']: c for c in snap['children']['items']}
+        self.assertEqual(by_id['ext_live']['actual_phase'], 'active')
+        self.assertEqual(by_id['ext_dead']['actual_phase'], 'complete')
+        self.assertIn("p === 'active'", dashboard.page())
+
 if __name__ == '__main__':
     unittest.main()

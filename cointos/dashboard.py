@@ -4,6 +4,7 @@ import contextlib
 from collections import Counter
 import json
 import math
+import os
 import time
 
 from . import storage as dbs, telemetry
@@ -116,9 +117,24 @@ def _project_execution(subject, status, backends):
             'backend': backend, 'locality': backends.get(backend, {}).get('location', 'unknown')}
 
 
+def _external_phase(subject):
+    state = subject.get('state', 'unknown')
+    if state != 'active':
+        return state
+    pid = subject.get('_pid')
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return 'complete'
+        except PermissionError:
+            return 'active'
+    return 'active'
+
+
 async def _execution_view(service, runtime, subject, execution_id, backends, sem=None):
     if subject.get('_driver') == 'external':
-        return _project_execution(subject, {}, backends)
+        return _project_execution(subject, {'phase': _external_phase(subject)}, backends)
     cached_phase = subject.get('_cached_phase')
     if cached_phase is not None and subject.get('state') in _TERMINAL_JOB_PHASES:
         return {
@@ -172,6 +188,7 @@ async def _build_snapshot(service, runtime):
                 'parent': item.get('parent'), 'station': item.get('station'),
                 'created_at': item.get('created_at'), 'state': item.get('state'), 'backend': item.get('backend'),
                 '_driver': item.get('driver'),
+                '_pid': item.get('pid'),
                 '_cached_phase': st.get('phase') if isinstance(st, dict) else None,
                 '_cached_revision': st.get('revision') if isinstance(st, dict) else None,
                 '_cached_exhausted': inst.get('exhausted') if isinstance(inst, dict) else None,
@@ -1232,7 +1249,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     }
   }
 
-  function isLivePhase(p) { return p === 'running' || p === 'queued' || p === 'idle' || p === 'interrupted'; }
+  function isLivePhase(p) { return p === 'running' || p === 'queued' || p === 'idle' || p === 'interrupted' || p === 'active'; }
   function phaseRank(p) {
     return p === 'running' ? 0 : p === 'queued' ? 1 : p === 'interrupted' ? 2 : p === 'idle' ? 3 : p === 'paused' ? 4 : p === 'complete' ? 5 : p === 'stopped' ? 6 : 7;
   }

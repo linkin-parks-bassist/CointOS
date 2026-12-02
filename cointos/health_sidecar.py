@@ -693,11 +693,18 @@ class HealthSidecar:
                 LOG.info("Diagnostic Neon for %s exited (rc=%s).", key, proc.returncode)
                 self._active_agents.pop(key, None)
 
+    _ADVISORY_TYPES = frozenset({"inference.kv_cache_miss", "memory.high"})
+
     def _launch_neon(self, key: str, event: dict) -> bool:
         self._reap_agents()
         now = time.time()
         last_spawn = float(self._state.get("last_spawn_at", 0.0))
-        if (now - last_spawn) < self.global_spawn_cooldown_seconds:
+        last_spawn_type = str(self._state.get("last_spawn_type", ""))
+        bypass_advisory_cooldown = (
+            event.get("type") not in self._ADVISORY_TYPES
+            and last_spawn_type in self._ADVISORY_TYPES
+        )
+        if not bypass_advisory_cooldown and (now - last_spawn) < self.global_spawn_cooldown_seconds:
             LOG.info("Skipping diagnostic spawn for %s (global spawn cooldown %.0fs remaining).",
                      key, self.global_spawn_cooldown_seconds - (now - last_spawn))
             return False
@@ -738,6 +745,7 @@ class HealthSidecar:
         fh.close()
         self._active_agents[key] = proc
         self._state["last_spawn_at"] = now
+        self._state["last_spawn_type"] = event.get("type", "")
         self._save_state()
         LOG.info("Launched diagnostic agent (pid=%d, log=%s) for %s.", proc.pid, log_path, key)
         return True

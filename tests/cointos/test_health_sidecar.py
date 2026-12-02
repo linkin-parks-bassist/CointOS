@@ -327,6 +327,25 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertEqual(cur_total2, 576540554)
         self.assertEqual(delta_us2, 650000)
 
+    def test_outage_alert_bypasses_advisory_global_spawn_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                cooldown_seconds=3600.0,
+                global_spawn_cooldown_seconds=1800.0,
+                dry_run=False,
+            )
+            fake_proc = type('P', (), {'pid': 12345, 'returncode': 0, 'poll': lambda self: 0})()
+            with patch.object(sc, '_mirror_to_cointos'), patch.object(health_sidecar.subprocess, 'Popen', return_value=fake_proc) as popen:
+                sc.emit('inference.kv_cache_miss', 'local', 'high', 'cache miss', {})
+                self.assertEqual(popen.call_count, 1)
+                # Another advisory alert is blocked by global cooldown
+                sc.emit('memory.high', 'host-swap', 'high', 'swap high', {})
+                self.assertEqual(popen.call_count, 1)
+                # An actual outage alert bypasses the advisory global cooldown
+                sc.emit('pipeline.delivery_stuck', 'cointos', 'high', 'delivery stuck', {})
+                self.assertEqual(popen.call_count, 2)
+
 
     def test_persistent_knowledge_tree_initialized_and_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
