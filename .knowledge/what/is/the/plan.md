@@ -1,7 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-02T10:47:38+00:00"
+revised_at: "2026-12-02T12:01:02+00:00"
 ---
+
+Verify the hosted standard tier live: after a fresh OpenCode session, confirm `list_backends` shows `openai/gpt-6.1-sol`, that an omitted-backend spawn outside `~/Work` selects it, and that `cointelprofessional` selects `github-copilot/claude-sonnet-5.5`. Move that station's `hosted_default`/`hosted_providers` (written straight into the database) into its source of record, and link `how/to/route/subagents.md` from the external-session spawn leaf after shortening it.
+
+Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
 Verify automatic Codex thread-metadata binding and inbox relay after a live MCP reconnection. A manually bound live relay and native post-tool delivery are qualified; keep existing active sessions and protected private workers intact while adopting updated transports.
 
