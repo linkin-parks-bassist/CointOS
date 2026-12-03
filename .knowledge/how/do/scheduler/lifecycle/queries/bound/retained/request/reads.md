@@ -1,6 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-03T03:12:57+00:00"
+checked_at: '2026-12-03T03:15:09+00:00'
 ---
 
 Lifecycle/control, worker-death recovery, backend-refresh recovery and injection filter request ownership and relevant states in SQLite before decoding JSON, using `store.instance_requests`. Wait registration and transport gates use `store.request_metadata`, excluding retained text, context and history. Wait registration re-reads each queued request inside its transaction before updating it, preserving its full payload. The explicit requests endpoint still returns full per-instance history, without decoding unrelated instances.

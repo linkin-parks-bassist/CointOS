@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-02T07:55:43+11:00"
+revised_at: "2026-12-03T03:15:45+00:00"
 ---
 
 Run `scripts/test` for the quick suite and `scripts/test-slow` for the slow suite. Extra pytest arguments pass through, for example `scripts/test tests/cointos/test_priorities.py`. `pyproject.toml` sets pytest's default to `-m 'not slow'`, and `.venv/bin/python -m pytest -m '' tests` runs everything.
 
-The quick suite uses only synthetic, instant model simulations: in-process generated HTTP providers, temporary SQLite roots, generated workspaces and Unix-control fixtures. It never launches real OpenCode, never touches the GPU and never contacts live services. `tests/conftest.py` fails a quick run if any quick test takes longer than `COINTOS_QUICK_LIMIT` seconds (default 2) and lists those tests. The fix is to make the test synthetic or mark it `@pytest.mark.slow` deliberately.
+The quick suite uses only synthetic, instant model simulations: in-process generated HTTP providers, temporary SQLite roots, generated workspaces and Unix-control fixtures. It never launches real OpenCode, never touches the GPU and never contacts live services. `tests/conftest.py` fails a quick run if any quick test takes longer than `COINTOS_QUICK_LIMIT` seconds (default 0.1) and lists those tests. The fix is to make the test synthetic or mark it `@pytest.mark.slow` deliberately.
 
 The slow suite is everything marked `@pytest.mark.slow`, at module level (`pytestmark`), class level or test level. It covers tests that launch the pinned OpenCode binary (`~/.opencode/bin/opencode`), real process trees and pidfd lifecycles, real Landlock and bwrap confinement, private-launcher tmpfs teardown and wheel builds. `scripts/test-slow` runs at `nice 10`. GPU tests may live only in the slow suite, and only against tiny models. The suite currently has none. Native tests skip explicitly when the binary is unavailable.
 
