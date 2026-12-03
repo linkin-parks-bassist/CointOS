@@ -399,7 +399,7 @@ def rebind(service, ident, body):
         if not instance.get('compaction', True) and backend['location'] != 'local':
             raise ValueError('hosted backend requires compaction')
         if body['backend'] != instance['backend'] and any(r['instance']==ident and r['state'] in ('queued','running','interrupted','failed')
-               for r in store.all_records(db,'requests')):
+               for r in store.instance_requests(db,ident,states=('queued','running','interrupted','failed'))):
             raise ValueError('resolve unfinished requests before changing backend')
         previous = instance['backend']
         instance.update(backend=body['backend'],station=station, backend_signature=backend_signature(backend),generation=instance.get('generation', 0)+1)
@@ -415,9 +415,10 @@ def arm_wait(service, db, instance, after_requests):
     ident=instance['id']
     admitted = False
     if after_requests is not None:
-        for item in store.all_records(db,'requests'):
+        for item in store.request_metadata(db,ident):
             if item['instance'] != ident or item['id'] in after_requests:continue
             if item['state']=='queued':
+                item=store.require(db,'requests',item['id'])
                 item['wakes_wait']=True
                 if item.get('mode')=='queue':item.update(mode='inject',requested_mode='queue')
                 store.put(db,'requests',item['id'],item)
@@ -494,7 +495,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                 instance.pop('blocking_wait', None)
                 instance.pop('wait_after_requests', None)
                 instance.pop('active_request', None)
-                for request in store.all_records(db, 'requests'):
+                for request in store.instance_requests(db, ident, states=('queued','running','interrupted','failed')):
                     if request['instance'] == ident and request['state'] in ('queued', 'running', 'interrupted', 'failed'):
                         request.update(state='cancelled', cancelled_from=request['state'], cancelled_by_completion=True)
                         store.put(db, 'requests', request['id'], request)
@@ -511,7 +512,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                     instance['generation'] += 1
                     instance.pop('retire_pending', None)
                     service.get('retire_backoff', {}).pop(ident, None)
-                for request in store.all_records(db, 'requests'):
+                for request in store.instance_requests(db, ident, states=('interrupted','failed','cancelled')):
                     if not release_exhaustion_hold and request['instance'] == ident and (request['state'] in ('interrupted', 'failed') or
                         (request['state']=='cancelled' and request.get('cancelled_by_stop'))):
                         recovery=request['state'] in ('interrupted','failed') or request.get('cancelled_from') in ('running','interrupted','failed')
@@ -528,7 +529,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                 instance.pop('awaiting_event', None)
                 instance.pop('blocking_wait', None)
                 instance.pop('wait_after_requests', None)
-                for request in store.all_records(db, 'requests'):
+                for request in store.instance_requests(db, ident, states=('queued','running','interrupted','failed')):
                     if request['instance'] == ident and request['state'] in ('queued', 'running', 'interrupted', 'failed'):
                         request['cancelled_from']=request['state']
                         request['cancelled_by_stop']=action=='stop'
@@ -1090,7 +1091,7 @@ async def _wait_for_input(service, ident, request):
                 if current.get('blocking_wait') and current.get('awaiting_event'):
                     baseline=current.get('wait_after_requests',[])
                     admitted=any(r['instance']==ident and r['id'] not in baseline and r.get('admitted_at')
-                                 for r in store.all_records(db,'requests'))
+                                 for r in store.request_metadata(db,ident))
             if admitted:
                 with store.transaction(service['root']) as db:
                     latest=store.require(db,'instances',ident)
@@ -1642,7 +1643,7 @@ async def handle(request):
                     return web.json_response(store.events(db, ident, after))
             if parts[2] == 'requests' and request.method == 'GET':
                 with contextlib.closing(store.connect(service['root'])) as db:
-                    return web.json_response([item for item in store.all_records(db, 'requests') if item['instance'] == ident])
+                    return web.json_response(store.instance_requests(db, ident))
             if request.method == 'POST' and parts[2] in ('wait', 'complete', 'finish'):
                 return web.json_response(await control(service, ident, 'complete' if parts[2] == 'finish' else parts[2], body.get('id'), result=body.get('result'), after_requests=body.get('after_requests')))
             if request.method == 'POST' and parts[2] in ('pause', 'resume', 'stop', 'delete'):
@@ -1722,7 +1723,7 @@ async def reconcile_death(service,ident,pid):
         dead=[pid,current.get('process_started')]
         if current.get('last_dead_worker')!=dead:
             current['last_dead_worker']=dead;current.pop('active_request',None)
-            for request in store.all_records(db,'requests'):
+            for request in store.instance_requests(db,ident,states=('running',)):
                 if request['instance']==ident and request['state']=='running':
                     request.update(state='interrupted',recovery=True);store.put(db,'requests',request['id'],request)
                     store.emit(db,ident,'request.interrupted',{'id':request['id'],'reason':'worker-exit'})
@@ -1830,7 +1831,7 @@ def _finish_backend_refresh(service, ident, changed, fault, backend):
         if not fault:
             current.pop('configuration_error', None)
         current.pop('active_request', None)
-        for request in store.all_records(db, 'requests'):
+        for request in store.instance_requests(db, ident, states=('running',)):
             if request['instance'] == ident and request['state'] == 'running':
                 request.update(state='interrupted', recovery=True)
                 store.put(db, 'requests', request['id'], request)
