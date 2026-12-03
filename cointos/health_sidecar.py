@@ -314,11 +314,18 @@ def pressure_vmstat_evidence(
     }
 
 
-def read_process_io(proc: Path = Path("/proc"), *, limit: int = 4096) -> dict:
+def read_process_io(
+    proc: Path = Path("/proc"), *, limit: int = 4096,
+    cgroup_root: Path = Path("/sys/fs/cgroup"), cgroup_limit: int = 64,
+) -> dict:
     """Bounded kernel metadata only: never read argv, environment, cwd or files."""
     samples = {}
     examined = 0
     skipped = 0
+    io_skipped = 0
+    cgroup_skipped = 0
+    cgroups = {}
+    group_paths = set()
     truncated = False
     try:
         with os.scandir(proc) as entries:
@@ -338,50 +345,152 @@ def read_process_io(proc: Path = Path("/proc"), *, limit: int = 4096) -> dict:
                     fields = stat[end + 2:].split()
                     start = int(fields[19])
                     ppid = int(fields[1])
-                    counters = dict(line.split(":", 1) for line in
-                                    (base / "io").read_text(encoding="ascii").splitlines())
-                    read_bytes = int(counters["read_bytes"])
-                    if read_bytes < 0:
-                        continue
+                    major_faults = int(fields[9])
+                    if min(start, ppid, major_faults) < 0:
+                        raise ValueError("negative process counter")
                     samples[int(entry.name)] = {
                         "start_ticks": start, "ppid": ppid,
                         "comm": stat[stat.index("(") + 1:end][:64],
-                        "read_bytes": read_bytes,
+                        "major_faults": major_faults,
                     }
                 except (OSError, ValueError, IndexError, KeyError):
                     # Exits and permission-denied processes are normal.
                     skipped += 1
                     continue
+                sample = samples[int(entry.name)]
+                try:
+                    counters = dict(line.split(":", 1) for line in
+                                    (base / "io").read_text(encoding="ascii").splitlines())
+                    read_bytes = int(counters["read_bytes"])
+                    if read_bytes < 0:
+                        raise ValueError("negative I/O counter")
+                    sample["read_bytes"] = read_bytes
+                except (OSError, ValueError, KeyError):
+                    # Kernel workers and other UIDs can expose stat but deny io.
+                    io_skipped += 1
+                try:
+                    unified = next(line[3:] for line in
+                                   (base / "cgroup").read_text(encoding="ascii").splitlines()
+                                   if line.startswith("0::"))
+                    if (not unified.startswith("/") or len(unified) > 1024
+                            or any(part in {".", ".."} for part in unified.split("/"))):
+                        raise ValueError("invalid cgroup path")
+                    sample["cgroup"] = unified
+                    group_paths.add(unified)
+                except (OSError, ValueError, StopIteration):
+                    cgroup_skipped += 1
     except OSError:
         return {"samples": {}, "examined": examined, "unavailable": True}
+    # Prioritize real container and diagnostic groups over unrelated early PIDs.
+    # An independent metadata budget bounds reads without walking the cgroup tree.
+    def priority(group: str) -> tuple[int, str]:
+        rank = (0 if "libpod-" in group or "cointos-inference" in group else
+                1 if "cointos-health-diag-" in group else
+                2 if "cointos" in group else 3)
+        return rank, group
+
+    selected = sorted(group_paths, key=priority)[:max(0, cgroup_limit)]
+    cgroup_skipped += len(group_paths) - len(selected)
+    for group in selected:
+        cgroups[group] = read_cgroup_pressure(cgroup_root / group.lstrip("/"))
+        if not {"some_total_us", "full_total_us", "high",
+                "max", "oom", "oom_kill"} <= cgroups[group].keys():
+            cgroup_skipped += 1
     return {"samples": samples, "examined": examined, "skipped": skipped,
-            "truncated": truncated}
+            "io_skipped": io_skipped, "cgroup_skipped": cgroup_skipped,
+            "cgroups": cgroups, "truncated": truncated}
+
+
+def read_cgroup_pressure(base: Path) -> dict[str, int]:
+    """Read only fixed, content-free unified-cgroup memory counters."""
+    counters = {}
+    try:
+        counters["_inode"] = base.stat().st_ino
+    except OSError:
+        return counters
+    try:
+        for line in (base / "memory.pressure").read_text(encoding="ascii").splitlines():
+            fields = line.split()
+            if fields and fields[0] in {"some", "full"}:
+                total = next(int(field[6:]) for field in fields[1:]
+                             if field.startswith("total="))
+                if total >= 0:
+                    counters[fields[0] + "_total_us"] = total
+    except (OSError, ValueError, StopIteration):
+        pass
+    try:
+        for line in (base / "memory.events").read_text(encoding="ascii").splitlines():
+            key, value = line.split()
+            if key in {"high", "max", "oom", "oom_kill"} and int(value) >= 0:
+                counters[key] = int(value)
+    except (OSError, ValueError):
+        pass
+    try:
+        for line in (base / "memory.stat").read_text(encoding="ascii").splitlines():
+            key, value = line.split()
+            if key in {"workingset_refault_file", "workingset_restore_file",
+                       "pgscan", "pgsteal", "pgmajfault"} and int(value) >= 0:
+                counters[key] = int(value)
+    except (OSError, ValueError):
+        pass
+    return counters
 
 
 def process_io_evidence(before: dict, after: dict, elapsed: float) -> dict:
-    """Rank actual disk reads, excluding missing, reset and reused process counters."""
+    """Rank I/O and faults independently; unavailable counters never imply zero."""
     readers = []
+    faulters = []
+    groups = []
     if elapsed > 0:
         for pid, current in after.get("samples", {}).items():
             previous = before.get("samples", {}).get(pid)
             if previous is None or previous["start_ticks"] != current["start_ticks"]:
                 continue
-            delta = current["read_bytes"] - previous["read_bytes"]
-            if delta > 0:
-                readers.append({
-                    "pid": pid, "ppid": current["ppid"], "comm": current["comm"],
-                    "start_ticks": current["start_ticks"], "read_bytes_delta": delta,
-                    "read_bytes_per_second": round(delta / elapsed),
-                })
+            identity = {
+                "pid": pid, "ppid": current["ppid"], "comm": current["comm"],
+                "start_ticks": current["start_ticks"],
+            }
+            if "cgroup" in current:
+                identity["cgroup"] = current["cgroup"]
+            for key, ranked, delta_key, rate_key in (
+                ("read_bytes", readers, "read_bytes_delta", "read_bytes_per_second"),
+                ("major_faults", faulters, "major_faults_delta", "major_faults_per_second"),
+            ):
+                if key in current and key in previous:
+                    delta = current[key] - previous[key]
+                    if delta > 0:
+                        ranked.append({
+                            **identity, delta_key: delta,
+                            rate_key: round(delta / elapsed),
+                        })
+        for group, current in after.get("cgroups", {}).items():
+            previous = before.get("cgroups", {}).get(group, {})
+            if current.get("_inode") != previous.get("_inode"):
+                continue
+            delta = {key: value - previous[key] for key, value in current.items()
+                     if key != "_inode" and key in previous and value >= previous[key]}
+            if any(delta.values()):
+                groups.append({"cgroup": group, "delta": delta})
     readers.sort(key=lambda item: item["read_bytes_delta"], reverse=True)
+    faulters.sort(key=lambda item: item["major_faults_delta"], reverse=True)
+    groups.sort(key=lambda item: item["delta"].get("full_total_us", 0), reverse=True)
     return {
         "process_io": {
             "interval_seconds": round(max(0.0, elapsed), 6),
             "top_readers": readers[:5],
+            "top_major_faulters": faulters[:5],
+            "cgroup_deltas": groups[:5],
             "examined_before": before.get("examined", 0),
             "examined_after": after.get("examined", 0),
+            "io_unavailable_before": before.get("io_skipped", 0),
+            "io_unavailable_after": after.get("io_skipped", 0),
+            "cgroups_examined_before": len(before.get("cgroups", {})),
+            "cgroups_examined_after": len(after.get("cgroups", {})),
+            "cgroups_unavailable_or_capped_before": before.get("cgroup_skipped", 0),
+            "cgroups_unavailable_or_capped_after": after.get("cgroup_skipped", 0),
             "partial": any(snapshot.get("truncated") or snapshot.get("unavailable")
-                           or snapshot.get("skipped")
+                           or snapshot.get("skipped") or snapshot.get("io_skipped")
+                           or snapshot.get("cgroup_skipped")
                            for snapshot in (before, after)),
         },
     }
