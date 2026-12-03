@@ -985,6 +985,38 @@ def _recent_inference_chunks_by_instance(
     return latest_by_instance
 
 
+def _recent_completed_metrics_by_instance(
+    conn: sqlite3.Connection, *, cutoff: float
+) -> dict[str, float]:
+    """Return latest `recorded_at` per instance for completed inference metrics at or after `cutoff`.
+
+    Instances with `privacy.diagnostics` disabled suppress persisted `output` and
+    `chunk` events, while `cointos_scheduler` still records content-free `metrics`
+    rows on every finished gateway turn. Only `state == 'complete'` counts as
+    progress so failed or uncertain loops still alert.
+    """
+    latest_by_instance: dict[str, float] = {}
+    try:
+        rows = conn.execute(
+            "SELECT json_extract(body, '$.instance'), "
+            "MAX(json_extract(body, '$.recorded_at')) "
+            "FROM records WHERE kind='metrics' "
+            "AND json_valid(body) AND json_type(body) = 'object' "
+            "AND json_extract(body, '$.state') = 'complete' "
+            "AND json_type(body, '$.instance') = 'text' "
+            "AND json_type(body, '$.recorded_at') IN ('integer', 'real') "
+            "AND json_extract(body, '$.recorded_at') >= ? "
+            "GROUP BY json_extract(body, '$.instance')",
+            (cutoff,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    for inst, recorded_at in rows:
+        if isinstance(inst, str) and inst and isinstance(recorded_at, (int, float)):
+            latest_by_instance[inst] = float(recorded_at)
+    return latest_by_instance
+
+
 _PARKED_INSTANCE_STATES = frozenset({"paused", "stopped", "deleted", "complete"})
 
 
@@ -1076,6 +1108,7 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
     ts_now = time.time() if now is None else now
     hanging: list[dict] = []
     recent_inf_chunks: dict[str, float] | None = None
+    recent_completed_metrics: dict[str, float] | None = None
     waiting_baselines: dict[str, list] = {}
     try:
         conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
@@ -1149,6 +1182,15 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
                         )
                     chunk_at = recent_inf_chunks.get(instance)
                     if chunk_at is not None and chunk_at >= started_f and (ts_now - chunk_at) < max_age_seconds:
+                        continue
+                    # Check content-free completed inference metrics so private
+                    # instances with diagnostics disabled still register turn progress.
+                    if recent_completed_metrics is None:
+                        recent_completed_metrics = _recent_completed_metrics_by_instance(
+                            conn, cutoff=ts_now - max_age_seconds
+                        )
+                    metric_at = recent_completed_metrics.get(instance)
+                    if metric_at is not None and metric_at >= started_f and (ts_now - metric_at) < max_age_seconds:
                         continue
                 entry = {
                     "request_id": req_id,

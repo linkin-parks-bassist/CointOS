@@ -962,6 +962,72 @@ class HealthSidecarTests(unittest.TestCase):
                     self.assertEqual({item['request_id'] for item in hanging}, expected)
             conn.close()
 
+    def test_hanging_requests_recognizes_completed_metrics_without_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))")
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            conn.execute('CREATE INDEX events_kind ON events(kind, seq)')
+            conn.executemany(
+                "INSERT INTO records VALUES (?, ?, ?)",
+                [
+                    # 1. Private instance (diagnostics=false) with no output/chunk events,
+                    #    but a recent completed inference metric -> NOT hanging.
+                    ('instances', 'inst_priv_active', json.dumps({
+                        'state': 'idle', 'privacy': {'diagnostics': False, 'completed_turns': 'retain'},
+                    })),
+                    ('requests', 'req_priv_active', json.dumps({
+                        'instance': 'inst_priv_active', 'state': 'running', 'admitted_at': 1000.0,
+                    })),
+                    ('metrics', 'inf_priv_complete', json.dumps({
+                        'instance': 'inst_priv_active', 'state': 'complete', 'recorded_at': 1550.0,
+                    })),
+                    # 2. Queued request on that same active private instance -> IS hanging.
+                    ('requests', 'req_priv_queued', json.dumps({
+                        'instance': 'inst_priv_active', 'state': 'queued', 'created_at': 1000.0,
+                    })),
+                    # 3. Private instance whose only recent metrics failed or were uncertain -> IS hanging.
+                    ('requests', 'req_priv_failed', json.dumps({
+                        'instance': 'inst_priv_failed', 'state': 'running', 'admitted_at': 1000.0,
+                    })),
+                    ('metrics', 'inf_priv_failed', json.dumps({
+                        'instance': 'inst_priv_failed', 'state': 'failed', 'recorded_at': 1580.0,
+                    })),
+                    ('metrics', 'inf_priv_uncertain', json.dumps({
+                        'instance': 'inst_priv_failed', 'state': 'uncertain', 'recorded_at': 1590.0,
+                    })),
+                    # 4. Private instance that completed a turn earlier, then went silent >= 300s -> IS hanging.
+                    ('requests', 'req_priv_stale', json.dumps({
+                        'instance': 'inst_priv_stale', 'state': 'running', 'admitted_at': 1000.0,
+                    })),
+                    ('metrics', 'inf_priv_stale', json.dumps({
+                        'instance': 'inst_priv_stale', 'state': 'complete', 'recorded_at': 1200.0,
+                    })),
+                    # 5. Completed metric that predates the running request -> IS hanging.
+                    ('requests', 'req_priv_predated', json.dumps({
+                        'instance': 'inst_priv_predated', 'state': 'running', 'admitted_at': 1300.0,
+                    })),
+                    ('metrics', 'inf_priv_predated', json.dumps({
+                        'instance': 'inst_priv_predated', 'state': 'complete', 'recorded_at': 1299.0,
+                    })),
+                    # 6. Corrupt metric row must be ignored safely.
+                    ('metrics', 'inf_corrupt', '{bad json'),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1600.0)
+            self.assertEqual(
+                {item['request_id'] for item in hanging},
+                {'req_priv_queued', 'req_priv_failed', 'req_priv_stale', 'req_priv_predated'},
+            )
+
     def test_check_stuck_deliveries_excludes_intentionally_held(self):
         with tempfile.TemporaryDirectory() as tmp:
             ev_db = Path(tmp) / 'events.sqlite3'
