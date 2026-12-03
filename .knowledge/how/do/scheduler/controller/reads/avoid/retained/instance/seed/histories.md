@@ -1,6 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-03T03:31:43+00:00"
+checked_at: '2026-12-03T03:34:43+00:00'
 ---
 
 Retained instance `history` is an initial native-session seed, not controller lifecycle metadata. `store.instance_metadata` removes `$.history` in SQLite before decoding, optionally selecting one instance; `require_instance_metadata` preserves missing-record errors. Controller maintenance/startup, worker liveness checks, quiet backend-policy checks and legacy-station migration use this projection.
