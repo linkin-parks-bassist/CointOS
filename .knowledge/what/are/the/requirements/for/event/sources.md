@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-27T11:06:47+11:00"
+revised_at: "2026-12-03T01:47:36+00:00"
 ---
 
-Agents must be able to create arbitrary named streams and configure durable sources and subscriptions through scoped tools, not only emit into administrator-created streams. The toolkit must support combinations of sources, messages, agent emissions and semantic evaluators. Creating a stream is separate from starting a producer; sources must stay within actor filesystem, credential and plugin grants. Configuration, cursors and subscriptions survive service replacement and machine startup until explicitly disabled or removed.
+Persistent agents, managed jobs and interactive OpenCode/Codex sessions must expose create_stream, configure_source, remove_source and list_sources through shared scoped handlers. Stable interactive origins own resources without identity rows. Registration and session_info must surface the native workflow and public knowledge. The toolkit must support combinations of sources, messages, agent emissions and semantic evaluators. Creating a stream is separate from starting a producer; sources must stay within actor filesystem, credential and plugin grants. Configuration, cursors and subscriptions survive service replacement and machine startup until explicitly disabled or removed.
 
 Event sources support an open-ended range of observations without changing cointos-scheduler: filesystem creation/edit/deletion, repeating/calendar timers, specific deadlines, machine startup, Telegram bot messages and trusted plugin polls. Agent messages, lifecycle outcomes and emit_event publications use the same stream/subscription contract. Plugins do not own daemon creation or GPU scheduling.
 
@@ -11,7 +11,7 @@ The durable envelope carries id, seq, stream, type, payload, publisher, at and c
 
 emit_event targets an existing stream under the authenticated execution's publish grant. Stable operation IDs replay identical publication intent and reject conflicts. Publication acceptance is distinct from subscriber consumption or successful action. Cheap subscription filters and optional evidence-checking ephemeral evaluators coexist; the agentic-trigger owner governs semantic confirmation.
 
-how/do/agents/create/event/streams.md owns the implemented creation/configuration tools, resource ownership and source edit/recovery semantics.
+[[how/do/agents/create/event/streams.md]] owns the implemented creation/configuration tools, resource ownership and source edit/recovery semantics.
 
 sources.py implements sampled filesystem snapshots, interval/at/daily/cron schedules with timezone handling, Linux boot identity, Telegram getUpdates and importable poll modules. File changes that revert between samples are not guaranteed observable. Timers expose catch_up/latest missed-deadline policy; intervals and timestamps must be finite and intervals positive. Direct source creation normalizes single-file watches and rejects mixed schedule kinds before persistence. Single-file cursors preserve their file identity through deletion and recreation. Missing baseline paths can be registered before creation. Omitted daily/cron timezone defaults to UTC. Cron uses its configured timezone and picks the earliest future timestamp among each matching day's candidates. This matters across non-hour daylight-saving changes: normalized nonexistent wall times can fall after a later valid clock label. Nonexistent wall times use zoneinfo normalization; repeated times select their first occurrence. Ongoing instruction schedules retain their original request.
 

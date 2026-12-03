@@ -63,6 +63,69 @@ class OpenCodeIntegrationTests(unittest.TestCase):
 
             asyncio.run(run_tools())
 
+    def test_external_resource_workflow_uses_session_owner_and_native_filesystem(self):
+        for client in ('opencode', 'codex'):
+            with self.subTest(client=client), tempfile.TemporaryDirectory() as tmp:
+                root = dbs.initialize(Path(tmp) / 'state')
+                watched = Path(tmp) / 'watched'
+                watched.mkdir()
+                protected = Path(tmp) / 'protected'
+                protected.mkdir()
+                svc = {'root': root, 'url': 'http://localhost', 'source_locks': {},
+                       'config': {'protected_roots': [{'path': str(protected), 'allowed_identity': 'private'}]}}
+                # Use the real registration shape, including its synthetic parent.
+                reg = external_sessions.register(svc, {'id': 'resource-test', 'client': client,
+                    'directory': tmp, 'locality': 'hosted'}, lambda *_: 'token')
+                sibling = external_sessions.register(svc, {'id': 'sibling', 'client': client,
+                    'directory': tmp}, lambda *_: 'sibling-token')
+                with dbs.connect(root) as db:
+                    actor = dbs.require(db, 'actors', reg['id'])
+                    other = dbs.require(db, 'actors', sibling['id'])
+                self.assertIn('configure_source', reg['notice'])
+                self.assertIn('create_stream', (Path(reg['knowledge_tree']) / 'where/am/i.md').read_text())
+
+                async def run():
+                    from cointos import mcp
+                    catalog = await service.tool(svc, actor, 'catalog', {})
+                    schemas = {item['name']: item for item in mcp.TOOLS}
+                    for name in ('create_stream', 'configure_source', 'remove_source', 'list_sources'):
+                        self.assertEqual(next(item for item in catalog if item['name'] == name), schemas[name])
+                    info = await service.tool(svc, actor, 'session_info', {})
+                    self.assertIn('how/do/agents/create/event/streams.md', info['event_resources'])
+                    await service.tool(svc, actor, 'create_stream', {'id': 'observations'})
+                    await service.tool(svc, actor, 'configure_source', {'id': 'watch', 'kind': 'filesystem',
+                        'stream': 'observations', 'path': 'watched', 'glob': '*.txt'})
+                    await service.tool(svc, actor, 'subscribe_events', {'streams': ['observations']})
+                    with dbs.connect(root) as db:
+                        self.assertIsNone(dbs.get(db, 'identities', '__interactive__'))
+                        source = dbs.require(db, 'sources', 'watch')
+                        self.assertEqual(source['owner'], reg['id'])
+                        self.assertEqual(dbs.require(db, 'streams', 'observations')['owner'], reg['id'])
+                    (watched / 'new.txt').write_text('new observation')
+                    await service.poll_source(svc, source)
+                    inbox = await service.tool(svc, actor, 'inbox', {})
+                    self.assertTrue(any(event['stream'] == 'observations' for event in inbox))
+                    self.assertEqual(len(await service.tool(svc, actor, 'list_sources', {})), 1)
+                    self.assertEqual(await service.tool(svc, other, 'list_sources', {}), [])
+                    for name, args in [('create_stream', {'id': 'observations'}),
+                                       ('remove_source', {'id': 'watch'}),
+                                       ('configure_source', {'id': 'watch', 'kind': 'filesystem',
+                                        'stream': 'observations', 'path': 'watched'})]:
+                        with self.assertRaisesRegex(ValueError, 'not owned'):
+                            await service.tool(svc, other, name, args)
+                    with self.assertRaisesRegex(ValueError, 'protected root'):
+                        await service.tool(svc, actor, 'configure_source', {'id': 'denied',
+                            'kind': 'filesystem', 'stream': 'observations', 'path': str(protected)})
+                    external_sessions.disconnect(svc, reg['id'])
+                    with self.assertRaisesRegex(ValueError, 'inactive'):
+                        await service.tool(svc, actor, 'remove_source', {'id': 'watch'})
+                    external_sessions.register(svc, {'id': 'resource-test', 'client': client,
+                        'directory': tmp}, lambda *_: 'token')
+                    self.assertEqual(len(await service.tool(svc, actor, 'list_sources', {})), 1)
+                    await service.tool(svc, actor, 'remove_source', {'id': 'watch'})
+                    self.assertFalse((await service.tool(svc, actor, 'list_sources', {}))[0]['enabled'])
+                asyncio.run(run())
+
     def test_install_into_opencode_preserves_existing_servers(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / 'opencode.json'

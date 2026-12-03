@@ -1525,6 +1525,15 @@ async def tool(service, actor, name, body):
     return tool_results.present(service, actor, name, value)
 
 
+async def _manage_event_resource(service, actor, identity, binding, name, body):
+    from . import event_resources
+    result = await asyncio.to_thread(event_resources.manage, service, actor, identity, binding, name, body)
+    if service.get('wake'):
+        service['wake'].set()
+    _notify_sources(service)
+    return result
+
+
 async def _tool(service, actor, name, body):
     catalog_request=name in ('catalog','provider_tools','version')
     if actor.get('external'):
@@ -1550,14 +1559,19 @@ async def _tool(service, actor, name, body):
             from . import mcp as mcp_module
             allowed = {
                 'session_info', 'list_identities', 'list_backends', 'list_streams',
+                'create_stream', 'configure_source', 'remove_source', 'list_sources',
                 'send_message', 'inbox', 'emit_event', 'ack_event',
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
                 'spawn_ephemeral', 'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
             return [item for item in mcp_module.TOOLS if item['name'] in allowed]
+        if name in ('create_stream','configure_source','list_sources','remove_source'):
+            return await _manage_event_resource(service, actor, identity, binding, name, body)
         if name == 'session_info':
+            from .external_sessions import resource_guidance
             return {
                 'id': ephemeral['id'], 'temporary': True, 'driver': 'external',
+                'event_resources': resource_guidance(),
                 'knowledge_tree': ephemeral.get('knowledge_tree'),
                 'directory': ephemeral.get('directory'),
                 'locality': ephemeral.get('backend_location', 'hosted'),
@@ -1867,11 +1881,7 @@ async def _tool(service, actor, name, body):
     if name == 'provider_tools':return provider_catalog
     if not allowed(name):raise ValueError('agent tool is not granted')
     if name in ('create_stream','configure_source','list_sources','remove_source'):
-        from . import event_resources
-        result=await asyncio.to_thread(event_resources.manage,service,actor,identity,binding,name,body)
-        if service.get('wake'):service['wake'].set()
-        _notify_sources(service)
-        return result
+        return await _manage_event_resource(service, actor, identity, binding, name, body)
     if name == 'ack_event':
         return ack_event(service, actor, body)
     for provider,adapter,catalog in providers:

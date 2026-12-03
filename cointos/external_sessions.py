@@ -34,6 +34,22 @@ def _normalize_id(raw, client='opencode'):
     return prefix + secrets.token_hex(6)
 
 
+def resource_guidance():
+    from . import system_knowledge
+    return (
+        'For durable observations use create_stream({id}), configure_source({id,kind:"filesystem",'
+        'stream,path,glob}), then subscribe_events({streams:[stream]}). '
+        'Use list_sources for health and remove_source to disable a producer. '
+        'Resources belong to your stable session/job origin; no persistent identity row is needed. '
+        'Relative paths use your working directory and protected roots remain excluded. '
+        'Sources survive disconnect, while external-session subscriptions are disabled on disconnect. '
+        'Keep durable handling instructions in the owning project knowledge tree. '
+        f'Public CointOS knowledge: {system_knowledge.root()}; '
+        'read how/do/agents/create/event/streams.md with the knowledge-tree tools for source kinds, '
+        'ownership and recovery. Refresh tools/list after a controller upgrade.'
+    )
+
+
 def _init_temp_knowledge(folder, ident, directory, locality, client='opencode'):
     label = 'OpenCode' if client == 'opencode' else 'Codex' if client == 'codex' else client
     kt_dir = folder / '.knowledge'
@@ -48,7 +64,8 @@ def _init_temp_knowledge(folder, ident, directory, locality, client='opencode'):
             f'This private knowledge tree (`{kt_dir}`) is temporary scratch memory for this session only. '
             'Promote durable facts to the project or global knowledge tree rather than leaving them here.\n\n'
             'Use the `cointos` MCP tools (`session_info`, `list_identities`, `send_message`, `inbox`, `list_backends`, '
-            '`list_streams`, `emit_event`) to discover and communicate with other non-sandboxed CointOS agents.\n'
+            '`list_streams`, `emit_event`) to discover and communicate with other non-sandboxed CointOS agents.\n\n'
+            + resource_guidance() + '\n'
         )
     return kt_dir
 
@@ -157,7 +174,7 @@ def register(service, body, tool_token_fn):
         'temporary': True,
         'notice': (
             f'Registered with CointOS as temporary interactive ephemeral `{ident}`. '
-            f'Temporary private knowledge tree: `{kt_dir}` (ephemeral scratch only).'
+            f'Temporary private knowledge tree: `{kt_dir}` (ephemeral scratch only). ' + resource_guidance()
         ),
     }
 

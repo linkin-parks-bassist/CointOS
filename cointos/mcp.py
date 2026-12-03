@@ -28,7 +28,7 @@ ROUTING_SCHEMA = {'type': 'object', 'properties': ROUTING_PROPERTIES, 'additiona
 
 
 TOOLS = [
-    tool('create_stream','Create a durable named event stream owned by your identity. Creating a stream does not start a producer; use configure_source and subscribe_events as needed.',
+    tool('create_stream','Create a durable named event stream owned by your persistent identity or stable job/session origin; no persistent identity is required. Creating a stream does not start a producer; use configure_source and subscribe_events as needed.',
          {'id':{'type':'string'},'local_only':{'type':'boolean'},'delivery_mode':{'type':'string','enum':['inject','queue']}},('id',)),
     tool('configure_source','Create or edit one of your durable event producers. Filesystem paths use your actual read grants; timer/startup sources and configured plugins use the same streams. Reusing an owned id updates it; unchanged producers keep their cursor.',
          {'id':{'type':'string'},'kind':{'type':'string','enum':['filesystem','timer','startup','plugin']},'stream':{'type':'string'},
