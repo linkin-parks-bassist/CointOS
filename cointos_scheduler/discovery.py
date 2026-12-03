@@ -276,7 +276,9 @@ def reconcile_credential(source_db, worker_db, provider, baseline, credential_id
 
     This is a compare-and-swap back into the canonical database after a worker
     has stopped. It repairs the stale-write direction of the old copy-only
-    sync. It does not serialize refreshes while more than one worker is live;
+    sync, and adopts a stopped worker's strictly newer refresh even when
+    canonical advanced meanwhile, so a valid rotated token is not stranded.
+    It does not serialize refreshes while more than one worker is live;
     that remains the broker's job.
     """
     if not source_db or not worker_db or not provider or not baseline:
@@ -302,8 +304,15 @@ def reconcile_credential(source_db, worker_db, provider, baseline, credential_id
             connection.rollback()
             return {'adopted': False, 'reason': 'canonical-missing'}
         if credential_digest(current) != baseline.get('digest'):
-            connection.rollback()
-            return {'adopted': False, 'reason': 'canonical-advanced'}
+            # Canonical advanced after this worker captured its baseline. A
+            # worker row strictly newer than canonical's current revision is a
+            # later refresh on the same lineage and is the token the provider
+            # now honours; an older or equal row may descend from a superseded
+            # copy and must not win. Refreshing an already-superseded refresh
+            # secret fails, so a written row is a successful later redemption.
+            if int(worker_row['time_updated']) <= int(current['time_updated']):
+                connection.rollback()
+                return {'adopted': False, 'reason': 'canonical-advanced'}
         connection.execute(
             'UPDATE credential SET label=?, value=?, connector_id=?, method_id=?, active=?, '
             'time_created=?, time_updated=? WHERE id=? AND integration_id=?',

@@ -265,6 +265,45 @@ class OpencodeDiscoveryTests(unittest.TestCase):
             check.close()
             self.assertEqual(value, 'canonical-winner')
 
+    def test_reconcile_adopts_worker_refresh_newer_than_advanced_canonical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canonical = Path(tmp) / 'canonical.db'
+            worker = Path(tmp) / 'worker.db'
+            schema = (
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            for path in (canonical, worker):
+                db = sqlite3.connect(str(path))
+                db.execute(schema)
+                db.commit()
+                db.close()
+            canon = sqlite3.connect(str(canonical))
+            canon.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','baseline',NULL,NULL,1,1,10)")
+            canon.commit()
+            canon.close()
+            work = sqlite3.connect(str(worker))
+            work.execute("INSERT INTO credential VALUES ('c1','openai','OAuth','worker-later',NULL,NULL,1,1,40)")
+            work.commit()
+            work.close()
+            baseline = discovery.credential_baseline(canonical, 'openai')
+
+            canon = sqlite3.connect(str(canonical))
+            canon.execute("UPDATE credential SET value='canonical-winner', time_updated=30 WHERE id='c1'")
+            canon.commit()
+            canon.close()
+
+            outcome = discovery.reconcile_credential(canonical, worker, 'openai', baseline)
+
+            self.assertTrue(outcome['adopted'])
+            self.assertEqual(outcome['reason'], 'worker-refreshed')
+            check = sqlite3.connect(str(canonical))
+            value, updated = check.execute("SELECT value, time_updated FROM credential WHERE id='c1'").fetchone()
+            check.close()
+            self.assertEqual(value, 'worker-later')
+            self.assertEqual(updated, 40)
+
     def test_reconcile_ignores_unchanged_or_older_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             canonical = Path(tmp) / 'canonical.db'
