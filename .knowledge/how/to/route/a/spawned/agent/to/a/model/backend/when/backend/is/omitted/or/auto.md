@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T04:44:24+00:00"
+revised_at: "2026-12-03T00:43:02+00:00"
 ---
 
-`spawn_ephemeral` routes an omitted backend (or `backend="auto"`) through `cointos_router.route()`; a concrete backend ID bypasses routing. The selectors `hosted_default`, `local_default`, `hosted_fast` and `hosted_smart` also invoke routing against the requested station. `hosted_default` selects the hosted standard tier after privacy filtering, with local fallback for local-only stations.
+`spawn_ephemeral` routes an omitted backend (or `backend="auto"`) through `cointos_router.route()`; a concrete backend ID selects the preferred first attempt. All fresh spawns receive a router-approved alternative chain for an unusable first response. Once output or a tool attempt occurs, this automatic fallback ends. The selectors `hosted_default`, `local_default`, `hosted_fast` and `hosted_smart` also invoke routing against the requested station. `hosted_default` selects the hosted standard tier after privacy filtering, with local fallback for local-only stations.
 
 `cointos/spawning.py:resolve()` resolves the station, its directory and grants, the parent/station provider intersection and the compaction setting before selecting a backend. It passes those values plus task `text`, `title`, `instructions`, optional `routing` hints and a `ResourceSnapshot` from cached dashboard telemetry. Hints are `purpose`, `time_sensitive`, `needs_intelligence`, `is_swarm` and `prefer_local`; they may be supplied top-level or inside `configuration`.
 
@@ -16,5 +16,3 @@ Explicit backend selection keeps the original checks: unknown backend, provider/
 ![[local:what/is/the/cointos/router/package.md]]
 
 Evidence: `cointos/spawning.py`, `cointos/service.py`, `cointos/mcp.py`, `tests/cointos/test_model_routing.py`.
-
-Routing decisions expose provider and model as separate fields. The requested station determines directory policy and hosted provider preferences before selection. Regression coverage in `tests/cointos/test_model_routing.py` checks `hosted_default` resolves to Copilot/Sonnet 5.5 under Work, OpenAI/GPT-6.1-Sol at an unrestricted station, and local inference under Personal, using synthetic metadata without reading private directories.

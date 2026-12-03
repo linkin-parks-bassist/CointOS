@@ -14,21 +14,22 @@ def category(error):
     return 'inference_error'
 
 
-def failure(db, instance, request, error):
+def failure(db, instance, request, error, *, retrying=None):
     reason = category(error)
     backend = instance['backend']
     now = time.time()
+    retrying = reason == 'inference_error' if retrying is None else retrying
     # Every error is observable, even if the native worker retries it. Coalesce
     # identical retries per input, but preserve distinct failure categories.
     if request.get('inference_failure') != reason:
         store.emit(db, instance['id'], 'inference.failed', {
             'id': request['id'], 'backend': backend, 'reason': reason,
-            'retrying': reason == 'inference_error'})
+            'retrying': retrying})
     request['inference_failure'] = reason
     store.put(db, 'backend_health', backend, {
         'backend': backend, 'available': False, 'reason': reason,
         'checked_at': now, 'retry_at': now + 300})
-    return reason != 'inference_error'
+    return not retrying
 
 
 def success(db, instance):

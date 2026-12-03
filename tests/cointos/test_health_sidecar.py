@@ -1,5 +1,6 @@
 """Tests for the independent CointOS health sidecar."""
 import json
+import io
 import sqlite3
 import tempfile
 import unittest
@@ -10,6 +11,38 @@ from cointos import health_sidecar
 
 
 class HealthSidecarTests(unittest.TestCase):
+    def test_diagnostic_router_avoids_provider_named_in_auth_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'controller.json').write_text(json.dumps({'config':{'backends':{
+                'openai/gpt-6.1-sol':{'mode':'opencode','location':'hosted','provider':'openai','model':'gpt-6.1-sol'},
+                'github-copilot/claude-sonnet-5.5':{'mode':'opencode','location':'hosted','provider':'github-copilot','model':'claude-sonnet-5.5'},
+                'local':{'mode':'step','location':'local','model':'QFN'},
+            }}}))
+            event={'details':{'reason':'access_refused','backend':'openai/gpt-6.1-sol'}}
+            models=health_sidecar.diagnostic_candidates(event,'openai/gpt-6.1-sol',root/'state.sqlite3')
+            self.assertEqual(models,['github-copilot/claude-sonnet-5.5'])
+
+    def test_diagnostic_first_error_falls_back_even_when_cli_returns_zero(self):
+        class Process:
+            def __init__(self,output,code=0):self.stdout=io.StringIO(output);self.code=code
+            def wait(self):return self.code
+        first=Process('Error: This ChatGPT sign-in has expired or was revoked. Connect again.\n')
+        second=Process(json.dumps({'type':'text','part':{'text':'Diagnostic started'}})+'\n')
+        with patch.object(health_sidecar,'diagnostic_candidates',return_value=['openai/sol','github-copilot/sonnet']), \
+             patch.object(health_sidecar.subprocess,'Popen',side_effect=[first,second]) as launch:
+            self.assertEqual(health_sidecar.run_diagnostic({},'diagnose'),0)
+            self.assertEqual(launch.call_count,2)
+            self.assertIn('github-copilot/sonnet',launch.call_args.args[0])
+
+    def test_diagnostic_never_replays_after_tool_attempt(self):
+        output=json.dumps({'type':'tool_use','part':{'tool':'shell'}})+'\nError: authentication refused\n'
+        process=type('Process',(),{'stdout':io.StringIO(output),'wait':lambda self:1})()
+        with patch.object(health_sidecar,'diagnostic_candidates',return_value=['openai/sol','github-copilot/sonnet']), \
+             patch.object(health_sidecar.subprocess,'Popen',return_value=process) as launch:
+            self.assertEqual(health_sidecar.run_diagnostic({},'diagnose'),1)
+            self.assertEqual(launch.call_count,1)
+
     def setUp(self):
         # Unit tests must never consult the operator's live responders.
         self.real_scope_listing = health_sidecar._list_diag_scopes
@@ -327,11 +360,13 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertIn('RuntimeMaxSec=1800', cmd)
         self.assertIn('TimeoutStopSec=15', cmd)
         self.assertEqual(health_sidecar._extract_scope_unit(cmd), 'cointos-health-diag-health_abc123.scope')
-        self.assertEqual(cmd[-8:], ['--', 'env', 'KT_ACTOR=cointos-health', health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
+        self.assertIn('--run-diagnostic',cmd)
+        self.assertEqual(cmd[-2:], ['--diagnostic-prompt','diagnose this'])
 
         with patch.object(health_sidecar.shutil, 'which', return_value=None):
             fallback = health_sidecar.build_diag_command(event, 'diagnose this')
-        self.assertEqual(fallback, ['env', 'KT_ACTOR=cointos-health', health_sidecar.DEFAULT_OPENCODE_BIN, 'run', '--model', health_sidecar.DEFAULT_DIAG_MODEL, 'diagnose this'])
+        self.assertEqual(fallback[:3], ['env', 'KT_ACTOR=cointos-health', health_sidecar.sys.executable])
+        self.assertIn('--run-diagnostic',fallback)
         self.assertIsNone(health_sidecar._extract_scope_unit(fallback))
 
     def test_reap_agents_stops_transient_scope_on_exit(self):

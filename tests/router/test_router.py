@@ -813,3 +813,15 @@ def test_router_level_provider_order_applies_unless_station_overrides(backends):
     assert neutral.backend == STANDARD["openai"]
     assert work.backend == STANDARD["github-copilot"]
     assert work_by_directory.backend == STANDARD["github-copilot"]
+
+
+def test_hosted_fallbacks_use_deepseek_before_local_and_respect_provider_limits():
+    from cointos_router import alternatives
+    backends = {
+        'openai/sol': {'location':'hosted','provider':'openai','model':'gpt-6.1-sol'},
+        'opencode/deepseek-v4.1-flash': {'location':'hosted','provider':'opencode','model':'deepseek-v4.1-flash'},
+        'qfn': {'location':'local','model':'qfn'},
+    }
+    options = {'station':{'directory':str(NEUTRAL_DIR)}, 'selector':'hosted_default'}
+    assert alternatives(backends, 'openai/sol', **options) == ['opencode/deepseek-v4.1-flash', 'qfn']
+    assert alternatives(backends, 'openai/sol', allowed_providers=['local'], **options) == ['qfn']

@@ -247,9 +247,6 @@ def settings(instance, url, credential, config):
             'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled',
             'agents': {'build': {'system': NATIVE_HARNESS}, 'compaction': {'model': model_ref}},
         }
-        if config.get('native_credentials') and backend['provider'] == 'openai':
-            value['plugins'].append({'package': str(Path(__file__).with_name('native_credentials_plugin')),
-                                     'options': {'role': 'worker', 'url': url + '/instances/' + instance['id'] + '/credential'}})
         if isinstance(backend.get('provider_config'), dict):
             value['providers'] = {backend['provider']: backend['provider_config']}
         return value
@@ -390,6 +387,21 @@ def interrupted(history):
     return not assistants or assistants[-1].get('finish') in INCOMPLETE_FINISH_REASONS or bool(assistants[-1].get('error'))
 
 
+def unusable_first_response(messages, request):
+    """Prove no assistant output or tool attempt precedes a fresh input's error."""
+    users = [item for item in messages if item.get('type') == 'user']
+    if len(users) > 1 or users and users[0].get('id') != request_message_id(request['id']):return False
+    for item in messages:
+        if item.get('type') in ('user', 'system', 'model-switched', 'idle'):continue
+        if item.get('type') != 'assistant':return False
+        if any(item.get(key) for key in ('text', 'reasoning', 'tool_calls', 'toolCalls')):return False
+        for part in item.get('content', []):
+            if not isinstance(part, dict) or part.get('type') not in ('text', 'reasoning') or part.get('text') or part.get('reasoning'):return False
+        if item.get('parts'):return False
+        if not item.get('error'):return False
+    return True
+
+
 def is_terminal_context_exhausted(assistant):
     if not assistant or not isinstance(assistant, dict):
         return False
@@ -516,12 +528,8 @@ def recover(url, password, session):
     retained = history(url,password,session)
     if not interrupted(retained):
         return
-    # Refused credentials/models cannot improve by submitting synthetic turns.
-    last_user = max((i for i, item in enumerate(retained) if item.get('type') == 'user'), default=-1)
-    assistants = [item for item in retained[last_user + 1:] if item.get('type') == 'assistant']
-    error = assistants[-1].get('error') if assistants else None
-    if error and inference_health.category(error) != 'inference_error':
-        raise RuntimeError(str(error))
+    # The durable inference_blocked gate controls automatic retry. An explicit
+    # resume after credentials are repaired must be allowed past the old error.
     authorization=base64.b64encode(('opencode:'+password).encode()).decode()
     request=urllib.request.Request(url+'/api/event',headers={'Authorization':'Basic '+authorization})
     # Follow this execution's terminal event, not a snapshot of the previous failed turn.
@@ -644,24 +652,14 @@ def recover_with_input_admission(root, ident, url, password, session, active_inj
         raise outcome[0]
 
 
-def _setup_native_credentials(root, ident, instance, config):
+def _setup_native_session(root, ident, instance, server_url, password, config=None):
     if config is not None:
         backend = config['backends'][instance['backend']]
         if backend.get('mode') == 'opencode' and backend.get('source_db'):
             from . import discovery
             worker_db = root / 'instances' / ident / 'data/opencode/opencode.db'
-            frozen = instance.get('credential_sync') or {}
-            selected_id = frozen.get('id') if frozen.get('source_db') == backend['source_db'] and frozen.get('provider') == backend['provider'] else None
-            baseline = discovery.credential_baseline(backend['source_db'], backend['provider'], selected_id)
-            if selected_id and not baseline:
-                raise discovery.CredentialAccountMismatch('selected credential account is unavailable')
+            baseline = discovery.credential_baseline(backend['source_db'], backend['provider'])
             credential_id = (baseline or {}).get('id')
-            if config.get('native_credentials') and backend['provider'] == 'openai' and baseline:
-                from . import native_credentials
-                row = discovery._selected_row(discovery._credential_rows(backend['source_db'], 'openai', credential_id), credential_id)
-                value = json.loads(row['value'])
-                native_credentials.resolve(config, {**instance, 'credential_sync': baseline}, value.get('metadata', {}).get('clientID'))
-                baseline = discovery.credential_baseline(backend['source_db'], backend['provider'], credential_id)
             discovery.sync_credential(
                 backend['source_db'], worker_db, backend['provider'], credential_id=credential_id
             )
@@ -674,10 +672,6 @@ def _setup_native_credentials(root, ident, instance, config):
                 else:
                     current.pop('credential_sync', None)
                 store.put(db, 'instances', ident, current)
-
-
-def _setup_native_session(root, ident, instance, server_url, password, config=None):
-    _setup_native_credentials(root, ident, instance, config)
     try:
         native(server_url, password, 'session/' + instance['session'], timeout=DEFAULT_CONTROL_TIMEOUT)
     except urllib.error.HTTPError as error:
@@ -778,8 +772,6 @@ def work(root, ident):
                 max_retry_seconds = float(config.get('max_retry_seconds', 30.0))
                 url = controller.get('url') or os.environ.get('COINTOS_SCHEDULER_URL')
                 credential = os.environ['COINTOS_SCHEDULER_INSTANCE_TOKEN']
-                # Refresh and seed before native plugins can inspect old copied tokens.
-                _setup_native_credentials(root, ident, instance, config)
                 process, server_url, env = launch(directory, instance, config, url, credential)
             except Exception as error:
                 boot_attempts += 1
@@ -973,6 +965,7 @@ def work(root, ident):
                     prepare_native_context(root / 'instances' / ident, request, config['backends'][instance['backend']])
                     active_injected = []
                     last_error = None
+                    router_exhausted = False
                     try:
                         need_wait = True
                         if request.get('recovery'):
@@ -1072,6 +1065,17 @@ def work(root, ident):
                     with contextlib.closing(store.connect(root)) as db:
                         if store.require(db, 'instances', ident)['state'] == 'complete':
                             return
+                    if state in ('interrupted', 'exhausted') and 'backend_fallbacks' in instance:
+                        try:
+                            failed_history = history(server_url, password, instance['session'])
+                            if unusable_first_response(failed_history, request):
+                                from .service import first_response_fallback
+                                if first_response_fallback(root, ident, config, request['id'], last_error or 'unusable first response'):
+                                    relaunch = True
+                                    break
+                                router_exhausted = True
+                        except (OSError, ValueError, KeyError):
+                            pass  # No verified boundary means ordinary retained recovery.
                     if state == 'exhausted':
                         transcript = persist_transcript(root, ident, server_url, password, instance['session']) if privacy.diagnostics(instance) else {'native_session': instance['session']}
                         with store.transaction(root) as db:
@@ -1113,7 +1117,8 @@ def work(root, ident):
                                 delay = retry_delay(attempts, poll_seconds, max_retry_seconds)
                                 if current.get('inference_failure') in ('access_refused', 'model_unavailable'):
                                     last_error = current.get('last_error') or last_error
-                                terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted')
+                                terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted',
+                                    retrying=False if router_exhausted else None)
                                 current.update(state='failed' if terminal_failure else 'interrupted', recovery=True, attempts=attempts,
                                                last_error=last_error or 'turn interrupted',
                                                retry_at=time.time() + delay)
@@ -1142,7 +1147,8 @@ def work(root, ident):
                             inst = store.require(db, 'instances', ident)
                             inst.pop('active_request', None)
                             if current.get('state') == 'failed':
-                                inst.update(state='failed', inference_blocked=True, last_error=current['last_error'])
+                                inst.update(inference_blocked=True, last_error=current['last_error'])
+                                if inst['state'] not in ('paused', 'stopped', 'deleted'):inst['state']='failed'
                             store.put(db, 'instances', ident, inst)
                     else:
                         with store.transaction(root) as db:

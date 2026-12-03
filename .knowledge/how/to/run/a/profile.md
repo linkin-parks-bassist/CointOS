@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T03:12:30+00:00"
+revised_at: "2026-12-03T00:45:17+00:00"
 ---
 
 A profile has separate CointOS and CointOS Scheduler roots under ~/.local/state/cointos/NAME and ~/.local/state/cointos-scheduler/NAME, private JSON config and port environment files under ~/.config, and cointos@NAME.service / cointos-scheduler@NAME.service user units. Unlike the disposable trial units, these templates support explicit boot enabling. Scheduler workers survive controller replacement; stop executions explicitly before stopping a whole profile.
@@ -9,8 +9,8 @@ examples/install_profile.py accepts --name, --bundle, --endpoint, required --loc
 
 Use cointos-console --profile NAME status, replies, tui --popup, monitor --popup, pause, resume, start or stop. cointos-trial is an alias of the same console; both default to the installed cointel profile. start uses existing file-backed configuration and never releases an agent pause/stop hold or generates a gateway bootstrap. --identity selects an identity when a profile has several. The console reads installed profile configuration and uses public HTTP; it does not import scheduler internals. The live monitor includes configured event-window counts and the scheduler's last retained message-prefix boundary when available.
 
-For spawned jobs, default_local_backend selects the preferred local binding when one exists. An omitted backend (or `auto`) goes through `cointos_router`, which is local-first and may select a permitted hosted backend when the profile has no local binding or the task/load favours hosted; an explicit backend bypasses it. how/to/route/a/spawned/agent/to/a/model/backend/when/backend/is/omitted/or/auto.md owns routing, while how/do/spawned/agents/choose/defaults/and/report/lifecycle.md owns frozen admission, controls and grants. Open /dashboard for direct loopback read-only visibility; cointos-dashboard --profile NAME enables authenticated controls. how/to/view/the/trial.md owns viewer behavior.
+For spawned jobs, default_local_backend selects the preferred local binding when one exists. An omitted backend (or `auto`) goes through `cointos_router`, which is local-first and may select a permitted hosted backend when the profile has no local binding or the task/load favours hosted. An explicit backend prefers the initial attempt; fresh spawns receive router-approved first-response alternatives. how/to/route/a/spawned/agent/to/a/model/backend/when/backend/is/omitted/or/auto.md owns routing, while how/do/spawned/agents/choose/defaults/and/report/lifecycle.md owns frozen admission, controls and grants. Open /dashboard for direct loopback read-only visibility; cointos-dashboard --profile NAME enables authenticated controls. how/to/view/the/trial.md owns viewer behavior.
 
 For a clean hosted trial, an explicit station knowledge:false omits the native knowledgetrees MCP; no duplicate knowledge facade is exposed through cointos. tools:[] disables native filesystem tools while retaining the scoped event MCP. This does not grant old archives or unrelated user data.
 
-For source ownership transfers, the profile's migration.json config drives handoff/rollback; how/to/transfer/transport/ownership.md owns those preconditions. Source-specific data stays in import adapters, not the service templates or console.
+For source ownership transfers, the profile's migration.json config drives handoff/rollback; how/to/transfer/transport/ownership.md owns those preconditions.

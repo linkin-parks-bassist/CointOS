@@ -1,6 +1,6 @@
 """Resolve explicit spawn controls against installed backend/station grants."""
 import math
-from cointos_router import route as route_model
+from cointos_router import route as route_model, alternatives
 from . import context, priorities
 
 PERSONA = (
@@ -200,6 +200,12 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         raise ValueError('local-only or provider-restricted station/parent knowledge cannot be sent to backend: ' + str(selected))
     if not compaction and hosted:
         raise ValueError('only local agents may disable compaction')
+    fallbacks = alternatives(backends, selected,
+        station=station, allowed_providers=allowed_provs, text=text, title=title,
+        instructions=value.get('instructions', ''), hints=value.get('routing'),
+        selector='hosted_default' if hosted else 'local_default',
+        resources=resources, config=config.get('router'), compaction=compaction,
+        default_local_backend=selected if not hosted else config.get('default_local_backend'))
     if 'event_delivery' in value:
         context.validate_delivery_mode(value['event_delivery'])
     if 'stream_event_delivery' in value:
@@ -241,6 +247,8 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     station['tools'] = list(tools)
     return {
         'backend': selected,
+        'backend_fallbacks': fallbacks,
+        'allowed_providers': sorted(allowed_provs) if allowed_provs is not None else None,
         'backend_location': backends[selected]['location'],
         'station': station,
         'station_id': station_id,

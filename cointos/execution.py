@@ -20,6 +20,15 @@ def record_observation(service, ident, observed):
         raise ValueError('runtime lacks atomic execution status support')
     if observed['instance'].get('id') != ident:
         raise ValueError('runtime status belongs to another execution')
+    instance = observed['instance']
+    with dbs.transaction(service['root']) as db:
+        job = dbs.get(db, 'ephemera', ident)
+        if job and instance.get('backend') and job.get('backend') != instance['backend']:
+            job.update(backend=instance['backend'], backend_location=instance['backend_location'], provider=instance['provider'])
+            if job.get('options'):
+                job['options'].update(backend=instance['backend'], backend_location=instance['backend_location'],
+                                      backend_fallbacks=instance.get('backend_fallbacks', []))
+            dbs.put(db, 'ephemera', ident, job)
     return observed
 
 
@@ -29,7 +38,9 @@ async def snapshot(service, ident, api):
 
 def job_view(job, observed):
     phase = observed['phase']
-    return {**job, 'state': phase, 'state_source': 'runtime', 'runtime_revision': observed['revision'],
+    instance = observed['instance']
+    binding = {key:instance[key] for key in ('backend','backend_location','provider') if key in instance}
+    return {**job, **binding, 'state': phase, 'state_source': 'runtime', 'runtime_revision': observed['revision'],
             'runtime_status': observed}
 
 

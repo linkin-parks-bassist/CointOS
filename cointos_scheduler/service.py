@@ -233,6 +233,15 @@ def create(service, body):
         raise ValueError('compaction must be a boolean')
     if not compaction and service['config']['backends'][backend]['location'] != 'local':
         raise ValueError('compaction cannot be disabled on hosted backends; only local backends may disable compaction')
+    fallbacks = body.get('backend_fallbacks', [])
+    if not isinstance(fallbacks, list) or any(not isinstance(name, str) for name in fallbacks):
+        raise ValueError('backend_fallbacks must be a list of backend IDs')
+    for name in fallbacks:
+        candidate = service['config']['backends'].get(name)
+        if candidate is None or station_backend_error(station, name, candidate):
+            raise ValueError('fallback backend is unavailable or exceeds station grants')
+        if not compaction and candidate['location'] != 'local':
+            raise ValueError('fallback cannot use hosted inference with compaction disabled')
     if body.get('lifetime','persistent') not in ('persistent','job'):
         raise ValueError('lifetime must be persistent or job')
     if body.get('completion', 'turn') not in ('turn', 'explicit'):
@@ -246,12 +255,53 @@ def create(service, body):
         old = store.replay(db, 'instances', ident, request)
         if old:
             return old
-        instance = {**request, 'compaction': compaction, 'backend_signature': backend_signature(service['config']['backends'][backend]), 'fingerprint': store.digest(request), 'state': 'idle', 'generation': 0,
+        info = service['config']['backends'][backend]
+        instance = {**request, 'backend_location': info['location'], 'provider': 'local' if info['location']=='local' else info.get('provider', backend.split('/')[0]), 'compaction': compaction, 'backend_signature': backend_signature(info), 'fingerprint': store.digest(request), 'state': 'idle', 'generation': 0,
                     **({'session':'ses_'+secrets.token_hex(16)} if driver=='opencode' else {}), 'created_at': time.time()}
         store.put(db, 'instances', ident, instance)
         store.emit(db, ident, 'instance.created', {'id': ident})
     ensure_worker(service, instance)
     return instance
+
+
+def first_response_fallback(root, ident, config, request_id, error):
+    """Retry a fresh job on its router-approved alternatives, before useful work."""
+    from cointos_router.policy import backend_provider
+    from . import inference_health
+    with store.transaction(root) as db:
+        instance = store.require(db, 'instances', ident)
+        if instance['state'] in ('paused', 'stopped', 'deleted', 'complete') or instance.get('lifetime') != 'job' or instance.get('history'):
+            return False
+        requests = store.instance_requests(db, ident)
+        if len(requests) != 1 or requests[0]['id'] != request_id or requests[0]['state'] in ('complete', 'cancelled'):
+            return False
+        pending = requests[0]
+        reason = inference_health.category(error)
+        old_backend = instance['backend']
+        old_provider = backend_provider(old_backend, config['backends'][old_backend])
+        remaining = [name for name in instance.get('backend_fallbacks', [])
+                     if backend_provider(name, config['backends'].get(name, {})) != old_provider]
+        for index, name in enumerate(remaining):
+            candidate = config['backends'].get(name)
+            if not candidate or station_backend_error(instance['station'], name, candidate):continue
+            provider = backend_provider(name, candidate)
+            if not instance.get('compaction', True) and candidate['location'] != 'local':continue
+            if pending.get('allowed_providers') is not None and provider not in pending['allowed_providers']:continue
+            break
+        else:return False
+        inference_health.failure(db, instance, pending, error)
+        instance.update(backend=name, backend_location=candidate['location'], provider=provider,
+                        backend_fallbacks=remaining[index+1:], backend_signature=backend_signature(candidate),
+                        generation=instance.get('generation', 0)+1, state='idle')
+        for key in ('inference_blocked', 'exhausted', 'active_request', 'last_error', 'configuration_error'):
+            instance.pop(key, None)
+        pending.update(state='interrupted', recovery=True)
+        for key in ('retry_at', 'last_error', 'inference_failure', 'completed_at', 'attempts'):
+            pending.pop(key, None)
+        store.put(db, 'requests', pending['id'], pending)
+        store.put(db, 'instances', ident, instance)
+        store.emit(db, ident, 'backend.fallback', {'from': old_backend, 'backend': name, 'reason': reason, 'id': request_id})
+        return True
 
 
 def submit_input(service, instance_id, body):
@@ -268,12 +318,22 @@ def submit_input(service, instance_id, body):
         raise ValueError('nonempty text is required')
     if 'context' in body:
         context.validate(body['context'])
+    allowed = body.get('allowed_providers')
+    if allowed is not None and (not isinstance(allowed, list) or any(not isinstance(p, str) or not p for p in allowed)):
+        raise ValueError('allowed_providers must be a list of provider IDs')
     request = {**body, 'instance': instance_id, 'id': ident, 'mode': mode}
     with store.transaction(service['root']) as db:
         instance = store.require(db, 'instances', instance_id)
         old = store.replay(db, 'requests', ident, request)
         if old:
             return old
+        expected_backend = body.get('expected_backend')
+        if expected_backend is not None and instance['backend'] != expected_backend:
+            raise ValueError('execution backend changed; retry admission against current status')
+        if allowed is not None:
+            from cointos_router.policy import backend_provider
+            if backend_provider(instance['backend'], service['config']['backends'][instance['backend']]) not in allowed:
+                raise ValueError('execution provider is not permitted for this input')
         if instance['state'] in ('deleted', 'stopped', 'exhausted', 'complete') or instance.get('exhausted'):
             raise ValueError('instance is '+('exhausted' if instance.get('exhausted') else instance['state'])+'; create a replacement execution')
         value = {**request, 'fingerprint': store.digest(request), 'state': 'queued', 'created_at': time.time()}
@@ -1433,23 +1493,6 @@ async def handle(request):
             return web.json_response({'ok': True, 'version': '0.1.0'})
         if request.path == '/v1/chat/completions':
             return await inference(request, service)
-        credential_parts = request.path.strip('/').split('/')
-        if len(credential_parts) == 3 and credential_parts[0] == 'instances' and credential_parts[2] == 'credential' and request.method == 'POST':
-            ident = credential_parts[1]
-            if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + instance_token(service, ident)):
-                raise web.HTTPUnauthorized()
-            with contextlib.closing(store.connect(service['root'])) as db:
-                instance = store.require(db, 'instances', ident)
-            if instance['state'] in ('deleted', 'stopped', 'complete', 'exhausted'):
-                raise web.HTTPForbidden(text='execution is unavailable')
-            from . import native_credentials
-            body = await request.json()
-            try:
-                value = await asyncio.to_thread(native_credentials.resolve, service['config'], instance, body.get('clientID'))
-            except Exception:
-                # Provider errors and source credentials never enter HTTP diagnostics.
-                raise web.HTTPServiceUnavailable(text='canonical credential source unavailable') from None
-            return web.json_response(value, headers={'Cache-Control': 'no-store'})
         if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + service['token']):
             raise web.HTTPUnauthorized()
         parts = request.path.strip('/').split('/')

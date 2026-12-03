@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -941,6 +942,65 @@ def check_kv_cache_misses(
     return new_rowid, misses
 
 
+def diagnostic_candidates(event, preferred=None, runtime_db=None):
+    """Use the standalone router even when the scheduler service is unavailable."""
+    from cointos_router import route, alternatives
+    from cointos_router.policy import backend_provider
+    preferred = preferred or DEFAULT_DIAG_MODEL
+    runtime_db = Path(runtime_db or DEFAULT_RUNTIME_DB)
+    try:
+        config = json.loads((runtime_db.parent / 'controller.json').read_text())['config']
+        backends = {name: dict(info) for name, info in config['backends'].items()
+                    if info.get('mode') == 'opencode'}
+    except (OSError, ValueError, KeyError):
+        backends = {name: {'location':'hosted','provider':name.split('/')[0], 'model':name.split('/',1)[1]}
+                    for name in (preferred, 'opencode-go/deepseek-v4.1-flash')}
+    failed_backend = (event.get('details') or {}).get('backend')
+    try:
+        with sqlite3.connect(runtime_db.resolve().as_uri()+'?mode=ro', uri=True, timeout=2) as db:
+            if not failed_backend:
+                row = db.execute("SELECT json_extract(body,'$.backend') FROM records WHERE kind='instances' AND id=?",(event.get('target'),)).fetchone()
+                failed_backend = row[0] if row else None
+    except sqlite3.Error:pass
+    if (event.get('details') or {}).get('reason') == 'access_refused' and failed_backend:
+        failed_provider = backend_provider(failed_backend, backends.get(failed_backend,{}))
+        backends = {name:info for name,info in backends.items() if backend_provider(name,info) != failed_provider}
+    options = {'station':{'directory':str(DEFAULT_STATE_DIR)}, 'selector':'hosted_default',
+               'config':{'roles':{'hosted_standard':preferred}}}
+    first = route(backends, **options).backend
+    return [first, *alternatives(backends, first, **options)]
+
+
+def run_diagnostic(event, prompt, preferred=None):
+    """A bootstrap error tries another routed model; useful output forbids replay."""
+    rejected_providers = set()
+    for model in diagnostic_candidates(event, preferred):
+        provider = model.split('/')[0]
+        if provider in rejected_providers:continue
+        process = subprocess.Popen([DEFAULT_OPENCODE_BIN,'run','--format','json','--model',model,prompt],
+                                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        usable = False
+        errors = []
+        for line in process.stdout:
+            print(line, end='', flush=True)
+            try:
+                record = json.loads(line)
+                kind = record.get('type')
+                if kind == 'error':errors.append(str(record.get('error',record)))
+                elif kind in ('text','reasoning'):
+                    usable = usable or bool((record.get('part') or {}).get('text'))
+                elif kind not in ('step_start','step_finish'):
+                    usable = True  # Includes every tool attempt and unknown output.
+            except ValueError:
+                if 'error:' in line.lower():errors.append(line)
+                elif line.strip():usable = True
+        code = process.wait()
+        if usable:return code or (1 if errors else 0)
+        rejected_providers.add(provider)
+        LOG.warning('Diagnostic backend %s produced no usable first response; trying router fallback.',model)
+    return 1
+
+
 def build_diag_command(event: dict, prompt: str) -> list[str]:
     """Build the diagnostic agent command, isolated in its own transient systemd user scope when available.
 
@@ -951,7 +1011,8 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
     Bounding swap (`MemorySwapMax=512M`) and runtime (`RuntimeMaxSec=1800`) prevents an orphaned or
     runaway diagnostic child from exhausting host swap and driving system-wide memory PSI stalls.
     """
-    base_cmd = ["env", "KT_ACTOR=cointos-health", DEFAULT_OPENCODE_BIN, "run", "--model", DEFAULT_DIAG_MODEL, prompt]
+    base_cmd = ["env", "KT_ACTOR=cointos-health", sys.executable, "-m", "cointos.health_sidecar",
+                "--run-diagnostic", json.dumps(event), "--diagnostic-prompt", prompt]
     systemd_run = shutil.which("systemd-run")
     if systemd_run and (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
         unit = _diag_scope_unit(event)
@@ -1320,6 +1381,8 @@ class HealthSidecar:
             LOG.info("[dry-run] Would launch diagnostic agent for %s: %s", key, event["summary"])
             return False
         notify_cmd = f"{sys.executable} {Path(__file__).resolve()} --notify-telegram"
+        escalation_cmd = shlex.join([sys.executable, '-m', 'cointos.health_sidecar', '--run-diagnostic',
+            json.dumps(event), '--preferred-model', DEFAULT_ESCALATION_MODEL, '--diagnostic-prompt'])
         prompt = (
             f"CointOS Health Sidecar alert ({event['type']} on {event['target']}, severity={event['severity']}):\n"
             f"{event['summary']}\n\n"
@@ -1332,8 +1395,8 @@ class HealthSidecar:
             "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
             "A clean systemd stop is not authorization for maintenance. Never suppress an outage because another agent or benchmark stopped a service. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
-            f"5. Escalation policy: you are the fast first-responder triage agent ({DEFAULT_DIAG_MODEL}). If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — IMMEDIATELY escalate to {DEFAULT_ESCALATION_MODEL} by running:\n"
-            f"   {DEFAULT_OPENCODE_BIN} run --model {DEFAULT_ESCALATION_MODEL} \"<concise handoff: alert, findings, evidence, and what needs fixing>\"\n"
+            "5. Escalation policy: you are the first-responder triage agent. If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — IMMEDIATELY escalate through the model router by running:\n"
+            f"   {escalation_cmd} \"<concise handoff: alert, findings, evidence, and what needs fixing>\"\n"
             f"   (run it from {self.state_dir} so it keeps the health knowledge tree and never touches private personal/work dirs).\n"
             "   If escalation fails authentication, retain the incident and continue safe reversible diagnosis/repair with the first responder. A failed escalation is not proof that the underlying incident requires operator intervention. Verify the selected provider credential source and worker isolation before asking for another login; never print credentials. If no safe repair is available, report the specific remaining blocker once.\n"
             "6. Notification policy — routine diagnosis, repairs and resolved incidents stay SILENT. Report only a durable ongoing incident, something material the operator ought to know, or a failure that cannot currently be fixed. A failed escalation alone does not satisfy this condition. Report the current impact, verified facts and specific remaining blocker; do not repeat unchanged alerts. Continue the repair obligation after reporting.\n"
@@ -1773,7 +1836,8 @@ class HealthSidecar:
             else:
                 self.emit("inference.failure", owner, SEVERITY_HIGH,
                           f"Native execution needs recovery ({kind}, {reason})",
-                          {"runtime_revision": seq, "kind": kind, "reason": reason})
+                          {"runtime_revision": seq, "kind": kind, "reason": reason,
+                           **({'backend':data['backend']} if data.get('backend') else {})})
         # Persist only after handling: a failed dispatch is replayed on reconnect.
         with self._lock:
             self._state["runtime_cursor"] = seq
@@ -1858,6 +1922,9 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="Run a single probe pass and exit")
     parser.add_argument("--dry-run", action="store_true", help="Log alerts without launching a diagnostic agent")
     parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise alert via configured messenger and exit")
+    parser.add_argument("--run-diagnostic", metavar="EVENT", help="Run a diagnostic with first-response router fallback")
+    parser.add_argument("--diagnostic-prompt", help="Diagnostic task text")
+    parser.add_argument("--preferred-model", help="Preferred routed diagnostic backend")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -1870,6 +1937,8 @@ def main() -> None:
         res = send_telegram(args.notify_telegram)
         print(json.dumps({"ok": bool(res.get("ok"))}))
         return
+    if args.run_diagnostic:
+        raise SystemExit(run_diagnostic(json.loads(args.run_diagnostic), args.diagnostic_prompt, args.preferred_model))
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)

@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T04:56:17+00:00"
+revised_at: "2026-12-03T00:43:16+00:00"
 ---
 
 `cointos_router/` is a standalone, standard-library-only package that picks an inference backend for a task from privacy policy, live resource pressure and task shape. It imports neither `cointos` nor `cointos_scheduler`; callers pass plain backend dicts, a `ResourceSnapshot` and optional config, and receive a `RoutingDecision`.
@@ -17,4 +17,4 @@ revised_at: "2026-12-02T04:56:17+00:00"
 
 Evidence: `cointos_router/policy.py`, `resources.py`, `classifier.py`, `router.py`; `cointos/spawning.py`, `cointos/service.py`, `cointos/mcp.py`; `tests/router/test_router.py`, `tests/cointos/test_model_routing.py`; `pyproject.toml` includes `cointos_router*`.
 
-Routing decisions expose provider and model as separate fields. The requested station determines directory policy and hosted provider preferences before selection. Station regression tests cover Work/Copilot/Sonnet 5.5, unrestricted/OpenAI/GPT-6.1-Sol and Personal/local using synthetic metadata.
+`alternatives()` applies the same policy to remaining candidates, producing a finite approved chain for explicit and automatic fresh spawns. Actual first-response qualification and the sidecar's routed diagnostic launcher are owned by how/does/the/model/router/recover/from/an/unusable/first/response.md.

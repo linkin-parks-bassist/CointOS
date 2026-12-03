@@ -25,7 +25,7 @@ cointos-dashboard = "cointos.dashboard_session:main"
 include = ["cointos_scheduler*", "cointos_router*", "cointos*"]
 
 [tool.setuptools.package-data]
-cointos_scheduler = ["native_context_plugin/*.mjs", "native_context_plugin/package.json", "native_credentials_plugin/*.mjs", "native_credentials_plugin/package.json"]
+cointos_scheduler = ["native_context_plugin/*.mjs", "native_context_plugin/package.json"]
 cointos = ["telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]
 
 [tool.pytest.ini_options]

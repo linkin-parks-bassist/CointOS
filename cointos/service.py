@@ -673,7 +673,8 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 + f'When your task is finished, you MUST call `complete_job(result="...")` with a concise factual completion report so `{parent_label}` receives your result and this job closes cleanly. '
                 + 'Ending your assistant turn without calling `complete_job` leaves this job hanging idle with no report.'
             )
-        job_request = {'id': request_id, **projection, 'text': prompt_text, 'mode': 'inject'}
+        job_request = {'id': request_id, **projection, 'text': prompt_text, 'mode': 'inject',
+                       'allowed_providers': options.get('allowed_providers')}
         record = {
             'id': ident, 'fingerprint': fingerprint, 'intent': intent, 'options': options,
             'backend': selected_backend, 'backend_location': options['backend_location'],
@@ -1006,6 +1007,7 @@ async def deliver(service, row):
         if ephemeral:
             ephemeral = lifecycle.current_job(db, ephemeral)
             recipient = ephemeral['id']
+    initial_observed = await execution_state.snapshot(service, recipient, runtime) if ephemeral else None
     if identity['state'] in EXPLICIT_HOLD_STATES:
         raise ValueError('identity is inactive; delivery retained')
     if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
@@ -1025,7 +1027,7 @@ async def deliver(service, row):
                 if tainted is not None:
                     target['allowed_providers'] = tainted
                 dbs.put(db, 'identities', target['id'], target)
-    observed = None
+    observed = initial_observed
     if prior_request and not subscription.get('condition'):
         original_recipient=request.get('_recipient',recipient)
         accepted, observed = await _reconcile_accepted_delivery(service, row['id'], original_recipient, request['id'])
@@ -1154,7 +1156,10 @@ async def deliver(service, row):
                 with dbs.transaction(service['root']) as db:
                     kind='ephemera' if subscription.get('execution') else 'identities'
                     current=dbs.require(db,kind,subject['id']);current['compaction']=desired_compaction;dbs.put(db,kind,subject['id'],current)
-            await runtime(service, 'instances/' + recipient + '/inputs', {key:value for key,value in request.items() if key!='_recipient'})
+            admission = {key:value for key,value in request.items() if key!='_recipient'}
+            admission['allowed_providers'] = sorted(ev_allowed) if ev_allowed is not None else None
+            if observed is not None:admission['expected_backend'] = observed['instance'].get('backend')
+            await runtime(service, 'instances/' + recipient + '/inputs', admission)
         except BaseException as error:
             with dbs.transaction(service['root']) as db:
                 db.execute(
@@ -2734,6 +2739,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         await runtime(service, 'instances', {
             'id': ident,
             'backend': record['backend'],
+            'backend_fallbacks': options.get('backend_fallbacks', []),
             'station': binding,
             'lifetime': 'job',
             **({'title': session_title} if session_title else {}),

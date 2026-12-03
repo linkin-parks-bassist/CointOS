@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T00:03:53+00:00"
+revised_at: "2026-12-03T00:43:02+00:00"
 ---
 
 Setting `"opencode_discovery": true` (or a dict with XDG/binary/provider overrides) in a profile's scheduler config discovers all models available in the user's OpenCode installation via `opencode --standalone models` at controller startup, and `POST /backends/discover` refreshes them live without restarting `cointos-scheduler`.
@@ -11,6 +11,6 @@ Workers keep an isolated `data/opencode/opencode.db`; sessions, message history,
 
 When the native server stops, `worker._reconcile_credentials` calls `discovery.reconcile_credential`. It adopts the worker's refreshed row back into the canonical database only when the canonical row still matches the captured baseline digest, using a `BEGIN IMMEDIATE` compare-and-swap. If another writer advanced canonical first, it returns `canonical-advanced` and leaves canonical untouched. This repairs stale clobber and stale-worker overwrite in both directions.
 
-The CAS guard does not serialize refreshes while multiple independent workers are live. With `native_credentials` configured, OpenAI workers instead resolve through the canonical stock OpenCode source and seed before startup; [native credential delegation](../../../the/opencode/oauth/refresh/authority/work.md) owns configuration, account fencing, native RPC and cutover. This uses supported plugin APIs and keeps session databases isolated. The older refresh-only-hook prototype is not required or deployed.
+The CAS guard does not serialize refreshes while multiple independent workers are live. No shared credential authority or credential-delegation plugin is enabled. Fresh jobs instead consume router-approved alternatives when their first response is unusable; how/does/the/model/router/recover/from/an/unusable/first/response.md owns effect safety and provider fences.
 
 Evidence: `cointos_scheduler/discovery.py`, `cointos_scheduler/model.py`, `cointos_scheduler/worker.py`, `cointos_scheduler/service.py`; `tests/scheduler/test_opencode_discovery.py` covers stale-target no-clobber, racing-native-refresh no-clobber, fail-closed account mismatch, CAS adoption, canonical-advanced refusal, unchanged-worker refusal, worker reconciliation wiring, and the original discovery/worker settings tests. These are mechanism tests; they do not establish sustained concurrent-refresh safety or live provider outage recovery.

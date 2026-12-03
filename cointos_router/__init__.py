@@ -6,10 +6,11 @@ it can be reused by CointOS, the scheduler, or external callers.
 from .classifier import TaskProfile, classify_task
 from .policy import effective_providers
 from .resources import ResourceSnapshot, from_telemetry
-from .router import RoutingDecision, route
+from .router import RoutingDecision, route, alternatives
 
 __all__ = [
     'route',
+    'alternatives',
     'RoutingDecision',
     'TaskProfile',
     'ResourceSnapshot',

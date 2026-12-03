@@ -145,13 +145,15 @@ def test_execution_failure_contracts_remain_visible(kind):
  assert native_events.event_failure({'type':kind,'data':{'sessionID':'ses_1','error':error}})==('ses_1',error)
 
 
-def test_recovery_refuses_known_credential_failure_before_synthetic_turn():
+def test_explicit_recovery_can_continue_after_credentials_are_repaired():
  messages=[{'type':'user','text':'work'}, {'type':'assistant',
             'error':{'message':'This ChatGPT sign-in has expired or was revoked. Connect again.'}}]
- with patch.object(worker,'history',return_value=messages), patch.object(worker,'native') as native:
-  with pytest.raises(RuntimeError,match='sign-in has expired'):
-   worker.recover('http://fixture','password','ses_1')
-  native.assert_not_called()
+ event={'type':'session.execution.succeeded','data':{'sessionID':'ses_1'}}
+ stream=io.BytesIO(('data: {}\n'+'data: '+json.dumps(event)+'\n').encode())
+ with patch.object(worker,'history',return_value=messages), patch.object(worker,'native') as native, \
+      patch.object(worker.urllib.request,'urlopen',return_value=stream):
+  worker.recover('http://fixture','password','ses_1')
+  native.assert_called_once()
 
 
 def test_recovery_preserves_provider_failure_category():

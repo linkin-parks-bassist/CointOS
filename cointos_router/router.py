@@ -128,6 +128,20 @@ def _tier_order(tier):
     return ('hosted_fast', 'hosted_smart', 'local')
 
 
+def alternatives(backends, selected, **options):
+    """Order permitted fallbacks using the same policy as the initial choice."""
+    remaining = {name: info for name, info in backends.items() if name != selected}
+    result = []
+    while remaining:
+        try:
+            decision = route(remaining, **options)
+        except ValueError:
+            break
+        result.append(decision.backend)
+        remaining.pop(decision.backend)
+    return result
+
+
 def route(backends, *, station=None, allowed_providers=None, text='', title='', instructions='',
           hints=None, selector=None, resources=None, config=None, compaction=True, default_local_backend=None):
     """Return the best permitted backend for the described task."""

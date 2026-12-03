@@ -138,7 +138,7 @@ class ModelRouting(unittest.TestCase):
         self.assertEqual(decision['tier'], 'local')
         self.assertTrue(decision['profile']['prefer_local'])
 
-    def test_explicit_backend_bypasses_router_and_keeps_validation(self):
+    def test_explicit_backend_prefers_first_attempt_and_keeps_validation(self):
         calls = []
         with patch.object(spawning, 'route_model', side_effect=lambda *a, **k: calls.append((a, k))):
             result = self.resolve(
@@ -148,6 +148,8 @@ class ModelRouting(unittest.TestCase):
         self.assertEqual(result['backend'], HOSTED_SMART)
         self.assertNotIn('routing_decision', result)
         self.assertEqual(calls, [])
+        self.assertIsInstance(result['backend_fallbacks'], list)
+        self.assertNotIn(HOSTED_SMART, result['backend_fallbacks'])
 
         with self.assertRaisesRegex(ValueError, 'unknown backend'):
             self.resolve(backend='ghost')

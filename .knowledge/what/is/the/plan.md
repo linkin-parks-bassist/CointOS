@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-03T00:07:01+00:00"
+revised_at: "2026-12-03T00:50:11+00:00"
 ---
 
-Resolve David's scope decision before further credential rollout: disable the new live source/delegation configuration or complete quiet-worker migration through stock OpenCode APIs. Preserve native sessions and pause holds. Then qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
+Qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
