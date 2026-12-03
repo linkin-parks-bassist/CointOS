@@ -637,7 +637,11 @@ class HealthSidecarTests(unittest.TestCase):
                      {'workingset_refault_file': 100, 'compact_stall': 10},
                      {'workingset_refault_file': 120, 'compact_stall': 12},
                  ]), \
-                 patch.object(health_sidecar.time, 'monotonic', side_effect=[10.0, 11.0]), \
+                 patch.object(health_sidecar, 'read_process_io', side_effect=[
+                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 100}}},
+                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 2100}}},
+                 ]), \
+                 patch.object(health_sidecar.time, 'monotonic', side_effect=[10.0, 10.0, 11.0, 11.0]), \
                  patch.object(sc, 'emit') as emit:
                 stop.is_set.side_effect = [False, False, True, True]
                 poll.return_value.poll.return_value = [(999, health_sidecar.select.POLLPRI)]
@@ -650,6 +654,8 @@ class HealthSidecarTests(unittest.TestCase):
                 'workingset_refault_file': 20, 'compact_stall': 2,
             })
             self.assertEqual(details['vmstat_interval_seconds'], 1.0)
+            self.assertEqual(details['process_io']['top_readers'][0]['pid'], 42)
+            self.assertEqual(details['process_io']['top_readers'][0]['read_bytes_delta'], 2000)
 
     def test_outage_alert_bypasses_advisory_global_spawn_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:

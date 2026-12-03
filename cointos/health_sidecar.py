@@ -314,6 +314,79 @@ def pressure_vmstat_evidence(
     }
 
 
+def read_process_io(proc: Path = Path("/proc"), *, limit: int = 4096) -> dict:
+    """Bounded kernel metadata only: never read argv, environment, cwd or files."""
+    samples = {}
+    examined = 0
+    skipped = 0
+    truncated = False
+    try:
+        with os.scandir(proc) as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                if examined >= limit:
+                    truncated = True
+                    break
+                examined += 1
+                try:
+                    base = proc / entry.name
+                    # starttime distinguishes PID reuse; comm may contain spaces
+                    # or parentheses, so split after the final closing parenthesis.
+                    stat = (base / "stat").read_text(encoding="utf-8")
+                    end = stat.rindex(")")
+                    fields = stat[end + 2:].split()
+                    start = int(fields[19])
+                    ppid = int(fields[1])
+                    counters = dict(line.split(":", 1) for line in
+                                    (base / "io").read_text(encoding="ascii").splitlines())
+                    read_bytes = int(counters["read_bytes"])
+                    if read_bytes < 0:
+                        continue
+                    samples[int(entry.name)] = {
+                        "start_ticks": start, "ppid": ppid,
+                        "comm": stat[stat.index("(") + 1:end][:64],
+                        "read_bytes": read_bytes,
+                    }
+                except (OSError, ValueError, IndexError, KeyError):
+                    # Exits and permission-denied processes are normal.
+                    skipped += 1
+                    continue
+    except OSError:
+        return {"samples": {}, "examined": examined, "unavailable": True}
+    return {"samples": samples, "examined": examined, "skipped": skipped,
+            "truncated": truncated}
+
+
+def process_io_evidence(before: dict, after: dict, elapsed: float) -> dict:
+    """Rank actual disk reads, excluding missing, reset and reused process counters."""
+    readers = []
+    if elapsed > 0:
+        for pid, current in after.get("samples", {}).items():
+            previous = before.get("samples", {}).get(pid)
+            if previous is None or previous["start_ticks"] != current["start_ticks"]:
+                continue
+            delta = current["read_bytes"] - previous["read_bytes"]
+            if delta > 0:
+                readers.append({
+                    "pid": pid, "ppid": current["ppid"], "comm": current["comm"],
+                    "start_ticks": current["start_ticks"], "read_bytes_delta": delta,
+                    "read_bytes_per_second": round(delta / elapsed),
+                })
+    readers.sort(key=lambda item: item["read_bytes_delta"], reverse=True)
+    return {
+        "process_io": {
+            "interval_seconds": round(max(0.0, elapsed), 6),
+            "top_readers": readers[:5],
+            "examined_before": before.get("examined", 0),
+            "examined_after": after.get("examined", 0),
+            "partial": any(snapshot.get("truncated") or snapshot.get("unavailable")
+                           or snapshot.get("skipped")
+                           for snapshot in (before, after)),
+        },
+    }
+
+
 def read_meminfo() -> dict[str, int]:
     """Return MemTotal, MemAvailable, SwapTotal, SwapFree in KiB."""
     out: dict[str, int] = {}
@@ -1840,6 +1913,8 @@ class HealthSidecar:
                     # baseline rather than boot totals or post-recovery guesses.
                     vm_before = read_pressure_vmstat()
                     vm_started = time.monotonic()
+                    io_before = read_process_io()
+                    io_started = time.monotonic()
                     ready = poller.poll(2000)
                     if not ready:
                         continue
@@ -1866,6 +1941,10 @@ class HealthSidecar:
                             vm_after = read_pressure_vmstat()
                             details.update(pressure_vmstat_evidence(
                                 vm_before, vm_after, time.monotonic() - vm_started,
+                            ))
+                            io_after = read_process_io()
+                            details.update(process_io_evidence(
+                                io_before, io_after, time.monotonic() - io_started,
                             ))
                             self.emit(
                                 "memory.pressure",
