@@ -792,6 +792,34 @@ def probe_halogen_control_info(health_url: str = DEFAULT_HALOGEN_URL, timeout: f
         return None
 
 
+_JOURNAL_HALOGEN_EVIDENCE_EVENTS = frozenset({
+    "inference.compaction_storm",
+    "inference.engine_wedge",
+})
+
+
+def collect_halogen_stall_evidence(health_url: str = DEFAULT_HALOGEN_URL) -> dict[str, Any]:
+    """Collect bounded meminfo, vmstat, KFD/comm-RSS, and control info for Halogen stalls."""
+    evidence: dict[str, Any] = {}
+    mem_summary = _meminfo_summary_gib(read_meminfo())
+    if mem_summary:
+        evidence["meminfo"] = mem_summary
+    vm = read_pressure_vmstat()
+    if vm:
+        vm_subset = {
+            k: vm[k]
+            for k in ("compact_stall", "workingset_refault_file", "pgmajfault", "pgsteal_kswapd", "oom_kill")
+            if k in vm
+        }
+        if vm_subset:
+            evidence["vmstat"] = vm_subset
+    evidence["kfd_memory"] = read_halogen_kfd_snapshot()
+    ctrl_info = probe_halogen_control_info(health_url)
+    if ctrl_info is not None:
+        evidence["control_info"] = ctrl_info
+    return evidence
+
+
 def find_process_rss_mb(match_substr: str) -> list[tuple[int, float, str]]:
     """Return [(pid, rss_mib, comm)] for processes whose cmdline contains match_substr."""
     results: list[tuple[int, float, str]] = []
@@ -2249,20 +2277,7 @@ class HealthSidecar:
                         "error": info,
                     }
                     if name == "halogen":
-                        mem_summary = _meminfo_summary_gib(read_meminfo())
-                        if mem_summary:
-                            details["meminfo"] = mem_summary
-                        vm = read_pressure_vmstat()
-                        if vm:
-                            details["vmstat"] = {
-                                k: vm[k]
-                                for k in ("compact_stall", "workingset_refault_file", "pgmajfault", "pgsteal_kswapd", "oom_kill")
-                                if k in vm
-                            }
-                        details["kfd_memory"] = read_halogen_kfd_snapshot()
-                        ctrl_info = probe_halogen_control_info(url)
-                        if ctrl_info is not None:
-                            details["control_info"] = ctrl_info
+                        details.update(collect_halogen_stall_evidence(url))
                     ev = self.emit(
                         "service.unresponsive",
                         name,
@@ -2641,12 +2656,15 @@ class HealthSidecar:
                     matched = match_journal_line(line)
                     if matched is not None:
                         ev_type, target, severity = matched
+                        details: dict[str, Any] = {"journal_line": line.strip()[:500]}
+                        if target == "halogen" and ev_type in _JOURNAL_HALOGEN_EVIDENCE_EVENTS:
+                            details.update(collect_halogen_stall_evidence(DEFAULT_HALOGEN_URL))
                         self.emit(
                             ev_type,
                             target,
                             severity,
                             f"{target}: {line.strip()[:220]}",
-                            {"journal_line": line.strip()[:500]},
+                            details,
                         )
             except Exception as exc:
                 LOG.warning("journalctl watcher error: %s", exc)

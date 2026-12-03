@@ -188,6 +188,81 @@ class HalogenKfdEvidenceTests(unittest.TestCase):
             self.assertEqual(details["kfd_memory"]["top_rss_comms"][0]["comm"], "vivado")
             self.assertEqual(details["control_info"]["control_operation"]["op"], "prefill")
 
+    def test_journal_compaction_and_wedge_events_attach_halogen_evidence(self):
+        compaction_line = (
+            "Dec 04 10:35:26 halomit agent-inference-halogen[1115507]: "
+            "halogen: the engine has not answered PING for 45s: "
+            "the kernel is compacting host memory (compact_stall +9 since the last probe).\n"
+        )
+        wedge_line = (
+            "Dec 04 10:36:00 halomit agent-inference-halogen[1115507]: "
+            "halogen: the engine has not answered PING for 45s (engine state R, no compaction in progress)\n"
+        )
+        refusal_line = (
+            "Dec 04 10:36:05 halomit agent-inference-halogen[1115507]: "
+            "refused: prompt longer than the context\n"
+        )
+
+        class _FakeProc:
+            def __init__(self, lines):
+                self.stdout = iter(lines)
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            with patch.object(health_sidecar, "STOP_EVENT") as stop, \
+                 patch.object(
+                     health_sidecar.subprocess,
+                     "Popen",
+                     return_value=_FakeProc([compaction_line, wedge_line, refusal_line]),
+                 ), \
+                 patch.object(health_sidecar, "read_meminfo", return_value={
+                     "MemTotal": 129458564, "MemAvailable": 79194628,
+                     "AnonPages": 27402728, "Cached": 71980820,
+                     "SwapTotal": 8388604, "SwapFree": 3471600,
+                 }), \
+                 patch.object(health_sidecar, "read_pressure_vmstat", return_value={
+                     "compact_stall": 337585, "workingset_refault_file": 548385880,
+                     "pgmajfault": 106036955, "pgsteal_kswapd": 1402611442, "oom_kill": 2,
+                 }), \
+                 patch.object(health_sidecar, "read_halogen_kfd_snapshot", return_value={
+                     "halogen": [{"pid": 1116564, "rss_file_gib": 64.7, "kfd_evicted_ms": 4460933}],
+                     "top_rss_comms": [{"comm": "vivado", "count": 8, "rss_gib": 21.7}],
+                     "examined": 500, "skipped": 0, "truncated": False,
+                 }) as kfd_snap, \
+                 patch.object(health_sidecar, "probe_halogen_control_info", return_value={
+                     "control_operation": {"op": "prefill", "phase": "generating", "age_seconds": 45.2},
+                 }) as ctrl_probe, \
+                 patch.object(sc, "emit") as emit:
+                # Loop once, read all three lines, then stop before restarting journalctl.
+                stop.is_set.side_effect = [False, False, False, False, True]
+                sc.watch_journal()
+
+            self.assertEqual(emit.call_count, 3)
+            self.assertEqual(kfd_snap.call_count, 2)
+            self.assertEqual(ctrl_probe.call_count, 2)
+
+            comp_ev = emit.call_args_list[0]
+            self.assertEqual(comp_ev.args[:3], ("inference.compaction_storm", "halogen", "high"))
+            self.assertEqual(comp_ev.args[4]["journal_line"], compaction_line.strip())
+            self.assertEqual(comp_ev.args[4]["meminfo"]["anon_pages_gib"], 26.13)
+            self.assertEqual(comp_ev.args[4]["vmstat"]["compact_stall"], 337585)
+            self.assertEqual(comp_ev.args[4]["kfd_memory"]["top_rss_comms"][0]["comm"], "vivado")
+            self.assertEqual(comp_ev.args[4]["control_info"]["control_operation"]["op"], "prefill")
+
+            wedge_ev = emit.call_args_list[1]
+            self.assertEqual(wedge_ev.args[:3], ("inference.engine_wedge", "halogen", "high"))
+            self.assertEqual(wedge_ev.args[4]["kfd_memory"]["halogen"][0]["kfd_evicted_ms"], 4460933)
+
+            refusal_ev = emit.call_args_list[2]
+            self.assertEqual(refusal_ev.args[:3], ("inference.context_refusal", "halogen", "high"))
+            self.assertEqual(refusal_ev.args[4], {"journal_line": refusal_line.strip()})
+
 
 if __name__ == "__main__":
     unittest.main()
