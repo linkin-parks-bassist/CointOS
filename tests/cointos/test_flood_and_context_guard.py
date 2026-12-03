@@ -16,6 +16,90 @@ def _pending(root):
 
 
 class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stopped_execution_classifies_entire_backlog_without_admission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state = {'root': root, 'config': {}}
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'streams', 'timer', {'id': 'timer'})
+                dbs.put(db, 'ephemera', 'job', {
+                    'id': 'job', 'parent': '__interactive__', 'state': 'stopped',
+                    'backend_location': 'hosted', 'provider': 'openai'})
+                dbs.put(db, 'subscriptions', 'watch', {
+                    'id': 'watch', 'stream': 'timer', 'target': '__interactive__',
+                    'execution': 'job'})
+            for index in range(9):
+                service.publish(state, {'id': 'event-' + str(index),
+                                        'stream': 'timer', 'type': 'timer.due', 'payload': {}})
+            calls = []
+
+            async def fake_runtime(_service, path, body=None):
+                calls.append(path)
+                self.assertEqual(path, 'instances/job/status')
+                return {'instance': {'id': 'job', 'state': 'stopped'},
+                        'phase': 'stopped', 'requests': [], 'revision': 1}
+
+            with contextlib.closing(dbs.connect(root)) as db:
+                rows, subscriptions = service._pending_deliveries(db)
+            with patch.object(service, 'runtime', fake_runtime):
+                await service._deliver_batch(state, rows, subscriptions)
+            self.assertEqual(len(calls), 9)
+            self.assertEqual(len(_pending(root)), 9)
+            self.assertTrue(all(row['error'] == 'job is explicitly stopped; delivery retained'
+                                and row['request'] is None for row in _pending(root)))
+            self.assertTrue(all(entry['count'] == 0
+                                for entry in state['delivery_pacing'].values()))
+
+    async def test_held_retries_do_not_starve_later_rows_of_same_subscription(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state = {'root': root, 'config': {
+                'delivery_burst_limit': 8, 'delivery_subscription_burst_limit': 6}}
+            subscriptions = {'watch': {'id': 'watch', 'stream': 'timer',
+                                       'execution': 'stopped-job'}}
+            with dbs.transaction(root) as db:
+                for index in range(9):
+                    db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                               (str(index), 'evt-' + str(index), '__interactive__',
+                                'watch', 'pending', None, None))
+            attempted = []
+
+            async def fake_deliver(_service, row):
+                attempted.append(row['id'])
+                if row['id'] != '8':
+                    raise service.DeliveryHeld('job is explicitly stopped; delivery retained')
+                with dbs.transaction(root) as db:
+                    db.execute("UPDATE deliveries SET status='accepted' WHERE id=?", (row['id'],))
+
+            with patch.object(service, 'deliver', fake_deliver):
+                await service._deliver_batch(state, _pending(root), subscriptions)
+            self.assertEqual(attempted, [str(index) for index in range(9)])
+            self.assertEqual(len(_pending(root)), 8)
+            self.assertTrue(all(row['error'] == 'job is explicitly stopped; delivery retained'
+                                for row in _pending(root)))
+            self.assertTrue(all(entry['count'] == 1
+                                for entry in state['delivery_pacing'].values()))
+
+    async def test_critical_hold_does_not_refund_previous_ordinary_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state = {'root': root, 'config': {}}
+            subscriptions = {'critical': {'id': 'critical', 'system_default': True}}
+            with dbs.transaction(root) as db:
+                db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                           ('held', 'evt', 'worker', 'critical', 'pending', None, None))
+
+            async def fake_deliver(_service, row):
+                raise service.DeliveryHeld('identity is inactive; delivery retained')
+
+            with patch.object(service, 'deliver', fake_deliver):
+                attempted, failed, _ = await service._deliver_batch(
+                    state, _pending(root), subscriptions)
+            self.assertEqual(attempted, {'held'})
+            self.assertEqual(failed, {'held'})
+            self.assertNotIn('delivery_pacing', state)
+            self.assertIn('held', state['delivery_backoff'])
+
     def test_delivery_idle_timeout_honors_budget_expiry_and_failure_backoff(self):
         state = {'delivery_retry_at': 110.0,
                  'delivery_backoff': {'failed': {'next_at': 140.0}}}

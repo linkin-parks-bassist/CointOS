@@ -938,6 +938,10 @@ async def _hold_injection_for_context(service, row, recipient, held):
                           'waiting': count, 'at': time.time()}
 
 
+class DeliveryHeld(ValueError):
+    """An explicit hold prevented admission; no flood slot was consumed."""
+
+
 async def deliver(service, row):
     with contextlib.closing(dbs.connect(service['root'])) as db:
         configured = dbs.get(db, 'subscriptions', row['subscription'])
@@ -956,7 +960,7 @@ async def deliver(service, row):
                 event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
                 sj=dbs.get(db,'scheduled_jobs',configured.get('scheduled_job',''))
             if sj and (sj.get('paused') or not sj.get('enabled',True)):
-                raise ValueError('scheduled job is paused; delivery retained')
+                raise DeliveryHeld('scheduled job is paused; delivery retained')
             child=await scheduled_ephemera.spawn_standalone(service,configured['job'],'scheduled:'+event['id'],runtime,execution,station_binding)
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='accepted',request=?,error=NULL WHERE id=?",(dbs.canonical({'job':child['id']}),row['id']))
@@ -965,7 +969,7 @@ async def deliver(service, row):
             identity=dbs.require(db,'identities',row['target'])
             event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
         if identity['state'] in EXPLICIT_HOLD_STATES:
-            raise ValueError('identity hold prevents scheduled job admission')
+            raise DeliveryHeld('identity hold prevents scheduled job admission')
         if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
         job=configured['job']
         configuration={'instructions':'You are an ephemeral agent assigned a scheduled job. '+job.get('name',''),'notify_parent':True,
@@ -1009,7 +1013,7 @@ async def deliver(service, row):
             recipient = ephemeral['id']
     initial_observed = await execution_state.snapshot(service, recipient, runtime) if ephemeral else None
     if identity['state'] in EXPLICIT_HOLD_STATES:
-        raise ValueError('identity is inactive; delivery retained')
+        raise DeliveryHeld('identity is inactive; delivery retained')
     if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
     with dbs.transaction(service['root']) as db:
         target = identity if standalone_target else dbs.require(db,'identities',identity['id'])
@@ -1058,7 +1062,7 @@ async def deliver(service, row):
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
             return
-        if ephemeral_phase=='stopped':raise ValueError('job is explicitly stopped; delivery retained')
+        if ephemeral_phase=='stopped':raise DeliveryHeld('job is explicitly stopped; delivery retained')
         if ephemeral_phase in TERMINAL_JOB_PHASES:
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
@@ -1134,7 +1138,7 @@ async def deliver(service, row):
             if current['status'] not in ('pending', 'admitting'):return
             current_identity = identity if standalone_target else dbs.require(db,'identities',identity['id'])
             if current_identity['state'] in EXPLICIT_HOLD_STATES:
-                raise ValueError('identity is inactive; delivery retained')
+                raise DeliveryHeld('identity is inactive; delivery retained')
             if ephemeral:
                 ephemeral = lifecycle.current_job(db, dbs.require(db, 'ephemera', recipient))
                 recipient = ephemeral['id']
@@ -2997,6 +3001,7 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
         if respect_backoff and not _delivery_backoff_ready(service, row['id'], now):
             continue
         subscription = subs.get(row['subscription']) or {}
+        budget = []
         if not _delivery_is_critical(subscription):
             ready, budget = _delivery_budget(service, row, now, subscription)
             if not ready:
@@ -3027,6 +3032,11 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?", (str(error), row['id']))
         except Exception as error:
+            if isinstance(error, DeliveryHeld):
+                # Held retries never reached admission. Keeping their slots would
+                # repeatedly starve later rows of this very subscription.
+                for entry in budget:
+                    entry['count'] -= 1
             failed.add(row['id'])
             _record_delivery_failure(service, row['id'], time.monotonic())
             with dbs.transaction(service['root']) as db:
