@@ -104,7 +104,7 @@ def ensure_worker(service, instance):
         watch_client(service, instance)
         return
     with contextlib.closing(store.connect(service['root'])) as db:
-        instance=store.require(db,'instances',instance['id'])
+        instance=store.require_instance_metadata(db,instance['id'])
     if instance['state'] in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
         return
     if instance.get('configuration_error') or backend_error(service, instance) or instance.get('backend_signature') != backend_signature(service['config']['backends'][instance['backend']]):
@@ -1154,8 +1154,9 @@ async def _await_generation(future, request):
 async def inference(request, service):
     supplied = request.headers.get('Authorization', '').removeprefix('Bearer ')
     with store.transaction(service['root']) as db:
-        instance = next((item for item in store.all_records(db, 'instances')
-                         if hmac.compare_digest(supplied, instance_token(service, item['id']))), None)
+        ident = next((row[0] for row in db.execute("SELECT id FROM records WHERE kind='instances' ORDER BY rowid")
+                      if hmac.compare_digest(supplied, instance_token(service, row[0]))), None)
+        instance = store.require(db, 'instances', ident) if ident is not None else None
         if instance is None or instance['state'] in ('deleted', 'stopped', 'paused', 'exhausted', 'complete') or instance.get('exhausted'):
             raise web.HTTPForbidden(text='instance is unavailable')
         fault = backend_error(service, instance)
@@ -1750,7 +1751,7 @@ async def maintain(service):
     while not service['closing']:
         try:
             with contextlib.closing(store.connect(service['root'])) as db:
-                instances = store.all_records(db, 'instances')
+                instances = store.instance_metadata(db)
             for instance in instances:
                 if instance.get('state') in ('deleted', 'complete', 'failed') and not instance.get('pid') and not instance.get('retire_pending'):
                     continue
@@ -1795,7 +1796,7 @@ def backend_error(service, instance):
 
 def _prepare_backend_refresh(service, ident):
     with contextlib.closing(store.connect(service['root'])) as db:
-        instance = store.require(db, 'instances', ident)
+        instance = store.require_instance_metadata(db, ident)
         if instance['state'] == 'deleted':
             return
         fault = backend_error(service, instance)
@@ -1859,9 +1860,10 @@ async def reconcile_backend(service, instance):
 def migrate_local_only(root):
     """Strip legacy local_only from stored runtime instances, converting local_only=True to allowed_providers=['local']."""
     with store.transaction(root) as db:
-        for row in store.all_records(db, 'instances'):
+        for row in store.instance_metadata(db):
             st = row.get('station')
             if isinstance(st, dict) and 'local_only' in st:
+                row = store.require(db, 'instances', row['id'])
                 row['station'] = normalize_station_providers(st)
                 store.put(db, 'instances', row['id'], row)
 
@@ -1923,7 +1925,7 @@ def application(root, config, url):
                 record['state'] = 'uncertain'
                 store.put(db, 'inference', record['id'], record)
         with contextlib.closing(store.connect(root)) as db:
-            instances = store.all_records(db, 'instances')
+            instances = store.instance_metadata(db)
         for instance in instances:
             await reconcile_backend(service, instance)
             if instance.get('retire_pending'):

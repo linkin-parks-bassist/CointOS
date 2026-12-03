@@ -89,6 +89,23 @@ def all_records(db, kind):
     return [json.loads(row['body']) for row in db.execute('SELECT body FROM records WHERE kind=? ORDER BY rowid', (kind,))]
 
 
+def instance_metadata(db, ident=None):
+    """Controller-only projection; retained native-session seeds stay in SQLite."""
+    sql = "SELECT json_remove(body, '$.history') FROM records WHERE kind='instances'"
+    args = ()
+    if ident is not None:
+        sql += ' AND id=?'
+        args = (ident,)
+    return [json.loads(row[0]) for row in db.execute(sql + ' ORDER BY rowid', args)]
+
+
+def require_instance_metadata(db, ident):
+    rows = instance_metadata(db, ident)
+    if not rows:
+        raise KeyError(f'instances {ident} not found')
+    return rows[0]
+
+
 def instance_requests(db, ident, states=None):
     """Read request records for one instance, optionally filtered by state via requests_admission."""
     if states is None:
