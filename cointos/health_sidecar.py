@@ -1975,7 +1975,7 @@ class HealthSidecar:
             data = payload.get("data") or {}
             if not isinstance(data, dict):data = {}
             reason = data.get("reason")
-            if reason not in {"context_limit", "model_unavailable", "access_refused", "inference_error", "no_native_progress"}:
+            if reason not in {"context_limit", "model_unavailable", "access_refused", "invalid_request", "inference_error", "no_native_progress"}:
                 reason = "native_failure"
             owner = str(payload.get("owner", "unknown"))
             if kind == "request.failed" and data.get("retrying") is False and not self.dry_run:

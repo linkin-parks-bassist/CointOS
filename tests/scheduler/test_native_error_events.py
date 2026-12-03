@@ -180,3 +180,22 @@ def test_native_auth_failure_gates_retry_even_without_useful_wait_error(tmp_path
   pending=store.require(db,'requests','input')
   assert pending['state']=='failed' and 'retry_at' not in pending
   assert store.require(db,'backend_health','local')['reason']=='access_refused'
+
+
+@pytest.mark.parametrize('state',['idle','running','paused','stopped'])
+def test_provider_schema_failure_gates_retained_retry_and_preserves_holds(tmp_path,state):
+ root,inst=setup(tmp_path,state=state)
+ error={'type':'provider.invalid-request','status':400,
+        'message':"type has to be either 'image_url' or 'text'"}
+ with store.transaction(root) as db:
+  store.put(db,'requests','input',{'id':'input','instance':'coin','state':'running','retry_at':123})
+  native_events.failure(db,inst,error,request='input')
+  current=store.require(db,'instances','coin')
+  assert current['state']==(state if state in ('paused','stopped') else 'failed')
+  if state!='stopped':
+   assert current['inference_blocked']
+   pending=store.require(db,'requests','input')
+   assert pending['state']=='failed' and 'retry_at' not in pending
+  events=store.events(db,'coin')
+  assert all(e['data']['retrying'] is False for e in events if e['kind']=='inference.failed')
+  assert "image_url" not in json.dumps(events)

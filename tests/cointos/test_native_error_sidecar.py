@@ -69,11 +69,12 @@ def test_native_failure_sse_uses_supported_endpoint_and_durable_cursor(tmp_path)
  assert agent._state['runtime_cursor']==9
 
 
-def test_final_failure_notifies_without_a_model_and_replay_is_suppressed(tmp_path):
+@pytest.mark.parametrize('reason',['access_refused','invalid_request'])
+def test_final_failure_notifies_without_a_model_and_replay_is_suppressed(tmp_path,reason):
  agent=sidecar(tmp_path)
- early={'seq':1,'kind':'native.error','owner':'child','data':{'reason':'access_refused'}}
+ early={'seq':1,'kind':'native.error','owner':'child','data':{'reason':reason}}
  final={'seq':2,'kind':'request.failed','owner':'child','data':{
-  'id':'input','reason':'access_refused','backend':'openai/fixture','retrying':False,'error':'PRIVATE-CANARY'}}
+   'id':'input','reason':reason,'backend':'openai/fixture','retrying':False,'error':'PRIVATE-CANARY'}}
  with patch.object(agent,'emit'),patch.object(health,'send_telegram',return_value={'ok':True}) as notify:
   agent.handle_runtime_event(early)
   notify.assert_not_called()
@@ -81,7 +82,7 @@ def test_final_failure_notifies_without_a_model_and_replay_is_suppressed(tmp_pat
   agent.handle_runtime_event(final)
   notify.assert_called_once()
   text=notify.call_args.args[0]
-  assert 'child' in text and 'access_refused' in text and 'openai/fixture' in text
+  assert 'child' in text and reason in text and 'openai/fixture' in text
   assert 'PRIVATE-CANARY' not in text
  assert agent._state['runtime_cursor']==2
 

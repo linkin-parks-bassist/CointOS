@@ -1,4 +1,5 @@
 import tempfile
+from pathlib import Path
 from cointos_scheduler import inference_health as health, store
 from cointos_router import route
 
@@ -16,7 +17,8 @@ def test_rejection_excludes_advertised_model_until_retry_and_success_clears():
                     'sonnet': {'location': 'hosted', 'provider': 'github-copilot', 'model': 'claude-sonnet-5.5'}}
         advertised = health.advertised(root, backends)
         assert advertised['fable']['available'] is False
-        decision = route(advertised, selector='hosted_default', config={'roles': {'hosted_standard': 'fable'}})
+        decision = route(advertised, station={'directory': str(Path.home() / 'Work')},
+                         selector='hosted_default', config={'roles': {'hosted_standard': 'fable'}})
         assert decision.backend == 'sonnet'
         with store.transaction(root) as db:
             health.success(db, inst)
@@ -94,3 +96,20 @@ def test_expired_subscription_signin_is_terminal_access_refusal():
                 event = store.events(db, owner='job')[0]
                 assert event['data']['retrying'] is False
     assert health.category('connection reset by peer') == 'inference_error'
+
+
+def test_explicit_provider_schema_rejection_is_terminal_but_transport_errors_retry():
+    errors = [
+        {'type': 'provider.invalid-request', 'status': 400,
+         'message': "type has to be either 'image_url' or 'text'"},
+        'RuntimeError: {"response":{"body":"{\\"error\\":{\\"code\\":\\"invalid_request_body\\"}}"}}',
+    ]
+    for error in errors:
+        assert health.category(error) == 'invalid_request'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(tmp)
+            with store.transaction(root) as db:
+                assert health.failure(db, {'id': 'job', 'backend': 'hosted'}, {'id': 'input'}, error)
+                assert store.events(db, owner='job')[0]['data']['retrying'] is False
+    for error in ('HTTP 400', 'HTTP 429 rate limit', 'HTTP 503', 'connection reset by peer'):
+        assert health.category(error) == 'inference_error'

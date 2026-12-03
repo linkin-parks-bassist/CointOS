@@ -61,7 +61,7 @@ def failure(db, instance, error, *, request=None, native_type='native.error', me
                'native_type': native_type, 'retrying': reason == 'inference_error'}
     store.emit(db, instance['id'], 'native.error', details)
     store.emit(db, instance['id'], 'inference.failed', details)
-    if terminal and reason in ('access_refused', 'model_unavailable') and instance.get('driver') != 'external' and instance.get('state') not in ('stopped', 'deleted', 'complete', 'exhausted'):
+    if terminal and reason in ('access_refused', 'model_unavailable', 'invalid_request') and instance.get('driver') != 'external' and instance.get('state') not in ('stopped', 'deleted', 'complete', 'exhausted'):
         # Native failures may occur outside a scheduler input or be hidden by a
         # generic wait error. Persist the gate at the original failure boundary.
         current = store.require(db, 'instances', instance['id'])

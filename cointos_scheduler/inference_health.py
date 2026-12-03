@@ -11,6 +11,10 @@ def category(error):
                                      'sign-in has expired', 'sign in has expired', 'sign-in was revoked',
                                      'invalid_grant', 'refresh_token_reused', 'refresh token has already been used')):
         return 'access_refused'
+    # A provider's explicit schema rejection cannot heal by replaying the same
+    # retained history. Do not classify arbitrary HTTP 400s or tool errors here.
+    if any(term in text for term in ('provider.invalid-request', 'invalid_request_body')):
+        return 'invalid_request'
     return 'inference_error'
 
 

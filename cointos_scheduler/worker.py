@@ -1170,7 +1170,7 @@ def work(root, ident):
                             if current['state'] != 'cancelled':
                                 attempts = int(current.get('attempts', 0)) + 1
                                 delay = retry_delay(attempts, poll_seconds, max_retry_seconds)
-                                if current.get('inference_failure') in ('access_refused', 'model_unavailable'):
+                                if current.get('inference_failure') in ('access_refused', 'model_unavailable', 'invalid_request'):
                                     last_error = current.get('last_error') or last_error
                                 terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted',
                                     retrying=False if router_exhausted else None)
