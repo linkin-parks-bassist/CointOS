@@ -634,6 +634,9 @@ class HealthSidecarTests(unittest.TestCase):
                      'some total=1000000', 'some total=1600000',
                  ]), \
                  patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'read_pressure_zones', side_effect=[
+                     {'zones': [{'free': 100}]}, {'zones': [{'free': 20}]},
+                 ]) as zones, \
                  patch.object(health_sidecar, 'read_pressure_vmstat', side_effect=[
                      {'workingset_refault_file': 100, 'compact_stall': 10},
                      {'workingset_refault_file': 120, 'compact_stall': 12},
@@ -651,12 +654,37 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(emit.call_args.args[:2], ('memory.pressure', 'host-ram'))
             details = emit.call_args.args[-1]
             self.assertEqual(details['stall_delta_ms'], 600.0)
+            self.assertEqual(zones.call_count, 2)
+            self.assertEqual(details['zone_watermarks'], {
+                'before': {'zones': [{'free': 100}]},
+                'after': {'zones': [{'free': 20}]},
+            })
             self.assertEqual(details['vmstat_delta'], {
                 'workingset_refault_file': 20, 'compact_stall': 2,
             })
             self.assertEqual(details['vmstat_interval_seconds'], 1.0)
             self.assertEqual(details['process_io']['top_readers'][0]['pid'], 42)
             self.assertEqual(details['process_io']['top_readers'][0]['read_bytes_delta'], 2000)
+
+    def test_psi_watcher_does_not_take_posttrigger_zones_without_real_stall(self):
+        for ready in ([], [(999, health_sidecar.select.POLLPRI)]):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as tmp:
+                sc = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+                with patch.object(health_sidecar, 'STOP_EVENT') as stop, \
+                     patch.object(health_sidecar.os, 'open', return_value=999), \
+                     patch.object(health_sidecar.os, 'write'), \
+                     patch.object(health_sidecar.os, 'close'), \
+                     patch.object(health_sidecar.select, 'poll') as poll, \
+                     patch.object(Path, 'read_text', return_value='some total=1000000'), \
+                     patch.object(health_sidecar, 'read_pressure_vmstat', return_value={}), \
+                     patch.object(health_sidecar, 'read_process_io', return_value={}), \
+                     patch.object(health_sidecar, 'read_pressure_zones', return_value={}) as zones, \
+                     patch.object(sc, 'emit') as emit:
+                    stop.is_set.side_effect = [False, False, True, True]
+                    poll.return_value.poll.return_value = ready
+                    sc.watch_memory_psi()
+                zones.assert_called_once_with()
+                emit.assert_not_called()
 
     def test_outage_alert_bypasses_advisory_global_spawn_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:

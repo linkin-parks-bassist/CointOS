@@ -314,6 +314,60 @@ def pressure_vmstat_evidence(
     }
 
 
+def read_pressure_zones(
+    path: Path = Path("/proc/zoneinfo"), *, max_bytes: int = 262144,
+    limit: int = 64,
+) -> dict:
+    """Bounded zone gauges only; snapshots cannot establish the reclaim actor."""
+    result = {
+        "captured_at": time.time(), "page_size_bytes": os.sysconf("SC_PAGE_SIZE"),
+        "zones": [], "partial": False, "unavailable": False, "truncated": False,
+    }
+    if max_bytes <= 0 or limit <= 0:
+        result.update(partial=True, truncated=True)
+        return result
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+    except OSError:
+        result.update(partial=True, unavailable=True)
+        return result
+    if len(data) > max_bytes:
+        result.update(partial=True, truncated=True)
+        # Never interpret the final incomplete line as a valid gauge.
+        data = data[:max_bytes].rsplit(b"\n", 1)[0] if b"\n" in data[:max_bytes] else b""
+    current = None
+    keys = {"min", "low", "high", "boost", "managed", "present", "spanned"}
+    for line in data.decode("ascii", errors="replace").splitlines():
+        header = re.fullmatch(r"Node\s+(\d+),\s+zone\s+([A-Za-z0-9_]+)\s*", line)
+        if header:
+            if len(result["zones"]) >= limit:
+                result.update(partial=True, truncated=True)
+                break
+            current = {"node": int(header[1]), "zone": header[2]}
+            result["zones"].append(current)
+            continue
+        if line.startswith("Node"):
+            current = None
+            result["partial"] = True
+        if current is None:
+            continue
+        parts = line.split()
+        if parts[:2] == ["pages", "free"]:
+            parts = ["free"] + parts[2:]
+        if parts and parts[0] in keys | {"free"}:
+            if len(parts) == 2 and parts[1].isascii() and parts[1].isdigit():
+                current[parts[0]] = int(parts[1])
+            else:
+                result["partial"] = True
+    if not result["zones"] or any(
+        not {"free", "min", "low", "high", "boost", "managed"} <= zone.keys()
+        for zone in result["zones"]
+    ):
+        result["partial"] = True
+    return result
+
+
 def read_process_io(
     proc: Path = Path("/proc"), *, limit: int = 4096,
     cgroup_root: Path = Path("/sys/fs/cgroup"), cgroup_limit: int = 64,
@@ -2024,6 +2078,7 @@ class HealthSidecar:
                     vm_started = time.monotonic()
                     io_before = read_process_io()
                     io_started = time.monotonic()
+                    zones_before = read_pressure_zones()
                     ready = poller.poll(2000)
                     if not ready:
                         continue
@@ -2041,10 +2096,14 @@ class HealthSidecar:
                                     PSI_STALL_THRESHOLD_US,
                                 )
                                 continue
+                            zones_after = read_pressure_zones()
                             mem = read_meminfo()
                             avail_gb = round(mem["MemAvailable"] / (1024 * 1024), 2) if "MemAvailable" in mem else None
                             swap_used_gb = round((mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / (1024 * 1024), 2)
                             details = {"psi": psi_txt, "mem_available_gib": avail_gb, "swap_used_gib": swap_used_gb}
+                            details["zone_watermarks"] = {
+                                "before": zones_before, "after": zones_after,
+                            }
                             if delta_us is not None:
                                 details["stall_delta_ms"] = round(delta_us / 1000.0, 1)
                             vm_after = read_pressure_vmstat()
