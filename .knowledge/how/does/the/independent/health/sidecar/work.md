@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T01:06:33+00:00"
+revised_at: "2026-12-03T02:56:13+00:00"
 ---
 
 `cointos/health_sidecar.py` and `cointos/messenger.py` run as independent user services without scheduler/CointOS dependency coupling. The current host configuration prefers `openai/gpt-6.1-sol` for first responders and escalations. Its launcher uses the shared router over configured native backends, with hosted choices before local fallback; absent a snapshot, fallback metadata includes `opencode-go/deepseek-v4.1-flash`. An access-refused incident excludes its failed provider for that diagnostic. An error-only first response tries the next approved candidate, including when the native CLI exits zero. Text, reasoning or a tool attempt ends automatic replay. Local inference is a final optional fallback rather than a dependency. how/does/the/model/router/recover/from/an/unusable/first/response.md owns qualification. Diagnostic commands set KT_ACTOR=cointos-health; its per-root CointOS grant preserves root denies and force-private protections. Same-user processes can still signal or modify these services.
@@ -16,3 +16,6 @@ Surviving `cointos-health-diag-*.scope` units are adopted on startup and refresh
 After every failure, diagnostics persist through restoration, root-cause repair and a regression check. Failed escalation never ends that obligation. Reports, restarts and temporary recovery do not establish completion. Routine repairs remain silent; report only durable ongoing incidents, material information David ought to know, or failures that cannot currently be fixed. State current impact and blockers without repeated unchanged alerts; continue repair after reporting. Diagnostics retain ordinary user privileges and private knowledge. Instructions forbid stopping inference or treating another agent's stop as maintenance. Historical invalid suppression belongs to why/did/gufo/profiling/take/cointos/offline.md. Messenger uses bearer authentication and durable retry. CLI health, service controls, notifications, dashboard and logs remain available.
 
 Evidence: sidecar, guardian, messenger and trial modules; installer and systemd units; `tests/cointos/test_health_sidecar.py`, `test_health_guardian.py`, and `test_messenger_and_cli.py`. Tests use disposable state and mocked scope inventories; live restoration must not interrupt inhabited services.
+
+
+![[how/do/exhausted/inference/fallbacks/notify/the/operator.md]]

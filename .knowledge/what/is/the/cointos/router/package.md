@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-03T00:43:16+00:00"
+revised_at: "2026-12-03T02:56:13+00:00"
 ---
 
 `cointos_router/` is a standalone, standard-library-only package that picks an inference backend for a task from privacy policy, live resource pressure and task shape. It imports neither `cointos` nor `cointos_scheduler`; callers pass plain backend dicts, a `ResourceSnapshot` and optional config, and receive a `RoutingDecision`.
 
-`policy.py` owns provider truth: `DEFAULT_DIRECTORY_RULES` limits `~/Work` to `local` plus `github-copilot` and `~/Personal` to `local`; `backend_provider` treats `location: local` as the `local` provider and otherwise uses `provider` or the name prefix; `directory_allowed_providers` intersects every matching path prefix; `effective_providers` intersects caller, station and directory limits; `filter_permitted_backends` also removes hosted backends when compaction is disabled.
+`policy.py` owns provider truth. `DEFAULT_DIRECTORY_RULES` limits ~/Work to local plus github-copilot and ~/Personal to local. `provider_directory_error` restricts Copilot to the real ~/Work subtree, including explicit scheduler admission. `backend_provider` treats local locations as local, otherwise using provider or name prefix. `directory_allowed_providers` intersects matching prefixes; `effective_providers` intersects caller, station and directory limits. `filter_permitted_backends` enforces provider scope and excludes hosted backends when compaction is disabled.
 
 `resources.py` owns `ResourceSnapshot` and `from_telemetry`, which reads model memory, headroom, generation load and active instances from a CointOS telemetry dict. A resident model is large at 4 GiB or when its bytes are unknown; small local models are at most 2 GiB. `filter_local_by_resources` keeps resident and explicitly small local backends that fit headroom, excludes competing locals with `resident large local model occupies memory budget`, and always keeps at least one local backend.
 
@@ -17,4 +17,4 @@ revised_at: "2026-12-03T00:43:16+00:00"
 
 Evidence: `cointos_router/policy.py`, `resources.py`, `classifier.py`, `router.py`; `cointos/spawning.py`, `cointos/service.py`, `cointos/mcp.py`; `tests/router/test_router.py`, `tests/cointos/test_model_routing.py`; `pyproject.toml` includes `cointos_router*`.
 
-`alternatives()` applies the same policy to remaining candidates, producing a finite approved chain for explicit and automatic fresh spawns. Actual first-response qualification and the sidecar's routed diagnostic launcher are owned by how/does/the/model/router/recover/from/an/unusable/first/response.md.
+`alternatives()` filters the remaining catalog through the same policy. how/does/the/model/router/recover/from/an/unusable/first/response.md owns first-response recovery and sidecar bootstrap.

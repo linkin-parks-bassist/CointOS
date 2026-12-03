@@ -723,6 +723,51 @@ def _reconcile_credentials(root, ident):
         pass
 
 
+def retry_native_credentials(root, ident, request_id, config):
+    """Reread canonical twice at most; only retry inference with a newer copy."""
+    from . import discovery
+    for _ in range(2):
+        with store.transaction(root) as db:
+            instance = store.require(db, 'instances', ident)
+            pending = store.require(db, 'requests', request_id)
+            if instance['state'] in ('paused', 'stopped', 'deleted', 'complete', 'exhausted') or pending['state'] in ('cancelled', 'complete', 'exhausted'):
+                return False
+            attempts = pending.get('credential_refresh_attempts', 0)
+            sync = instance.get('credential_sync') or {}
+            backend_name = instance['backend']
+            backend = config['backends'][backend_name]
+            if (attempts >= 2 or not sync.get('id') or not sync.get('worker_db')
+                    or sync.get('source_db') != backend.get('source_db')
+                    or sync.get('provider') != 'openai' or backend.get('provider') != 'openai'):
+                return False
+            pending['credential_refresh_attempts'] = attempts + 1
+            store.put(db, 'requests', request_id, pending)
+        if attempts:
+            time.sleep(0.5)
+        try:
+            changed = discovery.sync_credential(sync['source_db'], sync['worker_db'], 'openai', credential_id=sync['id'])
+        except discovery.CredentialAccountMismatch:
+            return False
+        if not changed:
+            continue
+        with store.transaction(root) as db:
+            instance = store.require(db, 'instances', ident)
+            pending = store.require(db, 'requests', request_id)
+            if (instance['state'] in ('paused', 'stopped', 'deleted', 'complete', 'exhausted')
+                    or pending['state'] in ('cancelled', 'complete', 'exhausted') or instance['backend'] != backend_name):
+                return False
+            instance.pop('inference_blocked', None)
+            instance['state'] = 'idle'
+            pending.update(state='interrupted', recovery=True)
+            for key in ('inference_failure', 'last_error', 'retry_at', 'completed_at'):
+                pending.pop(key, None)
+            store.put(db, 'instances', ident, instance)
+            store.put(db, 'requests', request_id, pending)
+            store.emit(db, ident, 'credential.retry', {'id': request_id, 'attempt': attempts + 1})
+        return True
+    return False
+
+
 def work(root, ident):
     directory = root / 'instances' / ident
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1065,6 +1110,16 @@ def work(root, ident):
                     with contextlib.closing(store.connect(root)) as db:
                         if store.require(db, 'instances', ident)['state'] == 'complete':
                             return
+                        failed_request = store.require(db, 'requests', request['id'])
+                    backend = config['backends'][instance['backend']]
+                    credential_refused = (state == 'interrupted' and backend.get('mode') == 'opencode'
+                        and backend.get('provider') == 'openai' and backend.get('source_db')
+                        and (failed_request.get('inference_failure') == 'access_refused'
+                             or inference_health.category(last_error) == 'access_refused'))
+                    if credential_refused:
+                        if retry_native_credentials(root, ident, request['id'], config):
+                            relaunch = True
+                            break
                     if state in ('interrupted', 'exhausted') and 'backend_fallbacks' in instance:
                         try:
                             failed_history = history(server_url, password, instance['session'])
@@ -1126,6 +1181,8 @@ def work(root, ident):
                                 store.put(db, 'requests', request['id'], current)
                                 store.emit(db, ident, 'request.failed' if terminal_failure else 'request.interrupted', {
                                     'id': request['id'], 'error': current['last_error'],
+                                    'backend': instance['backend'],
+                                    'reason': current.get('inference_failure'),
                                     'retrying': not terminal_failure, 'retry_in': delay
                                 })
                             else:
@@ -1142,6 +1199,7 @@ def work(root, ident):
                                     store.put(db, 'requests', inj_id, inj_req)
                                     store.emit(db, ident, 'request.failed' if inj_req['state'] == 'failed' else 'request.interrupted', {
                                         'id': inj_id, 'error': inj_req['last_error'],
+                                        'backend': instance['backend'], 'reason': current.get('inference_failure'),
                                         'retrying': inj_req['state'] != 'failed', 'retry_in': delay
                                     })
                             inst = store.require(db, 'instances', ident)

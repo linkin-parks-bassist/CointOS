@@ -161,6 +161,10 @@ def normalize_station_providers(station):
 
 
 def station_backend_error(station, backend_name, backend_info):
+    from cointos_router.policy import backend_provider, provider_directory_error
+    scope_error = provider_directory_error(backend_provider(backend_name, backend_info), station.get('directory'))
+    if scope_error:
+        return scope_error
     ap = station.get('allowed_providers')
     if ap is None:
         if station.get('local_only') and backend_info.get('location') != 'local':

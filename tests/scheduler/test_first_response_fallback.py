@@ -10,7 +10,7 @@ def setup(tmp_path, **extra):
     config={'backends':{
         'local':{'location':'hosted','mode':'opencode','provider':'openai','model':'bad'},
         'other-openai':{'location':'hosted','mode':'opencode','provider':'openai','model':'other'},
-        'good':{'location':'hosted','mode':'opencode','provider':'github-copilot','model':'good'},
+        'good':{'location':'hosted','mode':'opencode','provider':'opencode-go','model':'good'},
     }}
     instance.update(backend_fallbacks=['other-openai','good'],**extra)
     with store.transaction(root) as db:store.put(db,'instances','child',instance)

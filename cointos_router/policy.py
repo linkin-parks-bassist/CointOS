@@ -16,6 +16,16 @@ def backend_provider(name, info):
     return info.get('provider') or name.split('/', 1)[0]
 
 
+def provider_directory_error(provider, directory):
+    """Copilot is reserved for work, including explicit choices and fallback."""
+    if provider == 'github-copilot':
+        work = os.path.realpath(os.path.expanduser('~/Work'))
+        path = os.path.realpath(os.path.expanduser(directory)) if directory else ''
+        if path != work and not path.startswith(work + os.sep):
+            return 'GitHub Copilot is restricted to ~/Work'
+    return None
+
+
 def directory_allowed_providers(directory, directory_rules=None):
     """Return providers permitted below ``directory``, or ``None`` when no rule matches."""
     if directory is None:
@@ -52,13 +62,17 @@ def effective_providers(station=None, allowed_providers=None, directory_rules=No
     return result
 
 
-def filter_permitted_backends(backends, *, allowed_providers, compaction=True):
+def filter_permitted_backends(backends, *, allowed_providers, compaction=True, directory=None):
     """Split backends into those permitted by policy and per-backend exclusion reasons."""
     permitted = {}
     excluded = {}
     for name, info in backends.items():
         info = info or {}
         provider = backend_provider(name, info)
+        directory_error = provider_directory_error(provider, directory)
+        if directory_error:
+            excluded[name] = directory_error
+            continue
         if info.get('available') is False:
             excluded[name] = 'recent inference failure; backend is unavailable'
             continue

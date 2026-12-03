@@ -17,11 +17,12 @@ class HealthSidecarTests(unittest.TestCase):
             (root/'controller.json').write_text(json.dumps({'config':{'backends':{
                 'openai/gpt-6.1-sol':{'mode':'opencode','location':'hosted','provider':'openai','model':'gpt-6.1-sol'},
                 'github-copilot/claude-sonnet-5.5':{'mode':'opencode','location':'hosted','provider':'github-copilot','model':'claude-sonnet-5.5'},
+                'opencode-go/deepseek-v4.1-flash':{'mode':'opencode','location':'hosted','provider':'opencode-go','model':'deepseek-v4.1-flash'},
                 'local':{'mode':'step','location':'local','model':'QFN'},
             }}}))
             event={'details':{'reason':'access_refused','backend':'openai/gpt-6.1-sol'}}
             models=health_sidecar.diagnostic_candidates(event,'openai/gpt-6.1-sol',root/'state.sqlite3')
-            self.assertEqual(models,['github-copilot/claude-sonnet-5.5'])
+            self.assertEqual(models,['opencode-go/deepseek-v4.1-flash'])
 
     def test_diagnostic_first_error_falls_back_even_when_cli_returns_zero(self):
         class Process:

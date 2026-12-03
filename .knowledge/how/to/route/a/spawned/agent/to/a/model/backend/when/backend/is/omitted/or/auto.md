@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T00:43:02+00:00"
+revised_at: "2026-12-03T02:55:45+00:00"
 ---
 
 `spawn_ephemeral` routes an omitted backend (or `backend="auto"`) through `cointos_router.route()`; a concrete backend ID selects the preferred first attempt. All fresh spawns receive a router-approved alternative chain for an unusable first response. Once output or a tool attempt occurs, this automatic fallback ends. The selectors `hosted_default`, `local_default`, `hosted_fast` and `hosted_smart` also invoke routing against the requested station. `hosted_default` selects the hosted standard tier after privacy filtering, with local fallback for local-only stations.
@@ -11,7 +11,7 @@ The router is local-first. It may choose a permitted hosted backend for intellig
 
 Operator guidance on which backend to choose: `global:how/to/route/subagents.md`.
 
-Explicit backend selection keeps the original checks: unknown backend, provider/local-only permission, and the rule that only local agents may disable compaction.
+Explicit backends obey provider policy: Copilot requires the real ~/Work subtree. Unknown backends are refused. Only local agents may disable compaction.
 
 ![[local:what/is/the/cointos/router/package.md]]
 

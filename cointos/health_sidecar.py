@@ -1978,6 +1978,14 @@ class HealthSidecar:
             if reason not in {"context_limit", "model_unavailable", "access_refused", "inference_error", "no_native_progress"}:
                 reason = "native_failure"
             owner = str(payload.get("owner", "unknown"))
+            if kind == "request.failed" and data.get("retrying") is False and not self.dry_run:
+                # This is the final worker decision after bounded recovery/fallback,
+                # unlike the earlier native.error observation. No model is needed
+                # to notify the operator when every model path has failed.
+                send_telegram(
+                    f"Agent {owner} could not continue after its available retries/fallbacks.\n"
+                    f"Reason: {reason}. Backend: {str(data.get('backend', 'unknown'))[:120]}.\n"
+                    f"Input: {str(data.get('id', 'unknown'))[:120]}.")
             # One terminal failure publishes several lifecycle facts (native.error,
             # inference.failed, context.exhausted). Alert once per instance+reason
             # so a single exhaustion does not spawn several diagnostic agents.

@@ -153,7 +153,8 @@ def route(backends, *, station=None, allowed_providers=None, text='', title='', 
     permitted_providers = policy.effective_providers(
         station, allowed_providers, config.get('directory_rules'))
     permitted, excluded = policy.filter_permitted_backends(
-        backends, allowed_providers=permitted_providers, compaction=compaction)
+        backends, allowed_providers=permitted_providers, compaction=compaction,
+        directory=station.get('directory'))
     if not permitted:
         raise ValueError('no backends remain after privacy and compaction filtering')
     permitted = {name: (info or {}) for name, info in permitted.items()}

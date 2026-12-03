@@ -2,7 +2,7 @@
 
 The router is deliberately pure: given a backend catalog, a station, a request
 description and a resource snapshot it returns a :class:`RoutingDecision`
-without touching a GPU, the network or the filesystem.  Every test here is
+without touching a GPU or the network.  Every test here is
 therefore synthetic and runs in well under the 100 ms quick-test budget.
 
 Synthetic catalog
@@ -259,6 +259,19 @@ def test_work_station_never_selects_opencode(backends):
     )
 
 
+@pytest.mark.parametrize('directory', [NEUTRAL_DIR, HOME / 'Work-other', None])
+def test_copilot_cannot_be_selected_outside_work_even_when_allowlisted(backends, directory):
+    from cointos_router import policy
+    from cointos_scheduler.service import station_backend_error
+    station = {'allowed_providers': ALL_PROVIDERS}
+    if directory is not None:
+        station['directory'] = str(directory)
+    name = 'github-copilot/claude-sonnet-5.5'
+    assert station_backend_error(station, name, backends[name])
+    permitted, excluded = policy.filter_permitted_backends(backends, allowed_providers=None, directory=directory)
+    assert name not in permitted and name in excluded
+
+
 @pytest.mark.parametrize(
     "resources",
     [
@@ -301,7 +314,7 @@ def test_station_and_directory_provider_policy_intersect(backends):
 def test_allowed_providers_argument_narrows_hosted_choice(backends):
     decision = _route(
         backends,
-        station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
+        station=make_station(WORK_DIR, ALL_PROVIDERS),
         allowed_providers=["local", "github-copilot"],
         text=ARCHITECTURE_TEXT,
         title="Architecture",
@@ -688,7 +701,8 @@ def test_missing_preferred_hosted_backend_falls_back_to_available_hosted(backend
     )
 
     assert decision.location == "hosted"
-    assert decision.tier == "hosted_smart"
+    assert decision.tier == "hosted_fast"
+    assert decision.provider != "github-copilot"
     assert decision.backend in backends
     assert decision.backend != "openai/gpt-6.1-sol"
 

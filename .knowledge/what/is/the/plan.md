@@ -1,11 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-03T02:44:44+00:00"
+revised_at: "2026-12-03T02:55:45+00:00"
 ---
-
-Enforce GitHub Copilot’s work-only boundary across explicit routing, fallback and diagnostics, following global:how/to/use/github/copilot/with/opencode.md. Preserve the AoE stop requirement in what/is/the/stop/requirement/for/the/aoe/agent/branch.md.
-
-Establish supported native authentication parity with ordinary OpenCode while preserving required job session state. CointOS’s per-instance data homes split credential storage; how/does/the/opencode/oauth/refresh/authority/work.md owns the explanation and required direction. Preserve the working sign-in and AoE holds. Do not add synchronization workarounds.
 
 Qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
