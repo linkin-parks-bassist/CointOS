@@ -1798,8 +1798,8 @@ class HealthSidecar:
             f"   Send a qualifying report via:\n"
             f"   {notify_cmd} \"<2-3 short lines: what broke + what action is needed>\""
         )
-        prompt += (f"\nInclude incident {event['id']} in any report. The operator can reply with "
-                   f"health-reply --incident {event['id']} \"their message\".\n")
+        prompt += (f"\nInclude incident {event['id']} in any report. The operator can use Telegram Reply "
+                   "on your report or send /health followed by their message to the same bot.\n")
         log_dir = self.state_dir / "diag-logs"
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         log_path = log_dir / f"{int(time.time())}-{event['type'].replace('.', '_')}.log"

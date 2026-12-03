@@ -57,7 +57,8 @@ def test_durable_collection_checks_publisher_and_replay(tmp_path):
 
 def test_old_report_starts_neon_with_quote_and_returns_text(tmp_path):
     request = {**bridge.addressed_message(payload(), source()), 'id': 'event1'}
-    output = json.dumps({'type': 'text', 'sessionID': 'ses_reply', 'part': {'text': 'I verified the repair.'}}) + '\n'
+    output = '\n'.join(json.dumps({'type': 'text', 'sessionID': 'ses_reply', 'part': {'text': text}})
+                       for text in ('I verified the repair.', 'No leaf-worthy knowledge changed.')) + '\n'
     process = type('Process', (), {'stdout': io.StringIO(output), 'wait': lambda self: 0})()
     with patch.object(bridge.subprocess, 'Popen', return_value=process) as launch, \
          patch.object(bridge.health, 'DEFAULT_DIAG_MODEL', 'opencode/gemini-4-neon'):
@@ -68,6 +69,7 @@ def test_old_report_starts_neon_with_quote_and_returns_text(tmp_path):
     assert 'Prevention remains unresolved' in command[-1]
     assert 'please resolve prevention' in command[-1]
     assert answer.startswith('I verified the repair.')
+    assert 'No leaf-worthy knowledge changed.' in answer
     assert bridge.health.diagnostic_sessions(tmp_path)[0]['session_id'] == 'ses_reply'
 
 

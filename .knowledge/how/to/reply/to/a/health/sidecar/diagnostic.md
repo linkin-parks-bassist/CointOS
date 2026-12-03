@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-03T08:58:17+00:00"
+revised_at: "2026-12-03T08:59:40+00:00"
 ---
 
 In Telegram, use Reply on a `[health-sidecar]` message and type your request. Alternatively send `/health your message` to the same bot. The bridge acknowledges it and sends the health responder's answer back to that chat. Older alerts work through their quoted text; saved incident IDs let later replies continue a retained conversation.
 
-[[how/does/the/health/Telegram/reply/bridge/work.md]] owns routing, authentication, queue persistence and execution. Its source plugin is `cointos.health_telegram`.
+[[how/does/the/health/telegram/reply/bridge/work.md]] owns routing, authentication, queue persistence and execution. Its source plugin is `cointos.health_telegram`.
 
 For terminal use, run `health-reply your message`, optionally with `--incident health_ID`; `health-reply --list` lists recorded conversations. The CLI accepts multiple words. Terminal continuation requires a saved diagnostic session; Telegram can start from an older quoted report when none was recorded. Terminal responses appear in the terminal.
 

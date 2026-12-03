@@ -43,9 +43,11 @@ def addressed_message(payload, source):
         return None
     users = source.get('allowed_users') or [source.get('user_id')]
     chats = source.get('allowed_chats') or [source.get('chat_id')]
-    if (message.get('from') or {}).get('id') not in users:
+    actor = (message.get('from') or {}).get('id')
+    chat = (message.get('chat') or {}).get('id')
+    if actor is None or actor not in users:
         return None
-    if (message.get('chat') or {}).get('id') not in chats:
+    if chat is None or chat not in chats:
         return None
     text = message.get('text') or ''
     quoted = message.get('reply_to_message') or {}
@@ -78,7 +80,9 @@ def collect_once(state_dir=health.DEFAULT_STATE_DIR, events_db=health.DEFAULT_EV
             rows.extend((row, source) for row in db.execute(
                 'SELECT seq,id,type,payload,publisher FROM events WHERE stream=? AND seq>? ORDER BY seq LIMIT 100',
                 (source['stream'], after)))
-    for row, source in sorted(rows, key=lambda item: item[0][0]):
+    # Cap the merged prefix, so one source's later events cannot skip another
+    # source's unconsumed batch when a deployment binds more than one stream.
+    for row, source in sorted(rows, key=lambda item: item[0][0])[:100]:
         seq, event_id, kind, raw, publisher = row
         if kind == 'telegram.message' and publisher == 'source:' + source['id']:
             request = addressed_message(json.loads(raw), source)
@@ -118,7 +122,7 @@ def chat_once(request, state_dir):
     env = dict(os.environ, KT_ACTOR='cointos-health', COINTOS_HEALTH_DIAGNOSTIC_DEPTH='2')
     process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                cwd=str(state_dir), env=env)
-    answer = ''
+    answers = []
     for line in process.stdout:
         print(line, end='', flush=True)
         try:
@@ -126,7 +130,9 @@ def chat_once(request, state_dir):
         except ValueError:
             continue
         if item.get('type') == 'text':
-            answer = (item.get('part') or {}).get('text') or answer
+            text = (item.get('part') or {}).get('text')
+            if text:
+                answers.append(text)
         session = item.get('sessionID')
         if session:
             save(Path(state_dir) / 'sessions' / (hashlib.sha256(event_id.encode()).hexdigest() + '.json'),
@@ -134,6 +140,7 @@ def chat_once(request, state_dir):
                   'summary': request['text'][:120], 'updated_at': time.time(), 'depth': 1,
                   'type': 'operator.telegram', 'target': str(request['chat_id'])})
     code = process.wait()
+    answer = '\n\n'.join(answers)[-3700:]
     if code or not answer.strip():
         answer = 'The health responder failed before completing this reply. Your request is retained; the bridge log contains the failure.'
     return f'{answer[:3700]}\n\nIncident: {event_id}'
