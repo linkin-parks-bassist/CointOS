@@ -707,6 +707,34 @@ class HealthSidecarTests(unittest.TestCase):
             hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1000.0)
         self.assertEqual([item['request_id'] for item in hanging], ['req_live'])
 
+    def test_hanging_requests_preserves_blocking_wait_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))")
+            for flags in (
+                {'blocking_wait': True, 'awaiting_event': True},
+                {'blocking_wait': False, 'awaiting_event': True},
+                {'blocking_wait': True, 'awaiting_event': False},
+                {},
+            ):
+                with self.subTest(flags=flags):
+                    conn.execute("DELETE FROM records")
+                    conn.execute("INSERT INTO records VALUES('instances','waiting',?)", (json.dumps({
+                        'state': 'idle', 'wait_after_requests': ['baseline', 'queued'], **flags,
+                    }),))
+                    for ident, state in (('baseline', 'running'), ('new', 'running'), ('queued', 'queued')):
+                        conn.execute("INSERT INTO records VALUES('requests',?,?)", (ident, json.dumps({
+                            'instance': 'waiting', 'state': state, 'admitted_at': 100.0,
+                        })))
+                    conn.commit()
+                    hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1000.0)
+                    expected = {'new', 'queued'}
+                    if not (flags.get('blocking_wait') and flags.get('awaiting_event')):
+                        expected.add('baseline')
+                    self.assertEqual({item['request_id'] for item in hanging}, expected)
+            conn.close()
+
     def test_check_stuck_deliveries_excludes_intentionally_held(self):
         with tempfile.TemporaryDirectory() as tmp:
             ev_db = Path(tmp) / 'events.sqlite3'

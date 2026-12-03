@@ -541,6 +541,7 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
     ts_now = time.time() if now is None else now
     hanging: list[dict] = []
     recent_inf_chunks: dict[str, float] | None = None
+    waiting_baselines: dict[str, list] = {}
     try:
         conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
         try:
@@ -564,6 +565,25 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
                 instance = item.get("instance")
                 idle_seconds: float | None = None
                 if state == "running" and isinstance(instance, str) and instance:
+                    if instance not in waiting_baselines:
+                        inst_row = conn.execute(
+                            "SELECT body FROM records WHERE kind='instances' AND id=?",
+                            (instance,),
+                        ).fetchone()
+                        try:
+                            inst = json.loads(inst_row[0]) if inst_row else {}
+                        except (TypeError, ValueError):
+                            inst = {}
+                        baseline = inst.get("wait_after_requests") if isinstance(inst, dict) else None
+                        waiting_baselines[instance] = (
+                            baseline if isinstance(baseline, list)
+                            and inst.get("blocking_wait") is True
+                            and inst.get("awaiting_event") is True else []
+                        )
+                    # Only admitted inputs in the armed wait's baseline are
+                    # intentionally suspended. New/queued inputs must still alert.
+                    if req_id in waiting_baselines[instance]:
+                        continue
                     try:
                         # Unary + on +kind forces SQLite to use events_owner(owner, seq)
                         # instead of scanning events_kind across unrelated instances.
