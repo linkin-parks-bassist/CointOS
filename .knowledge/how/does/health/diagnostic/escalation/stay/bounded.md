@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T08:50:52+00:00"
+revised_at: "2026-12-03T08:53:11+00:00"
 ---
 
 `run_diagnostic` in `cointos/health_sidecar.py` owns runner-level admission, including direct CLI invocations that bypass daemon scope admission.
@@ -11,4 +11,4 @@ A nonblocking filesystem flock keyed by alert type, target and depth coalesces c
 
 This complements daemon scope adoption and concurrency accounting; it is not a shared memory budget or a permission boundary against deliberate environment changes. Existing already-running workers do not acquire the new guards retrospectively. No service restart or inference interruption is required for future runner invocations to load checkout code.
 
-Regression tests in `tests/cointos/test_health_sidecar.py` cover one permitted escalation, recursive/invalid-depth rejection, distinct-event-ID coalescing, separate escalation admission, release after failure and unchanged fallback/no-replay semantics. Sidecar, guardian, native-error and messenger/CLI suites passed 62 tests plus 14 subtests. These tests verify diagnostic amplification prevention, not the cause or prevention of kernel compaction storms.
+Regression tests in `tests/cointos/test_health_sidecar.py` cover one permitted escalation, recursive/invalid-depth rejection, distinct-event-ID coalescing, separate escalation admission, release after failure and unchanged fallback/no-replay semantics. Sidecar, guardian, native-error and messenger/CLI suites passed 64 tests plus 14 subtests against the staged runner and staged sidecar tests. These tests verify diagnostic amplification prevention, not the cause or prevention of kernel compaction storms.
