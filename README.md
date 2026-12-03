@@ -50,6 +50,8 @@ From the repository root, run the installer:
 
 This creates `.venv`, installs `cointos` in editable mode, links CLI commands (`cointos`, `cointos-console`, `cointos-trial`, `cointos-service`, `cointos-scheduler`, `cointos-dashboard`, `cointos-private`) into `~/.local/bin`, and copies user systemd units into `~/.config/systemd/user/`.
 
+Before restarting, coordinate with active editors so imported modules contain complete, tested, committed changes. Editable installs import the working tree, and restarting the scheduler also restarts its dependent CointOS controller. Afterward, verify new lifecycle facts advance the push cursor and affected requests make actual progress.
+
 To install, enable for boot startup, and restart an existing configured profile (preserving live native workers):
 
 ```bash
