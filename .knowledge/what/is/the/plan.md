@@ -1,9 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-03T03:34:20+00:00"
+revised_at: "2026-12-03T03:51:26+00:00"
 ---
-
-Qualify sustained scheduler RSS after request/seed bounds beyond eleven minutes, preserving workers/inference; investigate renewed anonymous growth.
 
 Qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
