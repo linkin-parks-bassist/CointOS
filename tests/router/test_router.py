@@ -825,3 +825,9 @@ def test_hosted_fallbacks_use_deepseek_before_local_and_respect_provider_limits(
     options = {'station':{'directory':str(NEUTRAL_DIR)}, 'selector':'hosted_default'}
     assert alternatives(backends, 'openai/sol', **options) == ['opencode/deepseek-v4.1-flash', 'qfn']
     assert alternatives(backends, 'openai/sol', allowed_providers=['local'], **options) == ['qfn']
+    backends['github-copilot/claude-sonnet-5.5'] = {
+        'location':'hosted','provider':'github-copilot','model':'claude-sonnet-5.5'}
+    assert alternatives(backends, 'openai/sol', station={'directory':str(WORK_DIR)},
+                        selector='hosted_smart') == ['github-copilot/claude-sonnet-5.5', 'qfn']
+    assert alternatives(backends, 'openai/sol', station={'directory':str(PERSONAL_DIR)},
+                        selector='hosted_default') == ['qfn']
