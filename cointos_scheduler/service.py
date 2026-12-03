@@ -1253,7 +1253,8 @@ async def inference(request, service):
     current_task = asyncio.current_task()
     service['inference_tasks'].add(current_task)
     started_at = time.time()
-    telemetry = metrics.new(ident, instance['id'], instance['backend'], backend['location'])
+    telemetry = metrics.new(ident, instance['id'], instance['backend'], backend['location'],
+                            cache_identity=store.digest(scheduling_client))
     receipts=_ChunkReceipts(service['root'],ident) if privacy.diagnostics(instance) else None
     max_in_call_attempts = max(1, int(service['config'].get('inference_retry_attempts', 3)))
     local_attempt = 0

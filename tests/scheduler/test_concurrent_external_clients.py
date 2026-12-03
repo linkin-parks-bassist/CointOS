@@ -168,6 +168,12 @@ class ConcurrentExternalClients(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(row["snapshots"])
 
         # Canonical pause hold gates both simultaneous clients and blocks reconfiguration.
+        with store.transaction(self.state_dir) as db:
+            telemetry = store.all_records(db, 'metrics')
+        self.assertEqual(len(telemetry), 4)
+        self.assertEqual({row['cache_identity'] for row in telemetry},
+                         {store.digest(expected_owner_a), store.digest(expected_owner_b)})
+        self.assertTrue(all(row['instance'] == self.binding_id for row in telemetry))
         pause_status, pause_body = await self.post(f"/instances/{self.binding_id}/pause", {})
         self.assertEqual(pause_status, 200, pause_body)
         with self.assertRaises(ValueError):

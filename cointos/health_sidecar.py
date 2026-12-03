@@ -72,6 +72,13 @@ HEALTH_STREAM = "system.health"
 PROBE_STREAM = "system.health.probe"
 PSI_STALL_THRESHOLD_US = 500_000
 PSI_WINDOW_US = 2_000_000
+PRESSURE_VMSTAT_KEYS = frozenset({
+    "pswpin", "pswpout", "pgmajfault", "oom_kill",
+    "pgscan_direct", "pgscan_kswapd", "pgsteal_direct", "pgsteal_kswapd",
+    "workingset_refault_anon", "workingset_refault_file",
+    "compact_stall", "compact_fail", "compact_success",
+    "compact_daemon_wake", "allocstall_normal", "allocstall_movable",
+})
 
 # Alert priority tiers (critical > high > advisory). The tier decides both
 # escalation (critical outages must never be cooldown-suppressed) and the
@@ -269,6 +276,42 @@ def check_psi_stall_delta(
         return True, cur_total, None
     delta_us = cur_total - prev_total
     return delta_us >= threshold_us, cur_total, delta_us
+
+
+def read_pressure_vmstat(path: Path = Path("/proc/vmstat")) -> dict[str, int]:
+    """Read only fixed kernel counters; do not scan files or process contents."""
+    out: dict[str, int] = {}
+    try:
+        text = path.read_text(encoding="ascii")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or parts[0] not in PRESSURE_VMSTAT_KEYS:
+            continue
+        try:
+            value = int(parts[1])
+        except ValueError:
+            continue
+        if value >= 0:
+            out[parts[0]] = value
+    return out
+
+
+def pressure_vmstat_evidence(
+    before: dict[str, int], after: dict[str, int], elapsed: float,
+) -> dict:
+    """Keep units and interval explicit; missing/reset counters are not zero deltas."""
+    return {
+        "vmstat": after,
+        "vmstat_delta": {
+            key: value - before[key]
+            for key, value in after.items()
+            if key in before and value >= before[key]
+        },
+        "vmstat_interval_seconds": round(max(0.0, elapsed), 6),
+        "page_size_bytes": os.sysconf("SC_PAGE_SIZE"),
+    }
 
 
 def read_meminfo() -> dict[str, int]:
@@ -910,14 +953,25 @@ def check_kv_cache_misses(
                 instance = item.get("instance")
                 if not instance:
                     continue
+                cache_identity = item.get("cache_identity")
+                if not cache_identity:
+                    external = conn.execute(
+                        "SELECT 1 FROM records WHERE kind='instances' AND id=? "
+                        "AND json_extract(body, '$.driver')='external'", (instance,),
+                    ).fetchone()
+                    if external:
+                        # Legacy shared bindings cannot establish a preceding cache client.
+                        continue
                 prev_row = conn.execute(
                     "SELECT body FROM records "
                     "WHERE kind='metrics' AND rowid < ? "
                     "AND json_extract(body, '$.instance') = ? "
                     "AND json_extract(body, '$.location') = 'local' "
+                    "AND json_extract(body, '$.cache_identity') IS ? "
+                    "AND json_extract(body, '$.backend') IS ? "
                     "AND json_extract(body, '$.prompt_tokens') IS NOT NULL "
                     "ORDER BY rowid DESC LIMIT 1",
-                    (rowid, instance),
+                    (rowid, instance, cache_identity, item.get("backend")),
                 ).fetchone()
                 if prev_row is None:
                     # Brand-new instance's first local turn: expected cold prefill.
@@ -946,6 +1000,7 @@ def check_kv_cache_misses(
                 misses.append({
                     "metric_id": rec_id,
                     "instance": instance,
+                    "cache_identity": cache_identity,
                     "backend": item.get("backend"),
                     "prompt_tokens": int(prompt),
                     "cached_tokens": int(cached or 0),
@@ -1765,7 +1820,7 @@ class HealthSidecar:
         return emitted
 
     def watch_memory_psi(self) -> None:
-        """Real-time kernel memory pressure stall watcher via /proc/pressure/memory POLLPRI (0% idle CPU)."""
+        """Watch PSI POLLPRI and preserve bounded kernel evidence before diagnosis starts."""
         psi_path = "/proc/pressure/memory"
         if not os.path.exists(psi_path):
             return
@@ -1781,6 +1836,10 @@ class HealthSidecar:
                 poller = select.poll()
                 poller.register(fd, select.POLLPRI)
                 while not STOP_EVENT.is_set():
+                    # Refresh immediately before waiting so an alert has a recent
+                    # baseline rather than boot totals or post-recovery guesses.
+                    vm_before = read_pressure_vmstat()
+                    vm_started = time.monotonic()
                     ready = poller.poll(2000)
                     if not ready:
                         continue
@@ -1804,6 +1863,10 @@ class HealthSidecar:
                             details = {"psi": psi_txt, "mem_available_gib": avail_gb, "swap_used_gib": swap_used_gb}
                             if delta_us is not None:
                                 details["stall_delta_ms"] = round(delta_us / 1000.0, 1)
+                            vm_after = read_pressure_vmstat()
+                            details.update(pressure_vmstat_evidence(
+                                vm_before, vm_after, time.monotonic() - vm_started,
+                            ))
                             self.emit(
                                 "memory.pressure",
                                 "host-ram",

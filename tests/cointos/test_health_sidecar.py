@@ -285,6 +285,34 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual([m['metric_id'] for m in misses], ['slow_miss'])
             self.assertEqual(misses[0]['idle_seconds'], 2.0)
 
+    def test_kv_cache_miss_separates_clients_on_shared_external_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db_path)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            conn.execute('INSERT INTO records VALUES (?, ?, ?)',
+                         ('instances', 'shared', json.dumps({'driver': 'external'})))
+            base = {'location': 'local', 'backend': 'local', 'instance': 'shared',
+                    'prompt_tokens': 18963, 'cached_tokens': 0,
+                    'cache_reuse_ratio': 0.0, 'recorded_at': 1000.0}
+            def insert(ident, **fields):
+                conn.execute('INSERT INTO records VALUES (?, ?, ?)',
+                             ('metrics', ident, json.dumps({**base, **fields})))
+                conn.commit()
+            insert('legacy_probe', prompt_tokens=487)
+            wm, _ = health_sidecar.check_kv_cache_misses(db_path, 0)
+            insert('ambiguous_legacy')
+            insert('client_a_first', cache_identity='hash-a')
+            insert('client_b_first', cache_identity='hash-b', prompt_tokens=40000)
+            insert('client_a_next', cache_identity='hash-a', prompt_tokens=20000,
+                   recorded_at=1060.0)
+            insert('changed_backend', cache_identity='hash-a', backend='other')
+            _, misses = health_sidecar.check_kv_cache_misses(db_path, wm)
+            self.assertEqual([m['metric_id'] for m in misses], ['client_a_next'])
+            self.assertEqual(misses[0]['prev_prompt_tokens'], 18963)
+            self.assertEqual(misses[0]['cache_identity'], 'hash-a')
+            conn.close()
+
     def test_emit_writes_durable_jsonl_and_enforces_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=600.0, dry_run=True)
@@ -566,6 +594,62 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertTrue(triggered2)
         self.assertEqual(cur_total2, 576540554)
         self.assertEqual(delta_us2, 650000)
+
+    def test_pressure_vmstat_is_fixed_metadata_and_tolerates_missing_counters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'vmstat'
+            path.write_text(
+                'pswpout 123\nworkingset_refault_file 456\ncompact_stall 7\n'
+                'unrelated_counter 999\npgmajfault invalid\noom_kill -1\n'
+            )
+            self.assertEqual(health_sidecar.read_pressure_vmstat(path), {
+                'pswpout': 123, 'workingset_refault_file': 456, 'compact_stall': 7,
+            })
+            self.assertEqual(health_sidecar.read_pressure_vmstat(Path(tmp) / 'absent'), {})
+
+    def test_pressure_vmstat_evidence_does_not_invent_missing_or_reset_deltas(self):
+        evidence = health_sidecar.pressure_vmstat_evidence(
+            {'pswpout': 100, 'compact_stall': 10, 'pgmajfault': 90},
+            {'pswpout': 105, 'compact_stall': 8, 'workingset_refault_file': 42},
+            1.25,
+        )
+        self.assertEqual(evidence['vmstat_delta'], {'pswpout': 5})
+        self.assertEqual(evidence['vmstat']['workingset_refault_file'], 42)
+        self.assertEqual(evidence['vmstat_interval_seconds'], 1.25)
+        self.assertGreater(evidence['page_size_bytes'], 0)
+        self.assertEqual(
+            health_sidecar.pressure_vmstat_evidence({}, {}, 0)['vmstat_delta'], {},
+        )
+
+    def test_psi_watcher_attaches_pretrigger_vmstat_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            with patch.object(health_sidecar, 'STOP_EVENT') as stop, \
+                 patch.object(health_sidecar.os, 'open', return_value=999), \
+                 patch.object(health_sidecar.os, 'write'), \
+                 patch.object(health_sidecar.os, 'close'), \
+                 patch.object(health_sidecar.select, 'poll') as poll, \
+                 patch.object(Path, 'read_text', side_effect=[
+                     'some total=1000000', 'some total=1600000',
+                 ]), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'read_pressure_vmstat', side_effect=[
+                     {'workingset_refault_file': 100, 'compact_stall': 10},
+                     {'workingset_refault_file': 120, 'compact_stall': 12},
+                 ]), \
+                 patch.object(health_sidecar.time, 'monotonic', side_effect=[10.0, 11.0]), \
+                 patch.object(sc, 'emit') as emit:
+                stop.is_set.side_effect = [False, False, True, True]
+                poll.return_value.poll.return_value = [(999, health_sidecar.select.POLLPRI)]
+                sc.watch_memory_psi()
+            emit.assert_called_once()
+            self.assertEqual(emit.call_args.args[:2], ('memory.pressure', 'host-ram'))
+            details = emit.call_args.args[-1]
+            self.assertEqual(details['stall_delta_ms'], 600.0)
+            self.assertEqual(details['vmstat_delta'], {
+                'workingset_refault_file': 20, 'compact_stall': 2,
+            })
+            self.assertEqual(details['vmstat_interval_seconds'], 1.0)
 
     def test_outage_alert_bypasses_advisory_global_spawn_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:

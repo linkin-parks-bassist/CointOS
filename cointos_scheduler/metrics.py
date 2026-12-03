@@ -24,7 +24,7 @@ def _integer(value):
 def _summary(raw):
     """Whitelist persisted fields, including when reading older or externally written records."""
     result = {key: raw.get(key) if isinstance(raw.get(key), str) else None
-              for key in ('id', 'instance', 'backend', 'state')}
+              for key in ('id', 'instance', 'backend', 'state', 'cache_identity')}
     result['state'] = result['state'] or 'unknown'
     result['location'] = raw.get('location') if raw.get('location') in ('local', 'hosted') else None
     result.update({key: _integer(raw.get(key)) for key in TOKENS})
@@ -50,8 +50,9 @@ def _summary(raw):
     return result
 
 
-def new(inference_id=None, instance=None, backend=None, location=None):
+def new(inference_id=None, instance=None, backend=None, location=None, *, cache_identity=None):
     return {'id': inference_id, 'instance': instance, 'backend': backend, 'location': location,
+            'cache_identity': cache_identity,
             'first_output_seconds': None, 'usage': dict.fromkeys(TOKENS), '_buffer': bytearray()}
 
 
