@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import shlex
 import subprocess
 import sys
 import time
@@ -104,13 +105,20 @@ def chat_once(request, state_dir):
         records = []  # An old alert must not silently select an unrelated incident.
     record = records[0] if records else None
     event_id = record['incident'] if record else 'health_chat_' + hashlib.sha256(request['id'].encode()).hexdigest()[:16]
+    send_command = shlex.join([sys.executable, '-m', 'cointos.health_telegram',
+                              '--send-request', request['id'], '--text'])
     prompt = (
         'David is addressing the independent CointOS health responder through Telegram. '
         'Follow his request and retain responsibility for repairs and prevention. '
         'Keep work scoped to CointOS and host health; never access Personal or work directories. '
         'Use the health knowledge tree for prior evidence. Apply safe reversible repairs and verify them. '
-        'Do not launch subagents. Return a concise direct answer for Telegram when this turn finishes; '
-        'the bridge sends your final text automatically. Do not send a duplicate notification. '
+        'Do not launch subagents. Communication is a deliberate act: to send any acknowledgement, '
+        'answer, progress update or failure notice to David, explicitly invoke the shell tool with '
+        f'{send_command} followed by your shell-quoted message. '
+        'This command sends to this request’s originating Telegram chat and returns a delivery receipt. '
+        'Ordinary assistant text, conclusions, hook responses and process completion stay internal. '
+        'Choose purposeful messages for David; never send maintenance-hook chatter. '
+        f'Include incident {event_id} when sending an incident report. '
         'A direct user question requires an answer even when routine autonomous alerts would stay silent.\n\n'
         f'Quoted health report:\n{request["quote"] or "(none)"}\n\n'
         f'David says:\n{request["text"]}\n'
@@ -122,28 +130,30 @@ def chat_once(request, state_dir):
     env = dict(os.environ, KT_ACTOR='cointos-health', COINTOS_HEALTH_DIAGNOSTIC_DEPTH='2')
     process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                cwd=str(state_dir), env=env)
-    answers = []
     for line in process.stdout:
         print(line, end='', flush=True)
         try:
             item = json.loads(line)
         except ValueError:
             continue
-        if item.get('type') == 'text':
-            text = (item.get('part') or {}).get('text')
-            if text:
-                answers.append(text)
         session = item.get('sessionID')
         if session:
             save(Path(state_dir) / 'sessions' / (hashlib.sha256(event_id.encode()).hexdigest() + '.json'),
                  {'incident': event_id, 'session_id': session, 'model': health.DEFAULT_DIAG_MODEL,
                   'summary': request['text'][:120], 'updated_at': time.time(), 'depth': 1,
                   'type': 'operator.telegram', 'target': str(request['chat_id'])})
-    code = process.wait()
-    answer = '\n\n'.join(answers)[-3700:]
-    if code or not answer.strip():
-        answer = 'The health responder failed before completing this reply. Your request is retained; the bridge log contains the failure.'
-    return f'{answer[:3700]}\n\nIncident: {event_id}'
+    return process.wait()
+
+
+def send_request(request_id, text, state_dir=health.DEFAULT_STATE_DIR):
+    """Send only through an explicit agent tool invocation, bound to its request."""
+    if not text.strip():
+        raise ValueError('message must be non-empty')
+    path = Path(state_dir) / 'telegram-inbox' / (hashlib.sha256(request_id.encode()).hexdigest() + '.json')
+    request = json.loads(path.read_text())
+    if request['id'] != request_id:
+        raise ValueError('request identity mismatch')
+    return health.send_telegram(text, chat_id=request['chat_id'], bot=request['bot'])
 
 
 def drain(state_dir=health.DEFAULT_STATE_DIR):
@@ -155,21 +165,20 @@ def drain(state_dir=health.DEFAULT_STATE_DIR):
             return
         for path in sorted((state_dir / 'telegram-inbox').glob('*.json')):
             request = json.loads(path.read_text())
-            if request['status'] == 'done':
+            if request['status'] in ('done', 'failed', 'interrupted'):
                 continue
             if request['status'] == 'pending':
-                health.send_telegram('Got your message. I’m checking it now.', chat_id=request['chat_id'], bot=request['bot'])
                 request['status'] = 'running'
                 save(path, request)
-                request['answer'] = chat_once(request, state_dir)
-                request['status'] = 'answered'
-                save(path, request)
-            elif request['status'] == 'running':
-                request['answer'] = 'The health reply was interrupted. Please reply again so I can continue; your original request is retained.'
-            result = health.send_telegram(request['answer'], chat_id=request['chat_id'], bot=request['bot'])
-            if result.get('ok') or result.get('queued'):
-                request['status'] = 'done'
-                save(path, request)
+                code = chat_once(request, state_dir)
+                request['status'] = 'done' if code == 0 else 'failed'
+                request['exit_code'] = code
+            else:
+                # Interrupted runs and legacy automatically captured answers stay local.
+                # Replaying either could repeat repairs or send unintended transcript text.
+                request['status'] = 'interrupted'
+            request.pop('answer', None)
+            save(path, request)
 
 
 def watch():
@@ -177,7 +186,7 @@ def watch():
     while not health.STOP_EVENT.is_set():
         try:
             collect_once()
-            pending = any(json.loads(path.read_text()).get('status') != 'done'
+            pending = any(json.loads(path.read_text()).get('status') in ('pending', 'running', 'answered')
                           for path in (health.DEFAULT_STATE_DIR / 'telegram-inbox').glob('*.json'))
             if pending and (process is None or process.poll() is not None):
                 # Reuse the diagnostic's independent scope limits while keeping a separate
@@ -198,6 +207,12 @@ def watch():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--drain', action='store_true')
+    parser.add_argument('--send-request', help='Explicitly send a message for this request ID')
+    parser.add_argument('--text', help='Purposeful operator message')
     args = parser.parse_args()
-    if args.drain:
+    if args.send_request:
+        if not args.text:
+            parser.error('--send-request requires --text')
+        print(json.dumps(send_request(args.send_request, args.text)))
+    elif args.drain:
         drain()
