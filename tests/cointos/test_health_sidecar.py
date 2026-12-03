@@ -35,6 +35,9 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(health_sidecar.run_diagnostic({},'diagnose'),0)
             self.assertEqual(launch.call_count,2)
             self.assertIn('github-copilot/sonnet',launch.call_args.args[0])
+            for call in launch.call_args_list:
+                self.assertEqual(call.kwargs['env']['COINTOS_HEALTH_DIAGNOSTIC_DEPTH'], '1')
+                self.assertEqual(len(call.kwargs['pass_fds']), 1)
 
     def test_diagnostic_never_replays_after_tool_attempt(self):
         output=json.dumps({'type':'tool_use','part':{'tool':'shell'}})+'\nError: authentication refused\n'
@@ -43,6 +46,36 @@ class HealthSidecarTests(unittest.TestCase):
              patch.object(health_sidecar.subprocess,'Popen',return_value=process) as launch:
             self.assertEqual(health_sidecar.run_diagnostic({},'diagnose'),1)
             self.assertEqual(launch.call_count,1)
+
+    def test_session_record_is_retained_and_reply_resumes_exact_conversation(self):
+        output = json.dumps({'type': 'text', 'sessionID': 'ses_health',
+                             'part': {'text': 'Repair complete'}}) + '\n'
+        process = type('Process', (), {'stdout': io.StringIO(output), 'wait': lambda self: 0})()
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(health_sidecar, 'DEFAULT_STATE_DIR', Path(tmp)), \
+             patch.object(health_sidecar, 'diagnostic_candidates', return_value=['opencode/gemini-4-neon']), \
+             patch.object(health_sidecar.subprocess, 'Popen', return_value=process):
+            event = {'id': 'health_test', 'type': 'service.down', 'target': 'example', 'summary': 'Example down'}
+            self.assertEqual(health_sidecar.run_diagnostic(event, 'diagnose'), 0)
+            records = health_sidecar.diagnostic_sessions(Path(tmp))
+            self.assertEqual(records[0]['incident'], 'health_test')
+            with patch.object(health_sidecar.subprocess, 'call', return_value=0) as resume:
+                self.assertEqual(health_sidecar.reply_diagnostic('explain the fix', 'health_test', Path(tmp)), 0)
+                self.assertIn('ses_health', resume.call_args.args[0])
+                self.assertEqual(resume.call_args.args[0][-1], 'explain the fix')
+                self.assertEqual(resume.call_args.kwargs['cwd'], tmp)
+                self.assertEqual(resume.call_args.kwargs['env']['KT_ACTOR'], 'cointos-health')
+            with self.assertRaises(ValueError):
+                health_sidecar.reply_diagnostic('hello', 'missing', Path(tmp))
+
+    def test_configured_model_can_precede_discovery_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'controller.json').write_text(json.dumps({'config': {'backends': {
+                'opencode-go/deepseek-v4.1-flash': {'mode': 'opencode', 'location': 'hosted', 'provider': 'opencode-go'}
+            }}}))
+            models = health_sidecar.diagnostic_candidates({}, 'opencode/gemini-4-neon', root / 'state.sqlite3')
+            self.assertEqual(models[0], 'opencode/gemini-4-neon')
 
     def setUp(self):
         # Unit tests must never consult the operator's live responders.
@@ -55,10 +88,52 @@ class HealthSidecarTests(unittest.TestCase):
         self.addCleanup(mirror.stop)
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
+        directory = patch.object(health_sidecar, 'DEFAULT_STATE_DIR', Path(state.name))
+        directory.start()
+        self.addCleanup(directory.stop)
+        depth = patch.dict('os.environ', {'COINTOS_HEALTH_DIAGNOSTIC_DEPTH': '0'})
+        depth.start()
+        self.addCleanup(depth.stop)
         for name in ('DEFAULT_EVENTS_DB', 'DEFAULT_RUNTIME_DB'):
             database = patch.object(health_sidecar, name, Path(state.name) / name)
             database.start()
             self.addCleanup(database.stop)
+
+    def test_diagnostic_allows_one_escalation_and_blocks_recursion(self):
+        for depth in ('0', '1', '2', '-1', 'invalid'):
+            with self.subTest(depth=depth), \
+                 patch.dict('os.environ', {'COINTOS_HEALTH_DIAGNOSTIC_DEPTH': depth}), \
+                 patch.object(health_sidecar, '_run_routed_diagnostic', return_value=0) as route:
+                result = health_sidecar.run_diagnostic({'type': 'memory.pressure', 'target': 'host'}, 'repair')
+                if depth in ('0', '1'):
+                    self.assertEqual(result, 0)
+                    self.assertEqual(route.call_args.args[3]['COINTOS_HEALTH_DIAGNOSTIC_DEPTH'],
+                                     str(int(depth) + 1))
+                    if depth == '1':
+                        self.assertIn('Do not launch another diagnostic', route.call_args.args[1])
+                else:
+                    self.assertEqual(result, 1)
+                    route.assert_not_called()
+
+    def test_diagnostic_coalesces_same_incident_across_event_ids(self):
+        event = dict(id='first', type='memory.pressure', target='host')
+        def run(*args):
+            with patch.object(health_sidecar, '_run_routed_diagnostic') as duplicate:
+                self.assertEqual(health_sidecar.run_diagnostic(dict(event, id='next'), 'repair'), 0)
+                duplicate.assert_not_called()
+                # The one permitted escalation has a separate admission slot.
+                with patch.dict('os.environ', {'COINTOS_HEALTH_DIAGNOSTIC_DEPTH': '1'}):
+                    duplicate.return_value = 0
+                    self.assertEqual(health_sidecar.run_diagnostic(event, 'escalate'), 0)
+                    duplicate.assert_called_once()
+            return 1
+        with patch.object(health_sidecar, '_run_routed_diagnostic', side_effect=run) as route:
+            self.assertEqual(health_sidecar.run_diagnostic(event, 'repair'), 1)
+            self.assertEqual(route.call_count, 1)
+        # Failure releases admission; lock files themselves are retained.
+        with patch.object(health_sidecar, '_run_routed_diagnostic', return_value=0) as route:
+            self.assertEqual(health_sidecar.run_diagnostic(event, 'retry'), 0)
+            route.assert_called_once()
 
     def test_restart_adopts_legacy_scopes_and_rebound_deduplicates(self):
         with tempfile.TemporaryDirectory() as tmp:

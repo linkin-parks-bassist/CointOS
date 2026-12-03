@@ -13,6 +13,7 @@ dependencies = ["aiohttp>=3.10,<4"]
 test = ["pytest>=8", "pytest-xdist>=3"]
 
 [project.scripts]
+health-reply = "cointos.health_reply:main"
 cointos = "cointos.trial:main"
 cointos-console = "cointos.trial:main"
 cointos-trial = "cointos.trial:main"

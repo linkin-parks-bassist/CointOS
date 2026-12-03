@@ -14,6 +14,7 @@ keeping personal setup completely outside the repository.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import logging
@@ -66,7 +67,7 @@ DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
 DEFAULT_BOT = os.environ.get("COINTOS_HEALTH_BOT", str(_CFG.get("bot") or "default"))
 DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local/bin/opencode"))
 DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "opencode-go/deepseek-v4.1-flash"))
-DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or "openai/gpt-6.1-sol"))
+DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or "opencode/gemini-4-neon"))
 
 HEALTH_STREAM = "system.health"
 PROBE_STREAM = "system.health.probe"
@@ -1266,6 +1267,10 @@ def diagnostic_candidates(event, preferred=None, runtime_db=None):
     except (OSError, ValueError, KeyError):
         backends = {name: {'location':'hosted','provider':name.split('/')[0], 'model':name.split('/',1)[1]}
                     for name in (preferred, 'opencode-go/deepseek-v4.1-flash')}
+    # Explicit host preferences may precede the scheduler's discovery snapshot.
+    backends.setdefault(preferred, {'mode': 'opencode', 'location': 'hosted',
+                                   'provider': preferred.split('/')[0],
+                                   'model': preferred.split('/', 1)[-1]})
     failed_backend = (event.get('details') or {}).get('backend')
     try:
         with sqlite3.connect(runtime_db.resolve().as_uri()+'?mode=ro', uri=True, timeout=2) as db:
@@ -1282,20 +1287,99 @@ def diagnostic_candidates(event, preferred=None, runtime_db=None):
     return [first, *alternatives(backends, first, **options)]
 
 
+def diagnostic_sessions(state_dir=DEFAULT_STATE_DIR):
+    directory = Path(state_dir) / "sessions"
+    records = []
+    for path in directory.glob("*.json"):
+        try:
+            record = json.loads(path.read_text())
+            if record.get("session_id"):
+                records.append(record)
+        except (OSError, ValueError):
+            continue
+    return sorted(records, key=lambda item: item.get("updated_at", 0), reverse=True)
+
+
+def reply_diagnostic(text, incident=None, state_dir=DEFAULT_STATE_DIR):
+    records = diagnostic_sessions(state_dir)
+    if incident:
+        records = [item for item in records if item["incident"] == incident]
+    if not records:
+        raise ValueError("No recorded diagnostic conversation. Use health-reply --list to see available incidents.")
+    record = records[0]
+    # Resume the retained conversation with the currently configured model.
+    # No fallback replay is safe once a conversation has performed work.
+    env = dict(os.environ, KT_ACTOR="cointos-health",
+               COINTOS_HEALTH_DIAGNOSTIC_DEPTH=str(record.get("depth", 0) + 1))
+    key = json.dumps([record.get("type"), record.get("target"), record.get("depth", 0)],
+                     separators=(",", ":"))
+    directory = Path(state_dir) / "diagnostic-locks"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / (hashlib.sha256(key.encode()).hexdigest() + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("This diagnostic is still running. Reply after its current turn finishes.") from None
+        return subprocess.call([DEFAULT_OPENCODE_BIN, "run", "--session", record["session_id"],
+                                "--model", DEFAULT_DIAG_MODEL, text], cwd=str(state_dir), env=env,
+                               pass_fds=(lock.fileno(),))
+
+
 def run_diagnostic(event, prompt, preferred=None):
+    """Admit one responder and one escalation per incident, without recursive fan-out."""
+    try:
+        depth = int(os.environ.get("COINTOS_HEALTH_DIAGNOSTIC_DEPTH", "0"))
+    except ValueError:
+        depth = -1
+    if depth not in (0, 1):
+        LOG.error("Diagnostic escalation depth exhausted or invalid; retain the incident with its current responder.")
+        return 1
+    key = json.dumps([event.get("type"), event.get("target"), depth], separators=(",", ":"))
+    lock_dir = DEFAULT_STATE_DIR / "diagnostic-locks"
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Keep lock files: unlinking one would let contenders lock different inodes.
+    with (lock_dir / (hashlib.sha256(key.encode()).hexdigest() + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            LOG.warning("Diagnostic already active for %s:%s at depth %d; coalescing.",
+                        event.get("type"), event.get("target"), depth)
+            return 0
+        env = dict(os.environ, COINTOS_HEALTH_DIAGNOSTIC_DEPTH=str(depth + 1))
+        role = ("You are the first responder; at most one escalation is allowed."
+                if depth == 0 else
+                "You are the escalation responder. Do not launch another diagnostic or escalation. "
+                "Continue repair here and retain any unresolved obligations.")
+        return _run_routed_diagnostic(event, role + "\n\n" + prompt, preferred, env, lock.fileno())
+
+
+def _run_routed_diagnostic(event, prompt, preferred, env, lock_fd):
     """A bootstrap error tries another routed model; useful output forbids replay."""
     rejected_providers = set()
     for model in diagnostic_candidates(event, preferred):
         provider = model.split('/')[0]
         if provider in rejected_providers:continue
         process = subprocess.Popen([DEFAULT_OPENCODE_BIN,'run','--format','json','--model',model,prompt],
-                                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+                                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env,
+                                   pass_fds=(lock_fd,))
         usable = False
         errors = []
         for line in process.stdout:
             print(line, end='', flush=True)
             try:
                 record = json.loads(line)
+                session_id = record.get('sessionID') or (record.get('part') or {}).get('sessionID')
+                if session_id and event.get('id'):
+                    directory = DEFAULT_STATE_DIR / 'sessions'
+                    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    # Hash the filename so externally supplied event IDs cannot escape it.
+                    path = directory / (hashlib.sha256(event['id'].encode()).hexdigest() + '.json')
+                    temporary = path.with_suffix(f'.{os.getpid()}.tmp')
+                    temporary.write_text(json.dumps({'incident': event['id'], 'session_id': session_id,
+                        'model': model, 'summary': event.get('summary', ''), 'updated_at': time.time(),
+                        'type': event.get('type'), 'target': event.get('target'),
+                        'depth': int(env.get('COINTOS_HEALTH_DIAGNOSTIC_DEPTH', '1')) - 1}))
+                    temporary.replace(path)
                 kind = record.get('type')
                 if kind == 'error':errors.append(str(record.get('error',record)))
                 elif kind in ('text','reasoning'):
@@ -1706,7 +1790,7 @@ class HealthSidecar:
             "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
             "A clean systemd stop is not authorization for maintenance. Never suppress an outage because another agent or benchmark stopped a service. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
-            "5. Escalation policy: you are the first-responder triage agent. If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — IMMEDIATELY escalate through the model router by running:\n"
+            "5. Escalation policy: the first responder may launch one escalation; the escalation responder must continue repair without launching further diagnostics. Same-incident concurrent launches are coalesced by the runner. If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — the first responder must IMMEDIATELY escalate through the model router by running:\n"
             f"   {escalation_cmd} \"<concise handoff: alert, findings, evidence, and what needs fixing>\"\n"
             f"   (run it from {self.state_dir} so it keeps the health knowledge tree and never touches private personal/work dirs).\n"
             "   If escalation fails authentication, retain the incident and continue safe reversible diagnosis/repair with the first responder. A failed escalation is not proof that the underlying incident requires operator intervention. Verify the selected provider credential source and worker isolation before asking for another login; never print credentials. If no safe repair is available, report the specific remaining blocker once.\n"
@@ -1714,6 +1798,8 @@ class HealthSidecar:
             f"   Send a qualifying report via:\n"
             f"   {notify_cmd} \"<2-3 short lines: what broke + what action is needed>\""
         )
+        prompt += (f"\nInclude incident {event['id']} in any report. The operator can reply with "
+                   f"health-reply --incident {event['id']} \"their message\".\n")
         log_dir = self.state_dir / "diag-logs"
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         log_path = log_dir / f"{int(time.time())}-{event['type'].replace('.', '_')}.log"
@@ -2262,6 +2348,9 @@ def main() -> None:
     parser.add_argument("--notify-telegram", metavar="TEXT", help="Send a concise alert via configured messenger and exit")
     parser.add_argument("--run-diagnostic", metavar="EVENT", help="Run a diagnostic with first-response router fallback")
     parser.add_argument("--diagnostic-prompt", help="Diagnostic task text")
+    parser.add_argument("--reply", metavar="TEXT", help="Reply to a retained diagnostic conversation")
+    parser.add_argument("--incident", help="Incident ID for --reply (default: most recent)")
+    parser.add_argument("--list-conversations", action="store_true", help="List replyable health incidents")
     parser.add_argument("--preferred-model", help="Preferred routed diagnostic backend")
     args = parser.parse_args()
 
@@ -2271,6 +2360,15 @@ def main() -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
+    if args.list_conversations:
+        for record in diagnostic_sessions():
+            print(f"{record['incident']}  {record['model']}  {record.get('summary', '')}")
+        return
+    if args.reply:
+        try:
+            raise SystemExit(reply_diagnostic(args.reply, args.incident))
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.notify_telegram:
         res = send_telegram(args.notify_telegram)
         print(json.dumps({"ok": bool(res.get("ok"))}))
