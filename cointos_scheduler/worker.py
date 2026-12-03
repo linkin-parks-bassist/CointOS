@@ -247,6 +247,9 @@ def settings(instance, url, credential, config):
             'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled',
             'agents': {'build': {'system': NATIVE_HARNESS}, 'compaction': {'model': model_ref}},
         }
+        if config.get('native_credentials') and backend['provider'] == 'openai':
+            value['plugins'].append({'package': str(Path(__file__).with_name('native_credentials_plugin')),
+                                     'options': {'role': 'worker', 'url': url + '/instances/' + instance['id'] + '/credential'}})
         if isinstance(backend.get('provider_config'), dict):
             value['providers'] = {backend['provider']: backend['provider_config']}
         return value
@@ -641,14 +644,24 @@ def recover_with_input_admission(root, ident, url, password, session, active_inj
         raise outcome[0]
 
 
-def _setup_native_session(root, ident, instance, server_url, password, config=None):
+def _setup_native_credentials(root, ident, instance, config):
     if config is not None:
         backend = config['backends'][instance['backend']]
         if backend.get('mode') == 'opencode' and backend.get('source_db'):
             from . import discovery
             worker_db = root / 'instances' / ident / 'data/opencode/opencode.db'
-            baseline = discovery.credential_baseline(backend['source_db'], backend['provider'])
+            frozen = instance.get('credential_sync') or {}
+            selected_id = frozen.get('id') if frozen.get('source_db') == backend['source_db'] and frozen.get('provider') == backend['provider'] else None
+            baseline = discovery.credential_baseline(backend['source_db'], backend['provider'], selected_id)
+            if selected_id and not baseline:
+                raise discovery.CredentialAccountMismatch('selected credential account is unavailable')
             credential_id = (baseline or {}).get('id')
+            if config.get('native_credentials') and backend['provider'] == 'openai' and baseline:
+                from . import native_credentials
+                row = discovery._selected_row(discovery._credential_rows(backend['source_db'], 'openai', credential_id), credential_id)
+                value = json.loads(row['value'])
+                native_credentials.resolve(config, {**instance, 'credential_sync': baseline}, value.get('metadata', {}).get('clientID'))
+                baseline = discovery.credential_baseline(backend['source_db'], backend['provider'], credential_id)
             discovery.sync_credential(
                 backend['source_db'], worker_db, backend['provider'], credential_id=credential_id
             )
@@ -661,6 +674,10 @@ def _setup_native_session(root, ident, instance, server_url, password, config=No
                 else:
                     current.pop('credential_sync', None)
                 store.put(db, 'instances', ident, current)
+
+
+def _setup_native_session(root, ident, instance, server_url, password, config=None):
+    _setup_native_credentials(root, ident, instance, config)
     try:
         native(server_url, password, 'session/' + instance['session'], timeout=DEFAULT_CONTROL_TIMEOUT)
     except urllib.error.HTTPError as error:
@@ -761,6 +778,8 @@ def work(root, ident):
                 max_retry_seconds = float(config.get('max_retry_seconds', 30.0))
                 url = controller.get('url') or os.environ.get('COINTOS_SCHEDULER_URL')
                 credential = os.environ['COINTOS_SCHEDULER_INSTANCE_TOKEN']
+                # Refresh and seed before native plugins can inspect old copied tokens.
+                _setup_native_credentials(root, ident, instance, config)
                 process, server_url, env = launch(directory, instance, config, url, credential)
             except Exception as error:
                 boot_attempts += 1

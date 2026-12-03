@@ -1433,6 +1433,23 @@ async def handle(request):
             return web.json_response({'ok': True, 'version': '0.1.0'})
         if request.path == '/v1/chat/completions':
             return await inference(request, service)
+        credential_parts = request.path.strip('/').split('/')
+        if len(credential_parts) == 3 and credential_parts[0] == 'instances' and credential_parts[2] == 'credential' and request.method == 'POST':
+            ident = credential_parts[1]
+            if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + instance_token(service, ident)):
+                raise web.HTTPUnauthorized()
+            with contextlib.closing(store.connect(service['root'])) as db:
+                instance = store.require(db, 'instances', ident)
+            if instance['state'] in ('deleted', 'stopped', 'complete', 'exhausted'):
+                raise web.HTTPForbidden(text='execution is unavailable')
+            from . import native_credentials
+            body = await request.json()
+            try:
+                value = await asyncio.to_thread(native_credentials.resolve, service['config'], instance, body.get('clientID'))
+            except Exception:
+                # Provider errors and source credentials never enter HTTP diagnostics.
+                raise web.HTTPServiceUnavailable(text='canonical credential source unavailable') from None
+            return web.json_response(value, headers={'Cache-Control': 'no-store'})
         if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + service['token']):
             raise web.HTTPUnauthorized()
         parts = request.path.strip('/').split('/')
