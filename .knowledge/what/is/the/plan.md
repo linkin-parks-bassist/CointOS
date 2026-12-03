@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T23:51:45+00:00"
+revised_at: "2026-12-03T00:07:01+00:00"
 ---
 
-Qualify stock OpenCode 2.4.3 before considering custom patches; how/does/the/opencode/oauth/refresh/authority/work.md owns the inspected upstream changes and unresolved cross-database refresh problem. Preserve live sessions and prefer supported upstream integration. Then qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
+Resolve David's scope decision before further credential rollout: disable the new live source/delegation configuration or complete quiet-worker migration through stock OpenCode APIs. Preserve native sessions and pause holds. Then qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
