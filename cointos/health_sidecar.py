@@ -597,17 +597,199 @@ def process_io_evidence(before: dict, after: dict, elapsed: float) -> dict:
     }
 
 
-def read_meminfo() -> dict[str, int]:
-    """Return MemTotal, MemAvailable, SwapTotal, SwapFree in KiB."""
+def read_meminfo(path: Path = Path("/proc/meminfo")) -> dict[str, int]:
+    """Return selected /proc/meminfo gauges in KiB."""
+    wanted = {
+        "MemTotal", "MemFree", "MemAvailable", "Cached",
+        "AnonPages", "SwapTotal", "SwapFree", "GPUActive",
+    }
     out: dict[str, int] = {}
     try:
-        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             parts = line.split()
-            if len(parts) >= 2 and parts[0].rstrip(":") in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+            if len(parts) >= 2 and parts[0].rstrip(":") in wanted:
                 out[parts[0].rstrip(":")] = int(parts[1])
-    except OSError:
+    except (OSError, ValueError):
         pass
     return out
+
+
+def _meminfo_summary_gib(mem: dict[str, int]) -> dict[str, float]:
+    """Convert selected KiB meminfo gauges into bounded GiB figures."""
+    summary: dict[str, float] = {}
+    for key, field in (
+        ("MemAvailable", "mem_available_gib"),
+        ("MemFree", "mem_free_gib"),
+        ("AnonPages", "anon_pages_gib"),
+        ("Cached", "cached_gib"),
+        ("GPUActive", "gpu_active_gib"),
+    ):
+        if key in mem:
+            summary[field] = round(mem[key] / (1024 * 1024), 2)
+    if "SwapTotal" in mem and "SwapFree" in mem:
+        summary["swap_used_gib"] = round(
+            max(0, mem["SwapTotal"] - mem["SwapFree"]) / (1024 * 1024), 2,
+        )
+    return summary
+
+
+def read_halogen_kfd_snapshot(
+    proc: Path = Path("/proc"),
+    kfd_proc: Path = Path("/sys/class/kfd/kfd/proc"),
+    *,
+    limit: int = 4096,
+    max_comms: int = 5,
+    max_engines: int = 4,
+    max_kfd_stats: int = 8,
+) -> dict:
+    """Capture bounded comm-aggregated RSS and Halogen/KFD eviction state.
+
+    Reads only fixed kernel metadata (/proc/<pid>/stat, /proc/<pid>/status for
+    flash_serve, and /sys/class/kfd/kfd/proc/<pid>/stats_*/evicted_ms). Never
+    reads argv, environment, cwd, maps, or user files.
+    """
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError):
+        page_size = 4096
+    comm_totals: dict[str, list[int]] = {}  # comm -> [count, rss_bytes]
+    engine_pids: list[int] = []
+    examined = 0
+    skipped = 0
+    truncated = False
+    try:
+        with os.scandir(proc) as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                if examined >= limit:
+                    truncated = True
+                    break
+                examined += 1
+                pid = int(entry.name)
+                try:
+                    stat = (proc / entry.name / "stat").read_text(encoding="utf-8")
+                    lparen = stat.index("(")
+                    rparen = stat.rindex(")")
+                    comm = stat[lparen + 1:rparen][:64]
+                    fields = stat[rparen + 2:].split()
+                    rss_pages = int(fields[21]) if len(fields) > 21 else 0
+                    if rss_pages < 0:
+                        raise ValueError("negative rss")
+                except (OSError, ValueError, IndexError):
+                    skipped += 1
+                    continue
+                if comm == "flash_serve" and len(engine_pids) < max_engines:
+                    engine_pids.append(pid)
+                if comm and rss_pages > 0:
+                    bucket = comm_totals.get(comm)
+                    rss_bytes = rss_pages * page_size
+                    if bucket is None:
+                        comm_totals[comm] = [1, rss_bytes]
+                    else:
+                        bucket[0] += 1
+                        bucket[1] += rss_bytes
+    except OSError:
+        return {"halogen": [], "top_rss_comms": [], "examined": 0, "unavailable": True}
+
+    halogen: list[dict] = []
+    for pid in engine_pids:
+        row: dict[str, Any] = {"pid": pid}
+        try:
+            for line in (proc / str(pid) / "status").read_text(encoding="utf-8").splitlines():
+                if line.startswith("State:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        row["state"] = parts[1]
+                else:
+                    for prefix, out_key in (
+                        ("VmRSS:", "rss_gib"),
+                        ("RssFile:", "rss_file_gib"),
+                        ("RssAnon:", "rss_anon_gib"),
+                        ("VmSwap:", "swap_gib"),
+                    ):
+                        if line.startswith(prefix):
+                            parts = line.split()
+                            if len(parts) >= 2:
+                                val = int(parts[1])
+                                if val >= 0:
+                                    row[out_key] = round(val / (1024 * 1024), 2)
+        except (OSError, ValueError):
+            pass
+        kfd_dir = kfd_proc / str(pid)
+        try:
+            evicted_total = 0
+            found_kfd = False
+            with os.scandir(kfd_dir) as kentries:
+                checked = 0
+                for kentry in kentries:
+                    if not kentry.name.startswith("stats_"):
+                        continue
+                    if checked >= max_kfd_stats:
+                        break
+                    checked += 1
+                    try:
+                        val = int((kfd_dir / kentry.name / "evicted_ms").read_text(encoding="ascii").strip())
+                        if val >= 0:
+                            evicted_total += val
+                            found_kfd = True
+                    except (OSError, ValueError):
+                        continue
+            if found_kfd:
+                row["kfd_evicted_ms"] = evicted_total
+        except OSError:
+            pass
+        halogen.append(row)
+
+    ranked = sorted(
+        (
+            {"comm": comm, "count": count, "rss_gib": round(rss_bytes / (1024 ** 3), 2)}
+            for comm, (count, rss_bytes) in comm_totals.items()
+        ),
+        key=lambda item: item["rss_gib"],
+        reverse=True,
+    )[:max(0, max_comms)]
+    return {
+        "halogen": halogen,
+        "top_rss_comms": ranked,
+        "examined": examined,
+        "skipped": skipped,
+        "truncated": truncated,
+    }
+
+
+def probe_halogen_control_info(health_url: str = DEFAULT_HALOGEN_URL, timeout: float = 2.0) -> dict | None:
+    """Query Halogen's non-serialized /control info endpoint for active op metadata."""
+    try:
+        base = health_url.rsplit("/health", 1)[0] if health_url.endswith("/health") else health_url.rstrip("/")
+        req = urllib.request.Request(
+            f"{base}/control",
+            data=b'{"op":"info"}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read(16384).decode("utf-8", errors="replace"))
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            return None
+        out: dict[str, Any] = {}
+        if isinstance(result.get("epoch"), str):
+            out["epoch"] = result["epoch"][:64]
+        if isinstance(result.get("owners"), list):
+            out["owner_count"] = len(result["owners"])
+        if isinstance(result.get("resident_state_bytes"), int):
+            out["resident_state_bytes"] = result["resident_state_bytes"]
+        op = result.get("control_operation")
+        if isinstance(op, dict):
+            out["control_operation"] = {
+                k: op[k] for k in ("op", "phase", "age_seconds") if k in op
+            }
+        else:
+            out["control_operation"] = None
+        return out
+    except Exception:
+        return None
 
 
 def find_process_rss_mb(match_substr: str) -> list[tuple[int, float, str]]:
@@ -2003,12 +2185,32 @@ class HealthSidecar:
                 since = self._unresponsive_since.setdefault(name, now)
                 elapsed = now - since
                 if elapsed >= self.unresponsive_seconds:
+                    details: dict[str, Any] = {
+                        "url": url,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "error": info,
+                    }
+                    if name == "halogen":
+                        mem_summary = _meminfo_summary_gib(read_meminfo())
+                        if mem_summary:
+                            details["meminfo"] = mem_summary
+                        vm = read_pressure_vmstat()
+                        if vm:
+                            details["vmstat"] = {
+                                k: vm[k]
+                                for k in ("compact_stall", "workingset_refault_file", "pgmajfault", "pgsteal_kswapd", "oom_kill")
+                                if k in vm
+                            }
+                        details["kfd_memory"] = read_halogen_kfd_snapshot()
+                        ctrl_info = probe_halogen_control_info(url)
+                        if ctrl_info is not None:
+                            details["control_info"] = ctrl_info
                     ev = self.emit(
                         "service.unresponsive",
                         name,
                         "critical",
                         f"{name} unresponsive or pipeline flex failed for {int(elapsed)}s ({info})",
-                        {"url": url, "elapsed_seconds": round(elapsed, 1), "error": info},
+                        details,
                     )
                     if ev:
                         emitted.append(ev)
@@ -2238,6 +2440,13 @@ class HealthSidecar:
                             avail_gb = round(mem["MemAvailable"] / (1024 * 1024), 2) if "MemAvailable" in mem else None
                             swap_used_gb = round((mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / (1024 * 1024), 2)
                             details = {"psi": psi_txt, "mem_available_gib": avail_gb, "swap_used_gib": swap_used_gb}
+                            for key, field in (
+                                ("AnonPages", "anon_pages_gib"),
+                                ("Cached", "cached_gib"),
+                                ("GPUActive", "gpu_active_gib"),
+                            ):
+                                if key in mem:
+                                    details[field] = round(mem[key] / (1024 * 1024), 2)
                             details["zone_watermarks"] = {
                                 "before": zones_before, "after": zones_after,
                             }
@@ -2254,6 +2463,7 @@ class HealthSidecar:
                             details.update(process_io_evidence(
                                 io_before, io_after, time.monotonic() - io_started,
                             ))
+                            details["kfd_memory"] = read_halogen_kfd_snapshot()
                             self.emit(
                                 "memory.pressure",
                                 "host-ram",

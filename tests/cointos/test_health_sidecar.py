@@ -735,6 +735,11 @@ class HealthSidecarTests(unittest.TestCase):
                      {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 100}}},
                      {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 2100}}},
                  ])), \
+                 patch.object(health_sidecar, 'read_halogen_kfd_snapshot', return_value={
+                     'halogen': [{'pid': 99, 'rss_file_gib': 51.0, 'kfd_evicted_ms': 1234}],
+                     'top_rss_comms': [{'comm': 'vivado', 'count': 4, 'rss_gib': 12.0}],
+                     'examined': 10, 'skipped': 0, 'truncated': False,
+                 }) as kfd_snap, \
                  patch.object(health_sidecar.time, 'monotonic', side_effect=[10.0, 10.0, 11.0, 11.0]), \
                  patch.object(sc, 'emit') as emit:
                 stop.is_set.side_effect = [False, False, True, True]
@@ -746,6 +751,8 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(details['stall_delta_ms'], 600.0)
             self.assertEqual(zones.call_count, 2)
             self.assertEqual(buddy.call_count, 2)
+            kfd_snap.assert_called_once_with()
+            self.assertEqual(details['kfd_memory']['halogen'][0]['kfd_evicted_ms'], 1234)
             # Pre-trigger zone/buddy baselines precede slower process scanning.
             self.assertEqual(order, ['vmstat', 'zones', 'buddy', 'io', 'zones', 'buddy', 'vmstat', 'io'])
             self.assertEqual(details['zone_watermarks'], {
@@ -777,12 +784,14 @@ class HealthSidecarTests(unittest.TestCase):
                      patch.object(health_sidecar, 'read_process_io', return_value={}), \
                      patch.object(health_sidecar, 'read_pressure_zones', return_value={}) as zones, \
                      patch.object(health_sidecar, 'read_pressure_buddyinfo', return_value={}) as buddy, \
+                     patch.object(health_sidecar, 'read_halogen_kfd_snapshot', return_value={}) as kfd_snap, \
                      patch.object(sc, 'emit') as emit:
                     stop.is_set.side_effect = [False, False, True, True]
                     poll.return_value.poll.return_value = ready
                     sc.watch_memory_psi()
                 zones.assert_called_once_with()
                 buddy.assert_called_once_with()
+                kfd_snap.assert_not_called()
                 emit.assert_not_called()
 
     def test_outage_alert_bypasses_advisory_global_spawn_cooldown(self):

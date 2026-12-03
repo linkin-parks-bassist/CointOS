@@ -1,0 +1,193 @@
+"""Bounded Halogen/KFD and comm-aggregated RSS attribution evidence tests."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cointos import health_sidecar
+
+
+def _stat_line(pid: int, comm: str, rss_pages: int) -> str:
+    # Fields after ')': 0=state, 1=ppid, ..., 21=rss
+    fields = ["R", "1"] + ["0"] * 19 + [str(rss_pages)]
+    return f"{pid} ({comm}) " + " ".join(fields)
+
+
+class HalogenKfdEvidenceTests(unittest.TestCase):
+    def test_read_meminfo_captures_anon_cached_and_gpu_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            memfile = Path(tmp) / "meminfo"
+            memfile.write_text(
+                "MemTotal:       129458564 kB\n"
+                "MemFree:         2521568 kB\n"
+                "MemAvailable:   57654084 kB\n"
+                "Cached:         55091224 kB\n"
+                "AnonPages:      47405852 kB\n"
+                "SwapTotal:       8388604 kB\n"
+                "SwapFree:           1440 kB\n"
+                "GPUActive:      54974524 kB\n",
+                encoding="utf-8",
+            )
+            parsed = health_sidecar.read_meminfo(memfile)
+            self.assertEqual(parsed["AnonPages"], 47405852)
+            self.assertEqual(parsed["Cached"], 55091224)
+            self.assertEqual(parsed["GPUActive"], 54974524)
+            summary = health_sidecar._meminfo_summary_gib(parsed)
+            self.assertEqual(summary["anon_pages_gib"], 45.21)
+            self.assertEqual(summary["cached_gib"], 52.54)
+            self.assertEqual(summary["gpu_active_gib"], 52.43)
+            self.assertEqual(summary["swap_used_gib"], 8.0)
+
+    def test_kfd_snapshot_reads_only_bounded_metadata_and_aggregates_comms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "proc"
+            kfd = Path(tmp) / "kfd"
+            proc.mkdir()
+            kfd.mkdir()
+            # 1 GiB = 262144 pages of 4096 bytes
+            pages_per_gib = 262144
+            # Engine process: flash_serve
+            eng = proc / "100"
+            eng.mkdir()
+            (eng / "stat").write_text(_stat_line(100, "flash_serve", 52 * pages_per_gib))
+            (eng / "status").write_text(
+                "Name:\tflash_serve\n"
+                "State:\tR (running)\n"
+                "VmRSS:\t54525952 kB\n"
+                "RssAnon:\t715196 kB\n"
+                "RssFile:\t53276960 kB\n"
+                "VmSwap:\t185016 kB\n"
+            )
+            (eng / "cmdline").write_text("should-never-be-read")
+            stats_dir = kfd / "100" / "stats_65183"
+            stats_dir.mkdir(parents=True)
+            (stats_dir / "evicted_ms").write_text("2199488\n")
+
+            # Competing workload: 3 processes with identical comm
+            for pid in (201, 202, 203):
+                pdir = proc / str(pid)
+                pdir.mkdir()
+                (pdir / "stat").write_text(_stat_line(pid, "vivado", 10 * pages_per_gib))
+                (pdir / "cmdline").write_text("secret-project-path")
+
+            # Vanished process directory (no stat file)
+            (proc / "999").mkdir()
+
+            accessed: list[str] = []
+            real_read = Path.read_text
+
+            def audited_read(path, *args, **kwargs):
+                accessed.append(path.name)
+                return real_read(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", audited_read), \
+                 patch.object(health_sidecar.os, "sysconf", return_value=4096):
+                snap = health_sidecar.read_halogen_kfd_snapshot(proc, kfd)
+
+            self.assertEqual(set(accessed), {"stat", "status", "evicted_ms"})
+            self.assertEqual(accessed.count("status"), 1)
+            self.assertEqual(snap["skipped"], 1)
+            self.assertFalse(snap["truncated"])
+            self.assertEqual(len(snap["halogen"]), 1)
+            self.assertEqual(snap["halogen"][0], {
+                "pid": 100,
+                "state": "R",
+                "rss_gib": 52.0,
+                "rss_anon_gib": 0.68,
+                "rss_file_gib": 50.81,
+                "swap_gib": 0.18,
+                "kfd_evicted_ms": 2199488,
+            })
+            self.assertEqual(snap["top_rss_comms"], [
+                {"comm": "flash_serve", "count": 1, "rss_gib": 52.0},
+                {"comm": "vivado", "count": 3, "rss_gib": 30.0},
+            ])
+
+            capped = health_sidecar.read_halogen_kfd_snapshot(proc, kfd, limit=2)
+            self.assertTrue(capped["truncated"])
+            self.assertEqual(capped["examined"], 2)
+            self.assertTrue(health_sidecar.read_halogen_kfd_snapshot(proc / "missing")["unavailable"])
+
+    def test_probe_halogen_control_info_extracts_bounded_op(self):
+        payload = json.dumps({
+            "result": {
+                "epoch": "abc123",
+                "owners": ["cointel:a", "cointel:b"],
+                "resident_state_bytes": 59768832,
+                "control_operation": {
+                    "op": "prefill", "phase": "generating", "age_seconds": 233.1,
+                    "extra_ignored": "x",
+                },
+            },
+        }).encode("utf-8")
+        with patch.object(health_sidecar.urllib.request, "urlopen", return_value=io.BytesIO(payload)) as mock_open:
+            info = health_sidecar.probe_halogen_control_info("http://127.0.0.1:8731/health")
+        req = mock_open.call_args.args[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:8731/control")
+        self.assertEqual(info, {
+            "epoch": "abc123",
+            "owner_count": 2,
+            "resident_state_bytes": 59768832,
+            "control_operation": {"op": "prefill", "phase": "generating", "age_seconds": 233.1},
+        })
+        with patch.object(health_sidecar.urllib.request, "urlopen", side_effect=TimeoutError):
+            self.assertIsNone(health_sidecar.probe_halogen_control_info())
+
+    def test_halogen_unresponsive_event_attaches_kfd_and_control_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                events_db=Path(tmp) / "events.sqlite3",
+                runtime_db=Path(tmp) / "runtime.sqlite3",
+                unresponsive_seconds=60.0,
+                dry_run=True,
+            )
+            sc._unresponsive_since["halogen"] = 100.0
+            with patch.object(health_sidecar.time, "time", return_value=190.0), \
+                 patch.object(health_sidecar, "_read_token", return_value="tok"), \
+                 patch.object(health_sidecar, "probe_http", side_effect=[
+                     (True, "HTTP 200"), (True, "HTTP 200"), (False, "timed out"),
+                 ]), \
+                 patch.object(health_sidecar, "flex_events_pipeline", return_value=(True, "ok")), \
+                 patch.object(health_sidecar, "find_process_state", return_value=[]), \
+                 patch.object(health_sidecar, "check_stuck_deliveries", return_value=[]), \
+                 patch.object(health_sidecar, "check_hanging_requests", return_value=[]), \
+                 patch.object(health_sidecar, "check_stalled_inference", return_value=[]), \
+                 patch.object(health_sidecar, "check_runtime_push_status", return_value=(True, "ok")), \
+                 patch.object(health_sidecar, "check_kv_cache_misses", return_value=(0, [])), \
+                 patch.object(health_sidecar, "read_meminfo", return_value={
+                     "MemTotal": 129458564, "MemAvailable": 57654084,
+                     "AnonPages": 47405852, "Cached": 55091224,
+                     "SwapTotal": 8388604, "SwapFree": 1440,
+                 }), \
+                 patch.object(health_sidecar, "read_pressure_vmstat", return_value={
+                     "compact_stall": 330997, "workingset_refault_file": 441493209,
+                     "pgmajfault": 96249774, "pgsteal_kswapd": 1285417459, "oom_kill": 1,
+                 }), \
+                 patch.object(health_sidecar, "read_halogen_kfd_snapshot", return_value={
+                     "halogen": [{"pid": 1116564, "rss_file_gib": 50.8, "kfd_evicted_ms": 1799725}],
+                     "top_rss_comms": [{"comm": "vivado", "count": 15, "rss_gib": 30.3}],
+                     "examined": 500, "skipped": 0, "truncated": False,
+                 }), \
+                 patch.object(health_sidecar, "probe_halogen_control_info", return_value={
+                     "control_operation": {"op": "prefill", "phase": "generating", "age_seconds": 233.0},
+                 }), \
+                 patch.object(health_sidecar, "find_process_rss_mb", return_value=[]), \
+                 patch.object(health_sidecar, "check_push_lag", return_value=None), \
+                 patch.object(health_sidecar, "DEFAULT_MESSENGER_TOKEN_FILE", Path(tmp) / "absent"), \
+                 patch.object(sc, "emit", wraps=sc.emit) as emit:
+                sc.run_probes()
+            unresp = [c for c in emit.call_args_list if c.args[:2] == ("service.unresponsive", "halogen")]
+            self.assertEqual(len(unresp), 1)
+            details = unresp[0].args[4]
+            self.assertEqual(details["error"], "timed out")
+            self.assertEqual(details["meminfo"]["anon_pages_gib"], 45.21)
+            self.assertEqual(details["kfd_memory"]["halogen"][0]["kfd_evicted_ms"], 1799725)
+            self.assertEqual(details["kfd_memory"]["top_rss_comms"][0]["comm"], "vivado")
+            self.assertEqual(details["control_info"]["control_operation"]["op"], "prefill")
+
+
+if __name__ == "__main__":
+    unittest.main()
