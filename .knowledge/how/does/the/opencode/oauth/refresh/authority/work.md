@@ -1,12 +1,14 @@
 ---
 status: green
-revised_at: "2026-12-03T00:42:32+00:00"
+revised_at: "2026-12-03T02:13:10+00:00"
 ---
 
-No custom OAuth authority or credential-delegation plugin is enabled. Managed workers use stock OpenCode's selected-credential copy and compare-and-swap reconciliation, as described in how/does/opencode/model/discovery/work.md. Those guards prevent stale overwrites; they do not serialize refreshes across isolated native databases.
+No custom OAuth authority or credential-delegation plugin is enabled. Managed workers copy the selected credential into isolated native databases and reconcile changes using compare-and-swap; how/does/opencode/model/discovery/work.md owns those mechanics. These guards prevent stale overwrites but do not coordinate concurrent refreshes across independent workers.
 
-The installed executable is official OpenCode 2.4.3, installed through `opencode upgrade 2.4.3`. Existing processes retain their loaded executable until replaced. Upstream 2.4.3 addresses ChatGPT account registration/reconnection; the credential implementation inspected across 2.4.1–2.4.4 does not resolve independently copied refresh credentials. The expired/revoked wording can represent `invalid_grant` and does not establish that David's sign-in expired.
+The installed executable is official OpenCode 2.4.3. Existing processes retain their loaded executable until replaced. The expired/revoked error can represent credential refusal and does not establish that David’s working ChatGPT sign-in expired.
 
-David chose routing around unusable first responses. The router's approved alternative chain is consumed before any useful output or tool attempt; it does not require another credential service, patched native executable or plugin. how/does/the/model/router/recover/from/an/unusable/first/response.md owns that behavior.
+David reports that fresh OpenCode sessions work and this failure occurs only in spawned ephemera. After stopping Akhe and Jesgus on 3 December 2026, read-only comparisons found their selected OpenAI credential IDs, revisions and complete values equal to the main OpenCode store; the shared access-token expiry was still in the future. No secret values were printed or recorded. This later snapshot cannot establish what credentials or cached state the failed requests used. A stale copy or refresh race is therefore a possible mechanism, not a verified cause of this occurrence.
 
-The older `oauth_authority.py`, `plugins/oauth-authority` and refresh-only-hook patch are undeployed prototype evidence. They must not be treated as installed infrastructure. Native divergence is not approved; inspect official updates and supported APIs before considering patches.
+First-response fallback, described in how/does/the/model/router/recover/from/an/unusable/first/response.md, handles failed startup without repairing OpenAI authentication. It must not be represented as preventing the sign-in failure. GitHub Copilot is work-only under global:how/to/use/github/copilot/with/opencode.md; falling back to it for AoE is a policy violation.
+
+The root cause is unresolved because request-time credential identity and native state were not captured before recovery and shutdown. The next check is a controlled comparison of ordinary and managed native startup using the same selected account, binary and current credential, observing only credential identity/equality, expiry, selection and request outcome. Preserve existing working authentication and user holds. Native divergence is not approved; inspect supported APIs before considering patches. The older oauth_authority.py, plugins/oauth-authority and refresh-only-hook patch remain undeployed prototypes.

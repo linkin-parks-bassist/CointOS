@@ -1,7 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-03T00:50:11+00:00"
+revised_at: "2026-12-03T02:13:55+00:00"
 ---
+
+Enforce GitHub Copilot’s work-only boundary across explicit routing, fallback and diagnostics, following global:how/to/use/github/copilot/with/opencode.md. Preserve the AoE stop requirement in what/is/the/stop/requirement/for/the/aoe/agent/branch.md.
+
+Diagnose why spawned ephemera receive ChatGPT sign-in refusal while David’s fresh OpenCode sessions work. Compare managed and ordinary native credential selection and request-time state without resetting working authentication; how/does/the/opencode/oauth/refresh/authority/work.md owns the verified evidence and limits. First-response fallback does not satisfy this repair.
 
 Qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
 
