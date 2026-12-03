@@ -48,6 +48,12 @@ class TransportRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = dbs.initialize(temporary)
             event, delivery = _setup_root(root, receipt_stream='receipts')
+            with dbs.transaction(root) as db:
+                sink=dbs.require(db,'sinks','out')
+                sink['receipt_type']='telegram.message.delivered'
+                dbs.put(db,'sinks','out',sink)
+                dbs.put(db,'subscriptions','sent-copy',{'id':'sent-copy','stream':'receipts',
+                    'type':'telegram.message.delivered','target':'actor-a','delivery_mode':'inject'})
             adapter = GeneratedAdapter(outcomes=[{'ok': True, 'result': {'message_id': 101}}])
             sub = {'id': 'sub-out', 'sink': 'out'}
 
@@ -66,12 +72,14 @@ class TransportRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 row = dict(db.execute('SELECT * FROM deliveries WHERE id=?', (delivery['id'],)).fetchone())
                 effect = dbs.get(db, 'effects', dbs.digest([delivery['id'], 0]))
                 receipts = dbs.events(db, stream='receipts')
+                copies=db.execute('SELECT count(*) FROM deliveries WHERE subscription=?',('sent-copy',)).fetchone()[0]
             self.assertEqual(row['status'], 'accepted')
             self.assertIsNone(row['error'])
             self.assertEqual(effect['state'], 'accepted')
             self.assertEqual(effect['attempts'], 1)
             self.assertIsNone(effect['error'])
             self.assertEqual(len(receipts), 1)
+            self.assertEqual(copies, 1)
 
     async def test_multi_operation_replay_skips_completed_and_retries_uncertain(self):
         with tempfile.TemporaryDirectory() as temporary:

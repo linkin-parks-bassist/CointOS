@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T03:13:18+00:00"
+revised_at: "2026-12-03T21:21:01+00:00"
 ---
 
 CointOS (`cointos`) is the persistent, event-driven agent environment: it owns identities, stations, messaging, event sources, subscriptions, wake policy and semantic triggers. It is the whole system and can operate without the CointOS Scheduler, for example with externally hosted agents; when it needs local execution it uses only the scheduler's public `cointos_scheduler.client` contract to create execution handles, submit generic inject/queue inputs, observe output and control retained sessions. It must not import private scheduling/session implementation or absorb scheduler policy. Authenticated HTTP, SQLite outboxes/cursors and caller-bound MCP tools implement this surface.
@@ -9,7 +9,7 @@ Each identity has a private knowledge tree and an explicitly authorized global b
 
 Ephemera have no persistent identity and complete one job. Identified agents may spawn them with parent-scoped idempotent operation IDs. A job handle supports observation and results; an isolated job tree retains its own knowledge without the parent's persona. Task-aware backend routing and default-local model selection belong to how/to/route/a/spawned/agent/to/a/model/backend/when/backend/is/omitted/or/auto.md; parent knowledge grants and lifecycle subscriptions belong to how/do/spawned/agents/choose/defaults/and/report/lifecycle.md. Permissive tool/filesystem defaults and explicit privacy exceptions are required by what/is/a/station.md. Scheduler observations own actual execution state; identity eligibility and durable control intent remain distinct. Completed executions are terminal; stopped unfinished work can explicitly resume while receipts/session files remain retained. Exhaustion replacement preserves the job origin/address. Ordinary results publish to the parent; evaluators use their report/derived-event path.
 
-Schedules and observations feed flexible subscribable streams. Filesystem changes, timers/dates, machine startup, Telegram and trusted plugins are source implementations. Notifications/webhooks may be added through the same contract. Agent messages and agent-chosen emit_event calls publish into existing streams with authenticated attribution and original payloads. Source-specific content survives delivery.
+Schedules and observations feed flexible subscribable streams. Filesystem changes, timers/dates, machine startup, Telegram and trusted plugins are source implementations. Notifications/webhooks may be added through the same contract. Agent messages and agent-chosen emit_event calls publish into existing streams with authenticated attribution and original payloads. Source-specific content survives delivery. Coin contexts include received messages and confirmed Telegram deliveries in one cache-friendly batch window; how/does/event/history/enter/agent/context.md owns selection and injection.
 
 A plain-English condition can launch an ephemeral evaluator to inspect evidence; only a confirmed report produces the derived target event. Candidate, evaluation and target delivery retain separate receipts. Mechanism tests with scripted providers do not establish model judgment.
 

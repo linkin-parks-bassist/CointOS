@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-02T06:16:01+00:00"
+revised_at: "2026-12-03T21:20:43+00:00"
 ---
 
 Persistent identities own agent.json, a personal knowledge tree and durable event files independently of their station. The startup owner, how/does/agent/startup/load/personal/knowledge/tree/instructions.md, specifies personal-folder KT startup, common inlines and rare procedures. Ephemera own job folders and explicitly delegated event scopes; a parent-tree read grant does not delegate chat/event archives or the parent's persona.
 
-`event_history.include` selects stream/conversation equals filters; `max_events` and `trim_events` control batch rotation. Append until the threshold, then remove a whole front batch. Current input is retained exactly once, including when it appeared earlier in the selected window or trim equals maximum. Generated fixtures use 20/7; deployment-specific values belong to migration owners.
+`event_history.include` selects stream/conversation equals filters; `max_events` and `trim_events` control batch rotation. Append until the threshold, then remove a whole front batch. Current input is retained exactly once, including when it appeared earlier in the selected window or trim equals maximum. Coin bundles include and live-subscribe to `telegram.ID.receipts` / `telegram.message.delivered` for sent-message injection during continuing episodes. Inbox and successful-send copies share one chronological batch window. Delivery observations need no reply. Generated fixtures use 20/7; deployment-specific values belong to migration owners.
 
 Descriptions retain event identity, source, type, readable ISO occurrence timestamp with timezone offset and an on-disk full-body reference. Telegram descriptions and delivery receipts also name Telegram's own `message_id`, so reactions and edits need no full-body read. A separate Context prepared at timestamp records first preparation for that agent; it is frozen under context/event_delivery_times, reused across history/retry and never stamped onto previously undelivered historical events. The original numeric event.at remains unchanged on disk. The clock is updated by new event inputs, not injected afresh on every provider/tool round, so old prefixes remain stable. `event_history.max_event_chars` sets the positive integer description limit, default 8192. The on-disk payload remains intact regardless of projection truncation; `read_event` exposes only caller-owned/delegated files. Read any omitted information needed before acting. Received messages, published sends and confirmed external effects remain distinct. Event text carries observations; handling rules belong in personal startup knowledge.
 

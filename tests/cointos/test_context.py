@@ -53,6 +53,25 @@ class Windows(unittest.TestCase):
         values=self.events(3);values[0]['publisher']='other';values[1]['stream']='private'
         self.assertEqual([v['seq'] for v in context.selected(values,config)],[3])
 
+    def test_full_duplex_telegram_history_shares_batch_window(self):
+        config={'max_events':20,'trim_events':7,'include':[
+            {'stream':'telegram.a.inbox'}, {'stream':'telegram.a.receipts'}]}
+        events=self.events(27)
+        for event in events:
+            sent=event['seq'] % 2 == 0
+            event.update(stream='telegram.a.'+('receipts' if sent else 'inbox'),
+                type='telegram.message.delivered' if sent else 'telegram.message')
+        with tempfile.TemporaryDirectory() as directory:
+            definition={'id':'duplex','event_history':config}
+            first=context.packet(directory,definition,events,events[17])
+            second=context.packet(directory,definition,events,events[18])
+            self.assertEqual(second['context']['history'][:-1],first['context']['history'])
+            self.assertEqual(second['context']['history'][-1]['content'],first['text'])
+            context.packet(directory,definition,events,events[-1])
+            selected=json.loads((Path(directory)/'context/window.json').read_text())['events']
+            self.assertEqual(selected,['evt_'+str(i) for i in range(15,28)])
+            self.assertTrue((Path(directory)/'events/evt_2.json').exists())
+
     def test_telegram_briefs_carry_telegrams_own_message_id(self):
         inbox={'id':'evt_tg','seq':1,'at':0,'stream':'telegram.a.inbox','type':'telegram.message','publisher':'source:a.telegram',
             'payload':{'route':'bound','message':{'message_id':142,'from':{'id':7},'text':'react to this'}}}

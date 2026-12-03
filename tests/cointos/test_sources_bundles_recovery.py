@@ -398,6 +398,9 @@ class ImporterRecoveryTests(unittest.TestCase):
             }))
             bundle = cointos.export(str(root), 'alpha', 'Hello {name} at {station}')
             self.assertEqual(bundle['cursor_seeds'], {})
+            self.assertIn({'id':'alpha.receipts','stream':'telegram.alpha.receipts',
+                'target':'alpha','type':'telegram.message.delivered'}, bundle['subscriptions'])
+            self.assertIn({'stream':'telegram.alpha.receipts'},bundle['identity']['event_history']['include'])
             config_path = root / 'config/coins/alpha.json'
             config = json.loads(config_path.read_text())
             config['retain_diagnostics'] = False

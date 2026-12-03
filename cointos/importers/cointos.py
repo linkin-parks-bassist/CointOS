@@ -73,6 +73,7 @@ def export(root, profile, instructions, transfer_work=False):
         'sources':[source], 'sinks':[{'id':ident+'.telegram','module':'cointos.telegram',**provider,
             'receipt_type':'telegram.message.delivered'}],
         'subscriptions':[{'id':ident+'.inbox','stream':stream+'.inbox','target':ident,'equals':{'payload.route':'bound'}},
+            {'id':ident+'.receipts','stream':stream+'.receipts','target':ident,'type':'telegram.message.delivered'},
             {'id':ident+'.outbox','stream':'user.messages','sink':ident+'.telegram','equals':{'publisher':ident}}],
         'history_events':events,'cursor_seeds':{source['id']:{'offset':int(intake['offset'])}} if intake.get('offset') is not None else {},
         'provenance':{'adapter':'cointos-coin','profile':profile,'archive_sha256':hashlib.sha256(raw).hexdigest(),
