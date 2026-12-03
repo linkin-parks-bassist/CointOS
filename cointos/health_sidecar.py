@@ -2391,7 +2391,8 @@ def main() -> None:
 
     LOG.info("Starting CointOS health sidecar (interval=%.0fs, cooldown=%.0fs, log=%s).",
              args.interval, args.cooldown, sidecar.events_log)
-    for target_fn in (sidecar.watch_journal, sidecar.watch_memory_psi, sidecar.watch_runtime_sse):
+    from .health_telegram import watch as watch_health_telegram
+    for target_fn in (sidecar.watch_journal, sidecar.watch_memory_psi, sidecar.watch_runtime_sse, watch_health_telegram):
         threading.Thread(target=target_fn, daemon=True).start()
 
     while not STOP_EVENT.is_set():

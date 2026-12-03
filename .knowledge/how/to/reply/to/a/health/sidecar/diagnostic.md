@@ -1,12 +1,14 @@
 ---
 status: green
-revised_at: "2026-12-03T08:51:25+00:00"
+revised_at: "2026-12-03T08:58:17+00:00"
 ---
 
-Run `health-reply "your message"` in a terminal to resume the most recent recorded diagnostic conversation. Use `health-reply --list` to list incidents, then `health-reply --incident health_ID "your message"` to select one. Responses appear in the terminal. This command uses the current configured diagnostic model and the health working directory with `KT_ACTOR=cointos-health`, retaining the original OpenCode conversation. It refuses a conversation whose diagnostic lock is still held. Telegram alerts remain outbound; this command supplies the reply path.
+In Telegram, use Reply on a `[health-sidecar]` message and type your request. Alternatively send `/health your message` to the same bot. The bridge acknowledges it and sends the health responder's answer back to that chat. Older alerts work through their quoted text; saved incident IDs let later replies continue a retained conversation.
 
-`run_diagnostic` records native `sessionID` values under `~/.local/state/cointos-health/sessions/`, with incident, model, summary and lock identity. New diagnostic prompts require the incident ID in reports. Conversations created before session recording are not automatically listed. `cointos.health_reply` owns the CLI; the package entry point and installer expose `health-reply`.
+[[how/does/the/health/Telegram/reply/bridge/work.md]] owns routing, authentication, queue persistence and execution. Its source plugin is `cointos.health_telegram`.
 
-The host config at `~/.config/cointos/health-sidecar.json` selects `opencode/gemini-4-neon` for both diagnostics and escalation. `diagnostic_candidates` admits an explicitly configured preference ahead of a stale discovery snapshot while retaining router policy and access-refused provider exclusion. OpenCode V2 lists all models with `opencode models`; it rejects a provider positional argument. Neon is available through OpenCode's own provider, while Copilot remains work-only.
+For terminal use, run `health-reply your message`, optionally with `--incident health_ID`; `health-reply --list` lists recorded conversations. The CLI accepts multiple words. Terminal continuation requires a saved diagnostic session; Telegram can start from an older quoted report when none was recorded. Terminal responses appear in the terminal.
 
-Evidence: `cointos/health_reply.py`, `cointos/health_sidecar.py`, `pyproject.toml`, `scripts/install`, and session retention/routing tests in `tests/cointos/test_health_sidecar.py`. A live Neon follow-up returned the token supplied in its initial conversation, verifying retained-context replies.
+The host config at `~/.config/cointos/health-sidecar.json` selects `opencode/gemini-4-neon` for diagnostics and escalation. Explicit host preferences can precede the scheduler's discovery snapshot while retaining router policy and access-refused provider exclusion. `opencode models` lists current models without a provider positional argument; Copilot remains work-only.
+
+Evidence: `health_reply.py`, `health_telegram.py`, `health_sidecar.py`, their tests, package entry point and installer. Live terminal continuation has verified retained Neon context.
