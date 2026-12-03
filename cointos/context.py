@@ -214,6 +214,14 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS):
             body = '[attachment]'
         description = ('Telegram message received from ' + str(sender.get('id')) + telegram_id(message)
             + ': ' + str(body))
+        replied_to = message.get('reply_to_message')
+        if isinstance(replied_to, dict):
+            description += ' | Reply to Telegram message' + telegram_id(replied_to)
+            quote = message.get('quote')
+            quoted_text = quote.get('text') if isinstance(quote, dict) else None
+            replied_text = quoted_text or replied_to.get('text') or replied_to.get('caption')
+            if replied_text:
+                description += ': ' + str(replied_text)
     elif event.get('type') == 'telegram.message.delivered' and isinstance(payload, dict):
         receipt = payload.get('receipt') if isinstance(payload.get('receipt'), dict) else {}
         result = receipt.get('result') if isinstance(receipt.get('result'), dict) else {}

@@ -84,6 +84,24 @@ class Windows(unittest.TestCase):
         self.assertIn('[attachment]',context.brief(bare,Path('/b.json')))
         self.assertNotIn('message_id',context.brief(bare,Path('/b.json')))
 
+    def test_telegram_reply_context_is_injected(self):
+        event = self.events(1)[0]
+        message = {'message_id': 142, 'from': {'id': 7}, 'text': 'Yes, do that'}
+        event.update(type='telegram.message', payload={'message': message})
+        for original, quote, expected in (
+            ({'text': 'Run the checks?'}, None, ': Run the checks?'),
+            ({'caption': 'Review this image?'}, None, ': Review this image?'),
+            ({'text': 'Full message'}, {'text': 'Selected quote'}, ': Selected quote'),
+            ({}, None, ''),
+        ):
+            with self.subTest(original=original, quote=quote), tempfile.TemporaryDirectory() as directory:
+                message.update(reply_to_message={'message_id': 141, **original}, quote=quote)
+                packet = context.packet(directory, {'id': 'agent'}, [event], event)
+                self.assertIn(
+                    'Yes, do that | Reply to Telegram message (telegram message_id 141)' + expected + '\n',
+                    packet['text'],
+                )
+
     def test_brief_wraps_body_with_blank_lines(self):
         event = self.events(1)[0]
         rendered = context.brief(event, Path('/generated/event.json'))
