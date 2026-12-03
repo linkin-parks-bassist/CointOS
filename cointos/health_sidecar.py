@@ -369,6 +369,52 @@ def read_pressure_zones(
     return result
 
 
+def read_pressure_buddyinfo(
+    path: Path = Path("/proc/buddyinfo"), *, max_bytes: int = 65536,
+    limit: int = 64,
+) -> dict:
+    """Bounded per-zone buddy free-block counts by order (2^order pages)."""
+    result = {
+        "captured_at": time.time(), "page_size_bytes": os.sysconf("SC_PAGE_SIZE"),
+        "zones": [], "partial": False, "unavailable": False, "truncated": False,
+    }
+    if max_bytes <= 0 or limit <= 0:
+        result.update(partial=True, truncated=True)
+        return result
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+    except OSError:
+        result.update(partial=True, unavailable=True)
+        return result
+    if len(data) > max_bytes:
+        result.update(partial=True, truncated=True)
+        # Never interpret the final incomplete line as a valid buddy count list.
+        data = data[:max_bytes].rsplit(b"\n", 1)[0] if b"\n" in data[:max_bytes] else b""
+    for line in data.decode("ascii", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"Node\s+(\d+),\s+zone\s+([A-Za-z0-9_]+)\s+(.+)", line.strip())
+        if not match:
+            result["partial"] = True
+            continue
+        if len(result["zones"]) >= limit:
+            result.update(partial=True, truncated=True)
+            break
+        tokens = match[3].split()
+        if not tokens or any(not (tok.isascii() and tok.isdigit()) for tok in tokens):
+            result["partial"] = True
+            continue
+        result["zones"].append({
+            "node": int(match[1]),
+            "zone": match[2],
+            "orders": [int(tok) for tok in tokens],
+        })
+    if not result["zones"]:
+        result["partial"] = True
+    return result
+
+
 def read_process_io(
     proc: Path = Path("/proc"), *, limit: int = 4096,
     cgroup_root: Path = Path("/sys/fs/cgroup"), cgroup_limit: int = 64,
@@ -2160,11 +2206,15 @@ class HealthSidecar:
                 while not STOP_EVENT.is_set():
                     # Refresh immediately before waiting so an alert has a recent
                     # baseline rather than boot totals or post-recovery guesses.
+                    # Capture fast single-file zone/buddy baselines before slower
+                    # process scanning so an immediate POLLPRI wakeup still brackets
+                    # the baseline window.
                     vm_before = read_pressure_vmstat()
                     vm_started = time.monotonic()
+                    zones_before = read_pressure_zones()
+                    buddy_before = read_pressure_buddyinfo()
                     io_before = read_process_io()
                     io_started = time.monotonic()
-                    zones_before = read_pressure_zones()
                     ready = poller.poll(2000)
                     if not ready:
                         continue
@@ -2183,12 +2233,16 @@ class HealthSidecar:
                                 )
                                 continue
                             zones_after = read_pressure_zones()
+                            buddy_after = read_pressure_buddyinfo()
                             mem = read_meminfo()
                             avail_gb = round(mem["MemAvailable"] / (1024 * 1024), 2) if "MemAvailable" in mem else None
                             swap_used_gb = round((mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / (1024 * 1024), 2)
                             details = {"psi": psi_txt, "mem_available_gib": avail_gb, "swap_used_gib": swap_used_gb}
                             details["zone_watermarks"] = {
                                 "before": zones_before, "after": zones_after,
+                            }
+                            details["buddyinfo"] = {
+                                "before": buddy_before, "after": buddy_after,
                             }
                             if delta_us is not None:
                                 details["stall_delta_ms"] = round(delta_us / 1000.0, 1)

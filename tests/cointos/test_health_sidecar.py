@@ -700,6 +700,17 @@ class HealthSidecarTests(unittest.TestCase):
     def test_psi_watcher_attaches_pretrigger_vmstat_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             sc = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            order: list[str] = []
+
+            def rec(name, vals):
+                it = iter(vals)
+
+                def _fn():
+                    order.append(name)
+                    return next(it)
+
+                return _fn
+
             with patch.object(health_sidecar, 'STOP_EVENT') as stop, \
                  patch.object(health_sidecar.os, 'open', return_value=999), \
                  patch.object(health_sidecar.os, 'write'), \
@@ -709,17 +720,21 @@ class HealthSidecarTests(unittest.TestCase):
                      'some total=1000000', 'some total=1600000',
                  ]), \
                  patch.object(health_sidecar, 'read_meminfo', return_value={}), \
-                 patch.object(health_sidecar, 'read_pressure_zones', side_effect=[
+                 patch.object(health_sidecar, 'read_pressure_zones', side_effect=rec('zones', [
                      {'zones': [{'free': 100}]}, {'zones': [{'free': 20}]},
-                 ]) as zones, \
-                 patch.object(health_sidecar, 'read_pressure_vmstat', side_effect=[
+                 ])) as zones, \
+                 patch.object(health_sidecar, 'read_pressure_buddyinfo', side_effect=rec('buddy', [
+                     {'zones': [{'zone': 'Normal', 'orders': [10, 1]}]},
+                     {'zones': [{'zone': 'Normal', 'orders': [10, 0]}]},
+                 ])) as buddy, \
+                 patch.object(health_sidecar, 'read_pressure_vmstat', side_effect=rec('vmstat', [
                      {'workingset_refault_file': 100, 'compact_stall': 10},
                      {'workingset_refault_file': 120, 'compact_stall': 12},
-                 ]), \
-                 patch.object(health_sidecar, 'read_process_io', side_effect=[
+                 ])), \
+                 patch.object(health_sidecar, 'read_process_io', side_effect=rec('io', [
                      {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 100}}},
                      {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 2100}}},
-                 ]), \
+                 ])), \
                  patch.object(health_sidecar.time, 'monotonic', side_effect=[10.0, 10.0, 11.0, 11.0]), \
                  patch.object(sc, 'emit') as emit:
                 stop.is_set.side_effect = [False, False, True, True]
@@ -730,9 +745,16 @@ class HealthSidecarTests(unittest.TestCase):
             details = emit.call_args.args[-1]
             self.assertEqual(details['stall_delta_ms'], 600.0)
             self.assertEqual(zones.call_count, 2)
+            self.assertEqual(buddy.call_count, 2)
+            # Pre-trigger zone/buddy baselines precede slower process scanning.
+            self.assertEqual(order, ['vmstat', 'zones', 'buddy', 'io', 'zones', 'buddy', 'vmstat', 'io'])
             self.assertEqual(details['zone_watermarks'], {
                 'before': {'zones': [{'free': 100}]},
                 'after': {'zones': [{'free': 20}]},
+            })
+            self.assertEqual(details['buddyinfo'], {
+                'before': {'zones': [{'zone': 'Normal', 'orders': [10, 1]}]},
+                'after': {'zones': [{'zone': 'Normal', 'orders': [10, 0]}]},
             })
             self.assertEqual(details['vmstat_delta'], {
                 'workingset_refault_file': 20, 'compact_stall': 2,
@@ -754,11 +776,13 @@ class HealthSidecarTests(unittest.TestCase):
                      patch.object(health_sidecar, 'read_pressure_vmstat', return_value={}), \
                      patch.object(health_sidecar, 'read_process_io', return_value={}), \
                      patch.object(health_sidecar, 'read_pressure_zones', return_value={}) as zones, \
+                     patch.object(health_sidecar, 'read_pressure_buddyinfo', return_value={}) as buddy, \
                      patch.object(sc, 'emit') as emit:
                     stop.is_set.side_effect = [False, False, True, True]
                     poll.return_value.poll.return_value = ready
                     sc.watch_memory_psi()
                 zones.assert_called_once_with()
+                buddy.assert_called_once_with()
                 emit.assert_not_called()
 
     def test_outage_alert_bypasses_advisory_global_spawn_cooldown(self):
