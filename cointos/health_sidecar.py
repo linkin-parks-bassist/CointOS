@@ -968,9 +968,12 @@ def parked_instances(runtime_db: Path | None, instance_ids: set[str]) -> set[str
     try:
         conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
         try:
+            # Project only $.state in SQLite so multi-MiB instance histories never enter Python.
             rows = conn.execute(
-                "SELECT id, body FROM records WHERE kind='instances' AND id IN ("
-                + ",".join("?" for _ in ids) + ")",
+                "SELECT id, json_extract(body, '$.state') FROM records "
+                "WHERE kind='instances' AND id IN ("
+                + ",".join("?" for _ in ids) + ") "
+                "AND json_valid(body) AND json_type(body) = 'object'",
                 ids,
             ).fetchall()
         finally:
@@ -978,12 +981,8 @@ def parked_instances(runtime_db: Path | None, instance_ids: set[str]) -> set[str
     except sqlite3.Error:
         return set()
     parked = set()
-    for record_id, raw in rows:
-        try:
-            body = json.loads(raw)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(body, dict) and body.get("state") in _PARKED_INSTANCE_STATES:
+    for record_id, state in rows:
+        if isinstance(state, str) and state in _PARKED_INSTANCE_STATES:
             parked.add(str(record_id))
     return parked
 
@@ -1054,40 +1053,47 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
         conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
         try:
             rows = conn.execute(
-                "SELECT id, body FROM records WHERE kind='requests' "
+                "SELECT id, "
+                "CASE WHEN json_type(body, '$.started_at') IN ('integer', 'real') THEN json_extract(body, '$.started_at') END, "
+                "CASE WHEN json_type(body, '$.admitted_at') IN ('integer', 'real') THEN json_extract(body, '$.admitted_at') END, "
+                "CASE WHEN json_type(body, '$.created_at') IN ('integer', 'real') THEN json_extract(body, '$.created_at') END, "
+                "CASE WHEN json_type(body, '$.at') IN ('integer', 'real') THEN json_extract(body, '$.at') END, "
+                "json_extract(body, '$.state'), "
+                "CASE WHEN json_type(body, '$.instance') = 'text' THEN json_extract(body, '$.instance') END "
+                "FROM records WHERE kind='requests' "
+                "AND json_valid(body) AND json_type(body) = 'object' "
                 "AND json_extract(body, '$.state') IN ('queued', 'running')"
             ).fetchall()
-            for req_id, raw in rows:
-                try:
-                    item = json.loads(raw)
-                except ValueError:
-                    continue
-                started = item.get("started_at") or item.get("admitted_at") or item.get("created_at") or item.get("at")
+            for req_id, started_at, admitted_at, created_at, at_val, state, instance in rows:
+                started = started_at or admitted_at or created_at or at_val
                 if not isinstance(started, (int, float)):
                     continue
                 started_f = float(started)
                 age = ts_now - started_f
                 if age < max_age_seconds:
                     continue
-                state = item.get("state")
-                instance = item.get("instance")
                 idle_seconds: float | None = None
                 if state == "running" and isinstance(instance, str) and instance:
                     if instance not in waiting_baselines:
                         inst_row = conn.execute(
-                            "SELECT body FROM records WHERE kind='instances' AND id=?",
+                            "SELECT "
+                            "json_type(body, '$.blocking_wait') = 'true', "
+                            "json_type(body, '$.awaiting_event') = 'true', "
+                            "CASE WHEN json_type(body, '$.wait_after_requests') = 'array' "
+                            "THEN json_extract(body, '$.wait_after_requests') END "
+                            "FROM records WHERE kind='instances' AND id=? "
+                            "AND json_valid(body) AND json_type(body) = 'object'",
                             (instance,),
                         ).fetchone()
-                        try:
-                            inst = json.loads(inst_row[0]) if inst_row else {}
-                        except (TypeError, ValueError):
-                            inst = {}
-                        baseline = inst.get("wait_after_requests") if isinstance(inst, dict) else None
-                        waiting_baselines[instance] = (
-                            baseline if isinstance(baseline, list)
-                            and inst.get("blocking_wait") is True
-                            and inst.get("awaiting_event") is True else []
-                        )
+                        baseline: list = []
+                        if inst_row and inst_row[0] and inst_row[1] and isinstance(inst_row[2], str):
+                            try:
+                                parsed = json.loads(inst_row[2])
+                                if isinstance(parsed, list):
+                                    baseline = parsed
+                            except ValueError:
+                                pass
+                        waiting_baselines[instance] = baseline
                     # Only admitted inputs in the armed wait's baseline are
                     # intentionally suspended. New/queued inputs must still alert.
                     if req_id in waiting_baselines[instance]:
@@ -1200,15 +1206,19 @@ def high_priority_identities(
     """
     found: dict[str, dict] = {}
 
-    def _add(record_id: str, body: dict, *, default_weight: float | None) -> None:
-        if not isinstance(body, dict):
-            return
-        definition = body.get("definition") if isinstance(body.get("definition"), dict) else body
-        state = body.get("state")
+    def _add_fields(
+        record_id: str,
+        *,
+        state: object,
+        weight_raw: object,
+        priority_raw: object,
+        aliases_raw: tuple[object, ...],
+        default_weight: float | None,
+    ) -> None:
         if state in ("deleted", "stopped"):
             return
-        weight = _numeric(definition.get("weight"))
-        priority = _numeric(definition.get("priority")) or 0.0
+        weight = _numeric(weight_raw)
+        priority = _numeric(priority_raw) or 0.0
         if weight is None and default_weight is not None:
             weight = default_weight
         if weight is None and priority <= 0:
@@ -1221,19 +1231,31 @@ def high_priority_identities(
             "priority": int(priority),
             "state": state,
         }
-        aliases = {
-            record_id,
-            body.get("instance"),
-            definition.get("instance"),
-            definition.get("name"),
-            definition.get("title"),
-            body.get("title"),
-        }
+        aliases = {record_id, *aliases_raw}
         if record_id.startswith("identity:"):
             aliases.add(record_id.split(":", 1)[1])
         for alias in aliases:
             if isinstance(alias, str) and alias:
                 found.setdefault(alias, entry)
+
+    def _add(record_id: str, body: dict, *, default_weight: float | None) -> None:
+        if not isinstance(body, dict):
+            return
+        definition = body.get("definition") if isinstance(body.get("definition"), dict) else body
+        _add_fields(
+            record_id,
+            state=body.get("state"),
+            weight_raw=definition.get("weight"),
+            priority_raw=definition.get("priority"),
+            aliases_raw=(
+                body.get("instance"),
+                definition.get("instance"),
+                definition.get("name"),
+                definition.get("title"),
+                body.get("title"),
+            ),
+            default_weight=default_weight,
+        )
 
     for record_id, raw in _read_sqlite_rows(
         events_db, "SELECT id, body FROM objects WHERE kind='identities'"
@@ -1245,15 +1267,45 @@ def high_priority_identities(
         _add(str(record_id), body, default_weight=DEFAULT_IDENTITY_WEIGHT)
 
     if runtime_db is not None:
-        for record_id, raw in _read_sqlite_rows(
-            runtime_db, "SELECT id, body FROM records WHERE kind='instances'"
-        ):
-            try:
-                body = json.loads(raw)
-            except (TypeError, ValueError):
-                continue
-            default_weight = DEFAULT_IDENTITY_WEIGHT if str(record_id).startswith("identity:") else None
-            _add(str(record_id), body, default_weight=default_weight)
+        # Project only scalar identity fields in SQLite so multi-MiB instance histories
+        # never enter Python heap under cointos-health-sidecar.service's 256M MemoryMax.
+        instance_rows = _read_sqlite_rows(
+            runtime_db,
+            "SELECT id, "
+            "json_extract(body, '$.state'), "
+            "CASE WHEN json_type(body, '$.definition') = 'object' THEN "
+            "  CASE WHEN json_type(body, '$.definition.weight') IN ('integer', 'real') THEN json_extract(body, '$.definition.weight') END "
+            "WHEN json_type(body, '$.weight') IN ('integer', 'real') THEN json_extract(body, '$.weight') END, "
+            "CASE WHEN json_type(body, '$.definition') = 'object' THEN "
+            "  CASE WHEN json_type(body, '$.definition.priority') IN ('integer', 'real') THEN json_extract(body, '$.definition.priority') END "
+            "WHEN json_type(body, '$.priority') IN ('integer', 'real') THEN json_extract(body, '$.priority') END, "
+            "CASE WHEN json_type(body, '$.instance') = 'text' THEN json_extract(body, '$.instance') END, "
+            "CASE WHEN json_type(body, '$.definition') = 'object' AND json_type(body, '$.definition.instance') = 'text' "
+            "  THEN json_extract(body, '$.definition.instance') END, "
+            "CASE WHEN json_type(body, '$.definition') = 'object' THEN "
+            "  CASE WHEN json_type(body, '$.definition.name') = 'text' THEN json_extract(body, '$.definition.name') END "
+            "WHEN json_type(body, '$.name') = 'text' THEN json_extract(body, '$.name') END, "
+            "CASE WHEN json_type(body, '$.definition') = 'object' AND json_type(body, '$.definition.title') = 'text' "
+            "  THEN json_extract(body, '$.definition.title') END, "
+            "CASE WHEN json_type(body, '$.title') = 'text' THEN json_extract(body, '$.title') END "
+            "FROM records WHERE kind='instances' "
+            "AND json_valid(body) AND json_type(body) = 'object' "
+            "AND COALESCE(json_extract(body, '$.state'), '') NOT IN ('deleted', 'stopped')",
+        )
+        for (
+            record_id, state, weight_raw, priority_raw,
+            body_instance, def_instance, def_name, def_title, body_title,
+        ) in instance_rows:
+            rec_str = str(record_id)
+            default_weight = DEFAULT_IDENTITY_WEIGHT if rec_str.startswith("identity:") else None
+            _add_fields(
+                rec_str,
+                state=state,
+                weight_raw=weight_raw,
+                priority_raw=priority_raw,
+                aliases_raw=(body_instance, def_instance, def_name, def_title, body_title),
+                default_weight=default_weight,
+            )
 
     return found
 
@@ -1799,6 +1851,7 @@ class HealthSidecar:
         self._active_severities: dict[str, str] = {}
         self._agent_started: dict[str, float] = {}
         self._critical_crash_floor: dict[str, float] = {}
+        self._high_priority_lock = threading.Lock()
         self._high_priority_cache: tuple[float, dict[str, dict]] | None = None
         self._state = self._load_state()
         # Key by unit, not event key: legacy duplicates each consume a slot.
@@ -1926,16 +1979,21 @@ class HealthSidecar:
 
     def _high_priority_targets(self, now: float | None = None) -> dict[str, dict]:
         ts = time.time() if now is None else now
-        if self._high_priority_cache is not None and (ts - self._high_priority_cache[0]) < 30.0:
-            return self._high_priority_cache[1]
-        identities = high_priority_identities(
-            self.events_db,
-            self.runtime_db,
-            min_weight=self.min_priority_weight,
-            min_priority=self.min_priority_value,
-        )
-        self._high_priority_cache = (ts, identities)
-        return identities
+        cached = self._high_priority_cache
+        if cached is not None and (ts - cached[0]) < 30.0:
+            return cached[1]
+        with self._high_priority_lock:
+            cached = self._high_priority_cache
+            if cached is not None and (ts - cached[0]) < 30.0:
+                return cached[1]
+            identities = high_priority_identities(
+                self.events_db,
+                self.runtime_db,
+                min_weight=self.min_priority_weight,
+                min_priority=self.min_priority_value,
+            )
+            self._high_priority_cache = (ts, identities)
+            return identities
 
     def _effective_severity(
         self,

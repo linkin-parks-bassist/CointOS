@@ -1477,6 +1477,152 @@ class HealthSidecarTests(unittest.TestCase):
         )
         self.assertIsNone(health_sidecar.match_journal_line(diag_scope))
 
+    def test_high_priority_identities_projects_without_loading_large_histories(self):
+        import tracemalloc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime_db = Path(tmp) / 'scheduler.sqlite3'
+            conn = sqlite3.connect(runtime_db)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))')
+            big_history = 'x' * (3 * 1024 * 1024)
+            rows = [
+                ('instances', 'identity:big-coin', json.dumps({
+                    'state': 'active',
+                    'instance': 'inst-big',
+                    'title': 'Big Coin',
+                    'definition': {'priority': 700, 'name': 'big-name', 'title': 'Big Def'},
+                    'history': [big_history],
+                })),
+                ('instances', 'event_low_bool', json.dumps({
+                    'state': 'active',
+                    'weight': True,
+                    'priority': True,
+                    'history': [big_history],
+                })),
+                ('instances', 'identity:stopped-coin', json.dumps({
+                    'state': 'stopped',
+                    'priority': 900,
+                    'history': [big_history],
+                })),
+                ('instances', 'event_corrupt', '{not valid json'),
+            ]
+            conn.executemany('INSERT INTO records VALUES (?, ?, ?)', rows)
+            conn.commit()
+            conn.close()
+
+            tracemalloc.start()
+            try:
+                tracemalloc.reset_peak()
+                identities = health_sidecar.high_priority_identities(
+                    Path(tmp) / 'absent.sqlite3', runtime_db,
+                )
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+
+            self.assertLess(peak, 512 * 1024)
+            self.assertIn('big-coin', identities)
+            self.assertIn('identity:big-coin', identities)
+            self.assertIn('inst-big', identities)
+            self.assertIn('big-name', identities)
+            self.assertIn('Big Def', identities)
+            self.assertIn('Big Coin', identities)
+            self.assertNotIn('event_low_bool', identities)
+            self.assertNotIn('stopped-coin', identities)
+            self.assertNotIn('event_corrupt', identities)
+
+    def test_hanging_requests_and_parked_instances_project_without_loading_large_blobs(self):
+        import tracemalloc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime_db = Path(tmp) / 'scheduler.sqlite3'
+            conn = sqlite3.connect(runtime_db)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))')
+            conn.execute('CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, kind TEXT, body TEXT, at REAL)')
+            big_blob = 'y' * (3 * 1024 * 1024)
+            conn.executemany('INSERT INTO records VALUES (?, ?, ?)', [
+                ('instances', 'inst-waiting', json.dumps({
+                    'state': 'active',
+                    'blocking_wait': True,
+                    'awaiting_event': True,
+                    'wait_after_requests': ['req-wait'],
+                    'history': [big_blob],
+                })),
+                ('instances', 'inst-int-bool', json.dumps({
+                    'state': 'active',
+                    'blocking_wait': 1,
+                    'awaiting_event': 1,
+                    'wait_after_requests': ['req-int'],
+                    'history': [big_blob],
+                })),
+                ('instances', 'inst-paused', json.dumps({
+                    'state': 'paused',
+                    'history': [big_blob],
+                })),
+                ('requests', 'req-wait', json.dumps({
+                    'state': 'running', 'instance': 'inst-waiting', 'started_at': 100.0, 'payload': big_blob,
+                })),
+                ('requests', 'req-int', json.dumps({
+                    'state': 'running', 'instance': 'inst-int-bool', 'started_at': 100.0, 'payload': big_blob,
+                })),
+                ('requests', 'req-paused', json.dumps({
+                    'state': 'running', 'instance': 'inst-paused', 'started_at': 100.0, 'payload': big_blob,
+                })),
+                ('requests', 'req-corrupt', '{bad json'),
+            ])
+            conn.commit()
+            conn.close()
+
+            tracemalloc.start()
+            try:
+                tracemalloc.reset_peak()
+                hanging = health_sidecar.check_hanging_requests(runtime_db, max_age_seconds=300.0, now=1000.0)
+                parked = health_sidecar.parked_instances(runtime_db, {'inst-waiting', 'inst-paused'})
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+
+            self.assertLess(peak, 512 * 1024)
+            self.assertEqual([h['request_id'] for h in hanging], ['req-int'])
+            self.assertEqual(parked, {'inst-paused'})
+
+    def test_high_priority_targets_serializes_concurrent_cache_refresh(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                dry_run=True,
+                events_db=Path(tmp) / 'absent.sqlite3',
+                runtime_db=Path(tmp) / 'absent-runtime.sqlite3',
+            )
+            calls = 0
+            entered = threading.Event()
+            release = threading.Event()
+
+            def slow_load(*_args, **_kwargs):
+                nonlocal calls
+                calls += 1
+                entered.set()
+                release.wait(timeout=2.0)
+                return {'coin-a': {'id': 'coin-a', 'weight': 100.0, 'priority': 500, 'state': 'active'}}
+
+            results: list[dict] = []
+            with patch.object(health_sidecar, 'high_priority_identities', side_effect=slow_load):
+                t1 = threading.Thread(target=lambda: results.append(sidecar._high_priority_targets(now=1000.0)))
+                t2 = threading.Thread(target=lambda: results.append(sidecar._high_priority_targets(now=1000.5)))
+                t1.start()
+                self.assertTrue(entered.wait(timeout=2.0))
+                t2.start()
+                health_sidecar.time.sleep(0.05)
+                release.set()
+                t1.join(timeout=2.0)
+                t2.join(timeout=2.0)
+
+            self.assertEqual(calls, 1)
+            self.assertEqual(len(results), 2)
+            self.assertEqual(results[0], results[1])
+
 
 if __name__ == '__main__':
     unittest.main()
