@@ -1541,6 +1541,34 @@ async def _manage_event_resource(service, actor, identity, binding, name, body):
     return result
 
 
+async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity):
+    if set(body) - {'station', 'compaction', 'budget', 'provider'}:
+        raise ValueError('list_backends accepts station, compaction, provider and budget')
+    station_id = body.get('station')
+    if station_id is not None and (not isinstance(station_id, str) or not station_id):
+        raise ValueError('station must be a nonempty station ID')
+    provider = body.get('provider')
+    if provider is not None and (not isinstance(provider, str) or not provider):
+        raise ValueError('provider must be a nonempty provider ID')
+    compaction = event_context.validate_compaction(body.get('compaction', True))
+    if type(body.get('budget', False)) is not bool:
+        raise ValueError('budget must be a boolean')
+    backends = await runtime(service, 'backends')
+    rows = spawning.backend_catalog(
+        service.get('config', {}), parent, stations, backends, station_id=station_id,
+        compaction=compaction, binding=binding, identity=identity,
+    )
+    if provider is not None:
+        rows = [row for row in rows if row['provider'] == provider]
+    if not body.get('budget'):
+        return rows
+    try:
+        providers = await runtime(service, 'backends/budget', {'backend_ids': [row['id'] for row in rows]})
+    except (OSError, ValueError):
+        providers = None
+    return {'station': station_id or parent['station'], 'backends': rows, 'providers': providers}
+
+
 async def _tool(service, actor, name, body):
     catalog_request=name in ('catalog','provider_tools','version')
     if actor.get('external'):
@@ -1606,8 +1634,10 @@ async def _tool(service, actor, name, body):
                 ]
             return {'identities': idents, 'ephemera': exts}
         if name == 'list_backends':
-            backends = await runtime(service, 'backends')
-            return spawning.public_backends(backends, local_only=False)
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
+            stations.setdefault(parent['station'], binding)
+            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
@@ -2197,13 +2227,9 @@ async def _tool(service, actor, name, body):
             ]
         return {'identities': idents, 'ephemera': exts}
     if name == 'list_backends':
-        if body:
-            raise ValueError('list_backends accepts no arguments')
         with contextlib.closing(dbs.connect(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
-        parent_station = stations.get(parent['station'], {})
-        allowed_provs = spawning.effective_allowed_providers(binding, parent_station, parent, identity)
-        return spawning.public_backends(await runtime(service, 'backends'), allowed_providers=allowed_provs)
+        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
     if name == 'list_ephemera':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             return _list_ephemera(db, actor, body)

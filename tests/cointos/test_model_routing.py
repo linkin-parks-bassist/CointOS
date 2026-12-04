@@ -68,13 +68,13 @@ class ModelRouting(unittest.TestCase):
         self.assertEqual(omitted['routing_decision']['backend'], LOCAL_QFN)
         self.assertEqual(automatic['routing_decision']['profile']['purpose'], 'general')
         self.assertEqual(calls[0][1]['station']['id'], 'desk')
-        self.assertIsNone(calls[0][1]['allowed_providers'])
+        self.assertEqual(calls[0][1]['allowed_providers'], {'local'})
         self.assertTrue(calls[0][1]['compaction'])
 
     def test_work_directory_excludes_unlisted_hosted_providers(self):
         result = spawning.resolve(
             {}, parent(), stations(directory=work_directory()), BACKENDS,
-            configuration={'routing': {'needs_intelligence': True}},
+            backend='hosted_smart', configuration={'routing': {'needs_intelligence': True}},
         )
         self.assertEqual(result['backend'], HOSTED_SMART)
         self.assertIn(HOSTED_FAST, result['routing_decision']['candidates_excluded'])
@@ -93,7 +93,7 @@ class ModelRouting(unittest.TestCase):
     def test_allowed_providers_intersect_station_and_parent(self):
         station_limited = spawning.resolve(
             {}, parent(), stations(allowed_providers=['local', 'opencode']), BACKENDS,
-            configuration={'routing': {'needs_intelligence': True}},
+            backend='hosted_fast', configuration={'routing': {'needs_intelligence': True}},
         )
         self.assertEqual(station_limited['backend'], HOSTED_FAST)
 
@@ -107,15 +107,16 @@ class ModelRouting(unittest.TestCase):
         self.assertIn(HOSTED_FAST, excluded)
         self.assertIn(HOSTED_SMART, excluded)
 
-    def test_gpu_contention_offloads_to_hosted_fast_tier(self):
+    def test_gpu_contention_keeps_implicit_spawn_local(self):
         resources = from_telemetry({
             'generation': {'running': 8, 'queued': 4},
             'memory': {},
             'instances': {},
         })
         result = self.resolve(text='Summarize these generated notes', resources=resources)
-        self.assertEqual(result['backend'], HOSTED_FAST)
-        self.assertEqual(result['routing_decision']['tier'], 'hosted_fast')
+        self.assertEqual(result['backend'], LOCAL_QFN)
+        self.assertEqual(result['routing_decision']['tier'], 'local')
+        self.assertEqual(result['backend_fallbacks'], [LOCAL_ALT])
 
     def test_resident_qfn_excludes_competing_local_model(self):
         resources = from_telemetry({
@@ -141,7 +142,8 @@ class ModelRouting(unittest.TestCase):
     def test_explicit_backend_prefers_first_attempt_and_keeps_validation(self):
         calls = []
         with patch.object(spawning, 'route_model', side_effect=lambda *a, **k: calls.append((a, k))):
-            result = self.resolve(
+            result = spawning.resolve(
+                {}, parent(), stations(directory=work_directory()), BACKENDS,
                 backend=HOSTED_SMART, text='Complex architecture reasoning',
                 configuration={'routing': {'needs_intelligence': True}},
             )
@@ -157,8 +159,11 @@ class ModelRouting(unittest.TestCase):
             spawning.resolve(
                 {}, parent(local_only=True), stations(), BACKENDS, backend=HOSTED_SMART,
             )
+        with self.assertRaisesRegex(ValueError, 'restricted to ~/Work'):
+            self.resolve(backend=HOSTED_SMART)
         with self.assertRaisesRegex(ValueError, 'only local agents may disable compaction'):
-            self.resolve(backend=HOSTED_SMART, configuration={'compaction': False})
+            spawning.resolve({}, parent(), stations(directory=work_directory()), BACKENDS,
+                             backend=HOSTED_SMART, configuration={'compaction': False})
         local = self.resolve(backend=LOCAL_QFN, configuration={'compaction': False})
         self.assertEqual(local['backend'], LOCAL_QFN)
         self.assertFalse(local['compaction'])

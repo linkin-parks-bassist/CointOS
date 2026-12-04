@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-03T02:55:45+00:00"
+revised_at: "2026-12-04T02:19:07+00:00"
 ---
 
-Fresh spawned agents use the existing router's ordered, permitted fallback choices. A concrete backend is the preferred first attempt. If the actual first response fails without useful output or a tool attempt, the worker tries the next permitted provider. OpenAI failure therefore falls through to DeepSeek Go where ordinary routing and privacy policy allow it, then other permitted hosted choices and finally local inference. Each failed provider is removed from the remaining choices; exhaustion stops the job with the real error.
+Fresh CointOS spawns offer only permitted local first-response alternatives. The first hosted attempt comes from the parent's explicit backend or hosted selector. If it fails before useful output or a tool attempt, the worker can switch to a local alternative. Existing scheduler instances retain their recorded alternatives, and direct scheduler clients can supply their own permitted list. The worker removes the failed provider from the remaining choices and surfaces the actual error when choices run out.
 
 OpenAI authentication refusal first gets at most two central-credential rereads per input; only a newer copy triggers retained-session recovery before fallback. how/does/the/opencode/oauth/refresh/authority/work.md owns this mechanism. Copilot is restricted to the real ~/Work subtree by router filtering and scheduler admission, including explicit backends and retained fallback lists. The AoE stop requirement remains binding. A final request.failed event with retrying:false triggers a direct Telegram alert from the sidecar, independently of diagnostic models.
 

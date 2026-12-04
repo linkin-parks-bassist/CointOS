@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T02:57:34+00:00"
+revised_at: "2026-12-04T02:19:07+00:00"
 ---
 
 A station binds cwd, native tools and MCP servers independently of identity, personal folder and inference backend. Defaults are permissive: omitted tools means all tools; omitted filesystem_roots means ordinary OS-user filesystem access. Explicit tool/filesystem lists can narrow access, including empty lists. No permission prompts or implicit cwd sandbox are required.
@@ -11,7 +11,7 @@ Native tools use tools; core/provider tools use agent_tools, normally ["*"]. Chi
 
 Provider-trust and local-only privacy use `allowed_providers` as the sole stored source of truth across stations, identities, streams, event labels, and scheduler instances (commit `0c2da64`). Legacy `local_only` and `disclosure_local_only` flags are never stored; legacy `local_only: true` inputs normalize to `allowed_providers: ["local"]`, and local-only status is recomputed on the fly as `allowed_providers <= {"local"}`. Restricting `allowed_providers` (for example `["local"]` or `["local", "github-copilot"]`) rejects unlisted hosted inference/delegation and unauthorized disclosure, and taints recipients by intersecting `allowed_providers`. Copilot additionally requires the real ~/Work subtree, enforced by router filtering and scheduler admission regardless of an allowlist. Broad filesystem access is not an egress firewall. These exceptions are not removed by permissive defaults.
 
-Folder-source and attachment checks recognize omitted filesystem_roots as broad access while preserving protected-path and provider-specific boundaries. A watch above a protected directory is allowed with traversal pruning: the protected subtree is neither enumerated nor read. A watch inside that protected root is refused. Relative watch paths resolve from the station directory. Attachments outside cwd are allowed within the configured provider file_root unless explicitly narrowed. list_backends exposes selectable public model metadata without endpoints or credentials, filtered by effective `allowed_providers`.
+Folder-source and attachment checks recognize omitted filesystem_roots as broad access while preserving protected-path and provider-specific boundaries. A watch above a protected directory is allowed with traversal pruning: the protected subtree is neither enumerated nor read. A watch inside that protected root is refused. Relative watch paths resolve from the station directory. Attachments outside cwd are allowed within the configured provider file_root unless explicitly narrowed. `list_backends` intersects the caller's provider grants, the target station's grants and directory policy before exposing model metadata or provider capacity. See [[how/to/inspect/model/choices/and/live/provider/capacity.md]].
 
 Same-backend station changes can retain unfinished requests. Changed permissions require replacing that worker/native server while preserving the same session and canonical conversation; controller restart alone is insufficient. Do not force a Cointelpersonal replacement.
 

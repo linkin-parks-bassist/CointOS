@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T02:56:13+00:00"
+revised_at: "2026-12-04T02:19:07+00:00"
 ---
 
 `cointos_router/` is a standalone, standard-library-only package that picks an inference backend for a task from privacy policy, live resource pressure and task shape. It imports neither `cointos` nor `cointos_scheduler`; callers pass plain backend dicts, a `ResourceSnapshot` and optional config, and receive a `RoutingDecision`.
@@ -13,7 +13,7 @@ revised_at: "2026-12-03T02:56:13+00:00"
 
 `router.py` applies the hard privacy and compaction filter, the physical resource filter, classification, then GPU pressure. Without those options its tier order is local-first: local when no hosted backend exists, when the task prefers local below the 12-load hard threshold, or by baseline. A `prefer_hosted` hint, or `hosted_default` on the station record (falling back to router config), selects the hosted standard tier. Configured standard selection is provider/model based: the choice is the station's `hosted_standard` backend, else the first of the station's `hosted_providers` (falling back to router `hosted_providers`, then every `standard_models` provider in config order) whose entry in `config.router.standard_models` (provider to backend id or a `{model: ...}` record matched against that provider’s advertised models) is permitted and present, else `config.roles.hosted_standard`, else the hosted fast pick. `prefer_local` still wins. Privacy filtering runs first, so `~/Personal` stays local regardless. Hosted smart handles intelligence-heavy work and urgent or overloaded build/research/long-horizon work; hosted fast handles other urgent, overloaded or pressured swarm work. Smart selection honours roles and standard mappings, then OpenAI/GPT-6.1-Sol or Copilot/Sonnet 5.5. Fast selection uses recognized DeepSeek Flash models with provider ordering. No tier may select an arbitrary alphabetic model: unmatched tiers continue through approved fallbacks or fail explicitly. Backends with observed `available:false` are excluded before selection; the scheduler supplies durable request outcomes separately from discovery.
 
-`cointos/spawning.py` calls `route()` when a spawn omits `backend` or passes `"auto"`, `"hosted_default"`, `"local_default"`, `"hosted_fast"` or `"hosted_smart"`, passing the resolved station and its directory, provider intersection, compaction and a cached-telemetry `ResourceSnapshot`; the spawn options carry `routing_decision`. `cointos/mcp.py` exposes the optional `routing` hints. The package is not yet used for CointOS discovery or `list_backends`; how/does/opencode/model/discovery/work.md owns advertisement.
+`cointos/spawning.py` uses `route()` with local-only candidates when a spawn omits `backend` or passes `auto` or `local_default`. Explicit hosted selectors use their requested tiers. CointOS `list_backends` reuses router provider and directory policy. Model and budget discovery details are in [[how/to/inspect/model/choices/and/live/provider/capacity.md]].
 
 Evidence: `cointos_router/policy.py`, `resources.py`, `classifier.py`, `router.py`; `cointos/spawning.py`, `cointos/service.py`, `cointos/mcp.py`; `tests/router/test_router.py`, `tests/cointos/test_model_routing.py`; `pyproject.toml` includes `cointos_router*`.
 

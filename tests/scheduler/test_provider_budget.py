@@ -1,0 +1,49 @@
+from unittest.mock import patch
+
+from cointos_scheduler import provider_budget
+
+
+def test_go_reports_remaining_against_each_window():
+    meter = {'status': 'ok', 'percent': 20, 'resetsAt': '2026-12-05T00:00:00Z'}
+    with patch.object(provider_budget, 'read_json', return_value={'usage': {
+        'rolling': meter, 'weekly': {**meter, 'status': 'rate-limited', 'percent': 100}, 'monthly': meter,
+    }}):
+        windows = provider_budget.go_allowance({'key': 'fixture'})['windows']
+    assert windows['5h'] == {'percent_remaining': 80, 'limited': False, 'reset_at': meter['resetsAt']}
+    assert windows['week']['limited'] and windows['week']['percent_remaining'] == 0
+
+
+def test_console_keeps_policy_budgets_and_go_meters_separate():
+    quota = {'usage': {'rolling': {'status': 'ok', 'percent': 10}}}
+    budget = {'limitDollars': 5, 'spentDollars': 2, 'per': 'set'}
+    with patch.object(provider_budget, 'read_json', side_effect=[quota, [budget]]) as fetch:
+        result = provider_budget.console_allowance({'access': 'fixture', 'metadata': {'orgID': 'workspace'}})
+    assert result['go_windows']['5h']['percent_remaining'] == 90
+    assert result['workspace_budgets'][0]['remaining_usd'] == 3
+    assert fetch.call_args.kwargs['headers'] == {'x-org-id': 'workspace'}
+
+
+def test_quota_is_fetched_once_per_credential_source_on_each_request():
+    backends = {
+        f'github-copilot/{model}': {'location': 'hosted', 'model': model, 'source_db': '/db'}
+        for model in ('one', 'two')
+    }
+    sample = {'quota_reset_date_utc': '2026-12-30', 'quota_snapshots': {
+        'premium_interactions': {'remaining': 10, 'entitlement': 100, 'token_based_billing': True,
+                                 'unrelated_account_field': 'private'},
+    }}
+    with (
+        patch.object(provider_budget, 'model_catalog', return_value=({}, None, None)),
+        patch.object(provider_budget.discovery, '_credential_rows', return_value=[
+            {'value': '{"access":"fixture"}', 'time_updated': 1},
+        ]),
+        patch.object(provider_budget, 'read_json', return_value=sample) as fetch,
+    ):
+        for _ in range(2):
+            view = provider_budget.describe({'backends': backends}, backends)
+            allowance, = view['github-copilot']['allowances']
+            assert allowance['backend_ids'] == list(backends)
+            assert allowance['remaining'] == 10
+            assert allowance['token_based_billing'] is True
+            assert 'unrelated_account_field' not in allowance
+        assert fetch.call_count == 2

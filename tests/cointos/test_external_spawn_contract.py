@@ -15,7 +15,7 @@ def _fake_runtime():
         if path == 'backends':
             return {
                 'local-default': {'location': 'local', 'model': 'test-local', 'default': True},
-                'go': {'location': 'hosted', 'provider': 'github-copilot', 'model': 'test-hosted'},
+                'go': {'location': 'hosted', 'provider': 'opencode-go', 'model': 'test-hosted'},
             }
         if path == 'instances' and body is not None:
             ident = body['id']

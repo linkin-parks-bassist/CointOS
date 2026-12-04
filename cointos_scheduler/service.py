@@ -1518,6 +1518,21 @@ async def handle(request):
             from . import inference_health
             return web.json_response(inference_health.advertised(service['root'], {key: {k: v for k, v in value.items() if 'key' not in k and k != 'provider_config'}
                                       for key, value in service['config']['backends'].items()}))
+        if parts == ['backends', 'budget'] and request.method == 'POST':
+            from . import provider_budget
+            ids = body.get('backend_ids')
+            if not isinstance(ids, list) or any(not isinstance(key, str) for key in ids):
+                raise ValueError('backend_ids must be a list of backend IDs')
+            providers = await asyncio.to_thread(
+                provider_budget.describe, service['config'], dict.fromkeys(ids))
+            if 'local' in providers:
+                telemetry = inference_control.snapshot(service)
+                providers['local']['capacity'] = {
+                    'sampled_at': telemetry['sampled_at'],
+                    **{key: telemetry['generation'][key] for key in ('running', 'queued', 'live_ewma_tps')},
+                    'headroom_bytes': telemetry['memory']['headroom_bytes'],
+                }
+            return web.json_response(providers)
         if parts == ['backends', 'discover'] and request.method == 'POST':
             from . import discovery
             summary = await asyncio.to_thread(discovery.merge_discovered, service['config'])

@@ -161,7 +161,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             'github-copilot/gemini-4-neon': {'mode': 'opencode', 'location': 'hosted', 'provider': 'github-copilot', 'model': 'gemini-4-neon'},
             'opencode-go/deepseek-v4.1-flash': {'mode': 'opencode', 'location': 'hosted', 'provider': 'opencode-go', 'model': 'deepseek-v4.1-flash'},
         }
-        prof_station = {'id': 'work', 'directory': '/tmp', 'local_only': True, 'allowed_providers': ['local', 'github-copilot']}
+        prof_station = {'id': 'work', 'directory': str(Path.home() / 'Work'), 'local_only': True, 'allowed_providers': ['local', 'github-copilot']}
         pers_station = {'id': 'pers', 'directory': '/tmp', 'local_only': True}
         prof = {'id': 'cointelprofessional', 'station': 'work', 'backend': 'local', 'local_only': True,
                 'allowed_providers': ['local', 'github-copilot'], 'definition': {}}

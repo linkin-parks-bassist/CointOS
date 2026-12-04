@@ -91,7 +91,9 @@ class ListBackendsUnit(unittest.TestCase):
         schema = next((item for item in mcp.TOOLS if item['name'] == 'list_backends'), None)
         self.assertIsNotNone(schema)
         self.assertEqual(schema['inputSchema'], {
-            'type': 'object', 'properties': {}, 'required': [], 'additionalProperties': False,
+            'type': 'object', 'required': [], 'additionalProperties': False,
+            'properties': {'station': {'type': 'string'}, 'compaction': {'type': 'boolean'},
+                           'provider': {'type': 'string'}, 'budget': {'type': 'boolean'}},
         })
         expected = spawning.public_backends(GENERATED_BACKENDS, local_only=True)
         with patch.dict(os.environ, {'COINTOS_URL': 'http://fixture', 'COINTOS_TOKEN': 'tok', 'COINTOS_TIMEOUT': '120'}), \
@@ -129,6 +131,9 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
             self.runtime_calls.append((request.method, path, body))
             if path == ['backends']:
                 return web.json_response(self.runtime_backends)
+            if path == ['backends', 'budget']:
+                return web.json_response({'local': {'allowances': [{'backend_ids': body['backend_ids'],
+                                                                    'status': 'local'}]}})
             if path == ['capabilities']:
                 return web.json_response({
                     'context_versions': [1], 'execution_protocol': 2, 'input_modes': ['inject', 'queue'],
@@ -241,6 +246,17 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         self.assertIn('automatic',ids)
         self.assertNotIn('other',ids)
         self.assertNotIn('child',ids)
+
+    async def test_budget_queries_only_models_visible_at_target_station(self):
+        headers = self.actor_headers('open-agent')
+        result = await self.post('/tools/list_backends', {'station': 'local-desk', 'budget': True}, headers)
+        self.assertEqual(result['station'], 'local-desk')
+        ids = ['local-minimal', 'local-step']
+        self.assertEqual([item['id'] for item in result['backends']], ids)
+        self.assertEqual(result['providers']['local']['allowances'][0]['backend_ids'], ids)
+        await self.post('/tools/list_backends', {'station': 'not-granted', 'budget': True}, headers, status=400)
+        result = await self.post('/tools/list_backends', {'provider': 'local', 'compaction': False}, headers)
+        self.assertEqual([item['id'] for item in result], ids)
 
     async def test_visibility_sanitization_local_only_and_ceilings(self):
         # 1. Unrestricted persistent identity sees all sanitized backends, no URL/headers/secrets.

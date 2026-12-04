@@ -1,6 +1,7 @@
 """Resolve explicit spawn controls against installed backend/station grants."""
 import math
 from cointos_router import route as route_model, alternatives
+from cointos_router import policy as router_policy
 from . import context, priorities
 
 PERSONA = (
@@ -141,17 +142,7 @@ def _select_local_backend(config, parent, backends):
     return sorted(local)[0]
 
 
-def resolve(config, parent, stations, backends, *, backend=None, station_id=None, configuration=None,
-            text='', title='', resources=None):
-    value = configuration if configuration is not None else {}
-    if not isinstance(value, dict) or not set(value) <= FIELDS:
-        raise ValueError('unsupported spawn configuration')
-    if value.get('routing') is not None and not isinstance(value['routing'], dict):
-        raise ValueError('routing must be an object of hints')
-    backend = backend or None
-    station_id = station_id or None
-    # Resolve station policy before backend selection so the router sees the
-    # station's provider grants, directory and compaction setting.
+def spawn_station(parent, stations, station_id=None):
     station_id = station_id or parent['station']
     allowed = {parent['station'], *parent['definition'].get('spawn_stations', [])}
     if station_id not in allowed:
@@ -160,33 +151,70 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         raise ValueError('unknown station')
     station = dict(stations[station_id])
     parent_station = stations[parent['station']]
+    return station, parent_station
+
+
+def backend_catalog(config, parent, stations, backends, *, station_id=None,
+                    compaction=True, binding=None, identity=None):
+    station, parent_station = spawn_station(parent, stations, station_id)
+    allowed = effective_allowed_providers(station, parent_station, parent, binding, identity)
+    directory_rules = (config.get('router') or {}).get('directory_rules')
+    allowed = router_policy.effective_providers(station, allowed, directory_rules)
+    visible = {}
+    for name, info in backends.items():
+        provider = router_policy.backend_provider(name, info)
+        if allowed is not None and provider not in allowed:
+            continue
+        if not compaction and provider != 'local':
+            continue
+        if not router_policy.provider_directory_error(provider, station.get('directory')):
+            visible[name] = {**info, 'provider': provider}
+    return public_backends(visible)
+
+
+def resolve(config, parent, stations, backends, *, backend=None, station_id=None, configuration=None,
+            text='', title='', resources=None):
+    value = configuration if configuration is not None else {}
+    if not isinstance(value, dict) or not set(value) <= FIELDS:
+        raise ValueError('unsupported spawn configuration')
+    if value.get('routing') is not None and not isinstance(value['routing'], dict):
+        raise ValueError('routing must be an object of hints')
+    backend = backend or None
+    station_id = station_id or parent['station']
+    station, parent_station = spawn_station(parent, stations, station_id)
     access = value.get('parent_knowledge', 'read')
     if access not in ('none', 'read', 'read_write'):
         raise ValueError('invalid parent_knowledge grant')
     allowed_provs = effective_allowed_providers(station, parent_station, parent)
     compaction = context.validate_compaction(value.get('compaction', True))
     routing_decision = None
+    local_candidates = {name: item for name, item in backends.items() if item.get('location') == 'local'}
+    local_default = backend in (None, 'auto', 'local_default')
+    routing_providers = allowed_provs
+    if local_default:
+        routing_providers = {'local'} if allowed_provs is None else allowed_provs & {'local'}
     if backend is None or backend in ('auto', 'hosted_default', 'local_default', 'hosted_fast', 'hosted_smart'):
-        local_backends = {name for name, item in backends.items() if item.get('location') == 'local'}
         configured_local_default = (parent['definition'].get('default_local_backend')
                                     or config.get('default_local_backend'))
         if configured_local_default is not None:
-            if configured_local_default in backends and configured_local_default not in local_backends:
+            if configured_local_default in backends and configured_local_default not in local_candidates:
                 raise ValueError('default_local_backend must identify a configured local backend')
             # A stale or removed default falls through instead of bricking spawns.
-            if configured_local_default not in local_backends:
+            if configured_local_default not in local_candidates:
                 configured_local_default = None
         default_local_backend = configured_local_default or (
-            parent.get('backend') if parent.get('backend') in local_backends else None)
+            parent.get('backend') if parent.get('backend') in local_candidates else None)
         try:
             decision = route_model(
-                backends, station=station, allowed_providers=allowed_provs,
+                backends, station=station,
+                allowed_providers=routing_providers,
                 text=text, title=title, instructions=value.get('instructions', ''),
-                hints=value.get('routing'), selector=backend, resources=resources, config=config.get('router'),
+                hints=value.get('routing'), selector='local_default' if local_default else backend,
+                resources=resources, config=config.get('router'),
                 compaction=compaction, default_local_backend=default_local_backend,
             )
         except ValueError:
-            if not local_backends:
+            if local_default and not local_candidates:
                 raise ValueError('configure default_local_backend; no local backend is available')
             raise
         selected = decision.backend
@@ -195,15 +223,22 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         selected = backend
     if selected not in backends:
         raise ValueError('unknown backend')
-    hosted = backends[selected]['location'] == 'hosted'
-    if hosted and not backend_permitted(selected, backends[selected], allowed_providers=allowed_provs):
+    info = backends[selected]
+    hosted = info['location'] == 'hosted'
+    provider = router_policy.backend_provider(selected, info)
+    directory_rules = (config.get('router') or {}).get('directory_rules')
+    permitted = router_policy.effective_providers(station, allowed_provs, directory_rules)
+    if permitted is not None and provider not in permitted:
         raise ValueError('local-only or provider-restricted station/parent knowledge cannot be sent to backend: ' + str(selected))
+    directory_error = router_policy.provider_directory_error(provider, station.get('directory'))
+    if directory_error:
+        raise ValueError(directory_error)
     if not compaction and hosted:
         raise ValueError('only local agents may disable compaction')
-    fallbacks = alternatives(backends, selected,
+    fallbacks = alternatives(local_candidates, selected,
         station=station, allowed_providers=allowed_provs, text=text, title=title,
         instructions=value.get('instructions', ''), hints=value.get('routing'),
-        selector='hosted_default' if hosted else 'local_default',
+        selector='local_default',
         resources=resources, config=config.get('router'), compaction=compaction,
         default_local_backend=selected if not hosted else config.get('default_local_backend'))
     if 'event_delivery' in value:

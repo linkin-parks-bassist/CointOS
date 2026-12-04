@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-03T03:51:26+00:00"
+revised_at: "2026-12-04T02:19:07+00:00"
 ---
 
-Qualify fresh-session defaults: hosted Sol outside Work and Copilot Sonnet for cointelprofessional; move station routing into its source of record and shorten/link the spawn procedure.
+Verify live OpenAI usage against the registered OpenCode credential after its next native refresh. The current credential received HTTP 401 from the usage endpoint. Qualify interactive-session model defaults independently of autonomous child spawning.
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
@@ -11,7 +11,7 @@ Verify automatic Codex thread binding after MCP reconnection, preserving active 
 
 Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 
-Accept `backend="auto"` in `schedule_event` spawns; omitted backend already routes, but the validator rejects `auto` as unknown.
+Accept `backend="auto"` in `schedule_event` spawns; omitted backend uses the local default, but the validator rejects `auto` as unknown.
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports the remaining timing-budget offenders, including hosted recovery, health and event delivery scenarios. Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 
