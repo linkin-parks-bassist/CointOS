@@ -66,6 +66,13 @@ class OpencodeDiscoveryTests(unittest.TestCase):
             self.assertEqual(config['backends']['Lemonade/Qwen3.8-27B-GGUF']['location'], 'local')
             self.assertIn('provider_config', config['backends']['Lemonade/Qwen3.8-27B-GGUF'])
 
+            config['opencode_discovery']['include_local'] = False
+            with patch.object(discovery.subprocess, 'run', return_value=fake_proc):
+                discovery.merge_discovered(config)
+            self.assertNotIn('Lemonade/Qwen3.8-27B-GGUF', config['backends'])
+            self.assertIn('local', config['backends'])
+            self.assertIn('github-copilot/gemini-4-neon', config['backends'])
+
     def test_sync_credential_copies_only_selected_provider_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'src.db'

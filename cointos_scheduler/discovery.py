@@ -106,6 +106,8 @@ def discover_opencode(config):
             continue
         provider_cfg = custom_providers.get(provider)
         location = _provider_location(provider, provider_cfg)
+        if location == 'local' and not opts.get('include_local', True):
+            continue
         entry = {
             'mode': 'opencode',
             'location': location,

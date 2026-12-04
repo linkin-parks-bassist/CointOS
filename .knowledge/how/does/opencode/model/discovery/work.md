@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-03T02:12:54+00:00"
+revised_at: "2026-12-04T06:23:39+00:00"
 ---
 
 Setting `"opencode_discovery": true` (or a dict with XDG/binary/provider overrides) in a profile's scheduler config discovers all models available in the user's OpenCode installation via `opencode --standalone models` at controller startup, and `POST /backends/discover` refreshes them live without restarting `cointos-scheduler`.
 
-Each discovered `provider/model` (excluding self-referential `cointos`, `runtime`, and `runtime-local` providers) is registered as a `mode: "opencode"` backend without overwriting explicitly configured backends. Local providers such as `Lemonade` (or any custom provider in `opencode.json` with a loopback `baseURL`) are marked `location: "local"`; cloud providers (`github-copilot`, `opencode-go`, `deepseek`, `inco`, `opencode`) are marked `location: "hosted"`, preserving `local_only` disclosure enforcement.
+OpenCode discovery registers `provider/model` entries without replacing explicit backend definitions. The model list can describe downloadable local recipes, so it does not establish that weights are installed. The cointel profile sets `opencode_discovery.include_local: false` to discover hosted choices while registering its local models explicitly. Other profiles can keep local discovery enabled. Discovery excludes self-referential runtime providers and treats known local or loopback providers as local.
 
 Workers keep an isolated `data/opencode/opencode.db`; sessions, message history, and other providers are never copied. At native session setup, `discovery.credential_baseline` records the selected provider credential's ID, revision, and digest (never the secret text), then `discovery.sync_credential` writes that single row only when the isolated row is absent or older. The target is re-read and updated in one `BEGIN IMMEDIATE` transaction, and the UPDATE is conditional on the observed `time_updated`, so a native refresh racing this copy is not clobbered. A newer isolated row is left alone. A row for a different account ID fails closed with `CredentialAccountMismatch`; the worker is marked `configuration_error` and does not continue on the old account.
 

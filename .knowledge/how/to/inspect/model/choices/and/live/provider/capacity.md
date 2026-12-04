@@ -1,16 +1,22 @@
 ---
 status: green
-revised_at: "2026-12-04T06:11:54+00:00"
+revised_at: "2026-12-04T06:23:31+00:00"
 ---
 
-Use `list_backends()` for public model metadata, availability, and exact backend IDs. Pass `station` for another granted spawn station, `provider` to narrow the result or `compaction=false` for a child that requires local inference. The tool filters by caller, target station and directory before querying providers. The profile’s `spawn_reserved_backends` hides identity-specific bindings from the agent catalog and new agent-tool spawns. On `cointel`, `local_cointelprofessional` is reserved for retained executions; `local` is the shared QFN choice. The spawn schema accepts an exact backend ID and no routing hints.
+On a station with hosted options, call `list_backends` with the first argument object, then `spawn_ephemeral` with the second within five minutes. Omit `station` from both to use your current station.
 
-`list_backends(budget=true)` returns the station, backend rows and provider budget groups. Each provider maps model IDs to reference pricing and groups allowance readings by the exact backend IDs sharing a credential source. Hosted input, cached-input, cache-write and output prices use USD per million tokens when published, with long-context tiers where available. Prices refresh from models.dev in 15-minute windows and may use OpenCode's timestamped cache when the service fails. Registered model IDs come from the scheduler, which refreshes OpenCode discovery at startup and on authenticated `POST /backends/discover`.
+```json
+{"station":"cointelprofessional","budget":true}
+```
 
-The scheduler fetches usage live for each request. Copilot reports provider credits and reset, Go reports remaining fractions of the five-hour, weekly and monthly windows, Personal Console reports workspace spending policies and its Go windows, OpenAI reports account rate-limit windows when its registered OAuth credential permits querying them, and DeepSeek reports cash balance and currency. Local capacity reports aggregate scheduler traffic and headroom. `unknown` means the reading was unavailable or no adapter exists. Empty workspace policies mean the Console published none. Provider snapshots can lag actual usage or reflect a shared account. Reference prices and current usage are inputs to parent judgment; the tool neither reserves capacity nor enforces a spend allowance.
+```json
+{"station":"cointelprofessional","backend":"github-copilot/mai-code-2-flash","title":"Index verified findings","text":"Index the supplied verified findings and report the updated leaves.","model_choice":"This is sustained filing. The model supports tool use and the current Copilot allowance covers one pass."}
+```
 
-On halomit, the operator confirmed the OpenCode and Codex OpenAI logins share an account. The scheduler's private `openai_codex_usage` config binds the exact OpenCode credential row and database to the Codex auth file and expected OpenAI user and account IDs. The usage adapter reads the current Codex token and verifies the returned identity before publishing windows with source `codex`. Usage reads do not change either login or select credentials for inference.
+Pick an exact backend ID from the returned `backends` array and explain the real task, capability and budget tradeoff. A local choice on a mixed station requires the view to include that local ID and hosted alternatives. At a local-only station, send `text`, `backend` and a useful `title`. The tool has no `routing` argument. Use `id` to retry an identical request. `list_backends` also accepts `provider` and `compaction`.
 
-On the explicit-choice profile, choosing any model at a station with hosted options requires a budget view from the past five minutes and a `model_choice` rationale. A local choice requires a view that included both that local ID and hosted choices. A lookup timeout after 12 seconds reports unknown capacity and still counts as a view. Missing views return an immediate error before admission. Local-only stations require only the selected ID. The rationale records judgment and sets no spending cap.
+The catalog filters caller, station and directory policy before querying providers. On cointel, `local` is the shared QFN binding. `spawn_reserved_backends` conceals identity-specific bindings such as `local_cointelprofessional` from new agent-tool jobs. Local models are explicitly configured and hosted providers are discovered through OpenCode.
 
-The scheduler reads its canonical provider credential and sends it only to that provider's configured usage endpoint. MCP results contain sanitized allowance and pricing fields. See `cointos_scheduler/provider_budget.py`, `cointos/spawning.py` and `cointos/service.py`.
+Budget results include token-price references in USD per million tokens and provider usage grouped by the backend IDs sharing a credential source. Prices come from models.dev with a 15-minute refresh window and a timestamped OpenCode cache fallback. Live allowance covers Copilot credits, OpenCode Go windows, OpenCode Personal workspace policies and Go windows, OpenAI rate-limit windows, DeepSeek balances and aggregate local capacity. David confirmed the OpenCode and Codex OpenAI logins share an account. The private `openai_codex_usage` binding pins the OpenCode credential row and expected Codex user and account before publishing Codex usage.
+
+A budget lookup that exceeds 12 seconds reports unknown capacity and counts as a view. Missing views return an immediate admission error. Usage snapshots and prices inform the parent's choice, and `model_choice` sets no spending cap. See `cointos_scheduler/provider_budget.py`, `cointos/spawning.py` and `cointos/service.py`.
