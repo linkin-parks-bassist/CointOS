@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-30T03:16:24+11:00"
+revised_at: "2026-12-04T06:19:06+00:00"
 ---
 
-Cointelamateur may spawn any configured hosted backend under the user's explicit authorization. Its own inference remains local, and omitted child backend still selects local. The Home, Projects, Local and retained workspace station records have local_only:false, all native tools and forbidden_roots covering /home/david/Work and /home/david/Personal. The identity has local_only:false and disclosure_local_only:false, without an allowed_providers allowlist. Its retained definition and personal agent.json grant those four spawn_stations. Professional and Personal stations are not granted. Historical sensitive event labels remain enforced.
+Cointelamateur may spawn any configured hosted backend under the user's explicit authorization. Its own inference uses local QFN. For a child, it chooses a concrete backend from the target station’s catalog. The Home, Projects, Local and retained workspace station records have local_only:false, all native tools and forbidden_roots covering /home/david/Work and /home/david/Personal. The identity has local_only:false and disclosure_local_only:false, without an allowed_providers allowlist. Its retained definition and personal agent.json grant those four spawn_stations. Professional and Personal stations are not granted. Historical sensitive event labels remain enforced.
 
 The current Home cwd is /home/david; Projects and Local use /home/david/Projects. Projects station records omit the obsolete knowledge_project pointing to ~/Projects without a tree. The scheduler station_binding adds Personal's protected state masks and corresponding KT denies. Same-backend permissions rebind preserves Amateur's native session. Local Amateur also receives the Work mask because these are shared station permissions.
 

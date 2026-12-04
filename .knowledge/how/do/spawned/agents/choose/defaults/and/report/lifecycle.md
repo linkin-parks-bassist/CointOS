@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T00:01:24+00:00"
+revised_at: "2026-12-04T06:19:06+00:00"
 ---
 
 Persistent agents and ephemera can call `spawn_ephemeral`. Each job records its owning persistent identity separately from `parent_job`, the stable immediate-parent job origin when nested. Retry IDs are scoped to that immediate parent, and there is no nesting-depth cap. Actors retain their owning identity for protected-root and disclosure enforcement without making the persistent owner a nested job's direct parent.
@@ -9,7 +9,7 @@ Each spawned ephemeral receives a unique pronounceable `name` (`cointos/names.py
 
 Startup context and compact spawn/status receipts expose `ancestors` in order from persistent identity to direct parent. Every listed ID is directly messageable with `send_message`. Ancestor awareness grants no extra filesystem, knowledge, publication, or tool access. Only the direct parent receives the automatic `agent.lifecycle.ORIGIN` subscription; nested subscriptions target that parent's current execution and follow its revival/replacement. `notify_parent:false` opts out, and removed subscriptions remain removed. Lifecycle payload `parent` names the direct parent.
 
-Spawn requires job `text`. Backend selection, routing hints, privacy limits, resource-aware choice and `routing_decision` are owned by:
+Agent-tool spawn requires job `text` and an exact backend ID. Backend selection, privacy limits and internal routing are owned by:
 
 ![[local:how/to/route/a/spawned/agent/to/a/model/backend/when/backend/is/omitted/or/auto.md]]
 
