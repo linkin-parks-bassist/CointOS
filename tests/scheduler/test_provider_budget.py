@@ -60,3 +60,28 @@ def test_openai_queries_bound_account_and_returns_rate_limit_windows():
     assert allowance['windows']['primary'] == {
         'percent_remaining': 75, 'limit_window_seconds': 18000, 'reset_at': 1796352000,
     }
+
+
+def test_openai_usage_uses_only_the_bound_codex_account(tmp_path):
+    auth_file = tmp_path / 'auth.json'
+    auth_file.write_text('{"tokens":{"access_token":"codex","account_id":"account"}}')
+    binding = {'source_db': '/db', 'credential_id': 'row', 'auth_file': str(auth_file),
+               'account_id': 'account', 'user_id': 'user'}
+    row = {'id': 'row', 'value': '{"methodID":"chatgpt-token-sharing","access":"opencode"}', 'time_updated': 1}
+    usage = {'account_id': 'account', 'user_id': 'user',
+             'rate_limit': {'primary_window': {'used_percent': 20}}}
+    with (
+        patch.object(provider_budget.discovery, '_credential_rows', return_value=[row]),
+        patch.object(provider_budget, 'read_json', return_value=usage) as fetch,
+    ):
+        result = provider_budget.read_allowance('openai', '/db', codex_binding=binding)
+        assert result['source'] == 'codex'
+        assert result['windows']['primary']['percent_remaining'] == 80
+        assert fetch.call_args.args[1] == 'codex'
+
+        fetch.return_value = {**usage, 'user_id': 'different-user'}
+        assert provider_budget.read_allowance('openai', '/db', codex_binding=binding)['status'] == 'unknown'
+
+        binding['credential_id'] = 'other-row'
+        provider_budget.read_allowance('openai', '/db', codex_binding=binding)
+        assert fetch.call_args.args[1] == 'opencode'

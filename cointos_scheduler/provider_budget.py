@@ -123,6 +123,9 @@ def openai_allowance(credential):
     if isinstance(account_id, str) and account_id:
         headers['ChatGPT-Account-Id'] = account_id
     response = read_json('https://chatgpt.com/backend-api/wham/usage', credential['access'], headers=headers)
+    expected_user = credential.get('usage_user_id')
+    if expected_user and (response.get('user_id') != expected_user or response.get('account_id') != account_id):
+        return {}
     usage = openai_windows(response.get('rate_limit') or {})
     extra = {}
     for entry in response.get('additional_rate_limits') or []:
@@ -156,7 +159,21 @@ ADAPTERS = {
 }
 
 
-def read_allowance(provider, source_db, key_env=None):
+def bound_codex_credential(binding, source_db, row):
+    if not isinstance(binding, dict) or not row or source_db != binding.get('source_db'):
+        return None
+    if row['id'] != binding.get('credential_id'):
+        return None
+    auth_file = Path(binding['auth_file']).expanduser()
+    tokens = json.loads(auth_file.read_text())['tokens']
+    if (not binding.get('user_id') or not binding.get('account_id')
+            or tokens.get('account_id') != binding['account_id']):
+        return None
+    return {'access': tokens['access_token'], 'metadata': {'accountID': tokens['account_id']},
+            'usage_user_id': binding['user_id']}
+
+
+def read_allowance(provider, source_db, key_env=None, codex_binding=None):
     if provider == 'local':
         return {'status': 'local'}
     if provider not in ADAPTERS:
@@ -169,9 +186,15 @@ def read_allowance(provider, source_db, key_env=None):
             credential = {'key': os.environ[key_env]}
         else:
             return {'status': 'unknown', 'reason': 'credential_source_unavailable'}
+        source = provider
+        if provider == 'openai' and credential.get('methodID') == 'chatgpt-token-sharing':
+            bound = bound_codex_credential(codex_binding, source_db, row)
+            if bound:
+                credential = bound
+                source = 'codex'
         usage = ADAPTERS[provider](credential)
         if usage:
-            return {'status': 'reported', 'source': provider,
+            return {'status': 'reported', 'source': source,
                     'observed_at': datetime.now(timezone.utc).isoformat(), **usage}
     except HTTPError as error:
         if error.code in (401, 403):
@@ -270,7 +293,7 @@ def describe(config, backend_ids):
                        backend.get('source_db'), backend.get('api_key_env'))
             accounts.setdefault(account, []).append(backend_id)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        pending = {account: pool.submit(read_allowance, *account[1:]) for account in accounts}
+        pending = {account: pool.submit(read_allowance, *account[1:], config.get('openai_codex_usage')) for account in accounts}
         for account, ids in accounts.items():
             provider = account[0]
             providers[provider]['allowances'].append({

@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T02:29:33+00:00"
+revised_at: "2026-12-04T02:38:00+00:00"
 ---
 
 Use `list_backends()` for public model metadata, availability, and exact backend IDs. Pass `station` for another granted spawn station, `provider` to narrow the result or `compaction=false` for a child that requires local inference. The tool checks the caller and target station, including directory restrictions, before requesting provider data.
@@ -9,6 +9,8 @@ Use `list_backends()` for public model metadata, availability, and exact backend
 
 The scheduler fetches usage live for each request. Copilot reports provider credits and reset, Go reports remaining fractions of the five-hour, weekly and monthly windows, Personal Console reports workspace spending policies and its Go windows, OpenAI reports account rate-limit windows when its registered OAuth credential permits querying them, and DeepSeek reports cash balance and currency. Local capacity reports aggregate scheduler traffic and headroom. `unknown` means the reading was unavailable or no adapter exists. Empty workspace policies mean the Console published none. Provider snapshots can lag actual usage or reflect a shared account. Reference prices and current usage are inputs to parent judgment; the tool neither reserves capacity nor enforces a spend allowance.
 
-On halomit, the registered OpenAI connection uses Sign in with ChatGPT token sharing. Its usage request returns HTTP 401 with `no_matching_rule`; displaying models in OpenCode establishes registration, while account capacity stays unknown. The separate local Codex login can read its own usage, and its token has a different subject, so the scheduler cannot attribute those limits to this OpenCode connection. A supported OpenAI OAuth credential with account metadata sends its bound account ID to the usage endpoint.
+On halomit, the operator confirmed the OpenCode and Codex OpenAI logins share an account. The scheduler's private `openai_codex_usage` config binds the exact OpenCode credential row and database to the Codex auth file and expected OpenAI user and account IDs. The usage adapter reads the current Codex token and verifies the returned identity before publishing windows with source `codex`. Usage reads do not change either login or select credentials for inference.
+
+An agent's new hosted spawn requires a budget view from the preceding five minutes for the same caller, target station and exact backend, plus a `model_choice` explanation of task needs, model capability and allowance. Local spawns use local selection without a hosted budget lookup.
 
 The scheduler reads its canonical provider credential and sends it only to that provider's configured usage endpoint. MCP results contain sanitized allowance and pricing fields. See `cointos_scheduler/provider_budget.py`, `cointos/spawning.py` and `cointos/service.py`.

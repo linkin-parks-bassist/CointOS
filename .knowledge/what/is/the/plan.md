@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T02:29:33+00:00"
+revised_at: "2026-12-04T02:38:00+00:00"
 ---
 
-Qualify interactive-session model defaults independently of autonomous child spawning. Recheck OpenAI capacity when the provider exposes usage for the registered token-sharing connection or a usage-capable OpenAI credential is registered. [[how/to/inspect/model/choices/and/live/provider/capacity.md]] owns the current compatibility result.
+Qualify interactive-session model defaults independently of autonomous child spawning.
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 

@@ -58,6 +58,10 @@ class PolicyHarness(unittest.IsolatedAsyncioTestCase):
                 })
             if path == 'backends':
                 return web.json_response(self.backends)
+            if path == 'backends/budget':
+                return web.json_response({'hosted': {'allowances': [
+                    {'backend_ids': ['hosted'], 'status': 'reported'},
+                ]}})
             if path == 'events':
                 kind = request.query.get('kind')
                 after = int(request.query.get('after', '0'))
@@ -315,9 +319,15 @@ class LocalOnlyIsolationIntegrationTests(PolicyHarness):
     async def test_defect_d1_local_only_send_message_to_hosted_ephemeral_child(self):
         svc, url, personal, alice, _ = await self._setup_basic_agents()
         tok = svc['token']
+        status, _ = await self.api(
+            url, self.actor_token(svc, alice['instance']), 'POST', '/tools/list_backends',
+            {'budget': True, 'station': 'st_public'},
+        )
+        self.assertEqual(status, 200)
         status, job_hosted = await self.api(
             url, self.actor_token(svc, alice['instance']), 'POST', '/tools/spawn_ephemeral',
-            {'id': 'alice-hosted-job', 'text': 'Run on cloud', 'backend': 'hosted', 'station': 'st_public'},
+            {'id': 'alice-hosted-job', 'text': 'Run on cloud', 'backend': 'hosted', 'station': 'st_public',
+             'model_choice': 'The fixture needs hosted inference and its allowance is reported.'},
         )
         self.assertEqual(status, 200)
         self.runtime_calls.clear()

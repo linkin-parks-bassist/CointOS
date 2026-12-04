@@ -14,6 +14,7 @@ import time
 
 TERMINAL_JOB_PHASES = ('complete','failed','deleted','cancelled','stopped')
 EXPLICIT_HOLD_STATES = ('paused','stopped','deleted')
+SPAWN_BUDGET_MAX_AGE = 300
 
 class RevivalUnavailable(ValueError):
     pass
@@ -546,7 +547,7 @@ async def change_backend(service, ident, body):
 
 
 
-async def spawn(service, identity, text, operation, *, condition=None, event=None, station_id=None, evaluation=None, backend=None, include_history=False, previous=None, configuration=None, retained_history=None, start_waiting=False, revival_request=None, parent_job=None, title=None):
+async def spawn(service, identity, text, operation, *, condition=None, event=None, station_id=None, evaluation=None, backend=None, include_history=False, previous=None, configuration=None, retained_history=None, start_waiting=False, revival_request=None, parent_job=None, title=None, budget_actor=None, model_choice=None):
     backend = backend or None
     if backend == 'auto':
         backend = None
@@ -563,6 +564,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
     ident = execution(service, 'ephemeral:' + (parent_job or identity) + ':' + operation)
     intent = dbs.digest({
         'text': text, 'backend': backend, 'station': station_id, 'configuration': raw_configuration,
+        **({'model_choice': model_choice} if model_choice is not None else {}),
         **({'title': title} if title else {}),
         **({'parent_job':parent_job} if parent_job else {}),
         'condition': condition, 'candidate': event, 'include_history': include_history, 'previous': previous,
@@ -608,6 +610,16 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 backend=backend, station_id=station_id, configuration=raw_configuration,
                 text=text, title=title or '', resources=resources,
             )
+            if budget_actor is not None and options['backend_location'] == 'hosted':
+                if backend != options['backend']:
+                    raise ValueError('choose an exact hosted backend from list_backends(budget=true)')
+                if not isinstance(model_choice, str) or not model_choice.strip() or len(model_choice) > 1000:
+                    raise ValueError('model_choice must explain the task needs, model capability and provider budget')
+                key = (budget_actor, options['station_id'], options['backend'])
+                seen_at = service.get('spawn_budget_views', {}).get(key)
+                if seen_at is None or time.monotonic() - seen_at >= SPAWN_BUDGET_MAX_AGE:
+                    raise ValueError('call list_backends(budget=true) for this station and backend before spawning')
+                options['model_choice'] = model_choice.strip()
             if evaluation is not None or condition is not None:
                 options['notify_parent'] = False
         selected_backend = options['backend']
@@ -1541,7 +1553,7 @@ async def _manage_event_resource(service, actor, identity, binding, name, body):
     return result
 
 
-async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity):
+async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity, execution):
     if set(body) - {'station', 'compaction', 'budget', 'provider'}:
         raise ValueError('list_backends accepts station, compaction, provider and budget')
     station_id = body.get('station')
@@ -1566,7 +1578,18 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, binding, id
         providers = await runtime(service, 'backends/budget', {'backend_ids': [row['id'] for row in rows]})
     except (OSError, ValueError):
         providers = None
-    return {'station': station_id or parent['station'], 'backends': rows, 'providers': providers}
+    station_id = station_id or parent['station']
+    if isinstance(providers, dict):
+        now = time.monotonic()
+        recent = {key: observed for key, observed in service.get('spawn_budget_views', {}).items()
+                  if now - observed < SPAWN_BUDGET_MAX_AGE}
+        for row in rows:
+            if row.get('location') == 'hosted' and any(
+                    row['id'] in allowance.get('backend_ids', [])
+                    for allowance in providers.get(row['provider'], {}).get('allowances', [])):
+                recent[(execution, station_id, row['id'])] = now
+        service['spawn_budget_views'] = recent
+    return {'station': station_id, 'backends': rows, 'providers': providers}
 
 
 async def _tool(service, actor, name, body):
@@ -1637,7 +1660,7 @@ async def _tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
             stations.setdefault(parent['station'], binding)
-            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
+            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, execution=actor['execution'])
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
@@ -1740,7 +1763,7 @@ async def _tool(service, actor, name, body):
                 include_history=body.get('include_event_history', False),
                 configuration=_spawn_configuration(body),
                 parent_job=sender,
-                title=body.get('title'),
+                title=body.get('title'), budget_actor=sender, model_choice=body.get('model_choice'),
             )
             return _tool_views.job(child)
         if name == 'list_ephemera':
@@ -2229,7 +2252,7 @@ async def _tool(service, actor, name, body):
     if name == 'list_backends':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
-        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
+        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, execution=actor['execution'])
     if name == 'list_ephemera':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             return _list_ephemera(db, actor, body)
@@ -2267,7 +2290,14 @@ async def _tool(service, actor, name, body):
         return {'id': current['id'], **transcript_cli.agent_selection(messages, body)}
     if name == 'spawn_ephemeral':
         from . import tool_views
-        return tool_views.job(await spawn(service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'), backend=body.get('backend'), station_id=body.get('station'), include_history=body.get('include_event_history', False), configuration=_spawn_configuration(body), parent_job=actor['execution'] if actor['ephemeral'] else None, title=body.get('title')))
+        child = await spawn(
+            service, actor['identity'], body['text'], body.get('id') or dbs.identifier('spawn'),
+            backend=body.get('backend'), station_id=body.get('station'),
+            include_history=body.get('include_event_history', False), configuration=_spawn_configuration(body),
+            parent_job=actor['execution'] if actor['ephemeral'] else None, title=body.get('title'),
+            budget_actor=actor['execution'], model_choice=body.get('model_choice'),
+        )
+        return tool_views.job(child)
     if name == 'report_evaluation':
         result=evaluation_report(service, actor, body)
         if ephemeral.get('completion')=='explicit':

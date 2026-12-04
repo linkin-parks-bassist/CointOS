@@ -17,6 +17,8 @@ def _fake_runtime():
                 'local-default': {'location': 'local', 'model': 'test-local', 'default': True},
                 'go': {'location': 'hosted', 'provider': 'opencode-go', 'model': 'test-hosted'},
             }
+        if path == 'backends/budget':
+            return {'opencode-go': {'allowances': [{'backend_ids': ['go'], 'status': 'reported'}]}}
         if path == 'instances' and body is not None:
             ident = body['id']
             instances[ident] = {
@@ -146,6 +148,13 @@ class ExternalSpawnContractTests(unittest.TestCase):
             service.runtime = fake_rt
             try:
                 async def run():
+                    options = {'text': 'Inspect the repo', 'backend': 'go',
+                               'model_choice': 'The long repo inspection needs tool use and Go has capacity.'}
+                    with self.assertRaisesRegex(ValueError, 'call list_backends'):
+                        await service.tool(svc, ext_actor, 'spawn_ephemeral', options)
+                    await service.tool(svc, ext_actor, 'list_backends', {'budget': True})
+                    with self.assertRaisesRegex(ValueError, 'model_choice'):
+                        await service.tool(svc, ext_actor, 'spawn_ephemeral', {**options, 'model_choice': ''})
                     child = await service.tool(
                         svc,
                         ext_actor,
@@ -154,6 +163,7 @@ class ExternalSpawnContractTests(unittest.TestCase):
                             'id': 'worker1',
                             'text': 'Inspect the repo',
                             'backend': 'go',
+                            'model_choice': options['model_choice'],
                             'configuration': {
                                 'parent_knowledge': 'read',
                                 'notify_parent': True,
