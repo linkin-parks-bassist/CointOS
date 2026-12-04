@@ -60,3 +60,59 @@ class PromptGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['prefill_tokens'],36)
         self.assertIn(original[:68],engine.handles.values())
         self.assertEqual(len(engine.handles),2)
+
+    async def test_diverged_prompt_releases_stale_prompt_and_tail_pins_on_select(self):
+        class Engine:
+            def __init__(self):
+                self.info={'ctx':1000,'version':'generated'}
+                self.slots=asyncio.Semaphore(1)
+                self.handles={};self.released=[];self.current=[];self.w=None
+            async def _ensure(self):pass
+            async def release(self,handle):
+                self.released.append(handle)
+                self.handles.pop(handle,None)
+            async def generate(self,ids,maximum,stops,**kw):
+                candidates=[self.current,*self.handles.values()]
+                cached=max((len(t) for t in candidates if ids[:len(t)]==t),default=0)
+                await kw['progress'].put({'cache':cached})
+                await asyncio.sleep(0)
+                new=[999] if maximum else []
+                self.current=[*ids,*new];self.handles[kw['keep']]=self.current
+                for token in new:yield token,None,None
+                yield None,{'reason':'eos' if maximum else 'length','kept':len(self.current),
+                            'decode_ms':1,'prefill_ms':1},None
+        routes={}
+        class App:
+            def post(self,path):
+                def register(fn):routes[path]=fn;return fn
+                return register
+        class Request:
+            def __init__(self,body):self.body=body
+            async def json(self):return self.body
+        engine=Engine()
+        api=SimpleNamespace(**{key:lambda *a,**kw:None for key in
+            ('shield_messages','shield_kwargs','tokenize_offsets','textify_pad_mentions','token_bytes')})
+        tokenizer=SimpleNamespace(eos_token_id=1,convert_tokens_to_ids=lambda _:2)
+        with patch.object(halogen_control,'sys',SimpleNamespace(modules={'__main__':api})),patch.dict('sys.modules',{'fastapi':SimpleNamespace(Request=Request)}):
+            halogen_control.install(App(),tokenizer,engine)
+        async def call(op,**body):
+            reply=await routes['/control'](Request({'op':op,**body}))
+            self.assertNotIn('error',reply)
+            return reply['result']
+        await call('select',lane=0,owner='generated')
+        original=list(range(100))
+        await call('prefill',lane=0,tokens=original[:68],held=0,max_input_tokens=1024,keep_prefix=True)
+        await call('prefill',lane=0,tokens=original,held=68,max_input_tokens=1024,keep_prefix=False)
+        await call('think',lane=0,tokens=original,held=100,max_new=1,max_input_tokens=1024)
+        old_handles=set(engine.handles)
+        self.assertEqual(len(old_handles),2)
+        # Compaction or context trim diverges from both retained prefixes.
+        compacted=list(range(500,560))
+        selected=await call('select',lane=0,owner='generated',tokens=compacted)
+        self.assertEqual(selected['tokens'],[])
+        self.assertEqual(engine.handles,{})
+        self.assertTrue(old_handles.issubset(set(engine.released)))
+        # First cold-prefill chunk must not coexist with the stale prompt_handle.
+        await call('prefill',lane=0,tokens=compacted[:20],held=0,max_input_tokens=20,keep_prefix=False)
+        self.assertEqual(len(engine.handles),1)
+        self.assertEqual(list(engine.handles.values()),[compacted[:20]])

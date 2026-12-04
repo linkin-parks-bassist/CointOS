@@ -145,6 +145,7 @@ def step(config, ident, body, state):
     if state is not None and state.get('engine_identity') != info['identity']:
         raise RuntimeError('native engine changed during a retained request')
     need = info.get('resident_state_bytes')
+    existing = None
     if type(need) is int and need > 0:
         existing = call(config, 'residents').get('owners', [])
         room=available_bytes()-config.get('weights_bytes',0)-config.get('reserve_bytes',0)
@@ -195,12 +196,20 @@ def step(config, ident, body, state):
                  'prompt_guard':max(0,len(rendered['tokens'])-32) if info.get('prompt_guard') else 0,
                  'decode_seconds':0,'prefill_seconds':0,'prefill_tokens':0}
     tokens = state['prompt'] + state['generated']
+    native_owner = owner(config, ident)
     selected = {'tokens':tokens} if config.get('prefix_selection') else {}
-    held = verify(call(config, 'select', lane=lane, owner=owner(config, ident), **selected)['tokens'])
-    if not (len(held) <= len(tokens) and tokens[:len(held)] == held):
+    held = verify(call(config, 'select', lane=lane, owner=native_owner, **selected)['tokens'])
+    resident_owners = existing if existing is not None else info.get('owners')
+    stale_resident = (
+        not held
+        and bool(config.get('prefix_selection'))
+        and isinstance(resident_owners, list)
+        and native_owner in resident_owners
+    )
+    if stale_resident or not (len(held) <= len(tokens) and tokens[:len(held)] == held):
         # A changed prompt selects a fresh owner state; no token-count-only continuation.
-        call(config, 'release_residents', owners=[owner(config, ident)])
-        held = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
+        call(config, 'release_residents', owners=[native_owner])
+        held = verify(call(config, 'select', lane=lane, owner=native_owner)['tokens'])
     if not held and config.get('snapshots', False):
         restored = restore_prefix(config, lane, tokens, owner(config, ident))
         if restored:

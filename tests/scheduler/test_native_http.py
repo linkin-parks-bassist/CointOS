@@ -70,3 +70,60 @@ class NativeHttp(unittest.TestCase):
                 reset=control_socket.step(cfg,'one',follow,reset['state'])
                 if reset['done']:break
             self.assertTrue(reset['done'])
+
+    def test_diverged_prompt_with_prefix_selection_releases_stale_resident_before_cold_prefill(self):
+        owners={};active=None;released=[];prompt_at_first_prefill=[]
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                nonlocal active
+                body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if self.path=='/tokenize':result={'tokens':list(body['content'].encode())}
+                elif self.path=='/detokenize':result={'content':bytes(body['tokens']).decode()}
+                else:
+                    op=body['op']
+                    if op=='info':result={'epoch':'generated','experimental_cache_switch':True,'prompt_guard':True,'owners':list(owners),'resident_state_bytes':1}
+                    elif op=='render':
+                        text=''.join('<|im_start|>'+m['role']+'\n'+m.get('content','')+'<|im_end|>\n' for m in body['messages'])+'<|im_start|>assistant\nWXYZ'
+                        result={'prompt':text,'tokens':list(text.encode())}
+                    elif op=='select':
+                        # Emulate an un-restarted frontend that returns [] on mismatch without auto-releasing.
+                        active=body['owner'];row=owners.setdefault(active,{'tokens':[],'prompt':[]});wanted=body.get('tokens')
+                        candidates=[row['tokens'],row['prompt']]
+                        result={'tokens':row['tokens'] if wanted is None else max((x for x in candidates if wanted[:len(x)]==x),key=len,default=[])}
+                    elif op=='release_residents':
+                        for owner in body['owners']:owners.pop(owner,None);released.append(owner)
+                        result={}
+                    elif op in ('prefill','think'):
+                        row=owners[active];tokens=body['tokens'];new=[] if op=='prefill' else [111,107]
+                        if op=='prefill':
+                            if not prompt_at_first_prefill and body['held']==0:
+                                prompt_at_first_prefill.append(list(row['prompt']))
+                            if body.get('keep_prefix',True):row['prompt']=tokens
+                        row['tokens']=tokens+new
+                        result={'tokens':new,'held':len(row['tokens']),'done':op=='think','prefill_tokens':len(tokens)-body['held'],
+                            'cache_tokens':body['held'],'generation_seconds':.02,'prefill_seconds':.01}
+                    else:raise AssertionError(op)
+                    result={'result':result}
+                self.send(result)
+            def send(self,value):
+                raw=json.dumps(value).encode();self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+        server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,kwargs={'poll_interval':0.01},daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as temp:
+            cfg={'url':'http://127.0.0.1:'+str(server.server_port),'model':'generated','namespace':'test','prefix_selection':True,
+                 'read_chunk_tokens':32,'initial_prefill_chunk_tokens':32,'chunk_tokens':128,'cache_directory':temp}
+            first={'messages':[{'role':'user','content':'Initial long context '*20}],'stream':True};state=None
+            for _ in range(40):
+                result=control_socket.step(cfg,'one',first,state);state=result['state']
+                if result['done']:break
+            self.assertTrue(result['done'])
+            self.assertGreater(len(owners['test:one']['prompt']),300)
+            released.clear();prompt_at_first_prefill.clear()
+            # Compacted prompt diverges from old prompt; first prefill chunk stops before prompt_guard.
+            compacted={'messages':[{'role':'user','content':'Compacted fresh summary '*6}],'stream':True}
+            step1=control_socket.step(cfg,'one',compacted,None)
+            self.assertFalse(step1['done'])
+            self.assertEqual(released,['test:one'])
+            self.assertEqual(prompt_at_first_prefill,[[]])
+            self.assertEqual(owners['test:one']['prompt'],[])

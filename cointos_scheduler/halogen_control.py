@@ -202,6 +202,14 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                         target = body['tokens']
                         candidates = (selected, state.get('prompt_tokens', []))
                         selected = max((ids for ids in candidates if ids == target[:len(ids)]), key=len, default=[])
+                        if not selected and (state.get('tokens') or state.get('prompt_tokens') or state.get('handle') or state.get('prompt_handle')):
+                            # Prompt diverged from both retained pins: release stale KV handles now
+                            # instead of keeping the old prompt_handle pinned until the next prompt_guard.
+                            state['tokens'] = []
+                            state.pop('prompt_tokens', None)
+                            state['releasing'] = True
+                            await release_state(state)
+                            state.pop('releasing', None)
                     return {'result': {'tokens': selected}}
                 if op == 'release_residents':
                     released_owners = set(body['owners'])
