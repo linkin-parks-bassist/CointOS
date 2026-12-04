@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T02:38:00+00:00"
+revised_at: "2026-12-04T06:37:53+00:00"
 ---
 
 Qualify interactive-session model defaults independently of autonomous child spawning.
@@ -15,7 +15,7 @@ Accept `backend="auto"` in `schedule_event` spawns; omitted backend uses the loc
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports the remaining timing-budget offenders, including hosted recovery, health and event delivery scenarios. Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 
-Remove CointOS polling in favour of event-driven waits (David's standing preference): the scheduler's 1 s `maintain` pass, `suspended_tool`'s 0.5 s disconnect poll, the dispatch-pool idle `poll_seconds` sleep and active-turn input admission. Use pidfd, SQLite commit notification, waiter events and `call_later` deadlines; multiplex commits, native completion and process exits, injecting incoming events at safe native boundaries.
+Remove CointOS polling in favour of event-driven waits (David's standing preference): the scheduler's 1 s `maintain` pass, `suspended_tool`'s 0.5 s disconnect poll, the dispatch-pool idle `poll_seconds` sleep, active-turn input admission, and the dashboard's 3 s snapshot sampling (decode throughput is already pushed). Use pidfd, SQLite commit notification, waiter events and `call_later` deadlines; multiplex commits, native completion and process exits, injecting incoming events at safe native boundaries.
 
 Make kt cheaper in `~/Projects/knowledgetrees` (it costs about 0.3–0.4 s CPU per call against real trees, mostly repeated root resolution). Memoise within a command and let `kt-mcp` call an already-loaded kt instead of spawning one per tool call.
 
