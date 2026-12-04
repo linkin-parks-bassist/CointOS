@@ -47,3 +47,16 @@ def test_quota_is_fetched_once_per_credential_source_on_each_request():
             assert allowance['token_based_billing'] is True
             assert 'unrelated_account_field' not in allowance
         assert fetch.call_count == 2
+
+
+def test_openai_queries_bound_account_and_returns_rate_limit_windows():
+    response = {'rate_limit': {'primary_window': {'used_percent': 25, 'limit_window_seconds': 18000,
+                                                  'reset_at': 1796352000}}}
+    with patch.object(provider_budget, 'read_json', return_value=response) as fetch:
+        allowance = provider_budget.openai_allowance({
+            'access': 'fixture', 'metadata': {'accountID': 'bound-account'},
+        })
+    assert fetch.call_args.kwargs['headers']['ChatGPT-Account-Id'] == 'bound-account'
+    assert allowance['windows']['primary'] == {
+        'percent_remaining': 75, 'limit_window_seconds': 18000, 'reset_at': 1796352000,
+    }

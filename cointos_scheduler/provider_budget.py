@@ -118,8 +118,11 @@ def openai_windows(limits):
 
 
 def openai_allowance(credential):
-    response = read_json('https://chatgpt.com/backend-api/wham/usage', credential['access'],
-                         headers={'User-Agent': 'codex_cli_rs'})
+    headers = {'User-Agent': 'codex_cli_rs'}
+    account_id = (credential.get('metadata') or {}).get('accountID')
+    if isinstance(account_id, str) and account_id:
+        headers['ChatGPT-Account-Id'] = account_id
+    response = read_json('https://chatgpt.com/backend-api/wham/usage', credential['access'], headers=headers)
     usage = openai_windows(response.get('rate_limit') or {})
     extra = {}
     for entry in response.get('additional_rate_limits') or []:
