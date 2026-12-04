@@ -156,7 +156,13 @@ def spawn_station(parent, stations, station_id=None):
 
 def agent_backends(config, backends):
     reserved = set(config.get('spawn_reserved_backends', ()))
-    return {name: info for name, info in backends.items() if name not in reserved}
+    local_id = config.get('spawn_local_backend')
+    return {
+        name: info for name, info in backends.items()
+        if name not in reserved and (
+            local_id is None or info.get('location') != 'local' or name == local_id
+        )
+    }
 
 
 def backend_catalog(config, parent, stations, backends, *, station_id=None,

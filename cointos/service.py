@@ -611,9 +611,10 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                     resources = None
             backends = await runtime(service, 'backends')
             if budget_actor is not None:
-                backends = spawning.agent_backends(service['config'], backends)
-                if backend in service['config'].get('spawn_reserved_backends', ()):
-                    raise ValueError('backend is reserved for existing executions; choose an ID from list_backends')
+                visible_backends = spawning.agent_backends(service['config'], backends)
+                if isinstance(backend, str) and backend in backends and backend not in visible_backends:
+                    raise ValueError('backend is reserved for existing executions or operator use; choose an ID from list_backends')
+                backends = visible_backends
             options = spawning.resolve(
                 service['config'], resolve_parent, stations, backends,
                 backend=backend, station_id=station_id, configuration=raw_configuration,
