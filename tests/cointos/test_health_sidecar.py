@@ -558,6 +558,45 @@ class HealthSidecarTests(unittest.TestCase):
                     emitted = sidecar.run_probes()
                     self.assertEqual([e['target'] for e in emitted], ['host-swap'])
 
+    def test_root_disk_headroom_alerts_before_the_filesystem_fills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=True)
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'probe_http', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', return_value=[]), \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}):
+                # 22 GiB free is above the 15 GiB floor -> no alert.
+                with patch.object(health_sidecar, 'read_disk_usage', return_value={
+                    'path': '/', 'total_gib': 1400.0, 'free_gib': 22.0, 'used_pct': 98.4,
+                }):
+                    self.assertEqual(sidecar.run_probes(), [])
+
+                # 12 GiB free -> high.
+                with patch.object(health_sidecar, 'read_disk_usage', return_value={
+                    'path': '/', 'total_gib': 1400.0, 'free_gib': 12.0, 'used_pct': 99.1,
+                }):
+                    emitted = sidecar.run_probes()
+                    self.assertEqual([e['target'] for e in emitted], ['host-disk'])
+                    self.assertEqual(emitted[0]['type'], 'storage.high')
+                    self.assertEqual(emitted[0]['severity'], 'high')
+                    self.assertEqual(emitted[0]['details']['free_gib'], 12.0)
+
+                # 4 GiB free -> critical, below the 6 GiB threshold.
+                with patch.object(health_sidecar, 'read_disk_usage', return_value={
+                    'path': '/', 'total_gib': 1400.0, 'free_gib': 4.0, 'used_pct': 99.7,
+                }):
+                    emitted = sidecar.run_probes()
+                    self.assertEqual([e['target'] for e in emitted], ['host-disk'])
+                    self.assertEqual(emitted[0]['severity'], 'critical')
+
     def test_build_diag_command_uses_transient_scope_when_available(self):
         event = {'id': 'health_abc123', 'type': 'memory.high'}
         with patch.object(health_sidecar.shutil, 'which', return_value='/usr/bin/systemd-run'), \

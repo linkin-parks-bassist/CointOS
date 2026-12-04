@@ -687,6 +687,24 @@ def process_io_evidence(before: dict, after: dict, elapsed: float) -> dict:
     }
 
 
+def read_disk_usage(path: str = "/") -> dict[str, float] | None:
+    """Return free/total GiB and used percent for the filesystem holding ``path``."""
+    try:
+        vfs = os.statvfs(path)
+    except OSError:
+        return None
+    total = vfs.f_blocks * vfs.f_frsize
+    free = vfs.f_bavail * vfs.f_frsize
+    if total <= 0:
+        return None
+    return {
+        "path": path,
+        "total_gib": total / (1024 ** 3),
+        "free_gib": free / (1024 ** 3),
+        "used_pct": (total - free) / total * 100.0,
+    }
+
+
 def read_meminfo(path: Path = Path("/proc/meminfo")) -> dict[str, int]:
     """Return selected /proc/meminfo gauges in KiB."""
     wanted = {
@@ -2216,6 +2234,8 @@ class HealthSidecar:
         swap_critical_pct: float = 95.0,
         swap_alert_mem_avail_gb: float = 32.0,
         min_mem_avail_gb: float = 12.0,
+        min_disk_free_gb: float = 15.0,
+        disk_critical_free_gb: float = 6.0,
         dry_run: bool = False,
         max_concurrent_agents: int = 2,
         events_db: Path | None = None,
@@ -2238,6 +2258,8 @@ class HealthSidecar:
         self.swap_critical_pct = swap_critical_pct
         self.swap_alert_mem_avail_gb = swap_alert_mem_avail_gb
         self.min_mem_avail_gb = min_mem_avail_gb
+        self.min_disk_free_gb = min_disk_free_gb
+        self.disk_critical_free_gb = disk_critical_free_gb
         self.dry_run = dry_run
         self.max_concurrent_agents = max_concurrent_agents
         self.events_db = events_db if events_db is not None else DEFAULT_EVENTS_DB
@@ -2828,6 +2850,26 @@ class HealthSidecar:
                 )
                 if ev:
                     emitted.append(ev)
+
+        # 2b. Root-filesystem headroom: a model pull or log growth must not fill the disk silently.
+        disk = read_disk_usage("/")
+        if disk is not None and disk["free_gib"] < self.min_disk_free_gb:
+            severity = "critical" if disk["free_gib"] < self.disk_critical_free_gb else "high"
+            ev = self.emit(
+                "storage.high",
+                "host-disk",
+                severity,
+                f"Root filesystem {disk['free_gib']:.1f} GiB free ({disk['used_pct']:.1f}% used of {disk['total_gib']:.1f} GiB)",
+                {
+                    "path": disk["path"],
+                    "free_gib": round(disk["free_gib"], 2),
+                    "total_gib": round(disk["total_gib"], 2),
+                    "used_pct": round(disk["used_pct"], 1),
+                    "limit_gib": self.min_disk_free_gb,
+                },
+            )
+            if ev:
+                emitted.append(ev)
 
         # 3. Big KV-cache misses on local inference
         emitted.extend(self.check_kv_misses_now())
