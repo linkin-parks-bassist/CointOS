@@ -34,6 +34,9 @@ def _summary(raw):
     result['native_prefill_tokens']=_integer(raw.get('native_prefill_tokens'))
     seconds=result['native_decode_seconds'];count=result['native_decode_tokens']
     result['native_decode_tps']=count/seconds if count is not None and seconds else None
+    seconds = result['native_prefill_seconds']
+    count = result['native_prefill_tokens']
+    result['prefill_tps'] = count / seconds if count is not None and seconds else None
     prompt, cached = result['prompt_tokens'], result['cached_tokens']
     result['cache_reuse_ratio'] = cached / prompt if cached is not None and prompt else None
     # Generation speed of this one request: native decode timing when the local runtime reports it,
@@ -141,6 +144,8 @@ def _average(items, key):
 def _aggregate(items):
     states = Counter(item['state'] for item in items)
     latest = max(items, key=lambda item: item['recorded_at'] or 0, default={})
+    latest_complete = max((item for item in items if item['state'] == 'complete'),
+                          key=lambda item: item['recorded_at'] or 0, default={})
     with_usage = [item for item in items if any(item[key] is not None for key in TOKENS)]
     latest_usage = max(with_usage, key=lambda item: item['recorded_at'] or 0, default={})
     totals = {}
@@ -157,6 +162,8 @@ def _aggregate(items):
                               sum(item['prompt_tokens'] for item in paired)) if paired else None,
         'wall_seconds_avg': _average(items, 'wall_seconds'),
         'first_output_seconds_avg': _average(items, 'first_output_seconds'),
+        'prefill_tps_latest': latest_complete.get('prefill_tps'),
+        'generation_tps_latest': latest_complete.get('generation_tps'),
         'generation_tps_avg': _average(items, 'generation_tps'),
         'backend': latest.get('backend'), 'location': latest.get('location'),
     }
@@ -175,6 +182,7 @@ def snapshot(root):
     totals.pop('backend')
     totals.pop('location')
     # A speed averaged across local and hosted agents means nothing; speed is reported per agent.
-    totals.pop('generation_tps_avg')
+    for key in ('prefill_tps_latest', 'generation_tps_latest', 'generation_tps_avg'):
+        totals.pop(key)
     return {'totals': totals, 'instances': {
         ident: {'instance': ident, **_aggregate(items)} for ident, items in sorted(groups.items())}}

@@ -14,7 +14,7 @@ _TERMINAL_JOB_PHASES = {'complete', 'failed', 'deleted', 'cancelled', 'stopped'}
 _TOKEN_KEYS = ('prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens')
 _METRIC_KEYS = ('requests', 'completed', 'failed', 'uncertain', 'queued',
                 'wall_seconds_avg', 'first_output_seconds_avg', 'cache_reuse_ratio',
-                'generation_tps_avg')
+                'generation_tps_avg', 'prefill_tps_latest', 'generation_tps_latest')
 _GRANT_KEYS = {'scope', 'mode', 'path', 'access', 'read', 'write', 'execute'}
 _COUNT_KEYS = ('queued', 'running', 'completed', 'failed')
 
@@ -904,17 +904,21 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
   }
 
   function fmtInstSpeed(ic, im) {
-    if (ic && ic.active) {
-      if (isNum(ic.active_decode_tps)) {
-        return 'active ' + fmtRate(ic.active_decode_tps) + (isNum(ic.native_chunk_tps) ? ' · chunk ' + fmtRate(ic.native_chunk_tps) : '');
-      }
-      if (isNum(ic.native_chunk_tps)) return 'active chunk ' + fmtRate(ic.native_chunk_tps);
-      if (isNum(ic.reading) && ic.reading > 0) return 'active prefill';
-      return 'active · unavailable';
+    const rates = [];
+    if (ic && ic.active && isNum(ic.active_decode_tps)) {
+      rates.push('Decode ' + fmtRate(ic.active_decode_tps) + ' (live)');
+    } else if (im && isNum(im.generation_tps_latest)) {
+      rates.push('Decode ' + fmtRate(im.generation_tps_latest) + ' (last request)');
     }
-    if (im && isNum(im.generation_tps_avg)) return (im.location ? im.location + ' ' : '') + 'avg ' + fmtRate(im.generation_tps_avg);
-    if (ic && isNum(ic.native_chunk_tps)) return 'last chunk ' + fmtRate(ic.native_chunk_tps);
-    return 'unavailable';
+    if (im && isNum(im.prefill_tps_latest)) {
+      rates.push('Prefill ' + fmtRate(im.prefill_tps_latest) + ' (last request)');
+    }
+    if (rates.length) return rates.join(' · ');
+    if (ic && ic.active && isNum(ic.native_chunk_tps)) return 'Native chunk ' + fmtRate(ic.native_chunk_tps);
+    if (ic && ic.active && isNum(ic.reading) && ic.reading > 0) return 'Prefilling';
+    if (ic && ic.active) return 'Waiting for request timing';
+    if (im && isNum(im.generation_tps_avg)) return 'Average decode ' + fmtRate(im.generation_tps_avg);
+    return 'No timing samples';
   }
   function fmtInstCtx(ic, im) {
     if (ic && ic.active) {
@@ -922,23 +926,23 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       if (isNum(ic.prompt_tokens)) parts.push('prompt ' + fmtCompact(ic.prompt_tokens));
       if (isNum(ic.generated_tokens)) parts.push('gen ' + fmtCompact(ic.generated_tokens));
       if (isNum(ic.cache_tokens)) parts.push('cache ' + fmtCompact(ic.cache_tokens));
-      return parts.length ? 'active: ' + parts.join(' · ') : 'active: unavailable';
+      if (parts.length) return 'Live tokens: ' + parts.join(' · ');
     }
     const latest = im && im.tokens && im.tokens.latest;
     if (latest && (isNum(latest.prompt_tokens) || isNum(latest.completion_tokens) || isNum(latest.cached_tokens))) {
       const parts = [];
       if (isNum(latest.prompt_tokens)) parts.push('prompt ' + fmtCompact(latest.prompt_tokens));
       if (isNum(latest.completion_tokens)) parts.push('out ' + fmtCompact(latest.completion_tokens));
-      if (im && isNum(im.cache_reuse_ratio)) parts.push('reuse ' + fmtPct(im.cache_reuse_ratio * 100));
-      return 'last completed: ' + parts.join(' · ');
+      if (isNum(latest.cached_tokens)) parts.push('cached ' + fmtCompact(latest.cached_tokens));
+      return 'Last reported tokens: ' + parts.join(' · ');
     }
     if (ic && (isNum(ic.last_prefill_tokens) || isNum(ic.last_cache_tokens))) {
       const parts = [];
       if (isNum(ic.last_prefill_tokens)) parts.push('prefill ' + fmtCompact(ic.last_prefill_tokens));
       if (isNum(ic.last_cache_tokens)) parts.push('cache ' + fmtCompact(ic.last_cache_tokens));
-      return 'last chunk: ' + parts.join(' · ');
+      return 'Last chunk tokens: ' + parts.join(' · ');
     }
-    return 'unavailable';
+    return 'No token counts reported';
   }
   function instCachePct(ic, im) {
     if (ic && ic.active && isNum(ic.cache_tokens) && isNum(ic.prompt_tokens) && ic.prompt_tokens > 0) {
@@ -1098,7 +1102,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
         const liveBox = el('div', 'ag-live');
         liveBox.append(
           el('div', 'ag-live-rate', fmtInstSpeed(ic, im)),
-          el('div', 'ag-live-ctx', 'Context/Cache: ' + fmtInstCtx(ic, im))
+          el('div', 'ag-live-ctx', fmtInstCtx(ic, im))
         );
         if (isNum(cachePct)) {
           const bar = el('div', 'cache-bar');
@@ -1112,7 +1116,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
         const quietBox = el('div', 'ag-quiet');
         const left = el('div');
         left.append(el('strong', '', fmtInstSpeed(ic, im)));
-        const right = el('div', 'muted', 'Context/Cache: ' + fmtInstCtx(ic, im));
+        const right = el('div', 'muted', fmtInstCtx(ic, im));
         quietBox.append(left, right);
         if (isNum(cachePct)) {
           const bar = el('div', 'cache-bar');

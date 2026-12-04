@@ -154,6 +154,7 @@ class LiveTelemetryTests(unittest.TestCase):
                                 'instance': 'inst-beta', 'backend': 'local', 'location': 'local',
                                 'requests': 2, 'completed': 2, 'failed': 0, 'uncertain': 0, 'queued': 0,
                                 'cache_reuse_ratio': 0.8, 'generation_tps_avg': 61.5,
+                                'prefill_tps_latest': 700.0, 'generation_tps_latest': 53.0,
                                 'tokens': {'total': {'prompt_tokens': 800, 'completion_tokens': 150, 'total_tokens': 950, 'cached_tokens': 640},
                                            'latest': {'prompt_tokens': 400, 'completion_tokens': 80, 'total_tokens': 480, 'cached_tokens': 320}},
                                 'secret_transcript': 'CANARY_METRICS_LEAK',
@@ -197,6 +198,8 @@ class LiveTelemetryTests(unittest.TestCase):
             self.assertAlmostEqual(view['metrics']['totals']['generation_tps_avg'], 55.2)
 
             html = dashboard.page()
-            self.assertIn('last completed', html)
-            self.assertIn('active:', html)
-            self.assertIn('Context/Cache:', html)
+            self.assertEqual(beta_m['prefill_tps_latest'], 700.0)
+            self.assertEqual(beta_m['generation_tps_latest'], 53.0)
+            self.assertIn('Waiting for request timing', html)
+            self.assertIn('Last reported tokens', html)
+            self.assertNotIn('active · unavailable', html)
