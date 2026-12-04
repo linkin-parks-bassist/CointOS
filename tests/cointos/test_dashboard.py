@@ -234,6 +234,38 @@ class DashboardTests(unittest.TestCase):
         serialized = json.dumps(snap)
         self.assertNotIn('CANARY_', serialized)
 
+    def test_working_agents_carry_content_free_activity_and_the_trigger_of_their_running_turn(self):
+        self._seed_state()
+        with dbs.transaction(self.root) as db:
+            db.execute(
+                'INSERT INTO events(id, stream, type, payload, publisher, at, causation, operation, fingerprint) '
+                'VALUES(?,?,?,?,?,?,?,?,?)',
+                ('ev-2', 'agent', 'message.sent', json.dumps({'text': 'CANARY_TRIGGER_TEXT', 'job': 'job-1'}),
+                 'beta', 1700000003.0, None, 'op-2', 'fp-2'))
+            db.execute('INSERT INTO deliveries(id, event, target, subscription, status, request, error) VALUES(?,?,?,?,?,?,?)',
+                       ('del-4', 'ev-2', 'alpha', 'sub-1', 'accepted', 'req-run-1', None))
+        base = self._fake_runtime()
+
+        async def runtime(service, action, body=None):
+            result = await base(service, action, body)
+            if action == 'instances/inst-alpha/status':
+                result = dict(result, requests=[{'id': 'req-old', 'state': 'complete'}, {'id': 'req-run-1', 'state': 'running'}],
+                              activity={'busy': True, 'doing': 'tool', 'tool': 'bash', 'since': 10.0, 'turn_since': 5.0,
+                                        'tools': ['read', 'rm -rf CANARY_TOOL_ARG', 'bash'], 'note': 'CANARY_ACTIVITY'})
+            if action == 'instances/inst-beta/status':
+                result = dict(result, activity={'busy': True, 'doing': 'CANARY_DOING'})
+            return result
+
+        snap = asyncio.run(dashboard.snapshot(self.service, runtime))
+        by_id = {item['id']: item for item in snap['identities']}
+        self.assertEqual(by_id['alpha']['activity'], {'busy': True, 'doing': 'tool', 'tool': 'bash', 'since': 10.0,
+                                                      'turn_since': 5.0, 'tools': ['read', 'bash']})
+        self.assertEqual(by_id['alpha']['trigger'], {'type': 'message.sent', 'from': 'beta', 'stream': 'agent', 'job': 'job-1'})
+        self.assertIsNone(by_id['beta']['activity'])
+        self.assertIsNone(by_id['beta']['trigger'])
+        self.assertNotIn('_running', by_id['alpha'])
+        self.assertNotIn('CANARY_', json.dumps(snap))
+
     def test_public_metadata_does_not_expand_arbitrary_nested_grant_fields(self):
         self._seed_state()
         with dbs.transaction(self.root) as db:

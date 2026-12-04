@@ -32,6 +32,7 @@ def initialize(root):
           type TEXT,payload TEXT,publisher TEXT,at REAL,causation TEXT,operation TEXT UNIQUE,fingerprint TEXT);
         CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,event TEXT,target TEXT,subscription TEXT,
           status TEXT,request TEXT,error TEXT);
+        CREATE INDEX IF NOT EXISTS idx_deliveries_request ON deliveries(request);
         CREATE TABLE IF NOT EXISTS delivery_acks(delivery TEXT PRIMARY KEY,ack_required INTEGER NOT NULL DEFAULT 0,
           acked_at REAL,ack_execution TEXT,replay INTEGER NOT NULL DEFAULT 0);
         DROP INDEX IF EXISTS idx_ephemera_uninit;

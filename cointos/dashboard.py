@@ -5,6 +5,7 @@ from collections import Counter
 import json
 import math
 import os
+import re
 import time
 
 import aiohttp
@@ -149,6 +150,28 @@ async def _runtime_get(service, runtime, action):
         return None
 
 
+_ACTIVITY_DOING = frozenset({'idle', 'model', 'thinking', 'writing', 'tool', 'retrying'})
+_TOOL_NAME = re.compile(r'^[A-Za-z0-9_.:-]{1,64}$')
+
+
+def _activity_view(raw):
+    """Whitelist the scheduler's content-free account of what a native agent is doing."""
+    if not isinstance(raw, dict) or raw.get('doing') not in _ACTIVITY_DOING:
+        return None
+    def when(value):
+        return telemetry.number(value)
+    def tool(value):
+        return value if isinstance(value, str) and _TOOL_NAME.match(value) else None
+    tools = raw.get('tools') if isinstance(raw.get('tools'), list) else []
+    return {'busy': raw.get('busy') is True, 'doing': raw['doing'], 'tool': tool(raw.get('tool')),
+            'since': when(raw.get('since')), 'turn_since': when(raw.get('turn_since')),
+            'tools': [name for name in map(tool, tools[-5:]) if name]}
+
+
+def _text(value, limit=200):
+    return value if isinstance(value, str) and 0 < len(value) <= limit else None
+
+
 def _project_execution(subject, status, backends):
     status = status if isinstance(status, dict) else {}
     backend = subject.get('backend')
@@ -157,7 +180,10 @@ def _project_execution(subject, status, backends):
     return {'input_counts':{label:counts[key] if isinstance(status.get('requests'),list) else None for label,key in (('queued','queued'),('running','running'),('completed','complete'),('failed','failed'))},'desired_phase': subject.get('state', 'unknown'),
             'actual_phase': status.get('phase', 'unknown'), 'runtime_revision': status.get('revision'),
             'exhausted': bool(status.get('instance', {}).get('exhausted')),
-            'backend': backend, 'locality': backends.get(backend, {}).get('location', 'unknown')}
+            'backend': backend, 'locality': backends.get(backend, {}).get('location', 'unknown'),
+            'activity': _activity_view(status.get('activity')),
+            '_running': [item['id'] for item in inputs if isinstance(item, dict) and item.get('state') == 'running' and _text(item.get('id'))]
+            if isinstance(inputs, list) else []}
 
 
 def _external_phase(subject):
@@ -188,6 +214,7 @@ async def _execution_view(service, runtime, subject, execution_id, backends, sem
             'exhausted': bool(subject.get('_cached_exhausted')),
             'backend': subject.get('backend'),
             'locality': backends.get(subject.get('backend'), {}).get('location', 'unknown'),
+            'activity': None, '_running': [],
         }
     if sem is not None:
         async with sem:
@@ -212,6 +239,24 @@ async def snapshot(service, runtime):
         result = await _build_snapshot(service, runtime)
         service['_dashboard_cache'] = (time.monotonic(), result)
         return result
+
+
+def _turn_triggers(service, running):
+    """Name the event behind each running request: its type, publisher, stream and job, never its content."""
+    if not running:
+        return {}
+    marks = ','.join('?' for _ in running)
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        rows = db.execute(
+            'SELECT d.request, e.type, e.publisher, e.stream, '
+            "CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.job') END AS job "
+            f'FROM deliveries d JOIN events e ON e.id = d.event WHERE d.request IN ({marks}) ORDER BY e.seq',
+            list(running)).fetchall()
+    triggers = {}
+    for row in rows:
+        triggers[running[row['request']]] = {'type': _text(row['type']), 'from': _text(row['publisher']),
+                                             'stream': _text(row['stream']), 'job': _text(row['job'])}
+    return triggers
 
 
 async def _build_snapshot(service, runtime):
@@ -265,6 +310,10 @@ async def _build_snapshot(service, runtime):
         for (_, ident), observed in zip(subjects, observations)
     }}
     executions = {ident: observed for (_, ident), observed in zip(subjects, observations)}
+    triggers = _turn_triggers(service, {request: ident for ident, observed in executions.items()
+                                        for request in observed.pop('_running', [])})
+    for ident, observed in executions.items():
+        observed['trigger'] = triggers.get(ident)
     deliveries, pending_by_target = Counter(), Counter()
     for row in delivery_rows:
         deliveries[row['status']] += row['n']
@@ -486,7 +535,7 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 
 /* Local inference */
 .engine{height:316px;display:grid;grid-template-columns:minmax(0,1fr) 340px;}
-.eng-main{padding:16px 20px;min-width:0;display:grid;grid-template-rows:18px 42px 20px 98px 92px;row-gap:3px;}
+.eng-main{padding:16px 20px;min-width:0;display:grid;grid-template-rows:18px 42px 20px minmax(0,1fr);row-gap:3px;}
 .eng-eyebrow{display:flex;align-items:center;justify-content:space-between;gap:12px;}
 .stream-state{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-3);width:150px;justify-content:flex-end;}
 .stream-state.ok{color:var(--live);}
@@ -496,8 +545,8 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .big-num{display:inline-block;width:4.9ch;}
 .big .unit{font-size:15px;font-weight:550;letter-spacing:0;color:var(--ink-3);}
 .eng-sub{color:var(--ink-2);line-height:20px;}
-.spark-box{display:flex;flex-direction:column;}
-.spark-wrap{position:relative;height:76px;}
+.spark-box{display:flex;flex-direction:column;min-height:0;}
+.spark-wrap{position:relative;flex:1;min-height:0;}
 .spark{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:visible;}
 .spark-area{fill:var(--live-bg);}
 .spark-line{fill:none;stroke:var(--live);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
@@ -505,13 +554,6 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .spark-top{stroke:var(--line);stroke-width:1;stroke-dasharray:3 4;}
 .spark-max{position:absolute;left:0;top:-2px;font-size:11px;line-height:12px;color:var(--ink-3);background:rgba(255,255,255,.85);padding-right:4px;}
 .spark-cap{height:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--ink-3);}
-.lanes{height:92px;border-top:1px solid var(--line);}
-.lane{height:30px;display:grid;grid-template-columns:minmax(0,1.3fr) 128px 92px minmax(0,1.7fr);gap:12px;align-items:center;border-bottom:1px solid var(--line);}
-.lane-name{font-weight:620;}
-.lane-rate{font-weight:600;color:var(--live);text-align:right;}
-.lane-rate.muted{color:var(--ink-3);font-weight:500;}
-.lane-nums{color:var(--ink-2);font-size:13px;}
-.lane-empty{height:30px;display:flex;align-items:center;color:var(--ink-3);}
 .eng-side{border-left:1px solid var(--line);background:var(--sunk);padding:16px 20px;display:flex;flex-direction:column;gap:12px;min-width:0;}
 .gauge-top{height:18px;display:flex;align-items:center;justify-content:space-between;gap:10px;}
 .gauge-k{font-size:12.5px;color:var(--ink-3);flex:none;}
@@ -548,10 +590,10 @@ table.grid{width:100%;min-width:960px;table-layout:fixed;border-collapse:separat
 .copy-id{font:500 11.5px/18px var(--mono);color:var(--ink-3);cursor:pointer;border-radius:4px;padding:0 3px;}
 .copy-id:hover{background:var(--line);color:var(--ink);}
 #agents-body{height:232px;}
-.work{height:300px;display:flex;flex-direction:column;}
-.work .tbl{flex:1;}
-.work-tools{display:flex;align-items:center;gap:6px;width:340px;justify-content:flex-end;}
-.search{width:260px;height:28px;padding:0 10px;border:1px solid var(--line-2);border-radius:7px;background:var(--panel);font-size:13px;}
+.now{height:300px;display:flex;flex-direction:column;}
+.now .tbl{flex:1;}
+.who{font-weight:620;}
+
 
 /* Lower row */
 .lower{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,.9fr);gap:16px;}
@@ -665,7 +707,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         </div>
         <div class="spark-cap"><span id="spark-cap" class="t">Decode throughput, last 2 min</span><span>now</span></div>
       </div>
-      <div id="lanes" class="lanes scroll"></div>
     </div>
     <div class="eng-side">
       <div>
@@ -688,23 +729,16 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     </div>
   </section>
 
+  <section aria-labelledby="now-title">
+    <div class="sec-head"><h2 id="now-title" class="t">Working now</h2></div>
+    <div class="panel now"><div id="now" class="tbl"></div></div>
+  </section>
+
   <section aria-labelledby="agents-title">
     <div class="sec-head"><h2 id="agents-title" class="t">Agents<span id="agents-count" class="count"></span></h2></div>
     <div class="panel tbl" id="agents-body"></div>
   </section>
 
-  <section id="work-section" aria-labelledby="work-title">
-    <div class="sec-head">
-      <h2 id="work-title" class="t">Jobs</h2>
-      <div class="work-tools">
-        <button id="work-clear" type="button" class="btn sm quiet" style="visibility:hidden">Clear</button>
-        <input id="work-search" class="search" type="search" placeholder="Search all jobs" aria-label="Search all jobs">
-      </div>
-    </div>
-    <div class="panel work">
-      <div id="work" class="tbl"></div>
-    </div>
-  </section>
 
   <div class="lower">
     <section class="panel" aria-labelledby="upcoming-title">
@@ -781,7 +815,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   let pollPaused = false;
   let inFlight = false;
   let lastData = null;
-  let workQuery = '';
   let toastTimer = null;
   let detailsId = null;
   let schedBusy = false;
@@ -799,8 +832,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   const liveBtn = $('live-btn');
   const connDot = $('conn-dot');
   const connText = $('conn-text');
-  const workSearch = $('work-search');
-  const workClear = $('work-clear');
   const toastEl = $('toast');
 
   /* ---------- helpers ---------- */
@@ -1236,7 +1267,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const mem = tel.memory || {};
     const sched = tel.scheduler || {};
     const subj = subjects(data);
-    const names = nameIndex(data);
     const lanes = Object.entries(tel.instances || {})
       .filter(([id, x]) => x && x.active && !(subj[id] && subj[id].locality === 'hosted'))
       .sort((a, b) => String(subj[a[0]] ? subj[a[0]].name : a[0]).localeCompare(String(subj[b[0]] ? subj[b[0]].name : b[0])));
@@ -1258,28 +1288,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       sub = latest ? ago(latest.ref.last_active, '', 'Idle · last local activity ', ' ago · ' + latest.name) : t('div', '', 'Idle · no local requests in progress');
     }
     swap($('eng-sub'), [sub]);
-
-    if (!lanes.length) {
-      swap($('lanes'), [t('div', 'lane-empty', sched.available ? 'Nothing on the GPU.' : 'Lanes unavailable while the scheduler is down.')]);
-    } else {
-      swap($('lanes'), lanes.map(([id, x]) => {
-        const s = subj[id];
-        const lane = el('div', 'lane');
-        const ph = livePhase(x);
-        const st = ph === 'decode' ? { label: 'Decoding', tone: 'live', pulse: true }
-          : ph === 'prefill' ? { label: 'Prefilling', tone: 'live', pulse: true }
-          : ph === 'queued' ? { label: 'Waiting for GPU', tone: 'live' } : { label: 'Working', tone: 'live', pulse: true };
-        const nums = [];
-        if (ph === 'decode' && isNum(x.generated_tokens)) nums.push(fmtInt(x.generated_tokens) + ' tokens written');
-        if (isNum(x.prompt_tokens)) nums.push(fmtCompact(x.prompt_tokens) + ' token prompt');
-        if (ph === 'prefill' && isNum(x.prefill_tokens)) nums.push(fmtCompact(x.prefill_tokens) + ' prefilled');
-        if (isNum(x.cache_tokens) && x.cache_tokens > 0) nums.push(fmtCompact(x.cache_tokens) + ' from cache');
-        if (isNum(x.queued) && x.queued > 0 && ph !== 'queued') nums.push(x.queued + ' more queued');
-        const who = s ? s.name + (s.kind === 'job' ? ' · job of ' + parentLabel(s.ref, names) : '') : shortId(id);
-        lane.append(t('div', 'lane-name', who), stateEl(st), rateEl(id, 'lane-rate' + (ph === 'decode' ? '' : ' muted'), ''), t('div', 'lane-nums', nums.join(' · ') || 'Waiting for the first chunk'));
-        return lane;
-      }));
-    }
 
     const busy = isNum(host.gpu_busy_percent) ? host.gpu_busy_percent : null;
     $('gpu-v').textContent = busy === null ? 'unavailable' : fmtPct(busy) + ' busy';
@@ -1409,64 +1417,93 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
 
   /* ---------- jobs and sessions ---------- */
-  function setWorkQuery(q) {
-    workQuery = q;
-    workSearch.value = q;
-    workClear.style.visibility = q ? 'visible' : 'hidden';
-    if (lastData) renderWork(lastData);
-    $('work-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  /* ---------- working now ----------
+     Every agent, job or session doing something, found by its phase, its live GPU telemetry, or the
+     scheduler's content-free account of its native turn: the tool it is running, thinking, writing,
+     or waiting on the model. */
+  const TOOL_WORDS = { bash: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file',
+    multiedit: 'Editing files', patch: 'Editing files', apply_patch: 'Editing files', grep: 'Searching files', glob: 'Finding files',
+    list: 'Listing files', webfetch: 'Fetching a web page', websearch: 'Searching the web', task: 'Running a subagent',
+    todowrite: 'Updating its plan', todoread: 'Reading its plan' };
+  const isWait = (name) => /wait_for_events$/.test(name || '');
+  function toolWords(name) {
+    if (!name) return 'Using a tool';
+    if (TOOL_WORDS[name]) return TOOL_WORDS[name];
+    if (isWait(name)) return 'Waiting for events';
+    return 'Using ' + name.replace(/_+/g, ' ');
   }
-  function jobCols() {
-    const cols = [{ h: 'Job' }, { h: 'Started by', w: '150px' }, { h: 'State', w: '170px' }, { h: 'Model', w: '190px' },
-      { h: 'Activity', w: '140px' }];
-    if (canControl) cols.push({ h: '', w: '76px', r: true });
-    return cols;
+  function workingNow(data) {
+    const items = [];
+    const add = (kind, ref, inst) => {
+      const live = liveOf(data, inst);
+      const a = ref.activity && ref.activity.busy ? ref.activity : null;
+      if (live || a || ref.actual_phase === 'running' || ref.actual_phase === 'queued') items.push({ kind: kind, ref: ref, inst: inst, live: live, a: a });
+    };
+    for (const a of data.identities || []) add('agent', a, a.instance);
+    for (const c of (data.children && data.children.items) || []) add(isSession(c) ? 'session' : 'job', c, c.id);
+    const order = { agent: 0, job: 1, session: 2 };
+    const label = (w) => String(w.ref.name || w.ref.title || w.ref.id);
+    return items.sort((x, y) => order[x.kind] - order[y.kind] || label(x).localeCompare(label(y)));
   }
-  function jobRow(data, cols, c, names) {
-    const st = stateOf(data, c, c.id);
-    const sub = t('div', 'l2', c.title && c.name ? c.name + ' · ' : '');
-    sub.append(copyId(c.id));
-    const job = cell(t('div', 'l1' + (c.title || c.name ? '' : ' muted'), jobTitle(c)), sub);
-    const activity = isNum(c.last_active)
-      ? cell(ago(c.last_active, 'l1', 'active '), isNum(c.created_at) ? ago(c.created_at, 'l2', 'started ') : '')
-      : cell(isNum(c.created_at) ? ago(c.created_at, 'l1', isSession(c) ? 'open ' : 'started ', isSession(c) ? '' : ' ago') : 'unknown', '');
-    const cells = [job, cell(parentLabel(c, names), ''), stateCell(st), modelCell(c.backend, c.locality), activity];
-    if (canControl) {
-      cells.push(isSession(c) || c.actual_phase === 'deleted' ? el('span') : btn('View', 'sm', () => openViewer({ job: c.id }), 'Open this job in a terminal'));
-    }
-    return row(cols, cells, st.tone === 'live' ? 'live' : '');
+  function doingNow(w) {
+    const a = w.a, ph = w.live ? livePhase(w.live) : null;
+    const st = (text, extra) => Object.assign({ label: text, tone: 'live', pulse: true }, extra || {});
+    if (ph === 'queued') return st('Waiting for the GPU', { pulse: false });
+    if (a && a.doing === 'tool') return st(toolWords(a.tool), isWait(a.tool) ? { pulse: false } : {});
+    if (a && a.doing === 'thinking') return st('Thinking');
+    if (a && a.doing === 'writing') return st('Writing');
+    if (a && a.doing === 'retrying') return st('Retrying the model', { tone: 'warn', pulse: false });
+    if (ph === 'prefill') return st('Reading its context');
+    if (ph === 'decode') return st('Generating');
+    if (a) return st('Waiting for the model');
+    return st(w.ref.actual_phase === 'queued' ? 'Queued' : 'Working');
   }
-
-  /* Jobs worth showing without a search: those working now, and those active in the last RECENT_SECONDS
-     unless they were stopped or deleted. Idle leftovers and history are reachable through search. */
-  const RECENT_SECONDS = 900;
-  const GONE = ['stopped', 'deleted', 'cancelled'];
-  function isCurrent(data, c, now) {
-    if (isWorking(data, c)) return true;
-    if (GONE.includes(c.actual_phase)) return false;
-    const at = isNum(c.last_active) ? c.last_active : c.created_at;
-    return isNum(at) && now - at <= RECENT_SECONDS;
+  function triggerText(tr, names) {
+    if (!tr || !tr.type) return '';
+    const who = (id) => names[id] || shortId(id);
+    if (tr.type === 'message.sent') return 'message from ' + who(tr.from);
+    if (tr.type === 'telegram.message') return 'Telegram message';
+    if (tr.type === 'timer.due') return 'timer ' + (tr.stream || '');
+    if (tr.type.indexOf('ephemeral.') === 0) return (tr.job ? who(tr.job) : 'a job') + ' ' + tr.type.slice(10).replace(/[._]+/g, ' ');
+    return humanType(tr.type).toLowerCase();
   }
-  function renderWork(data) {
-    const items = (data.children && data.children.items) || [];
+  let nowTicker = 0;
+  function renderNow(data) {
+    const work = workingNow(data);
     const names = nameIndex(data);
-    const cols = jobCols();
-    const newest = (a, b) => (b.created_at || 0) - (a.created_at || 0) || String(a.id).localeCompare(String(b.id));
-    const rows = [];
-    const q = workQuery.trim().toLowerCase();
-    if (q) {
-      const matches = items.filter((c) => [c.id, c.name, c.title, c.parent, names[c.parent], c.backend, c.station, c.actual_phase]
-        .some((v) => typeof v === 'string' && v.toLowerCase().includes(q))).sort(newest);
-      if (!matches.length) rows.push(wideRow(cols, 'Nothing matches “' + workQuery + '”.', 'empty'));
-      for (const c of matches.slice(0, 200)) rows.push(jobRow(data, cols, c, names));
-      if (matches.length > 200) rows.push(wideRow(cols, 'Only the newest 200 matches are shown. Narrow the search to see others.', 'empty'));
-    } else {
-      const now = nowOf(data);
-      const current = items.filter((c) => isCurrent(data, c, now)).sort(newest);
-      if (!current.length) rows.push(wideRow(cols, 'Nothing running or active in the last 15 minutes.', 'empty'));
-      for (const c of current) rows.push(jobRow(data, cols, c, names));
-    }
-    swap($('work'), [grid(cols, rows)]);
+    for (const c of (data.children && data.children.items) || []) names[c.id] = c.name || jobTitle(c);
+    const cols = [{ h: 'Who', w: '210px' }, { h: 'Working on' }, { h: 'Doing now', w: '270px' }, { h: 'Model', w: '190px' }];
+    if (canControl) cols.push({ h: '', w: '96px', r: true });
+    const rows = work.map((w) => {
+      const r = w.ref, a = w.a;
+      const kind = w.kind === 'agent' ? 'agent' : w.kind === 'session' ? 'interactive session' : 'job for ' + parentLabel(r, names);
+      const trig = triggerText(r.trigger, names);
+      const task = w.kind === 'agent' ? (trig ? trig.charAt(0).toUpperCase() + trig.slice(1) : 'Turn in progress') : jobTitle(r);
+      const taskSub = t('div', 'l2', '');
+      if (a && isNum(a.turn_since)) taskSub.append(ago(a.turn_since, '', 'for ', '', 'span'));
+      if (w.kind !== 'agent' && trig) taskSub.append(t('span', '', (taskSub.childNodes.length ? ' · ' : '') + trig));
+      let doSub;
+      if (w.live && livePhase(w.live) === 'decode') {
+        doSub = rateEl(w.inst, 'l2', '');
+      } else {
+        doSub = t('div', 'l2', '');
+        if (a && isNum(a.since)) doSub.append(ago(a.since, '', '', '', 'span'));
+        const earlier = a ? (a.doing === 'tool' ? a.tools.slice(0, -1) : a.tools).slice(-3) : [];
+        if (earlier.length) doSub.append(t('span', '', (doSub.childNodes.length ? ' · ' : '') + 'after ' + earlier.map((n) => n.replace(/_+/g, ' ')).join(', ')));
+      }
+      const cells = [cell(t('div', 'l1 who', w.kind === 'agent' ? (r.name || r.id) : (r.name || shortId(r.id))), kind), cell(task, taskSub),
+        cell(stateEl(doingNow(w)), doSub), modelCell(r.backend, r.locality)];
+      if (canControl) {
+        cells.push(w.kind === 'agent' ? btn('Console', 'sm', () => openViewer({ identity: r.id }), 'Open the native console in a terminal')
+          : w.kind === 'job' ? btn('View', 'sm', () => openViewer({ job: r.id }), 'Open this job in a terminal') : el('span'));
+      }
+      return row(cols, cells, 'live');
+    });
+    if (!rows.length) rows.push(wideRow(cols, 'Nobody is working right now.', 'empty'));
+    swap($('now'), [grid(cols, rows)]);
+    /* Durations count up each second while someone is working; nothing ticks otherwise. */
+    if (work.length && !nowTicker) nowTicker = setInterval(() => { if (!document.hidden) updateTimes(Date.now() / 1000); }, 1000);
+    if (!work.length && nowTicker) { clearInterval(nowTicker); nowTicker = 0; }
   }
 
   /* ---------- lower row ---------- */
@@ -1556,7 +1593,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     renderSummary(data);
     renderEngine(data);
     renderAgents(data);
-    renderWork(data);
+    renderNow(data);
     renderUpcoming(data);
     renderActivity(data);
     renderTotals(data);
@@ -1752,12 +1789,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     else refresh();
   });
 
-  workSearch.addEventListener('input', () => {
-    workQuery = workSearch.value;
-    workClear.style.visibility = workQuery ? 'visible' : 'hidden';
-    if (lastData) renderWork(lastData);
-  });
-  workClear.addEventListener('click', () => setWorkQuery(''));
 
   const moreMenu = $('more-menu');
   document.addEventListener('click', (ev) => { if (moreMenu.open && !moreMenu.contains(ev.target)) moreMenu.open = false; });

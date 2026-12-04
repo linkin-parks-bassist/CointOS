@@ -16,7 +16,7 @@ import time
 from aiohttp import web
 from . import admission, context, history, model, scheduler, snapshot_manager, store, injection
 
-from . import privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput
+from . import privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity
 
 RETIRE_TIMEOUT_SECONDS = 3.0
 
@@ -1600,7 +1600,10 @@ async def handle(request):
                 with contextlib.closing(store.connect(service['root'])) as db:
                     if store.get(db,'instances',ident) is None:
                         raise web.HTTPNotFound(text='instance not found')
-                    return web.json_response(execution_status.snapshot(db,ident,request.query.get('authority')))
+                    status = execution_status.snapshot(db,ident,request.query.get('authority'))
+                tracker = service.get('activity')
+                status['activity'] = tracker.get(ident, status['instance'].get('session')) if tracker else None
+                return web.json_response(status)
             if parts[2] == 'control' and request.method == 'POST':
                 if not isinstance(body.get('id'),str) or not body['id']:raise ValueError('control command requires a stable id')
                 await control(service,ident,body['action'],body['id'],body.get('authority'),body.get('sequence'),body.get('result'),body.get('after_requests'))
@@ -1998,6 +2001,8 @@ def application(root, config, url):
             ensure_worker(service, instance)
         from . import native_events
         service['native_events'] = asyncio.create_task(native_events.follow(service))
+        service['activity'] = activity.Tracker(root)
+        service['activity_task'] = asyncio.create_task(service['activity'].run(service))
         service['maintenance'] = asyncio.create_task(maintain(service))
     async def cleanup(app):
         service['closing'] = True
@@ -2005,7 +2010,7 @@ def application(root, config, url):
         for pid,fd in service.get('worker_watchers',{}).values():
             asyncio.get_running_loop().remove_reader(fd);os.close(fd)
         service.get('worker_watchers',{}).clear()
-        tasks = [service['maintenance'], service['native_events'], *service['pool_tasks'], *service.get('retire_tasks', {}).values()]
+        tasks = [service['maintenance'], service['native_events'], service['activity_task'], *service['pool_tasks'], *service.get('retire_tasks', {}).values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

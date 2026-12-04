@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T07:38:26+00:00"
+revised_at: "2026-12-04T07:55:39+00:00"
 ---
 
 David rejects dashboard information nobody acts on, and a column or panel without valuable content should not exist at all. Filling it with a placeholder such as "—" is not acceptable. The page in `cointos/dashboard.py` therefore omits:
@@ -8,7 +8,8 @@ David rejects dashboard information nobody acts on, and a column or panel withou
 - A "Needs attention" box at the top, and alert dismissal, which existed only to clear that box.
 - Typical-speed columns: per-agent prefill and decode EWMAs, and per-job typical decode.
 - A Jobs column in the Agents table. Its open and lifetime job counts misled ("6 open jobs" when none was running), and a running-only count was nearly always empty.
+- A jobs list. David wants to see which agents are working and what they are doing, not jobs as records. Persistent agents, jobs and interactive sessions are all agents to him.
 - Tallies of finished, cancelled, deleted or disabled items, such as the old jobs footer and the Upcoming footer.
 - Counts of open-but-idle leftovers presented as activity, such as "8 sessions open".
 
-The page shows what is happening now instead. The Jobs panel lists work running now or active in the last 15 minutes. Each problem shows where its subject lives. Exhausted, failed or stopped agents show in their Agents row. An unreachable scheduler shows in Local inference. Low GPU admission headroom and a hot GPU show amber or red in the side column. Overdue schedules show amber in Upcoming. Health alerts and failures show as events in Activity. Failing event sources and a health sidecar silent for over five minutes show in Runtime totals.
+The page shows what is happening now instead, in the Working now panel. Each problem shows where its subject lives. Exhausted, failed or stopped agents show in their Agents row. An unreachable scheduler shows in Local inference. Low GPU admission headroom and a hot GPU show amber or red in the side column. Overdue schedules show amber in Upcoming. Health alerts and failures show as events in Activity. Failing event sources and a health sidecar silent for over five minutes show in Runtime totals.
