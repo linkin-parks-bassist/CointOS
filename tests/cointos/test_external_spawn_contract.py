@@ -126,6 +126,7 @@ class ExternalSpawnContractTests(unittest.TestCase):
                 'token': 'sec-test',
                 'config': {
                     'default_local_backend': 'local-default',
+                    'require_explicit_spawn_backend': True,
                 },
             }
             reg = external_sessions.register(
@@ -148,6 +149,14 @@ class ExternalSpawnContractTests(unittest.TestCase):
             service.runtime = fake_rt
             try:
                 async def run():
+                    for backend in (None, 'auto', 'local_default', 'hosted_default'):
+                        with self.assertRaisesRegex(ValueError, 'choose an exact backend ID'):
+                            await service.tool(svc, ext_actor, 'spawn_ephemeral',
+                                               {'text': 'Inspect the repo', 'backend': backend})
+                    self.assertFalse(instances)
+                    local = await service.tool(svc, ext_actor, 'spawn_ephemeral',
+                                               {'text': 'Inspect the repo', 'backend': 'local-default'})
+                    self.assertEqual(local['backend'], 'local-default')
                     options = {'text': 'Inspect the repo', 'backend': 'go',
                                'model_choice': 'The long repo inspection needs tool use and Go has capacity.'}
                     with self.assertRaisesRegex(ValueError, 'call list_backends'):

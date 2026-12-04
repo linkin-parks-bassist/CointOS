@@ -596,6 +596,10 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 resolve_parent = {**spawning.normalize_providers(parent), 'allowed_providers': merged_ap}
             else:
                 resolve_parent = parent
+            if (budget_actor is not None and service['config'].get('require_explicit_spawn_backend')
+                    and (not isinstance(backend, str) or not backend.strip()
+                         or backend in ('local_default', 'hosted_default', 'hosted_fast', 'hosted_smart'))):
+                raise ValueError('choose an exact backend ID from list_backends for the target station')
             # Use cached dashboard telemetry only; never add a blocking network
             # call to the spawn critical path.
             resources = None
@@ -620,7 +624,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 if seen_at is None or time.monotonic() - seen_at >= SPAWN_BUDGET_MAX_AGE:
                     raise ValueError(
                         'call list_backends(budget=true) for this station and backend, then retry; '
-                        'omit backend to start locally now'
+                        'or deliberately select a permitted local backend ID from list_backends'
                     )
                 options['model_choice'] = model_choice.strip()
             if evaluation is not None or condition is not None:
