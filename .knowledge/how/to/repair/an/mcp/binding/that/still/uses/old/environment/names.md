@@ -1,30 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-02T05:18:17+00:00"
+revised_at: "2026-12-04T00:01:37+00:00"
 ---
 
-Symptom: an identity still works but its CointOS tools are missing, and scheduler status for its execution shows `instance.mcp_health` as `{"state":"retrying","error_type":"ValueError"}`. `GET /instances/ID/status` shows `instance.station.mcp.cointos.environment` missing the current `COINTOS_URL` and `COINTOS_TOKEN` keys.
+Retained scheduler executions can carry the original `AGENT_EVENTS_URL` and `AGENT_EVENTS_TOKEN` keys in the frozen CointOS MCP environment. The current bridge prefers `COINTOS_URL` and `COINTOS_TOKEN` and accepts the older names when the current keys are missing. Fresh bindings use the current names.
 
-Cause: the station payload is frozen into the execution when it is created or rebound, and the scheduler reuses it across controller restarts. An execution bound before a credential-environment rename keeps the old keys. The current `cointos.mcp` reads `COINTOS_URL` and `COINTOS_TOKEN`, so it starts without an endpoint or token and exits before serving tools.
+A bridge build without compatibility fails when listing tools and may report `'COINTOS_TOKEN'` in native connection metadata. Diagnose using the stored key names and per-server native state. Keep credential values out of output. Once the compatible bridge is installed, let the worker's monitor reconnect the existing server in the same station directory. Verify native `cointos` status is connected and an authenticated catalog request works for the caller. For explicit jobs, check that the catalog contains `complete_job`. The reconnect preserves the execution and native session.
 
-Diagnose by comparing the stored station environment with the current names, not by reading the native transcript. A healthy execution of the same code shows `COINTOS_URL` and `COINTOS_TOKEN`.
+When the binding has neither valid pair, correct its credentials or explicitly rebind the registered station through the identity binding API to regenerate the environment. Use the profile's actual CointOS URL and a stable binding operation ID.
 
-Repair by rebinding the identity with the same backend and the registered station id, under a new stable operation id:
-
-```bash
-cointos-service call identities/IDENTITY/binding \
-  --url http://127.0.0.1:PORT \
-  --token-file ~/.local/state/cointos/PROFILE/token \
-  --json '{"id":"rebind-mcp-env-TIMESTAMP","backend":"BACKEND","station":"STATION"}'
-```
-
-Pass the profile's actual `COINTOS_PORT` with `--url`; the CLI defaults to 4220 while the installed cointel profile listens on 4222. Pass `station` explicitly: without it the applied change may reuse the frozen `runtime_binding` instead of regenerating the station. The rebind calls `station_binding`, which writes the current `COINTOS_*` environment.
-
-Verify `mcp_health` becomes `healthy` and the stored environment contains `COINTOS_URL`/`COINTOS_TOKEN` for every active instance. An idle `completion:explicit` ephemeral with no events object is not a live identity; rebind or stop it explicitly rather than assuming the persistent-agent repair covered it.
-
-A context flush can replace an execution around the same time and produce a fresh native session; that is the flush mechanism, not evidence about the MCP repair.
-
-
-A binding repair does not replay work the agent already completed without tools; `how/to/recover/events/an/agent/never/answered/after/an/mcp/outage.md` owns that recovery.
-
-Namespace confusion can also come from authored startup guidance and retained context packets even when the live MCP binding is correct. Search the freshly rendered startup and its actual stored owners, including common-event and coordination leaves; copied inline-looking text can retain old instructions after the separately named leaf is current. Repair those owners and the retained packet copies rather than adding contradictory corrective guidance. Retired documentation trees must not remain active retrieval sources. Verify both fresh startup and stored context report zero obsolete namespace occurrences. Process professional/private text locally and expose only aggregate counts and operational metadata to unauthorized providers. If migration needs a stopped identity, use CointOS’s ordered stop/resume controls so the scheduler and parent hold intents agree, preserving the native session and completed effects.
+A binding repair restores future tool access. For events already processed during an outage, see [[how/to/recover/events/an/agent/never/answered/after/an/mcp/outage.md]]. If the live catalog works but the model calls an unknown tool, check the rendered startup guidance and its owners for obsolete tool names.

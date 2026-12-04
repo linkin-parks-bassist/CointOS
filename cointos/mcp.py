@@ -47,7 +47,7 @@ TOOLS = [
           'delivery_mode':{'type':'string','enum':['inject','queue']},'require_ack':{'type':'boolean'},'condition':{'type':'string'},'result_stream':{'type':'string'},'result_type':{'type':'string'},'evaluator_backend':{'type':'string'},'evaluator_station':{'type':'string'}},('streams',)),
     tool('unsubscribe_events','Disable your matching stream subscriptions. A job keeps its addressed parent-message inbox until completion.',{'streams':{'type':'array','items':{'type':'string'},'minItems':1},'type':{'type':'string'},'equals':{'type':'object'}},('streams',)),
     tool('wait_for_events','Suspend this agent tool call until a matching event or addressed message is admitted to the same conversation. Optionally subscribe to multiple streams. Returns no content; no inference runs while waiting. Do not end a turn to simulate waiting. This does not complete an ephemeral job.',{'streams':{'type':'array','items':{'type':'string'}},'type':{'type':'string'},'equals':{'type':'object'},'id':{'type':'string'}}),
-    tool('complete_job','End your whole assigned job and dissolve this agent. Supply the verified result explicitly; ordinary final assistant text does not complete a job.',{'result':{'type':'string'},'id':{'type':'string'}},('result',)),
+    tool('complete_job','Finish your own assigned CointOS job and deliver the verified result through its lifecycle stream. This ends the job and revokes its tools.',{'result':{'type':'string'},'id':{'type':'string'}},('result',)),
     tool('list_streams', 'List existing streams within this identity’s publication grants.', {}),
     tool('list_identities', 'List active non-sandboxed persistent identities and external ephemeral sessions you can message.', {}),
     tool('session_info', 'Return your CointOS agent/ephemeral ID, temporary private knowledge tree path, and registration metadata.', {}),
@@ -102,6 +102,11 @@ TOOLS = [
 # Keep the top-level object schema directly visible to native Code Mode.
 # The handler validates that question or its query alias is supplied.
 
+def _connection_setting(name):
+    # Retained worker bindings predate the CointOS environment variable names.
+    return os.environ.get('COINTOS_' + name) or os.environ['AGENT_EVENTS_' + name]
+
+
 def _token():
     session_file = os.environ.get('COINTOS_SESSION_FILE')
     if session_file:
@@ -111,7 +116,7 @@ def _token():
                 return data['token']
         except Exception:
             pass
-    return os.environ['COINTOS_TOKEN']
+    return _connection_setting('TOKEN')
 
 
 def respond(request, token=None):
@@ -122,7 +127,7 @@ def respond(request, token=None):
     if method == 'tools/list':
         token = token or _token()
         list_timeout = float(os.environ.get('COINTOS_TIMEOUT', '30'))
-        catalog = call(os.environ['COINTOS_URL'], token, 'tools/catalog', {}, timeout=list_timeout)
+        catalog = call(_connection_setting('URL'), token, 'tools/catalog', {}, timeout=list_timeout)
         return {'tools': catalog}
     if method == 'ping':
         return {}
@@ -144,7 +149,7 @@ def respond(request, token=None):
             retry_delay = 0.25
             while True:
                 try:
-                    result = call(os.environ['COINTOS_URL'], token,
+                    result = call(_connection_setting('URL'), token,
                                   'tools/' + parameters['name'], arguments, timeout=call_timeout)
                     break
                 except (OSError,ValueError) as error:
@@ -163,8 +168,8 @@ def respond(request, token=None):
 
 def tool_events(after):
     query=urllib.parse.urlencode({'stream':'system.tools','after':after,'follow':1})
-    request=urllib.request.Request(os.environ['COINTOS_URL'].rstrip('/')+'/events?'+query,
-                                  headers={'Authorization':'Bearer '+os.environ['COINTOS_TOKEN']})
+    request=urllib.request.Request(_connection_setting('URL').rstrip('/')+'/events?'+query,
+                                  headers={'Authorization':'Bearer '+_connection_setting('TOKEN')})
     with urllib.request.urlopen(request,timeout=30) as response:
         for line in response:
             if line.startswith(b'data:'):
@@ -177,7 +182,7 @@ def watch_tools(stop, send, interval=1):
     while not stop.is_set():
         try:
             if after is None:
-                baseline=call(os.environ['COINTOS_URL'],os.environ['COINTOS_TOKEN'],
+                baseline=call(_connection_setting('URL'),_connection_setting('TOKEN'),
                               'tools/version',{},timeout=15)
                 after=baseline['seq']
             for event in tool_events(after):

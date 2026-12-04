@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T06:16:01+00:00"
+revised_at: "2026-12-04T00:01:24+00:00"
 ---
 
 Persistent agents and ephemera can call `spawn_ephemeral`. Each job records its owning persistent identity separately from `parent_job`, the stable immediate-parent job origin when nested. Retry IDs are scoped to that immediate parent, and there is no nesting-depth cap. Actors retain their owning identity for protected-root and disclosure enforcement without making the persistent owner a nested job's direct parent.
@@ -21,6 +21,6 @@ The durable admission receipt freezes resolved options and initial input. The op
 
 [Agent tool receipts and transcript selection](how/should/agent/tools/return/results/without/flooding/context.md) defines result availability, completion receipts and mandatory indexed reads.
 
-Ephemera can wait and converse across turns, completing only through `complete_job`. Their direct parents can list, query, control, and revive them; siblings cannot.
+Ephemera can wait and converse across turns. See [[how/do/ephemeral/jobs/wait/for/events/and/complete.md]] for their job-scoped completion authority and evaluator reporting. Their direct parents can list, query, control, and revive them; siblings cannot.
 
 Evidence: `parentage.py`, `spawning.py`, `priorities.py`, `job_lifecycle.py`, `lifecycle.py`, `service.py`, `tool_views.py`, `names.py`, `tests/cointos/test_ephemera_naming_and_listing.py`, `tests/cointos/test_priorities.py`.

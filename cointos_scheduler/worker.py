@@ -131,17 +131,23 @@ def reconcile_mcp(url, password, station):
     return restored
 
 
-def initialize_mcp(url, password, station, startup_seconds=30):
+def initialize_mcp(url, password, station, startup_seconds=30, *, required=()):
     """Await native startup connections before the first prompt captures tools."""
     query='?'+urllib.parse.urlencode({'location[directory]':station['directory']})
     enabled={name for name,config in station.get('mcp',{}).items()
              if config.get('enabled') is not False and config.get('disabled') is not True}
     deadline=time.monotonic()+startup_seconds
+    states = {}
     while time.monotonic()<deadline:
         statuses=native(url,password,'mcp'+query,timeout=3)['data']
         states={item['name']:item.get('status',{}).get('status') for item in statuses}
-        if enabled<=states.keys() and all(states[name] not in (None,'connecting','pending') for name in enabled):return
+        if enabled <= states.keys() and all(states[name] not in (None, 'connecting', 'pending') for name in enabled):
+            if all(states.get(name) == 'connected' for name in required):
+                return
+            raise ValueError('required CointOS MCP connection failed to initialize')
         time.sleep(.025)
+    if any(states.get(name) != 'connected' for name in required):
+        raise ValueError('required CointOS MCP connection did not initialize before the startup deadline')
 
 
 def monitor_mcp(process, url, password, station, stop, root, ident, interval=15):
@@ -870,6 +876,20 @@ def work(root, ident):
                     store.emit(db, ident, 'daemon.ready', {'pid': os.getpid(), 'session': instance['session']})
                 try:
                     _setup_native_session(root, ident, instance, server_url, password, config)
+                    station = instance['station']
+                    servers = station.get('mcp', {})
+                    cointos = servers.get('cointos', {})
+                    required = ('cointos',) if (
+                        cointos.get('command', [])[-2:] == ['-m', 'cointos.mcp']
+                        and cointos.get('enabled') is not False and cointos.get('disabled') is not True
+                    ) else ()
+                    if servers:
+                        try:
+                            initialize_mcp(server_url, password, station, config.get('startup_seconds', 30),
+                                           required=required)
+                        except (OSError, ValueError, KeyError):
+                            if required:
+                                raise
                 except Exception as error:
                     from . import discovery
                     if isinstance(error, discovery.CredentialAccountMismatch):
@@ -902,12 +922,6 @@ def work(root, ident):
 
                 boot_attempts = 0
                 if instance['station'].get('mcp'):
-                    try:
-                        initialize_mcp(server_url,password,instance['station'],config.get('startup_seconds',30))
-                    except (OSError,ValueError,KeyError):
-                        # Unavailable optional servers must not stop execution;
-                        # the monitor immediately publishes health and retries.
-                        pass
                     threading.Thread(target=monitor_mcp,args=(process,server_url,password,instance['station'],mcp_stop,root,ident),daemon=True).start()
 
                 def configuration_changed():

@@ -326,8 +326,7 @@ def station_binding(service, station, instance_id, private=None, *, lineage=None
         # Zero-awareness sandbox: never expose host repo, global knowledge, or system trees unless explicitly opted in.
         allow_mcp = set(sandbox_spec['allow_mcp'])
         mcp = station.setdefault('mcp', {})
-        if 'cointos' in allow_mcp or 'cointos' in allow_mcp:
-            mcp.pop('cointos', None)
+        if 'cointos' in allow_mcp:
             mcp['cointos'] = {'type': 'local', 'command': [sys.executable, '-m', 'cointos.mcp'],
                 'timeout': {'execution': 2147483647},
                 'environment': {'COINTOS_URL': service['url'], 'COINTOS_TOKEN': tool_token(service, instance_id)}}
@@ -640,7 +639,11 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             if existing.get('state') != 'creating':
                 return execution_state.job_view(existing, await execution_state.snapshot(service, ident, runtime))
         # Validate station/protected-root grants and event_history BEFORE committing any durable state.
-        station_binding(service, station, ident, lineage=[identity])
+        binding = station_binding(service, station, ident, lineage=[identity])
+        if 'cointos' not in binding.get('mcp', {}) or (
+            binding.get('sandbox') and 'cointos' not in binding['sandbox']['allow_mcp']
+        ):
+            raise ValueError('explicit job completion requires the station to allow the CointOS MCP')
         folder = service['root'] / 'ephemera' / origin
         definition = {'id': origin, 'context': options['instructions'], **resolved_configuration}
         ancestors=parentage.chain(identity, parent_record)
@@ -670,7 +673,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             prompt_text = (
                 prompt_text.rstrip()
                 + f'\n\n[CointOS Child Job — parent: `{parent_label}`]\n'
-                + f'When your task is finished, you MUST call `complete_job(result="...")` with a concise factual completion report so `{parent_label}` receives your result and this job closes cleanly. '
+                + f'When your task is finished, you MUST call the CointOS MCP tool `complete_job` with a concise factual completion report in `result` so `{parent_label}` receives your result and this job closes cleanly. '
                 + 'Ending your assistant turn without calling `complete_job` leaves this job hanging idle with no report.'
             )
         job_request = {'id': request_id, **projection, 'text': prompt_text, 'mode': 'inject',
@@ -1825,6 +1828,7 @@ async def _tool(service, actor, name, body):
     if actor['ephemeral']:
         with contextlib.closing(dbs.connect(service['root'])) as db:
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
+            is_evaluator = dbs.get(db, 'evaluations', actor['execution']) is not None
         if not catalog_request:
             observed=await execution_state.snapshot(service,actor['execution'],runtime)
             if execution_state.job_view(ephemeral,observed)['state'] not in ('idle','queued','running','waiting'):
@@ -1875,7 +1879,15 @@ async def _tool(service, actor, name, body):
                 db.execute("DELETE FROM objects WHERE kind='service_status' AND id=?",('tool_provider:'+identity['id']+':'+key,))
         providers.append((bound,adapter,catalog))
     granted=identity['definition'].get('agent_tools',binding.get('agent_tools',['*'])) if not actor['ephemeral'] else ephemeral.get('options',{}).get('agent_tools',identity['definition'].get('agent_tools',binding.get('agent_tools',['*'])))
-    allowed=lambda tool_name:'*' in granted or tool_name in granted
+    can_complete = actor['ephemeral'] and (
+        ('*' in granted or 'complete_job' in granted)
+        or (ephemeral.get('completion') == 'explicit' and not is_evaluator)
+    )
+
+    def allowed(tool_name):
+        if tool_name == 'complete_job':
+            return can_complete
+        return '*' in granted or tool_name in granted
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
@@ -1884,6 +1896,12 @@ async def _tool(service, actor, name, body):
                 not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
     if not allowed(name):raise ValueError('agent tool is not granted')
+    if name=='complete_job':
+        result=body.get('result')
+        if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')
+        operation='complete:'+actor['execution']+':'+str(body.get('id') or 'job')
+        status=await execution_state.control(service,actor['execution'],'complete',operation,runtime,result=result)
+        return {'id': actor['execution'], 'state': status['phase']}
     if name in ('create_stream','configure_source','list_sources','remove_source'):
         return await _manage_event_resource(service, actor, identity, binding, name, body)
     if name == 'ack_event':
@@ -2057,13 +2075,6 @@ async def _tool(service, actor, name, body):
         subscriptions=event_subscriptions(service,actor,body,remove=name=='unsubscribe_events')
         if name!='wait_for_events':return {'subscriptions':subscriptions}
         return await wait_for_admission(service,actor,body,observed)
-    if name=='complete_job':
-        if not actor['ephemeral']:raise ValueError('only an ephemeral job can complete itself')
-        result=body.get('result')
-        if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')
-        operation='complete:'+actor['execution']+':'+str(body.get('id') or 'job')
-        status=await execution_state.control(service,actor['execution'],'complete',operation,runtime,result=result)
-        return {'id': actor['execution'], 'state': status['phase']}
     if name == 'emit_event':
         if '*' not in identity['publish'] and body['stream'] not in identity['publish']:
             raise ValueError('stream publication is not granted')

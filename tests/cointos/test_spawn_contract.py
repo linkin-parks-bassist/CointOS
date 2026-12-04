@@ -1,7 +1,9 @@
+import asyncio
 import contextlib
+import json
 import unittest
 from unittest.mock import patch
-from cointos import service,storage
+from cointos import mcp, service, storage
 from tests.cointos import test_events as fixtures
 
 class SpawnContract(unittest.IsolatedAsyncioTestCase):
@@ -15,7 +17,6 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
     def child_headers(self,job):
         return {'Authorization':'Bearer '+service.tool_token(self.app['service'],job['id'])}
     async def test_one_native_knowledge_interface_and_parent_binding(self):
-        import json
         from pathlib import Path
         job=await self.spawn()
         binding=self.instances[job['id']]['station']
@@ -30,7 +31,6 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
         await self.post('/tools/knowledge_lookup',{'question':'what is a station'},self.child_headers(job),status=400)
 
     async def test_missing_grant_omits_parent_and_lifecycle_opt_out(self):
-        import json
         from pathlib import Path
         job=await self.spawn(configuration={'parent_knowledge':'none','notify_parent':False})
         config=self.instances[job['id']]['station']['mcp']['knowledgetrees']['environment']
@@ -38,8 +38,19 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
         subscriptions=await self.get('/subscriptions')
         self.assertFalse(any(s['id']=='job.lifecycle.'+job['id'] for s in subscriptions))
     async def test_runtime_completion_revokes_tools_before_upper_reconciliation(self):
-        job=await self.spawn();self.requests[job['id']][job['request']]['state']='complete'
-        await self.post('/tools/complete_job',{'result':'Generated terminal result'},self.child_headers(job))
+        job = await self.spawn(configuration={'agent_tools': ['list_streams']})
+        self.requests[job['id']][job['request']]['state'] = 'complete'
+        persistent = await self.post('/tools/catalog', {}, self.actor_headers('librarian'))
+        self.assertNotIn('complete_job', {tool['name'] for tool in persistent})
+        env = {'AGENT_EVENTS_URL': self.url,
+               'AGENT_EVENTS_TOKEN': service.tool_token(self.app['service'], job['id'])}
+        with patch.dict('os.environ', env, clear=True):
+            catalog = await asyncio.to_thread(mcp.respond, {'method': 'tools/list'})
+            completion = await asyncio.to_thread(mcp.respond, {'method': 'tools/call', 'params': {
+                'name': 'complete_job', 'arguments': {'result': 'Generated terminal result'}}})
+        self.assertEqual({tool['name'] for tool in catalog['tools']}, {'complete_job', 'list_streams'})
+        self.assertEqual(completion, {'content': []})
+        self.assertEqual(self.instances[job['id']]['result'], 'Generated terminal result')
         # Deliberately retain a lying cached observation; runtime still wins immediately.
         with storage.transaction(self.app['service']['root']) as db:
             cached=storage.require(db,'ephemera',job['id']);cached['state']='running';storage.put(db,'ephemera',job['id'],cached)

@@ -15,6 +15,12 @@ class McpReconciliation(unittest.TestCase):
             self.assertEqual(native.call_count,2)
             self.assertIn('location%5Bdirectory%5D=',native.call_args.args[2])
 
+    def test_required_server_must_connect_even_when_other_servers_are_optional(self):
+        unavailable = {'data': [{'name': 'cointos', 'status': {'status': 'failed'}}]}
+        with patch.object(worker, 'native', return_value=unavailable):
+            with self.assertRaisesRegex(ValueError, 'required CointOS MCP connection failed'):
+                worker.initialize_mcp('generated', 'secret', self.station, required=('cointos',))
+
     def test_native_config_keeps_timeout_objects_and_disabled_intent(self):
         station={**self.station,'tools':[], 'mcp':{'cointos':{
             **self.station['mcp']['cointos'],'enabled':False,'timeout':{'execution':2147483647}}}}
