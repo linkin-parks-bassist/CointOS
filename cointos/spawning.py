@@ -156,10 +156,11 @@ def spawn_station(parent, stations, station_id=None):
 
 def agent_backends(config, backends):
     reserved = set(config.get('spawn_reserved_backends', ()))
+    excluded_providers = set(config.get('spawn_excluded_providers', ()))
     local_id = config.get('spawn_local_backend')
     return {
         name: info for name, info in backends.items()
-        if name not in reserved and (
+        if name not in reserved and router_policy.backend_provider(name, info) not in excluded_providers and (
             local_id is None or info.get('location') != 'local' or name == local_id
         )
     }
