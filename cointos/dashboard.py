@@ -539,8 +539,6 @@ table.grid{width:100%;min-width:960px;table-layout:fixed;border-collapse:separat
 .grid td{height:48px;padding:0 12px;border-bottom:1px solid var(--line);vertical-align:middle;overflow:hidden;}
 .grid .r{text-align:right;}
 .grid tr.live td:first-child{box-shadow:inset 3px 0 var(--live);}
-.grid tr.group td{height:30px;background:var(--sunk);font-size:12.5px;font-weight:620;color:var(--ink-2);}
-.grid tr.group .muted{font-weight:500;}
 .grid tr.empty td{height:48px;color:var(--ink-3);}
 .cell{min-width:0;}
 .agent-name{appearance:none;border:0;background:none;padding:0;cursor:pointer;font-weight:660;font-size:14.5px;text-align:left;
@@ -550,9 +548,8 @@ table.grid{width:100%;min-width:960px;table-layout:fixed;border-collapse:separat
 .copy-id{font:500 11.5px/18px var(--mono);color:var(--ink-3);cursor:pointer;border-radius:4px;padding:0 3px;}
 .copy-id:hover{background:var(--line);color:var(--ink);}
 #agents-body{height:232px;}
-.work{height:444px;display:flex;flex-direction:column;}
+.work{height:300px;display:flex;flex-direction:column;}
 .work .tbl{flex:1;}
-.work-foot{height:34px;flex:none;border-top:1px solid var(--line);padding:0 12px;display:flex;align-items:center;font-size:12.5px;color:var(--ink-3);}
 .work-tools{display:flex;align-items:center;gap:6px;width:340px;justify-content:flex-end;}
 .search{width:260px;height:28px;padding:0 10px;border:1px solid var(--line-2);border-radius:7px;background:var(--panel);font-size:13px;}
 
@@ -563,7 +560,6 @@ table.grid{width:100%;min-width:960px;table-layout:fixed;border-collapse:separat
 .p-head h2{flex:none;}
 .p-head .eyebrow{text-align:right;}
 .p-body{flex:1;padding:0 16px;}
-.p-foot{height:30px;flex:none;display:flex;align-items:center;padding:0 16px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink-3);}
 .row{height:46px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);font-size:13px;}
 .row-main{flex:1;min-width:0;}
 .row-end{flex:none;width:104px;text-align:right;}
@@ -699,23 +695,21 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 
   <section id="work-section" aria-labelledby="work-title">
     <div class="sec-head">
-      <h2 id="work-title" class="t">Jobs and sessions<span id="work-count" class="count"></span></h2>
+      <h2 id="work-title" class="t">Jobs</h2>
       <div class="work-tools">
         <button id="work-clear" type="button" class="btn sm quiet" style="visibility:hidden">Clear</button>
-        <input id="work-search" class="search" type="search" placeholder="Search all jobs, including finished" aria-label="Search jobs and sessions">
+        <input id="work-search" class="search" type="search" placeholder="Search all jobs" aria-label="Search all jobs">
       </div>
     </div>
     <div class="panel work">
       <div id="work" class="tbl"></div>
-      <div id="work-foot" class="work-foot t"></div>
     </div>
   </section>
 
   <div class="lower">
     <section class="panel" aria-labelledby="upcoming-title">
-      <div class="p-head"><h2 id="upcoming-title">Upcoming</h2><span id="upcoming-count" class="eyebrow t"></span></div>
+      <div class="p-head"><h2 id="upcoming-title">Upcoming</h2></div>
       <div id="upcoming" class="p-body scroll"></div>
-      <div id="upcoming-foot" class="p-foot t"></div>
     </section>
     <section class="panel" aria-labelledby="activity-title">
       <div class="p-head"><h2 id="activity-title">Activity</h2><span class="eyebrow t">health probes hidden</span></div>
@@ -799,8 +793,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     'storm', 'pressure', 'memory.high', 'refusal', 'expired', 'hanging', 'push_lag', 'error'];
   const FAULT_MARKERS = ['fail', 'died', 'wedge', 'broken', 'exhausted', 'error'];
   const TERMINAL = ['complete', 'stopped', 'deleted', 'failed', 'cancelled'];
-  const SPEED_HELP = 'Typical speed: weighted average over completed requests, with 25% weight on each new sample. ' +
-    'Prefill counts new prompt tokens per second; decode counts generated tokens per second.';
   const LIVE_HELP = 'Live share of decode throughput: this agent’s generated tokens per wall-clock second, smoothed over time.';
 
   const $ = (id) => document.getElementById(id);
@@ -973,58 +965,97 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
 
   /* ---------- live decode throughput ----------
-     The scheduler pushes, whenever tokens arrive (at most every 100 ms), each instance's
-     time-decayed token count: tokens decay as exp(-dt/tau) and the rate is count/tau, an
-     exponential moving average over wall-clock time. Between pushes the page decays the same
-     state itself, so the curve falls smoothly towards zero when nothing decodes, with no
-     requests at all. Animation runs only while there is movement to draw. */
-  const live = { tau: 3, inst: {}, knots: [], connected: false, known: false, lastNonzero: null, scale: 100 };
+     The scheduler pushes, as tokens arrive (at most every 100 ms), each instance's time-decayed
+     token count. Each push becomes the tokens generated since the previous one, spread evenly over
+     the interval that produced them into fixed buckets of wall-clock time. An exponential moving
+     average over those buckets, with the page's own time constant TAU, is the rate: a continuous curve with no
+     sawtooth from tokens arriving in bursts, falling towards zero whenever nothing decodes. The
+     display runs DELAY seconds behind the clock so the buckets it shows are complete, and chart
+     points sit at fixed times, so the drawn history slides without changing shape. Animation runs
+     only while there is movement to draw. */
+  /* TAU sets how fast the curve follows. live.tau is the scheduler's own constant, used only to read token counts out of its frames. */
+  const TAU = 1, STEP = 0.25, SPREAD_MAX = 0.25, DELAY = 0.35;
+  const live = { tau: 3, offset: 0, prev: {}, lanes: {}, total: null, resync: true, connected: false, known: false, lastNonzero: null, scale: 100 };
   let rateEls = [];
   let rafId = 0;
-  let lastDraw = 0;
   let stream = null;
 
-  function instRate(id, now) {
-    const x = live.inst[id];
-    return x ? x.tokens * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau : 0;
+  /* A series holds acc, the decayed token count at the start of bucket b0, and the tokens that fell in each later bucket. */
+  function series(t, acc) {
+    const b0 = Math.floor(t / STEP);
+    return { b0: b0, acc: acc * Math.exp((t - b0 * STEP) / TAU), tok: [] };
   }
-  function totalRate(now) {
-    let s = 0;
-    for (const id in live.inst) s += instRate(id, now);
-    return s;
+  function stepDecay() {
+    const d = Math.exp(-STEP / TAU);
+    return [d, TAU / STEP * (1 - d)];
   }
-  function rateAt(time) {
-    const k = live.knots;
-    if (!k.length || time < k[0].t) return null;
-    let lo = 0, hi = k.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (k[mid].t <= time) lo = mid; else hi = mid - 1;
+  function spread(s, n, t0, t1) {
+    t0 = Math.max(t0, s.b0 * STEP);
+    if (!(n > 0) || t1 < t0) return;
+    const put = (b, x) => {
+      const i = b - s.b0;
+      while (s.tok.length <= i) s.tok.push(0);
+      s.tok[i] += x;
+    };
+    if (t1 - t0 < 1e-6) { put(Math.floor(t1 / STEP), n); return; }
+    for (let b = Math.floor(t0 / STEP); b * STEP < t1; b++) {
+      const lo = Math.max(t0, b * STEP), hi = Math.min(t1, (b + 1) * STEP);
+      if (hi > lo) put(b, n * (hi - lo) / (t1 - t0));
     }
-    return k[lo].s * Math.exp(-(time - k[lo].t) / live.tau) / live.tau;
+  }
+  function trim(s, from) {
+    const target = Math.floor(from / STEP);
+    if (target <= s.b0) return;
+    const [d, k] = stepDecay();
+    while (s.b0 < target && s.tok.length) { s.acc = s.acc * d + s.tok.shift() * k; s.b0++; }
+    if (s.b0 < target) { s.acc *= Math.pow(d, target - s.b0); s.b0 = target; }
+  }
+  /* The rate at time t: the average walked bucket by bucket from the series start, then through part of t's bucket. */
+  function rateAt(s, t) {
+    if (!s || t < s.b0 * STEP) return 0;
+    const [d, k] = stepDecay();
+    const end = Math.floor(t / STEP);
+    let acc = s.acc;
+    for (let b = s.b0; b < end; b++) acc = acc * d + (s.tok[b - s.b0] || 0) * k;
+    const part = Math.exp(-(t - end * STEP) / TAU);
+    return (acc * part + (s.tok[end - s.b0] || 0) / STEP * TAU * (1 - part)) / TAU;
+  }
+  function displayNow() {
+    return Date.now() / 1000 - live.offset - DELAY;
   }
   function niceCeil(v) {
     for (const s of [10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000]) if (v <= s) return s;
     return Math.ceil(v / 500) * 500;
   }
   function drawLive() {
-    const now = Date.now() / 1000;
-    const total = totalRate(now);
+    const now = displayNow();
+    const total = rateAt(live.total, now);
     if (total >= 0.05) live.lastNonzero = now;
     $('tps-num').textContent = live.known ? total.toFixed(1) : '—';
     $('tps').className = 'big' + (total >= 0.05 ? ' live' : '');
     for (const n of rateEls) {
-      const r = instRate(n.dataset.rate, now);
+      const r = rateAt(live.lanes[n.dataset.rate], now);
       n.textContent = r >= 0.05 ? fmtRate(r) : (n.dataset.idle || '');
     }
-    const N = 240, w = 600, h = 76, top = 6;
+    for (const id in live.lanes) {
+      trim(live.lanes[id], now - 1);
+      if (!live.prev[id] && rateAt(live.lanes[id], now) < 0.001) delete live.lanes[id];
+    }
+    const w = 600, h = 76, top = 6, left = now - WINDOW_SECONDS;
     const pts = [];
     let peak = 0;
-    for (let i = 0; i <= N; i++) {
-      const v = rateAt(now - WINDOW_SECONDS + (i / N) * WINDOW_SECONDS);
-      if (v === null) continue;
-      if (v > peak) peak = v;
-      pts.push([i / N * w, v]);
+    const s = live.total;
+    if (s) {
+      trim(s, left - STEP);
+      const [d, k] = stepDecay();
+      const end = Math.floor(now / STEP);
+      let acc = s.acc;
+      for (let b = s.b0; b <= end; b++) {
+        if ((b + 1) * STEP >= left) pts.push([b * STEP, acc / TAU]);
+        acc = acc * d + (s.tok[b - s.b0] || 0) * k;
+      }
+      pts.push([now, total]);
+      for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
     }
     /* The vertical scale never shrinks, so the curve is not squeezed and stretched as peaks enter and leave the window. */
     live.scale = Math.max(live.scale, niceCeil(peak * 1.08));
@@ -1034,20 +1065,20 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       line.setAttribute('d', '');
       area.setAttribute('d', '');
     } else {
-      const xy = pts.map((p) => p[0].toFixed(1) + ',' + (h - Math.min(1, p[1] / scale) * (h - top)).toFixed(1));
-      const d = 'M' + xy.join(' L');
-      line.setAttribute('d', d);
-      area.setAttribute('d', d + ' L' + pts[pts.length - 1][0].toFixed(1) + ',' + h + ' L' + pts[0][0].toFixed(1) + ',' + h + ' Z');
+      const xs = pts.map((p) => ((p[0] - left) / WINDOW_SECONDS * w).toFixed(2));
+      const xy = pts.map((p, i) => xs[i] + ',' + (h - Math.min(1, p[1] / scale) * (h - top)).toFixed(2));
+      const dPath = 'M' + xy.join(' L');
+      line.setAttribute('d', dPath);
+      area.setAttribute('d', dPath + ' L' + xs[xs.length - 1] + ',' + h + ' L' + xs[0] + ',' + h + ' Z');
     }
     $('spark-max').textContent = scale + ' tok/s';
     $('spark-cap').textContent = 'Decode throughput, last 2 min · ' + (peak >= 0.05 ? 'peak ' + fmtRate(peak) : 'no decoding');
   }
-  function frame(ts) {
+  function frame() {
     rafId = 0;
-    if (ts - lastDraw >= 66) { lastDraw = ts; drawLive(); }
-    const now = Date.now() / 1000;
-    const moving = totalRate(now) >= 0.005 || (live.lastNonzero !== null && now - live.lastNonzero <= WINDOW_SECONDS + 1);
-    if (moving) kick(); else drawLive();
+    drawLive();
+    const now = displayNow();
+    if (rateAt(live.total, now) >= 0.005 || (live.lastNonzero !== null && now - live.lastNonzero <= WINDOW_SECONDS + 1)) kick();
   }
   function kick() {
     if (!rafId && !document.hidden) rafId = requestAnimationFrame(frame);
@@ -1056,31 +1087,51 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
+  /* Fold one pushed state into the series. After a (re)connection the first state only re-anchors:
+     what happened while disconnected is unknown, so it lifts the total to the scheduler's figure
+     instead of being read as a burst of new tokens. */
+  function ingest(d) {
+    const seen = {};
+    for (const [id, x] of Object.entries(d.instances || {})) {
+      if (x && isNum(x.tokens) && isNum(x.at) && x.tokens >= 0) seen[id] = { tokens: x.tokens, at: x.at };
+    }
+    if (live.resync) {
+      const scale = TAU / live.tau;
+      let acc = 0;
+      for (const id in seen) {
+        acc += seen[id].tokens * scale * Math.exp(-Math.max(0, d.now - seen[id].at) / live.tau);
+        live.lanes[id] = series(seen[id].at, seen[id].tokens * scale);
+      }
+      if (!live.total) live.total = series(d.now, acc);
+      else spread(live.total, acc - rateAt(live.total, d.now) * TAU, d.now - SPREAD_MAX, d.now);
+      live.resync = false;
+    } else {
+      for (const [id, x] of Object.entries(seen)) {
+        const p = live.prev[id];
+        const gap = p ? x.at - p.at : SPREAD_MAX;
+        if (gap <= 0) continue;
+        const n = p ? x.tokens - p.tokens * Math.exp(-gap / live.tau) : x.tokens;
+        const t0 = x.at - Math.min(gap, SPREAD_MAX);
+        if (!live.lanes[id]) live.lanes[id] = series(t0, 0);
+        spread(live.lanes[id], n, t0, x.at);
+        spread(live.total, n, t0, x.at);
+      }
+    }
+    live.prev = seen;
+  }
   function openStream() {
     if (stream) return;
     stream = new EventSource('/dashboard/stream');
-    stream.addEventListener('offline', () => { live.connected = false; setStreamState(); });
-    stream.onerror = () => { live.connected = false; setStreamState(); };
+    stream.onopen = () => { live.resync = true; };
+    stream.addEventListener('offline', () => { live.connected = false; live.resync = true; setStreamState(); });
+    stream.onerror = () => { live.connected = false; live.resync = true; setStreamState(); };
     stream.onmessage = (ev) => {
       let d;
       try { d = JSON.parse(ev.data); } catch (err) { return; }
       if (!d || !isNum(d.tau_seconds) || d.tau_seconds <= 0 || !isNum(d.now)) return;
-      const local = Date.now() / 1000;
-      const offset = local - d.now;
+      live.offset = Date.now() / 1000 - d.now;
       live.tau = d.tau_seconds;
-      const inst = {};
-      let s = 0;
-      for (const [id, x] of Object.entries(d.instances || {})) {
-        if (!x || !isNum(x.tokens) || !isNum(x.at)) continue;
-        const at = x.at + offset;
-        inst[id] = { tokens: x.tokens, at: at };
-        s += x.tokens * Math.exp(-Math.max(0, local - at) / live.tau);
-      }
-      live.inst = inst;
-      live.knots.push({ t: local, s: s });
-      let i = 0;
-      while (i + 1 < live.knots.length && live.knots[i + 1].t <= local - WINDOW_SECONDS - 1) i++;
-      if (i) live.knots.splice(0, i);
+      ingest(d);
       live.known = true;
       if (!live.connected) { live.connected = true; setStreamState(); }
       kick();
@@ -1175,8 +1226,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const items = (data.children && data.children.items) || [];
     const working = items.filter((c) => isWorking(data, c)).length;
     if (working) parts.push(plural(working, 'job') + ' running');
-    const sessions = items.filter(isSession).length;
-    if (sessions) parts.push(plural(sessions, 'session') + ' open');
     $('summary').textContent = parts.join(' · ');
   }
 
@@ -1275,10 +1324,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function renderAgents(data) {
     const ids = (data.identities || []).slice().sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
     const metrics = (data.metrics && data.metrics.instances) || {};
-    const children = (data.children && data.children.items) || [];
     $('agents-count').textContent = ids.length ? String(ids.length) : '';
-    const cols = [{ h: 'Agent' }, { h: 'State', w: '170px' }, { h: 'Model' }, { h: 'Typical speed', w: '160px', tip: SPEED_HELP },
-      { h: 'Last request', w: '150px', tip: 'Token counts of the latest completed request' }, { h: 'Jobs', w: '112px' }];
+    const cols = [{ h: 'Agent' }, { h: 'State', w: '170px' }, { h: 'Model' },
+      { h: 'Last request', w: '150px', tip: 'Token counts of the latest completed request' }];
     if (canControl) cols.push({ h: '', w: '304px', r: true });
     const rows = [];
     if (!ids.length) rows.push(wideRow(cols, 'No persistent agents registered.', 'empty'));
@@ -1294,10 +1342,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const trivial = wanted === a.actual_phase || (wanted === 'active' && ['idle', 'running', 'queued'].includes(a.actual_phase));
       const stCell = stateCell(st, !trivial && wanted && wanted !== 'unknown' ? 'requested: ' + wanted : '');
 
-      const speed = im && (isNum(im.prefill_tps_ewma) || isNum(im.generation_tps_ewma))
-        ? cell('prefill ' + (isNum(im.prefill_tps_ewma) ? fmtRate(im.prefill_tps_ewma) : '—'), 'decode ' + (isNum(im.generation_tps_ewma) ? fmtRate(im.generation_tps_ewma) : '—'), SPEED_HELP)
-        : cell(t('div', 'l1 muted', 'none yet'), 'no completed requests');
-
       const latest = im && im.tokens && im.tokens.latest;
       const last = latest && isNum(latest.prompt_tokens)
         ? cell(fmtCompact(latest.prompt_tokens) + ' in · ' + fmtCompact(latest.completion_tokens) + ' out',
@@ -1305,17 +1349,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
             'Latest completed request: ' + fmtInt(latest.prompt_tokens) + ' prompt tokens, ' + fmtInt(latest.completion_tokens) + ' generated, ' + fmtInt(latest.cached_tokens) + ' served from cache')
         : cell(t('div', 'l1 muted', '—'), '');
 
-      const own = children.filter((c) => c.parent === a.id);
-      const openJobs = own.filter((c) => !TERMINAL.includes(c.actual_phase)).length;
-      let jobsTop;
-      if (own.length) {
-        jobsTop = t('button', 'link l1', openJobs ? plural(openJobs, 'open job') : 'none open');
-        jobsTop.type = 'button';
-        jobsTop.addEventListener('click', () => setWorkQuery(a.id));
-      } else {
-        jobsTop = t('div', 'l1 muted', 'none');
-      }
-      const cells = [nameCell, stCell, modelCell(a.backend, a.locality), speed, last, cell(jobsTop, own.length ? own.length.toLocaleString() + ' total' : '')];
+      const cells = [nameCell, stCell, modelCell(a.backend, a.locality), last];
       if (canControl) {
         const busy = inflightIds.has(a.id);
         const acts = el('div', 'actions');
@@ -1384,12 +1418,11 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
   function jobCols() {
     const cols = [{ h: 'Job' }, { h: 'Started by', w: '150px' }, { h: 'State', w: '170px' }, { h: 'Model', w: '190px' },
-      { h: 'Activity', w: '140px' }, { h: 'Typical decode', w: '118px', tip: SPEED_HELP }];
+      { h: 'Activity', w: '140px' }];
     if (canControl) cols.push({ h: '', w: '76px', r: true });
     return cols;
   }
   function jobRow(data, cols, c, names) {
-    const metrics = (data.metrics && data.metrics.instances) || {};
     const st = stateOf(data, c, c.id);
     const sub = t('div', 'l2', c.title && c.name ? c.name + ' · ' : '');
     sub.append(copyId(c.id));
@@ -1397,18 +1430,22 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const activity = isNum(c.last_active)
       ? cell(ago(c.last_active, 'l1', 'active '), isNum(c.created_at) ? ago(c.created_at, 'l2', 'started ') : '')
       : cell(isNum(c.created_at) ? ago(c.created_at, 'l1', isSession(c) ? 'open ' : 'started ', isSession(c) ? '' : ' ago') : 'unknown', '');
-    const im = metrics[c.id];
-    const speed = im && isNum(im.generation_tps_ewma) ? cell(fmtRate(im.generation_tps_ewma), '', SPEED_HELP) : cell('', '');
-    const cells = [job, cell(parentLabel(c, names), ''), stateCell(st), modelCell(c.backend, c.locality), activity, speed];
+    const cells = [job, cell(parentLabel(c, names), ''), stateCell(st), modelCell(c.backend, c.locality), activity];
     if (canControl) {
       cells.push(isSession(c) || c.actual_phase === 'deleted' ? el('span') : btn('View', 'sm', () => openViewer({ job: c.id }), 'Open this job in a terminal'));
     }
     return row(cols, cells, st.tone === 'live' ? 'live' : '');
   }
-  function groupRow(cols, label, note) {
-    const d = t('div', '', label + ' ');
-    d.append(el('span', 'muted', note));
-    return wideRow(cols, d, 'group');
+
+  /* Jobs worth showing without a search: those working now, and those active in the last RECENT_SECONDS
+     unless they were stopped or deleted. Idle leftovers and history are reachable through search. */
+  const RECENT_SECONDS = 900;
+  const GONE = ['stopped', 'deleted', 'cancelled'];
+  function isCurrent(data, c, now) {
+    if (isWorking(data, c)) return true;
+    if (GONE.includes(c.actual_phase)) return false;
+    const at = isNum(c.last_active) ? c.last_active : c.created_at;
+    return isNum(at) && now - at <= RECENT_SECONDS;
   }
   function renderWork(data) {
     const items = (data.children && data.children.items) || [];
@@ -1417,39 +1454,25 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const newest = (a, b) => (b.created_at || 0) - (a.created_at || 0) || String(a.id).localeCompare(String(b.id));
     const rows = [];
     const q = workQuery.trim().toLowerCase();
-    let foot;
     if (q) {
       const matches = items.filter((c) => [c.id, c.name, c.title, c.parent, names[c.parent], c.backend, c.station, c.actual_phase]
         .some((v) => typeof v === 'string' && v.toLowerCase().includes(q))).sort(newest);
-      $('work-count').textContent = plural(matches.length, 'match', 'matches');
       if (!matches.length) rows.push(wideRow(cols, 'Nothing matches “' + workQuery + '”.', 'empty'));
       for (const c of matches.slice(0, 200)) rows.push(jobRow(data, cols, c, names));
-      foot = matches.length > 200 ? 'Showing the newest 200 of ' + matches.length.toLocaleString() + ' matches. Narrow the search to see others.' : 'Newest first. Clear the search to return to open work.';
+      if (matches.length > 200) rows.push(wideRow(cols, 'Only the newest 200 matches are shown. Narrow the search to see others.', 'empty'));
     } else {
-      const jobs = items.filter((c) => !isSession(c) && (isWorking(data, c) || !TERMINAL.includes(c.actual_phase))).sort(newest);
-      const sessions = items.filter((c) => isSession(c) && !isWorking(data, c)).sort(newest);
-      const history = items.filter((c) => TERMINAL.includes(c.actual_phase) && !isWorking(data, c));
-      const running = jobs.filter((c) => isWorking(data, c)).length;
-      $('work-count').textContent = jobs.length + sessions.length ? (jobs.length + sessions.length) + ' open' : '';
-      rows.push(groupRow(cols, 'Jobs', jobs.length ? running + ' running · ' + (jobs.length - running) + ' waiting with their context held · newest first' : 'none open'));
-      for (const c of jobs) rows.push(jobRow(data, cols, c, names));
-      rows.push(groupRow(cols, 'Interactive sessions', sessions.length ? sessions.length + ' · Codex and OpenCode windows registered with CointOS' : 'none open'));
-      for (const c of sessions) rows.push(jobRow(data, cols, c, names));
-      const byPhase = {};
-      for (const c of history) byPhase[c.actual_phase] = (byPhase[c.actual_phase] || 0) + 1;
-      foot = history.length ? 'Finished: ' + Object.entries(byPhase).sort((x, y) => y[1] - x[1]).map(([p, n]) => n.toLocaleString() + ' ' + p).join(' · ') + '. Search to find one.' : 'No finished jobs.';
+      const now = nowOf(data);
+      const current = items.filter((c) => isCurrent(data, c, now)).sort(newest);
+      if (!current.length) rows.push(wideRow(cols, 'Nothing running or active in the last 15 minutes.', 'empty'));
+      for (const c of current) rows.push(jobRow(data, cols, c, names));
     }
     swap($('work'), [grid(cols, rows)]);
-    $('work-foot').textContent = foot;
   }
 
   /* ---------- lower row ---------- */
   function renderUpcoming(data) {
     const all = data.schedules || [];
     const pending = all.filter((s) => s.enabled && !s.finished).sort((a, b) => (isNum(a.next_due) ? a.next_due : Infinity) - (isNum(b.next_due) ? b.next_due : Infinity));
-    const finished = all.filter((s) => s.finished).length;
-    const disabled = all.filter((s) => !s.enabled && !s.finished).length;
-    $('upcoming-count').textContent = pending.length ? pending.length + ' scheduled' : '';
     const rows = pending.map((s) => {
       const r = el('div', 'row');
       const id = (s.id || '').replace(/^schedule[.]/, '');
@@ -1463,10 +1486,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       return r;
     });
     swap($('upcoming'), rows.length ? rows : [t('div', 'empty-line', 'Nothing scheduled.')]);
-    const notes = [];
-    if (finished) notes.push(finished + ' finished one-off');
-    if (disabled) notes.push(disabled + ' disabled');
-    $('upcoming-foot').textContent = notes.length ? notes.join(' · ') + ' not shown' : '';
   }
 
   function renderActivity(data) {

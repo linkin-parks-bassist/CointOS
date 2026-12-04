@@ -201,11 +201,15 @@ class LiveTelemetryTests(unittest.TestCase):
             self.assertEqual(beta_m['prefill_tps_ewma'], 700.0)
             self.assertEqual(beta_m['generation_tps_ewma'], 53.0)
             # Live phase comes from active telemetry. Live rates come from the pushed wall-clock throughput
-            # stream, decayed over time in the page. Typical speed and last request come from completed requests.
+            # stream: each push's new tokens are spread over the interval that produced them, then averaged
+            # over time in fixed buckets. Last request comes from completed requests; typical speeds are not shown.
             self.assertIn("{ label: 'Decoding'", html)
             self.assertIn("new EventSource('/dashboard/stream')", html)
-            self.assertIn('Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau', html)
+            self.assertIn('const t0 = x.at - Math.min(gap, SPREAD_MAX);', html)
+            self.assertIn('return [d, TAU / STEP * (1 - d)];', html)
+            self.assertIn('const TAU = 1, STEP = 0.25', html)
             self.assertNotIn('active_decode_tps', html)
-            self.assertIn("'Typical speed'", html)
+            self.assertNotIn('Typical speed', html)
+            self.assertNotIn('Typical decode', html)
             self.assertIn("'Last request'", html)
             self.assertNotIn('active · unavailable', html)

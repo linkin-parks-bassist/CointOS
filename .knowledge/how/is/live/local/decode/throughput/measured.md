@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T06:33:44+00:00"
+revised_at: "2026-12-04T07:34:40+00:00"
 ---
 
 Live decode throughput is generated tokens per wall-clock second, smoothed as a continuous-time exponential moving average. It covers local native inference only, and one figure describes the whole GPU.
@@ -9,7 +9,7 @@ Live decode throughput is generated tokens per wall-clock second, smoothed as a 
 
 **Delivery.** Nothing polls for it. Authenticated `GET /telemetry/stream` on the scheduler is a server-sent event stream. It sends one frame on connect, then one whenever tokens arrive, coalesced to at most one per 100 ms, and comment keepalives every 15 s while idle. Each frame carries `tau_seconds`, the scheduler's `now`, and each instance's accumulated `tokens` and `at`. Readers decay that state to their own clock, so idle periods need no messages. `/telemetry` also reports the instantaneous `throughput` rates. `cointos/telemetry.py` projects them as `throughput` and `local_generation`, which is the total plus the count of instances above 0.05 tok/s.
 
-**Dashboard.** CointOS relays the stream at loopback `GET /dashboard/stream` (`dashboard.stream`) and passes on only numbers keyed by instance ID. If the scheduler stream is down, the relay keeps the browser connection open, sends an `offline` event, and retries upstream with backoff from 0.5 s, doubling to 30 s. The page maps the scheduler clock onto its own and records one knot per frame: the time and the total decayed token count. It evaluates the resulting piecewise-exponential curve for the headline, each agent's live share and a two-minute chart. Between frames the rate falls towards zero on its own. The page animates only while the rate is above zero or nonzero history remains in the chart window.
+**Dashboard.** CointOS relays the stream at loopback `GET /dashboard/stream` (`dashboard.stream`) and passes on only numbers keyed by instance ID. If the scheduler stream is down, the relay keeps the browser connection open, sends an `offline` event, and retries upstream with backoff from 0.5 s, doubling to 30 s. The page smooths the frames with its own faster time constant (how/does/the/dashboard/smooth/live/decode/throughput/in/the/page.md).
 
 Proof:
 
