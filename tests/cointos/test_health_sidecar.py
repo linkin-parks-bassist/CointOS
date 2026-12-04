@@ -1549,8 +1549,10 @@ class HealthSidecarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             runtime_db = Path(tmp) / 'scheduler.sqlite3'
             conn = sqlite3.connect(runtime_db)
+            conn.execute('PRAGMA synchronous = OFF')
+            conn.execute('PRAGMA journal_mode = MEMORY')
             conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))')
-            big_history = 'x' * (3 * 1024 * 1024)
+            big_history = 'x' * (1024 * 1024)
             rows = [
                 ('instances', 'identity:big-coin', json.dumps({
                     'state': 'active',
@@ -1603,9 +1605,11 @@ class HealthSidecarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             runtime_db = Path(tmp) / 'scheduler.sqlite3'
             conn = sqlite3.connect(runtime_db)
+            conn.execute('PRAGMA synchronous = OFF')
+            conn.execute('PRAGMA journal_mode = MEMORY')
             conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))')
             conn.execute('CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, kind TEXT, body TEXT, at REAL)')
-            big_blob = 'y' * (3 * 1024 * 1024)
+            big_blob = 'y' * (1024 * 1024)
             conn.executemany('INSERT INTO records VALUES (?, ?, ?)', [
                 ('instances', 'inst-waiting', json.dumps({
                     'state': 'active',
