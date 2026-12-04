@@ -86,6 +86,13 @@ class HealthSidecarTests(unittest.TestCase):
         mirror = patch.object(health_sidecar.HealthSidecar, '_mirror_to_cointos')
         mirror.start()
         self.addCleanup(mirror.stop)
+        # Probe runs must not scan the operator's live /proc for process start times.
+        self.real_find_process_started_at = health_sidecar.find_process_started_at
+        self.real_find_scheduler_started_at = health_sidecar.find_scheduler_started_at
+        for name in ('find_process_started_at', 'find_scheduler_started_at'):
+            started = patch.object(health_sidecar, name, return_value=None)
+            started.start()
+            self.addCleanup(started.stop)
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
         directory = patch.object(health_sidecar, 'DEFAULT_STATE_DIR', Path(state.name))
@@ -448,15 +455,15 @@ class HealthSidecarTests(unittest.TestCase):
 
             with patch.object(health_sidecar.os, 'sysconf', return_value=100):
                 self.assertEqual(
-                    health_sidecar.find_process_started_at(('flash_serve',), proc_root=proc_root),
+                    self.real_find_process_started_at(('flash_serve',), proc_root=proc_root),
                     1000050.0,
                 )
                 self.assertEqual(
-                    health_sidecar.find_process_started_at(('llama-server', 'flash_serve'), proc_root=proc_root),
+                    self.real_find_process_started_at(('llama-server', 'flash_serve'), proc_root=proc_root),
                     1000075.0,
                 )
                 self.assertIsNone(
-                    health_sidecar.find_process_started_at(('nonexistent',), proc_root=proc_root),
+                    self.real_find_process_started_at(('nonexistent',), proc_root=proc_root),
                 )
 
     def test_check_kv_misses_now_passes_engine_started_at(self):
@@ -1259,20 +1266,20 @@ class HealthSidecarTests(unittest.TestCase):
 
             with patch.object(health_sidecar.os, 'sysconf', return_value=100):
                 self.assertEqual(
-                    health_sidecar.find_scheduler_started_at(
+                    self.real_find_scheduler_started_at(
                         Path('/state/cointel/state.sqlite3'), proc_root=proc_root,
                     ),
                     2000050.0,
                 )
                 self.assertEqual(
-                    health_sidecar.find_scheduler_started_at(
+                    self.real_find_scheduler_started_at(
                         Path('/state/trial/state.sqlite3'), proc_root=proc_root,
                     ),
                     2000090.0,
                 )
                 # Unknown/unstarted root falls back to host btime
                 self.assertEqual(
-                    health_sidecar.find_scheduler_started_at(
+                    self.real_find_scheduler_started_at(
                         Path('/state/other/state.sqlite3'), proc_root=proc_root,
                     ),
                     2000000.0,

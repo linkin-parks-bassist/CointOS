@@ -16,6 +16,13 @@ def _stat_line(pid: int, comm: str, rss_pages: int) -> str:
 
 
 class HalogenKfdEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        # Probe runs must not scan the operator's live /proc for process start times.
+        for name in ("find_process_started_at", "find_scheduler_started_at"):
+            started = patch.object(health_sidecar, name, return_value=None)
+            started.start()
+            self.addCleanup(started.stop)
+
     def test_read_meminfo_captures_anon_cached_and_gpu_active(self):
         with tempfile.TemporaryDirectory() as tmp:
             memfile = Path(tmp) / "meminfo"

@@ -1,7 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-04T03:08:37+00:00"
-checked_at: "2026-12-04T01:12:28+00:00"
+checked_at: '2026-12-04T06:06:21+00:00'
 ---
 
 `HealthSidecar.watch_memory_psi` captures `/proc/vmstat`, `/proc/zoneinfo`, `/proc/buddyinfo`, and process metadata before its bounded PSI poll, then attaches evidence when a real stall triggers. Taking the single-file zone and buddy baselines before slower process scanning ensures an immediate wakeup still brackets the baseline window. When a `POLLPRI` wakeup arrives within the 2 s PSI window, the watcher falls back to the preceding poll's baseline (up to three windows old) so a stall straddling the poll timeout cannot collapse `vmstat_delta`, zone/buddy baselines, and `process_io` into a short post-stall tail; refreshing `last_total` on idle timeouts keeps `stall_delta_ms` and spurious-wakeup filtering scoped to the bracketed window rather than prior sub-threshold drift. Monitoring thresholds and diagnostic admission remain unchanged.
