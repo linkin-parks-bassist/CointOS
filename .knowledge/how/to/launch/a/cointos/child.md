@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T07:06:17+00:00"
+revised_at: "2026-12-04T07:17:44+00:00"
 ---
 
-On a station with hosted options, call `list_backends` with the first argument object, then `spawn_ephemeral` with the second within five minutes. Omit `station` from both to use your current station. `cointel` is the profile name. Use a granted station ID such as `cointelprofessional` only when specifying a station.
+On a station with hosted options, call `list_backends` with the first argument object, then `spawn_ephemeral` with the second after choosing a backend. Omit `station` from both to use your current station. `cointel` is the profile name. Use a granted station ID such as `cointelprofessional` only when specifying a station.
 
 ```json
 {"station":"cointelprofessional","budget":true}
@@ -13,7 +13,7 @@ On a station with hosted options, call `list_backends` with the first argument o
 {"station":"cointelprofessional","backend":"<chosen-backend-id>","title":"Index verified findings","text":"Index the supplied verified findings and report the updated leaves."}
 ```
 
-Pick an exact backend ID from the returned `backends` array. A local choice on a mixed station requires the view to include that local ID and hosted alternatives. At a local-only station, send `text`, `backend` and a useful `title`. The tool has no `routing` argument. Use `id` to retry an identical request. `list_backends` also accepts `provider` and `compaction`.
+Pick an exact backend ID from the returned `backends` array. On a mixed station, compare local and hosted options before choosing. At a local-only station, send `text`, `backend` and a useful `title`. The tool has no `routing` argument. Use `id` to retry an identical request. `list_backends` also accepts `provider` and `compaction`.
 
 For local inference use `backend="local"`. The `serving` field reports the model ID from the live local endpoint. David controls local model selection, loading and unloading. Discovery supplies hosted choices only.
 

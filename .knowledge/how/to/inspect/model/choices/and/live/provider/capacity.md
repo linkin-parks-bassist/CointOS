@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T07:06:32+00:00"
+revised_at: "2026-12-04T07:17:44+00:00"
 ---
 
 ![[how/to/launch/a/cointos/child.md]]
@@ -12,4 +12,4 @@ The catalog filters caller, station and directory policy before querying provide
 
 Budget results include token-price references in USD per million tokens and provider usage grouped by the backend IDs sharing a credential source. Prices come from models.dev with a 15-minute refresh window and a timestamped OpenCode cache fallback. Live allowance covers Copilot credits, OpenCode Go windows, OpenAI rate-limit windows, DeepSeek balances and aggregate local capacity. David confirmed the OpenCode and Codex OpenAI logins share an account. The private `openai_codex_usage` binding pins the OpenCode credential row and expected Codex user and account before publishing Codex usage.
 
-A budget lookup that exceeds 12 seconds reports unknown capacity and counts as a view. Missing views return an immediate admission error. Usage snapshots and prices inform the parent's choice. See `cointos_scheduler/provider_budget.py`, `cointos/spawning.py` and `cointos/service.py`.
+A budget lookup that exceeds 12 seconds reports unknown capacity. Usage snapshots and prices inform the parent’s choice. Spawn admission checks the backend and station grants. See `cointos_scheduler/provider_budget.py`, `cointos/spawning.py` and `cointos/service.py`.

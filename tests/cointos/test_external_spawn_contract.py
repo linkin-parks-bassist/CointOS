@@ -150,6 +150,12 @@ class ExternalSpawnContractTests(unittest.TestCase):
             sender = reg['id']
             with storage.connect(root) as db:
                 ext_actor = storage.require(db, 'actors', sender)
+            with storage.transaction(root) as db:
+                session = storage.require(db, 'ephemera', sender)
+                session['station'] = 'registered-station'
+                storage.put(db, 'ephemera', sender, session)
+                storage.put(db, 'stations', 'registered-station', {'id': 'registered-station', 'directory': str(root)})
+
 
             fake_rt, instances = _fake_runtime()
             orig_runtime = service.runtime
@@ -170,14 +176,11 @@ class ExternalSpawnContractTests(unittest.TestCase):
                                            {'text': 'Inspect the repo', 'backend': 'hidden-hosted'})
                     self.assertFalse(instances)
                     local_options = {'text': 'Inspect the repo', 'backend': 'local-default'}
-                    with self.assertRaisesRegex(ValueError, 'call list_backends'):
-                        await service.tool(svc, ext_actor, 'spawn_ephemeral', local_options)
-                    options = {'text': 'Inspect the repo', 'backend': 'go'}
-                    with self.assertRaisesRegex(ValueError, 'call list_backends'):
-                        await service.tool(svc, ext_actor, 'spawn_ephemeral', options)
-                    view = await service.tool(svc, ext_actor, 'list_backends', {'budget': True})
                     local = await service.tool(svc, ext_actor, 'spawn_ephemeral', local_options)
-                    self.assertEqual(local['backend'], 'local-default')
+                    self.assertEqual(local['station'], 'registered-station')
+                    view = await service.tool(svc, ext_actor, 'list_backends',
+                                              {'station': 'registered-station', 'budget': True})
+                    self.assertEqual(view['station'], 'registered-station')
                     allowance, = view['providers']['opencode-go']['allowances']
                     self.assertEqual(allowance['status'], 'unknown')
                     child = await service.tool(

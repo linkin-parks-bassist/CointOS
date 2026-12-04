@@ -257,6 +257,7 @@ def settings(instance, url, credential, config, *, display_model=None):
             value['providers'] = {backend['provider']: backend['provider_config']}
         return value
     value = {'model': 'runtime/default', 'providers': {'runtime': {
+        **({'name': config.get('local_provider_name') or 'local'} if backend.get('location') == 'local' else {}),
         'package': '@opencode/ai/providers/openai-compatible',
         'settings': {'baseURL': url + '/v1', 'apiKey': credential, 'timeout': False, 'headerTimeout': False, 'chunkTimeout': False},
         'models': {'default': {'name': display_model or backend.get('model') or instance['backend'], 'limit': {

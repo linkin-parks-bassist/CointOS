@@ -15,7 +15,6 @@ from urllib.parse import urlencode
 
 TERMINAL_JOB_PHASES = ('complete','failed','deleted','cancelled','stopped')
 EXPLICIT_HOLD_STATES = ('paused','stopped','deleted')
-SPAWN_BUDGET_MAX_AGE = 300
 
 class RevivalUnavailable(ValueError):
     pass
@@ -622,21 +621,8 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 backend=backend, station_id=station_id, configuration=raw_configuration,
                 text=text, title=title or '', resources=resources,
             )
-            hosted = options['backend_location'] == 'hosted'
-            compare_local = False
-            if budget_actor is not None and not hosted and service['config'].get('require_explicit_spawn_backend'):
-                visible = spawning.backend_catalog(service['config'], resolve_parent, stations, backends,
-                                                   station_id=options['station_id'])
-                compare_local = any(row['location'] == 'hosted' for row in visible)
-            if budget_actor is not None and (hosted or compare_local):
-                if backend != options['backend']:
-                    raise ValueError('choose an exact hosted backend from list_backends(budget=true)')
-                key = (budget_actor, options['station_id'], options['backend'])
-                seen_at = service.get('spawn_budget_views', {}).get(key)
-                if seen_at is None or time.monotonic() - seen_at >= SPAWN_BUDGET_MAX_AGE:
-                    raise ValueError(
-                        'call list_backends(budget=true) for this station, including hosted choices, then retry'
-                    )
+            if budget_actor is not None and options['backend_location'] == 'hosted' and backend != options['backend']:
+                raise ValueError('choose an exact hosted backend from list_backends')
             if evaluation is not None or condition is not None:
                 options['notify_parent'] = False
         selected_backend = options['backend']
@@ -1587,7 +1573,7 @@ async def _manage_event_resource(service, actor, identity, binding, name, body):
     return result
 
 
-async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity, execution):
+async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity):
     if set(body) - {'station', 'compaction', 'budget', 'provider'}:
         raise ValueError('list_backends accepts station, compaction, provider and budget')
     station_id = body.get('station')
@@ -1618,20 +1604,13 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, binding, id
     except (OSError, ValueError):
         providers = {}
     station_id = station_id or parent['station']
-    now = time.monotonic()
-    recent = {key: observed for key, observed in service.get('spawn_budget_views', {}).items()
-              if now - observed < SPAWN_BUDGET_MAX_AGE}
-    has_hosted = any(row.get('location') == 'hosted' for row in rows)
     for row in rows:
-        if has_hosted:
-            recent[(execution, station_id, row['id'])] = now
         if row.get('location') != 'hosted':
             continue
         entry = providers.setdefault(row['provider'], {'allowances': [], 'models': {}})
         if not any(row['id'] in allowance.get('backend_ids', []) for allowance in entry['allowances']):
             entry['allowances'].append({'backend_ids': [row['id']], 'status': 'unknown',
                                         'reason': 'budget_lookup_unavailable'})
-    service['spawn_budget_views'] = recent
     return {'station': station_id, 'backends': rows, 'providers': providers}
 
 
@@ -1703,7 +1682,7 @@ async def _tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
             stations.setdefault(parent['station'], binding)
-            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, execution=actor['execution'])
+            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
@@ -1794,12 +1773,11 @@ async def _tool(service, actor, name, body):
                 raise ValueError('spawn_ephemeral requires text')
             station_id = body.get('station')
             if not station_id:
-                station_id = 'interactive_' + dbs.digest(actor.get('directory', str(Path.home())))[:12]
                 with dbs.transaction(service['root']) as db:
-                    if not dbs.get(db, 'stations', station_id):
-                        dbs.put(db, 'stations', station_id, {
-                            'id': station_id, 'directory': actor.get('directory', str(Path.home())),
-                        })
+                    parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
+                    station_id = parent['station']
+                    if station_id not in stations:
+                        dbs.put(db, 'stations', station_id, {'id': station_id, 'directory': binding['directory']})
             child = await spawn(
                 service, '__interactive__', text, body.get('id') or dbs.identifier('spawn'),
                 backend=body.get('backend'), station_id=station_id,
@@ -2299,7 +2277,7 @@ async def _tool(service, actor, name, body):
     if name == 'list_backends':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
-        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, execution=actor['execution'])
+        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
     if name == 'list_ephemera':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             return _list_ephemera(db, actor, body)

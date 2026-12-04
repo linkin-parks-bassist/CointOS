@@ -73,9 +73,12 @@ class PermissiveDefaultsAndMasking(unittest.TestCase):
         config = {'backends': {'local': {'mode': 'step', 'location': 'local', 'model': 'configured-label'}}}
         display = worker.settings(instance, 'http://rt', 'cred', config, display_model='serving-label')
         self.assertEqual(display['model'], 'runtime/default')
+        self.assertEqual(display['providers']['runtime']['name'], 'local')
         self.assertEqual(display['providers']['runtime']['models']['default']['name'], 'serving-label')
         fallback = worker.settings(instance, 'http://rt', 'cred', config)
         self.assertEqual(fallback['providers']['runtime']['models']['default']['name'], 'configured-label')
+        named = worker.settings(instance, 'http://rt', 'cred', {**config, 'local_provider_name': 'Strix Halo'})
+        self.assertEqual(named['providers']['runtime']['name'], 'Strix Halo')
 
     def test_bwrap_command_builds_mode_000_ro_mask_and_deduplicates_nested(self):
         if not shutil.which('bwrap'):
