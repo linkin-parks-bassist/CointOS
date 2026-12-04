@@ -342,6 +342,10 @@ async def stream(service, request):
     headers = {'Authorization': 'Bearer ' + service['runtime_token']}
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=45)
     delay = _STREAM_RETRY_MIN
+    # A service stop must not wait for the next upstream frame or retry sleep.
+    current = asyncio.current_task()
+    if current is not None:
+        service.setdefault('stream_tasks', set()).add(current)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             while not service.get('closing'):
@@ -362,6 +366,9 @@ async def stream(service, request):
                 delay = min(delay * 2, _STREAM_RETRY_MAX)
     except (ConnectionError, asyncio.CancelledError):
         pass  # the browser went away
+    finally:
+        if current is not None:
+            service.setdefault('stream_tasks', set()).discard(current)
     return response
 
 

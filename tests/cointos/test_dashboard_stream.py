@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from aiohttp import ClientSession, web
 
-from cointos import dashboard
+from cointos import dashboard, service
 from tests.cointos.test_events import start
 
 
@@ -58,6 +58,42 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(len(seen), 2)
             self.assertEqual(seen[0], 'Bearer runtime-secret')
         finally:
+            await runner.cleanup()
+            await sched_runner.cleanup()
+
+    async def test_service_close_ends_a_relay_parked_on_the_upstream_stream(self):
+        """A restart must not wait out the 45s upstream read or retry backoff."""
+        release = asyncio.Event()
+
+        async def upstream(request):
+            response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+            await response.prepare(request)
+            await release.wait()  # connected, but never sends a frame
+            return response
+
+        sched = web.Application()
+        sched.router.add_get('/telemetry/stream', upstream)
+        sched_runner, sched_url = await start(sched)
+        state = {'config': {'scheduler_url': sched_url}, 'runtime_token': 'runtime-secret', 'closing': False}
+        app = web.Application()
+        app.router.add_get('/dashboard/stream', lambda request: dashboard.stream(state, request))
+        runner, url = await start(app)
+        try:
+            async with ClientSession() as http:
+                response = await http.get(url + '/dashboard/stream')
+                for _ in range(500):
+                    if state.get('stream_tasks'):
+                        break
+                    await asyncio.sleep(.01)
+                self.assertTrue(state['stream_tasks'], 'relay did not register itself for shutdown')
+                await service.close_service(state)
+                async def drain():
+                    while chunk := await response.content.read(65536):
+                        pass
+                await asyncio.wait_for(drain(), 2.0)
+                self.assertTrue(response.content.at_eof())
+        finally:
+            release.set()
             await runner.cleanup()
             await sched_runner.cleanup()
 

@@ -3770,6 +3770,16 @@ def migrate_local_only(root):
                 dbs.put(db, kind, ident, obj)
 
 
+async def close_service(service):
+    """Stop every parked reader so graceful shutdown cannot outlast the health window."""
+    service['closing'] = True
+    _notify_event(service);_notify_sources(service)
+    for task in tuple(service.get('suspended_tools',())):task.cancel()
+    # SSE relays can be parked in a bounded upstream read or retry backoff;
+    # cancel them so a restart never waits out those timeouts.
+    for task in tuple(service.get('stream_tasks',())):task.cancel()
+
+
 def application(root, config, url):
     priorities.validate(config)
     root = dbs.initialize(root)
@@ -3979,10 +3989,7 @@ def application(root, config, url):
                 anchor.close()
         service['owner_lock'].close()
     async def shutdown(app):
-        service['closing'] = True
-        # Release followers parked on event/source waits so streams end with the service.
-        _notify_event(service);_notify_sources(service)
-        for task in tuple(service.get('suspended_tools',())):task.cancel()
+        await close_service(service)
     app.on_startup.append(startup)
     app.on_shutdown.append(shutdown)
     app.on_cleanup.append(cleanup)
