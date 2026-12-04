@@ -389,6 +389,91 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(misses[0]['cache_identity'], 'hash-a')
             conn.close()
 
+    def test_kv_cache_miss_skips_first_turn_after_engine_restart_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db_path)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            base = {
+                'location': 'local', 'backend': 'local_cointelprofessional',
+                'instance': 'pers1', 'cache_identity': 'cid-1',
+            }
+            def insert(ident, **fields):
+                conn.execute('INSERT INTO records VALUES (?, ?, ?)',
+                             ('metrics', ident, json.dumps({**base, **fields})))
+                conn.commit()
+
+            # Pre-restart turn completed at t=1000
+            insert('pre_base', prompt_tokens=79653, cached_tokens=79000,
+                   cache_reuse_ratio=0.992, recorded_at=1000.0)
+            wm, _ = health_sidecar.check_kv_cache_misses(db_path, 0)
+
+            # A genuine miss BEFORE a subsequent restart at t=1300 must still alert
+            insert('pre_real_miss', prompt_tokens=80000, cached_tokens=0,
+                   cache_reuse_ratio=0.0, recorded_at=1100.0)
+
+            # Engine restarts at t=1300. First post-restart turn is superseded with null prompt_tokens,
+            # followed by the first completed turn at t=1550 reusing 16382 of 81129 tokens -> expected cold prefill
+            insert('post_superseded', prompt_tokens=None, cached_tokens=None,
+                   cache_reuse_ratio=None, wall_seconds=10.9, recorded_at=1500.0)
+            insert('post_first', prompt_tokens=81129, cached_tokens=16382,
+                   cache_reuse_ratio=0.2019, wall_seconds=49.9, recorded_at=1550.0)
+
+            # A miss on the SECOND completed turn after restart must still alert
+            insert('post_second_miss', prompt_tokens=81800, cached_tokens=0,
+                   cache_reuse_ratio=0.0, wall_seconds=45.0, recorded_at=1620.0)
+            conn.close()
+
+            _, misses = health_sidecar.check_kv_cache_misses(db_path, wm, engine_started_at=1300.0)
+            self.assertEqual([m['metric_id'] for m in misses], ['pre_real_miss', 'post_second_miss'])
+
+    def test_find_process_started_at_matches_exact_engine_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_root = Path(tmp)
+            (proc_root / 'stat').write_text('cpu 0 0 0 0\nbtime 1000000\n', encoding='utf-8')
+
+            def add_proc(pid: int, comm: str, cmdline: bytes, start_ticks: int) -> None:
+                pdir = proc_root / str(pid)
+                pdir.mkdir()
+                (pdir / 'comm').write_text(comm + '\n', encoding='utf-8')
+                (pdir / 'cmdline').write_bytes(cmdline)
+                # fields after ") ": 19 dummy fields (state..num_threads) then starttime at index 19
+                fields = ['S'] + ['0'] * 18 + [str(start_ticks), '0']
+                (pdir / 'stat').write_text(f"{pid} ({comm}) {' '.join(fields)}\n", encoding='utf-8')
+
+            add_proc(101, 'flash_serve', b'/usr/local/bin/flash_serve\x00--port\x008730\x00', 5000)
+            # Shell command mentioning flash_serve must NOT match
+            add_proc(202, 'bash', b'/bin/bash\x00-c\x00grep flash_serve\x00', 9000)
+            add_proc(303, 'llama-server', b'/opt/llama-server\x00--port\x008732\x00', 7500)
+
+            with patch.object(health_sidecar.os, 'sysconf', return_value=100):
+                self.assertEqual(
+                    health_sidecar.find_process_started_at(('flash_serve',), proc_root=proc_root),
+                    1000050.0,
+                )
+                self.assertEqual(
+                    health_sidecar.find_process_started_at(('llama-server', 'flash_serve'), proc_root=proc_root),
+                    1000075.0,
+                )
+                self.assertIsNone(
+                    health_sidecar.find_process_started_at(('nonexistent',), proc_root=proc_root),
+                )
+
+    def test_check_kv_misses_now_passes_engine_started_at(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            with patch.object(
+                health_sidecar, 'resolve_local_inference_probe',
+                return_value=('halogen', 'http://127.0.0.1:8731/health', ('flash_serve',), True),
+            ), patch.object(
+                health_sidecar, 'find_process_started_at', return_value=12345.0,
+            ) as started_mock, patch.object(
+                health_sidecar, 'check_kv_cache_misses', return_value=(7, []),
+            ) as check_mock:
+                self.assertEqual(sidecar.check_kv_misses_now(), [])
+            started_mock.assert_called_once_with(('flash_serve',))
+            check_mock.assert_called_once_with(sidecar.runtime_db, 0, engine_started_at=12345.0)
+
     def test_emit_writes_durable_jsonl_and_enforces_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=600.0, dry_run=True)

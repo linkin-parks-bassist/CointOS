@@ -954,6 +954,60 @@ def find_process_state(match_substr: str) -> list[tuple[int, str, str]]:
     return results
 
 
+def find_process_started_at(
+    match_names: tuple[str, ...] | list[str],
+    *,
+    proc_root: Path = Path("/proc"),
+) -> float | None:
+    """Return newest wall-clock start timestamp (epoch seconds) for matching engine binaries."""
+    targets = {name for name in match_names if name}
+    if not targets:
+        return None
+    btime: float | None = None
+    try:
+        for line in (proc_root / "stat").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("btime "):
+                btime = float(line.split()[1])
+                break
+    except (OSError, IndexError, ValueError):
+        return None
+    if btime is None:
+        return None
+    try:
+        clk_tck = float(os.sysconf("SC_CLK_TCK"))
+    except (AttributeError, OSError, ValueError):
+        return None
+    if clk_tck <= 0:
+        return None
+    newest: float | None = None
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw_cmd = (entry / "cmdline").read_bytes()
+            argv0 = raw_cmd.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+            basename = Path(argv0).name if argv0 else ""
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            if basename not in targets and comm not in targets:
+                continue
+            stat_txt = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+            rparen = stat_txt.rfind(")")
+            if rparen == -1:
+                continue
+            fields = stat_txt[rparen + 2:].split()
+            start_ticks = int(fields[19])
+            started_at = btime + (start_ticks / clk_tck)
+            if newest is None or started_at > newest:
+                newest = started_at
+        except (OSError, IndexError, ValueError):
+            continue
+    return newest
+
+
 def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.0) -> tuple[bool, str]:
     """End-to-end write+read round-trip on subscriberless `system.health.probe` (zero inference)."""
     if not token:
@@ -1598,6 +1652,7 @@ def check_kv_cache_misses(
     min_uncached_tokens: int = 8192,
     max_idle_seconds: float = 900.0,
     min_shrink_ratio: float = 0.90,
+    engine_started_at: float | None = None,
 ) -> tuple[int, list[dict]]:
     if not runtime_db.is_file():
         return last_rowid, []
@@ -1665,6 +1720,10 @@ def check_kv_cache_misses(
                 cur_ts = item.get("recorded_at")
                 prev_ts = prev_item.get("recorded_at")
                 if isinstance(cur_ts, (int, float)) and isinstance(prev_ts, (int, float)):
+                    if isinstance(engine_started_at, (int, float)) and prev_ts < float(engine_started_at) <= cur_ts:
+                        # Local inference engine restarted or switched since the previous turn:
+                        # volatile KV cache did not survive, so the first post-restart turn cold-prefills.
+                        continue
                     # recorded_at is end-of-turn, so idle time is measured from this turn's
                     # start. Using both end times would count a slow turn's own duration as
                     # idle and silently suppress genuinely slow-turn misses past the limit.
@@ -2594,7 +2653,17 @@ class HealthSidecar:
 
     def check_kv_misses_now(self) -> list[dict]:
         emitted: list[dict] = []
-        new_rowid, misses = check_kv_cache_misses(self.runtime_db, int(self._state.get("metrics_rowid", 0)))
+        _, _, inf_procs, _ = resolve_local_inference_probe(
+            scheduler_config=self.scheduler_config,
+            cointos_config=self.cointos_config,
+            fallback_url=DEFAULT_HALOGEN_URL,
+        )
+        engine_started_at = find_process_started_at(inf_procs)
+        new_rowid, misses = check_kv_cache_misses(
+            self.runtime_db,
+            int(self._state.get("metrics_rowid", 0)),
+            engine_started_at=engine_started_at,
+        )
         if new_rowid != self._state.get("metrics_rowid", 0):
             with self._lock:
                 self._state["metrics_rowid"] = new_rowid
