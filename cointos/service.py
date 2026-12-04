@@ -609,12 +609,19 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                     resources = from_telemetry(cached_telemetry[1])
                 except Exception:
                     resources = None
+            backends = await runtime(service, 'backends')
             options = spawning.resolve(
-                service['config'], resolve_parent, stations, await runtime(service, 'backends'),
+                service['config'], resolve_parent, stations, backends,
                 backend=backend, station_id=station_id, configuration=raw_configuration,
                 text=text, title=title or '', resources=resources,
             )
-            if budget_actor is not None and options['backend_location'] == 'hosted':
+            hosted = options['backend_location'] == 'hosted'
+            compare_local = False
+            if budget_actor is not None and not hosted and service['config'].get('require_explicit_spawn_backend'):
+                visible = spawning.backend_catalog(service['config'], resolve_parent, stations, backends,
+                                                   station_id=options['station_id'])
+                compare_local = any(row['location'] == 'hosted' for row in visible)
+            if budget_actor is not None and (hosted or compare_local):
                 if backend != options['backend']:
                     raise ValueError('choose an exact hosted backend from list_backends(budget=true)')
                 if not isinstance(model_choice, str) or not model_choice.strip() or len(model_choice) > 1000:
@@ -623,8 +630,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 seen_at = service.get('spawn_budget_views', {}).get(key)
                 if seen_at is None or time.monotonic() - seen_at >= SPAWN_BUDGET_MAX_AGE:
                     raise ValueError(
-                        'call list_backends(budget=true) for this station and backend, then retry; '
-                        'or deliberately select a permitted local backend ID from list_backends'
+                        'call list_backends(budget=true) for this station, including hosted choices, then retry'
                     )
                 options['model_choice'] = model_choice.strip()
             if evaluation is not None or condition is not None:
@@ -1592,14 +1598,16 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, binding, id
     now = time.monotonic()
     recent = {key: observed for key, observed in service.get('spawn_budget_views', {}).items()
               if now - observed < SPAWN_BUDGET_MAX_AGE}
+    has_hosted = any(row.get('location') == 'hosted' for row in rows)
     for row in rows:
+        if has_hosted:
+            recent[(execution, station_id, row['id'])] = now
         if row.get('location') != 'hosted':
             continue
         entry = providers.setdefault(row['provider'], {'allowances': [], 'models': {}})
         if not any(row['id'] in allowance.get('backend_ids', []) for allowance in entry['allowances']):
             entry['allowances'].append({'backend_ids': [row['id']], 'status': 'unknown',
                                         'reason': 'budget_lookup_unavailable'})
-        recent[(execution, station_id, row['id'])] = now
     service['spawn_budget_views'] = recent
     return {'station': station_id, 'backends': rows, 'providers': providers}
 

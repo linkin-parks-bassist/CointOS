@@ -154,14 +154,17 @@ class ExternalSpawnContractTests(unittest.TestCase):
                             await service.tool(svc, ext_actor, 'spawn_ephemeral',
                                                {'text': 'Inspect the repo', 'backend': backend})
                     self.assertFalse(instances)
-                    local = await service.tool(svc, ext_actor, 'spawn_ephemeral',
-                                               {'text': 'Inspect the repo', 'backend': 'local-default'})
-                    self.assertEqual(local['backend'], 'local-default')
+                    local_options = {'text': 'Inspect the repo', 'backend': 'local-default',
+                                     'model_choice': 'Short lookup fits local despite available hosted options.'}
+                    with self.assertRaisesRegex(ValueError, 'call list_backends'):
+                        await service.tool(svc, ext_actor, 'spawn_ephemeral', local_options)
                     options = {'text': 'Inspect the repo', 'backend': 'go',
                                'model_choice': 'The long repo inspection needs tool use and Go has capacity.'}
                     with self.assertRaisesRegex(ValueError, 'call list_backends'):
                         await service.tool(svc, ext_actor, 'spawn_ephemeral', options)
                     view = await service.tool(svc, ext_actor, 'list_backends', {'budget': True})
+                    local = await service.tool(svc, ext_actor, 'spawn_ephemeral', local_options)
+                    self.assertEqual(local['backend'], 'local-default')
                     allowance, = view['providers']['opencode-go']['allowances']
                     self.assertEqual(allowance['status'], 'unknown')
                     options['model_choice'] = 'The task needs hosted tool use and the Go allowance is unknown.'
