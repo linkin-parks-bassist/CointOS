@@ -154,6 +154,11 @@ def spawn_station(parent, stations, station_id=None):
     return station, parent_station
 
 
+def agent_backends(config, backends):
+    reserved = set(config.get('spawn_reserved_backends', ()))
+    return {name: info for name, info in backends.items() if name not in reserved}
+
+
 def backend_catalog(config, parent, stations, backends, *, station_id=None,
                     compaction=True, binding=None, identity=None):
     station, parent_station = spawn_station(parent, stations, station_id)
@@ -161,7 +166,7 @@ def backend_catalog(config, parent, stations, backends, *, station_id=None,
     directory_rules = (config.get('router') or {}).get('directory_rules')
     allowed = router_policy.effective_providers(station, allowed, directory_rules)
     visible = {}
-    for name, info in backends.items():
+    for name, info in agent_backends(config, backends).items():
         provider = router_policy.backend_provider(name, info)
         if allowed is not None and provider not in allowed:
             continue

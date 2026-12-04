@@ -15,6 +15,7 @@ def _fake_runtime():
         if path == 'backends':
             return {
                 'local-default': {'location': 'local', 'model': 'test-local', 'default': True},
+                'reserved-local': {'location': 'local', 'model': 'test-local'},
                 'go': {'location': 'hosted', 'provider': 'opencode-go', 'model': 'test-hosted'},
             }
         if path == 'backends/budget':
@@ -127,6 +128,7 @@ class ExternalSpawnContractTests(unittest.TestCase):
                 'config': {
                     'default_local_backend': 'local-default',
                     'require_explicit_spawn_backend': True,
+                    'spawn_reserved_backends': ['reserved-local'],
                 },
             }
             reg = external_sessions.register(
@@ -153,6 +155,11 @@ class ExternalSpawnContractTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'choose an exact backend ID'):
                             await service.tool(svc, ext_actor, 'spawn_ephemeral',
                                                {'text': 'Inspect the repo', 'backend': backend})
+                    rows = await service.tool(svc, ext_actor, 'list_backends', {})
+                    self.assertNotIn('reserved-local', {row['id'] for row in rows})
+                    with self.assertRaisesRegex(ValueError, 'reserved for existing executions'):
+                        await service.tool(svc, ext_actor, 'spawn_ephemeral',
+                                           {'text': 'Inspect the repo', 'backend': 'reserved-local'})
                     self.assertFalse(instances)
                     local_options = {'text': 'Inspect the repo', 'backend': 'local-default',
                                      'model_choice': 'Short lookup fits local despite available hosted options.'}

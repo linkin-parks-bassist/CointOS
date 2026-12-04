@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T06:10:04+00:00"
+revised_at: "2026-12-04T06:11:54+00:00"
 ---
 
-Use `list_backends()` for public model metadata, availability, and exact backend IDs. Pass `station` for another granted spawn station, `provider` to narrow the result or `compaction=false` for a child that requires local inference. The tool checks the caller and target station, including directory restrictions, before requesting provider data.
+Use `list_backends()` for public model metadata, availability, and exact backend IDs. Pass `station` for another granted spawn station, `provider` to narrow the result or `compaction=false` for a child that requires local inference. The tool filters by caller, target station and directory before querying providers. The profile’s `spawn_reserved_backends` hides identity-specific bindings from the agent catalog and new agent-tool spawns. On `cointel`, `local_cointelprofessional` is reserved for retained executions; `local` is the shared QFN choice. The spawn schema accepts an exact backend ID and no routing hints.
 
 `list_backends(budget=true)` returns the station, backend rows and provider budget groups. Each provider maps model IDs to reference pricing and groups allowance readings by the exact backend IDs sharing a credential source. Hosted input, cached-input, cache-write and output prices use USD per million tokens when published, with long-context tiers where available. Prices refresh from models.dev in 15-minute windows and may use OpenCode's timestamped cache when the service fails. Registered model IDs come from the scheduler, which refreshes OpenCode discovery at startup and on authenticated `POST /backends/discover`.
 
