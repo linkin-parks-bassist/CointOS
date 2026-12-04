@@ -1,11 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-04T06:55:43+00:00"
+revised_at: "2026-12-04T08:09:01+00:00"
 ---
 
 Setting `"opencode_discovery": true` (or a dict with XDG/binary/provider overrides) in a profile's scheduler config discovers models available in the user's OpenCode installation via `opencode --standalone models` at controller startup, and `POST /backends/discover` refreshes them live without restarting `cointos-scheduler`.
 
 OpenCode discovery registers `provider/model` entries without replacing explicit backend definitions. Because the model list can describe downloadable local recipes, it does not establish that weights are installed. Cointel discovers hosted choices with `include_local: false` and filters providers using the profile’s `exclude_providers` setting. Discovery excludes self-referential runtime providers and treats known local or loopback providers as local.
+
+On 4 December 2026 the old catalog admitted `Lemonade/gpt-oss-120b-GGUF` for Cointelprofessional’s child Fotrol at 17:19:36 AEDT. Its chat request triggered Lemonade’s automatic download three seconds later, while Halogen remained selected. The first shard finished and the sidecar stopped the second download at 19:05 before any load. Catalog exclusion affects new choices; the already-open request continued after the catalog fix. Evidence: the child’s stored backend and cancellation receipt, `lemond.service` journal, and the live Cointel `include_local: false` config and empty `list_backends(provider="Lemonade")` result.
 
 When `github-copilot/*` models are discovered and a Copilot credential is present in `source_db`, `discovery.copilot_integrator_models` queries `https://api.githubcopilot.com/models` (or a configured HTTPS `baseURL`) with `Copilot-Integration-Id: opencode` and redirect suppression so bearer credentials never cross redirects. Discovery retains only Copilot models present in that integrator catalog whose `policy.state` is unset or `enabled`, excluding catalog entries such as `gpt-5.4-nano` or `claude-fable-5` that GitHub Copilot rejects for the `opencode` integrator. Network errors, missing credentials, or empty payloads fail open to preserve the OpenCode list, and `opencode_discovery.verify_copilot_models: false` disables the live filter.
 
