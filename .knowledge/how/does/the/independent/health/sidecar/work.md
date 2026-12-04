@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T08:51:38+00:00"
+revised_at: "2026-12-04T04:06:17+00:00"
 ---
 
 `cointos/health_sidecar.py` and `cointos/messenger.py` run as independent user services without scheduler/CointOS dependency coupling. The host configuration prefers `opencode/gemini-4-neon` for first responders and escalations. Its launcher uses the shared router over configured native backends, with hosted choices before local fallback; absent a snapshot, fallback metadata includes `opencode-go/deepseek-v4.1-flash`. An access-refused incident excludes its failed provider for that diagnostic. An error-only first response tries the next approved candidate, including when the native CLI exits zero. Text, reasoning or a tool attempt ends automatic replay. Local inference is a final optional fallback rather than a dependency. how/does/the/model/router/recover/from/an/unusable/first/response.md owns qualification. Diagnostic commands set KT_ACTOR=cointos-health; its per-root CointOS grant preserves root denies and force-private protections. Same-user processes can still signal or modify these services.
@@ -19,5 +19,7 @@ After every failure, diagnostics persist through restoration, root-cause repair 
 
 Replies: [[how/to/reply/to/a/health/sidecar/diagnostic.md]]. Evidence: sidecar, guardian and messenger modules and tests; live checks must preserve inhabited services.
 
+
+![[how/does/the/health/sidecar/follow/local/inference/backend/switches.md]]
 
 ![[how/do/exhausted/inference/fallbacks/notify/the/operator.md]]
