@@ -27,6 +27,23 @@ class LocalDashboardControls(unittest.IsolatedAsyncioTestCase):
                         async with http.post(url+'/dashboard/control/generated/resume',json={'id':'forged'},headers={'Host':host,'Origin':'http://'+host}) as response:self.assertEqual(response.status,401)
         finally:await runner.cleanup()
 
+    async def test_alert_dismissal_needs_dashboard_control_and_a_matching_origin(self):
+        state={'token':'generated-secret','url':'http://placeholder','config':{'dashboard_local_controls':True}}
+        app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+        runner,url=await start(app);state['url']=url
+        body={'types':['service.unresponsive'],'until':100.0}
+        try:
+            with patch.object(service.dashboard,'dismiss_alerts',return_value={'dismissed':body['types'],'until':100.0}) as dismiss:
+                async with ClientSession() as http:
+                    async with http.post(url+'/dashboard/alerts/dismiss',json=body,headers={'Origin':url}) as response:
+                        self.assertEqual(response.status,200);self.assertEqual((await response.json())['dismissed'],body['types'])
+                    dismiss.assert_called_once_with(state,body)
+                    async with http.post(url+'/dashboard/alerts/dismiss',json=body,headers={'Origin':'http://foreign.invalid'}) as response:self.assertEqual(response.status,403)
+                    host='foreign.invalid:'+url.rsplit(':',1)[1]
+                    async with http.post(url+'/dashboard/alerts/dismiss',json=body,headers={'Host':host,'Origin':'http://'+host}) as response:self.assertEqual(response.status,401)
+                    self.assertEqual(dismiss.call_count,1)
+        finally:await runner.cleanup()
+
     async def test_mode_is_opt_in_and_remote_or_non_dashboard_requests_are_not_authorized(self):
         from types import SimpleNamespace
         request=SimpleNamespace(remote='127.0.0.1',path='/dashboard/control/a/pause',host='127.0.0.1:4222',scheme='http',cookies={})

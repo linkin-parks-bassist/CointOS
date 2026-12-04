@@ -30,11 +30,12 @@ class HostTelemetry(unittest.TestCase):
         self.assertFalse(telemetry.scheduler_view(None)['available'])
         self.assertIsNone(telemetry.generation(None)['native_chunk_tps'])
 
-    def test_local_generation_sums_each_active_agent(self):
-        agents=telemetry.instances({'a':{'active':True,'active_decode_tps':40.0},'b':{'active':True,'active_decode_tps':25.5},
-                                    'c':{'active':False,'active_decode_tps':90.0},'d':{'active':True}})
-        self.assertEqual(telemetry.local_generation(agents),{'tps':65.5,'agents':2})
-        self.assertEqual(telemetry.local_generation({}),{'tps':None,'agents':0})
+    def test_local_generation_is_wall_clock_throughput_not_a_sum_of_slice_speeds(self):
+        rates=telemetry.throughput({'tau_seconds':2.0,'total_tps':55.0,'instances':{'a':40.0,'b':15.0,'c':0.01,'':9.0,'d':'x'},'secret':'PRIVATE'})
+        self.assertEqual(rates,{'tau_seconds':2.0,'total_tps':55.0,'instances':{'a':40.0,'b':15.0,'c':0.01}})
+        self.assertEqual(telemetry.local_generation(rates),{'tps':55.0,'agents':2})
+        self.assertIsNone(telemetry.throughput(None))
+        self.assertEqual(telemetry.local_generation(None),{'tps':None,'agents':0})
 
 
 class SchedulerControls(unittest.IsolatedAsyncioTestCase):

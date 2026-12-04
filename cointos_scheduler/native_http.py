@@ -4,6 +4,8 @@ import json
 import urllib.request
 import urllib.error
 
+from . import throughput
+
 
 class CacheLost(RuntimeError):
     pass
@@ -28,6 +30,7 @@ def _request(config, path, body):
                 if not isinstance(tokens,list) or not tokens or any(type(t) is not int for t in tokens):
                     raise RuntimeError('invalid native token frame')
                 base64.b64decode(frame['pieces'],validate=True);streamed.extend(tokens)
+                throughput.observe(len(tokens))
             else:raise RuntimeError('native stream ended without its terminal receipt')
             if streamed and event.get('result',{}).get('tokens')!=streamed:
                 raise RuntimeError('native streamed tokens disagree with terminal receipt')

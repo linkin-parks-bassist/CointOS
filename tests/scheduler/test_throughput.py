@@ -1,0 +1,127 @@
+import asyncio
+import json
+import math
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from cointos_scheduler import service, throughput
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def feed(meter, clock, owner, rate, seconds, step=0.05):
+    """Stream tokens at `rate` per second for `seconds`, one frame every `step` seconds."""
+    carry = 0.0
+    for _ in range(round(seconds / step)):
+        clock.now += step
+        carry += rate * step
+        whole = int(carry)
+        if whole:
+            meter.record(owner, whole)
+            carry -= whole
+
+
+class MeterTests(unittest.TestCase):
+    def test_steady_stream_settles_at_its_rate(self):
+        clock = Clock()
+        meter = throughput.Meter(2.0, clock=clock)
+        feed(meter, clock, 'a', 55.0, 20.0)
+        self.assertAlmostEqual(meter.rates()['total_tps'], 55.0, delta=2.0)
+
+    def test_time_sliced_instances_share_the_gpu_rate(self):
+        clock = Clock()
+        meter = throughput.Meter(2.0, clock=clock)
+        for _ in range(6):  # 55 tok/s GPU alternating between two agents in 5 s slices
+            feed(meter, clock, 'a', 55.0, 5.0)
+            feed(meter, clock, 'b', 55.0, 5.0)
+        rates = meter.rates()
+        self.assertAlmostEqual(rates['total_tps'], 55.0, delta=2.5)
+        self.assertAlmostEqual(sum(rates['instances'].values()), rates['total_tps'])
+        self.assertGreater(rates['instances']['b'], rates['instances']['a'])
+
+    def test_rate_decays_towards_zero_without_updates(self):
+        clock = Clock()
+        meter = throughput.Meter(2.0, clock=clock)
+        feed(meter, clock, 'a', 50.0, 10.0)
+        before = meter.rates()['total_tps']
+        clock.now += 2.0
+        self.assertAlmostEqual(meter.rates()['total_tps'], before * math.exp(-1), delta=0.5)
+        clock.now += 60.0
+        self.assertEqual(meter.rates()['instances'], {})
+        self.assertEqual(meter.rates()['total_tps'], 0)
+
+    def test_state_is_decayable_by_readers(self):
+        clock = Clock()
+        meter = throughput.Meter(2.0, clock=clock)
+        meter.record('a', 10)
+        state = meter.state()
+        self.assertEqual(state['tau_seconds'], 2.0)
+        self.assertEqual(state['instances'], {'a': {'tokens': 10.0, 'at': 1000.0}})
+        meter.record('', 5)
+        meter.record('a', 0)
+        meter.record('a', True)
+        self.assertEqual(meter.state()['instances'], {'a': {'tokens': 10.0, 'at': 1000.0}})
+
+    def test_invalid_tau_is_rejected(self):
+        for tau in (0, -1, float('nan'), 'x'):
+            with self.assertRaises(ValueError):
+                throughput.Meter(tau)
+
+
+class SinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bound_owner_receives_tokens_observed_in_worker_threads(self):
+        clock = Clock()
+        meter = throughput.Meter(2.0, clock=clock)
+        throughput.observe(7)  # no sink bound: ignored
+        listener = meter.listen()
+        token = throughput.bind(meter, 'inst-a')
+        try:
+            await asyncio.to_thread(throughput.observe, 12)
+        finally:
+            throughput.unbind(token)
+        await asyncio.wait_for(listener[1].wait(), 1.0)
+        meter.unlisten(listener)
+        throughput.observe(3)
+        self.assertEqual(meter.state()['instances'], {'inst-a': {'tokens': 12.0, 'at': 1000.0}})
+
+
+async def next_data(response):
+    while True:
+        line = await asyncio.wait_for(response.content.readline(), 1.0)
+        if line.startswith(b'data: '):
+            return json.loads(line[6:])
+
+
+class StreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stream_pushes_state_when_tokens_arrive_and_requires_the_token(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(service, 'THROUGHPUT_PUSH_INTERVAL', 0):
+            app = service.application(root, {'backends': {}}, 'http://127.0.0.1')
+            meter = app['service']['throughput']
+            async with TestClient(TestServer(app)) as client:
+                denied = await client.get('/telemetry/stream')
+                self.assertEqual(denied.status, 401)
+                response = await client.get('/telemetry/stream', headers={'Authorization': 'Bearer ' + app['service']['token']})
+                self.assertEqual(response.headers['Content-Type'], 'text/event-stream')
+                first = await next_data(response)
+                self.assertEqual((first['tau_seconds'], first['instances']), (throughput.DEFAULT_TAU_SECONDS, {}))
+                meter.record('inst-a', 7)
+                pushed = await next_data(response)
+                self.assertEqual(pushed['instances']['inst-a']['tokens'], 7.0)
+                response.close()
+                telemetry = await client.get('/telemetry', headers={'Authorization': 'Bearer ' + app['service']['token']})
+                rates = (await telemetry.json())['throughput']
+                self.assertGreater(rates['instances']['inst-a'], 0)
+                self.assertAlmostEqual(rates['total_tps'], rates['instances']['inst-a'])
+
+
+if __name__ == '__main__':
+    unittest.main()

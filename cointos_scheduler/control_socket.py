@@ -12,7 +12,7 @@ import hashlib
 import shutil
 import uuid
 import time
-from . import chat, store
+from . import chat, store, throughput
 
 
 def call(config, op, **body):
@@ -34,6 +34,7 @@ def call(config, op, **body):
                         raise RuntimeError('invalid native token frame')
                     base64.b64decode(frame['pieces'], validate=True)
                     streamed.extend(tokens)
+                    throughput.observe(len(tokens))
                     continue
                 if message.get('error'):
                     from .model import is_context_error, extract_error_message, ContextLengthExceededError

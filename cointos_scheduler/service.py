@@ -16,7 +16,7 @@ import time
 from aiohttp import web
 from . import admission, context, history, model, scheduler, snapshot_manager, store, injection
 
-from . import privacy, lifecycle_push, metrics, inference_control, processes, control_socket
+from . import privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput
 
 RETIRE_TIMEOUT_SECONDS = 3.0
 
@@ -938,7 +938,11 @@ async def dispatch_pool(service, name):
             if job['backend']['mode'] == 'step':
                 lock = service['backend_locks'].setdefault(name, asyncio.Lock())
                 async with lock:
-                    result = await model.step(job['backend'], job.get('client',job['owner']), job['body'], job['native'], job['emit'])
+                    sink = throughput.bind(service.get('throughput'), job['owner'])
+                    try:
+                        result = await model.step(job['backend'], job.get('client',job['owner']), job['body'], job['native'], job['emit'])
+                    finally:
+                        throughput.unbind(sink)
                 if result.get('blocked'):
                     job['retry_at'] = time.monotonic() + service['config']['poll_seconds']
                 job['native'] = result['state']
@@ -1514,6 +1518,8 @@ async def handle(request):
             return web.json_response(inference_control.apply(service,body) if request.method=='POST' else inference_control.settings(service))
         if parts == ['telemetry']:
             return web.json_response(inference_control.snapshot(service))
+        if parts == ['telemetry', 'stream'] and request.method == 'GET':
+            return await throughput_stream(service, request)
         if parts == ['backends']:
             from . import inference_health
             return web.json_response(inference_health.advertised(service['root'], {key: {k: v for k, v in value.items() if 'key' not in k and k != 'provider_config'}
@@ -1667,6 +1673,40 @@ async def handle(request):
         raise web.HTTPNotFound()
     except (ValueError, KeyError, TypeError) as error:
         return web.json_response({'error': str(error)}, status=400)
+
+
+THROUGHPUT_PUSH_INTERVAL = 0.1
+THROUGHPUT_KEEPALIVE_SECONDS = 15.0
+
+
+async def throughput_stream(service, request):
+    """Push decode-throughput accumulators as server-sent events whenever tokens arrive.
+
+    Writes are driven by the meter's change notifications and coalesced to at
+    most one per THROUGHPUT_PUSH_INTERVAL; an idle stream carries only comment
+    keepalives, because consumers decay the last state themselves.
+    """
+    meter = service['throughput']
+    response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store'})
+    await response.prepare(request)
+    listener = meter.listen()
+    changed = listener[1]
+    try:
+        await response.write(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
+        while not service['closing']:
+            try:
+                await asyncio.wait_for(changed.wait(), THROUGHPUT_KEEPALIVE_SECONDS)
+            except asyncio.TimeoutError:
+                await response.write(b': keepalive\n\n')
+                continue
+            changed.clear()
+            await response.write(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
+            await asyncio.sleep(THROUGHPUT_PUSH_INTERVAL)
+    except (ConnectionError, asyncio.CancelledError):
+        pass
+    finally:
+        meter.unlisten(listener)
+    return response
 
 
 def watch_client(service, instance):
@@ -1910,7 +1950,8 @@ def application(root, config, url):
         root / 'snapshots' / 'disk',
         budget_bytes=int(config.get('snapshot_ram_budget_bytes', 256 * 1024 * 1024)),
     )
-    service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'worker_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set()}
+    service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'worker_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set(),
+               'throughput': throughput.Meter(config.get('throughput_tau_seconds', throughput.DEFAULT_TAU_SECONDS))}
     with contextlib.closing(store.connect(root)) as db:
         settings=store.get(db,'settings','scheduler')
     if settings:inference_control.apply(service,settings,persist=False)

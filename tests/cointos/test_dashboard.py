@@ -475,5 +475,39 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snap['counts']['pending_controls'], 1)
         self.assertNotIn(secret, json.dumps(snap))
 
+    def test_dismissed_alert_types_hide_until_a_newer_alert_of_that_type(self):
+        import time
+        self._seed_state()
+        now = time.time()
+
+        def alert(ident, kind, at):
+            with dbs.transaction(self.root) as db:
+                db.execute('INSERT INTO events(id, stream, type, payload, publisher, at, causation, operation, fingerprint) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (ident, 'system.health', kind, '{}', 'system', at, None, 'op-' + ident, 'fp-' + ident))
+            self.service.pop('_dashboard_cache', None)
+
+        def alerts():
+            snap = asyncio.run(dashboard.snapshot(self.service, self._fake_runtime()))
+            return [(a['type'], a['count']) for a in snap['health']['alerts']]
+
+        alert('a1', 'service.unresponsive', now - 600)
+        alert('a2', 'service.unresponsive', now - 300)
+        alert('b1', 'inference.engine_wedge', now - 200)
+        self.assertEqual(alerts(), [('inference.engine_wedge', 1), ('service.unresponsive', 2)])
+        for bad in ({}, {'types': []}, {'types': 'service.unresponsive'}, {'types': ['']}, {'types': [7]}):
+            with self.assertRaises(ValueError):
+                dashboard.dismiss_alerts(self.service, bad)
+        result = dashboard.dismiss_alerts(self.service, {'types': ['service.unresponsive'], 'until': now - 300})
+        self.assertEqual(result, {'dismissed': ['service.unresponsive'], 'until': now - 300})
+        self.assertEqual(alerts(), [('inference.engine_wedge', 1)])
+        alert('a3', 'service.unresponsive', now - 10)
+        self.assertEqual(alerts(), [('service.unresponsive', 1), ('inference.engine_wedge', 1)])
+        # A dismissal never reaches into the future: `until` is clamped to the time it is made.
+        clamped = dashboard.dismiss_alerts(self.service, {'types': ['inference.engine_wedge'], 'until': now + 3600})
+        self.assertLessEqual(clamped['until'], time.time())
+        self.assertEqual(alerts(), [('service.unresponsive', 1)])
+        alert('b2', 'inference.engine_wedge', time.time() + 1)
+        self.assertEqual(alerts()[0], ('inference.engine_wedge', 1))
+
 if __name__ == '__main__':
     unittest.main()

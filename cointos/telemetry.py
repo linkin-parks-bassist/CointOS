@@ -76,11 +76,18 @@ def instances(raw):
     return result
 
 
-def local_generation(agents):
-    """Total local generation speed: the sum of each actively decoding local agent's own speed."""
-    speeds=[item['active_decode_tps'] for item in agents.values()
-            if item.get('active') and item.get('active_decode_tps') is not None]
-    return {'tps':sum(speeds) if speeds else None,'agents':len(speeds)}
+def throughput(raw):
+    """Wall-clock decode throughput: time-decayed streamed tokens per instance (cointos_scheduler/throughput.py)."""
+    if not isinstance(raw,dict) or number(raw.get('tau_seconds')) is None:return None
+    per=raw.get('instances') if isinstance(raw.get('instances'),dict) else {}
+    return {'tau_seconds':number(raw.get('tau_seconds')),'total_tps':number(raw.get('total_tps')),
+            'instances':{ident:number(rate) for ident,rate in per.items() if isinstance(ident,str) and ident and number(rate) is not None}}
+
+
+def local_generation(rates):
+    """GPU-wide decode tokens per wall-clock second; time-sliced agents share it rather than each adding their own speed."""
+    if rates is None:return {'tps':None,'agents':0}
+    return {'tps':rates['total_tps'],'agents':sum(rate>=0.05 for rate in rates['instances'].values())}
 
 
 def memory(raw):
@@ -104,9 +111,10 @@ async def snapshot(service):
             machine,raw=await asyncio.gather(asyncio.to_thread(host),runtime())
             raw=raw if isinstance(raw,dict) else {}
             agents=instances(raw.get('instances'))
+            rates=throughput(raw.get('throughput'))
             view={'sampled_at':time.time(),'host':machine,'generation':generation(raw.get('generation')),
                   'memory':memory(raw.get('memory')),'scheduler':scheduler_view(raw.get('scheduler')),
-                  'instances':agents,'local_generation':local_generation(agents)}
+                  'instances':agents,'throughput':rates,'local_generation':local_generation(rates)}
             service['dashboard_telemetry']=(time.monotonic(),view)
             return view
         task=service['dashboard_telemetry_task']=asyncio.create_task(collect())

@@ -1,0 +1,66 @@
+"""The dashboard relays the scheduler's pushed decode throughput without polling it."""
+import asyncio
+import json
+import unittest
+from unittest.mock import patch
+
+from aiohttp import ClientSession, web
+
+from cointos import dashboard
+from tests.cointos.test_events import start
+
+
+async def next_event(response):
+    """Return (event name, data) for the next server-sent event, skipping comments."""
+    name = 'message'
+    while True:
+        line = (await asyncio.wait_for(response.content.readline(), 1.0)).decode().rstrip('\n')
+        if line.startswith('event: '):
+            name = line[7:]
+        elif line.startswith('data: '):
+            return name, json.loads(line[6:])
+
+
+class DashboardStream(unittest.IsolatedAsyncioTestCase):
+    async def test_relay_whitelists_frames_and_reports_offline_while_the_scheduler_stream_is_down(self):
+        seen = []
+
+        async def upstream(request):
+            seen.append(request.headers.get('Authorization'))
+            response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+            await response.prepare(request)
+            frame = {'tau_seconds': 2.0, 'now': 1000.0, 'prompt': 'PRIVATE_PROMPT',
+                     'instances': {'inst-a': {'tokens': 40.0, 'at': 999.5, 'text': 'PRIVATE_TEXT'},
+                                   'inst-bad': {'tokens': 'many', 'at': 999.0}, '': {'tokens': 1.0, 'at': 1.0}}}
+            await response.write(('data: ' + json.dumps(frame) + '\n\n').encode())
+            await response.write(b': keepalive\n\n')
+            return response
+
+        sched = web.Application()
+        sched.router.add_get('/telemetry/stream', upstream)
+        sched_runner, sched_url = await start(sched)
+        state = {'config': {'scheduler_url': sched_url}, 'runtime_token': 'runtime-secret'}
+        app = web.Application()
+        app.router.add_get('/dashboard/stream', lambda request: dashboard.stream(state, request))
+        runner, url = await start(app)
+        try:
+            with patch.object(dashboard, '_STREAM_RETRY_MIN', 0.01):
+                async with ClientSession() as http:
+                    async with http.get(url + '/dashboard/stream') as response:
+                        self.assertEqual(response.headers['Content-Type'], 'text/event-stream')
+                        name, data = await next_event(response)
+                        self.assertEqual(name, 'message')
+                        self.assertEqual(data, {'tau_seconds': 2.0, 'now': 1000.0, 'instances': {'inst-a': {'tokens': 40.0, 'at': 999.5}}})
+                        name, _ = await next_event(response)
+                        self.assertEqual(name, 'offline')
+                        name, data = await next_event(response)
+                        self.assertEqual((name, data['instances']['inst-a']['tokens']), ('message', 40.0))
+            self.assertGreaterEqual(len(seen), 2)
+            self.assertEqual(seen[0], 'Bearer runtime-secret')
+        finally:
+            await runner.cleanup()
+            await sched_runner.cleanup()
+
+
+if __name__ == '__main__':
+    unittest.main()

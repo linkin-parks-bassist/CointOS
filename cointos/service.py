@@ -3341,6 +3341,8 @@ async def handle(request):
                 view['telemetry']={**view['telemetry'],'scheduler':{**view['telemetry']['scheduler'],
                     'can_control':bool(view['telemetry']['scheduler']['available'] and view['can_control'])}}
             return web.json_response(view,headers={'Cache-Control':'no-store'})
+        if parts==['dashboard','stream'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
+            return await dashboard.stream(service,request)
         if not admin and not dashboard_auth and not metadata_auth:
             raise web.HTTPUnauthorized()
         if dashboard_auth and request.method!='GET' and request.headers.get('Origin')!=request.scheme+'://'+request.host:
@@ -3396,6 +3398,8 @@ async def handle(request):
                 raise ValueError('viewer requires identity or job')
             subprocess.Popen(cmd, start_new_session=True)
             return web.json_response({'launched': True})
+        if parts==['dashboard','alerts','dismiss'] and request.method=='POST':
+            return web.json_response(dashboard.dismiss_alerts(service,body))
         if parts==['dashboard','discover-models'] and request.method=='POST':
             return web.json_response(await runtime(service, 'backends/discover', {}))
         if not admin and not metadata_auth and parts!=['dashboard','data']:

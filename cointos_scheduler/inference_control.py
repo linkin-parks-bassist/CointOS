@@ -164,7 +164,9 @@ def snapshot(service):
     tracker_snap=service['perf_tracker'].snapshot() if 'perf_tracker' in service else {}
     admission_pools={pool_name:pool.status() for pool_name,pool in service.get('admission_pools',{}).items()}
     snapshot_mgr=service.get('snapshot_manager')
+    meter=service.get('throughput')
     return {'sampled_at':time.time(),'scheduler':settings(service),'instances':instances,
+        'throughput':meter.rates() if meter is not None else None,
         'admission':{'pools':admission_pools,'snapshots':snapshot_mgr.telemetry() if snapshot_mgr is not None else None},
         'generation':{'available':True,'native_chunk_tps':perf_state.get('native_chunk_tps'),
             'native_chunk_label':'Last completed native chunk','live_ewma_tps':perf_state.get('generation_tps'),
