@@ -200,6 +200,9 @@ class LiveTelemetryTests(unittest.TestCase):
             html = dashboard.page()
             self.assertEqual(beta_m['prefill_tps_ewma'], 700.0)
             self.assertEqual(beta_m['generation_tps_ewma'], 53.0)
-            self.assertIn('Waiting for request timing', html)
-            self.assertIn('Last reported tokens', html)
+            # Live phase and rate come from active telemetry; typical speed and last request from completed requests.
+            self.assertIn("{ label: 'Decoding'", html)
+            self.assertIn("fmtRate(t.active_decode_tps) + ' now'", html)
+            self.assertIn("'Typical speed'", html)
+            self.assertIn("'Last request'", html)
             self.assertNotIn('active · unavailable', html)

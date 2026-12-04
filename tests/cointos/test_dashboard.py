@@ -380,8 +380,10 @@ class DashboardTests(unittest.TestCase):
             'id': 'ev-latest',
             'type': 'instance.resumed',
             'at': 1700000999.5,
+            'publisher': 'runtime',
+            'subject': None,
         })
-        self.assertEqual(set(snap['lifecycle']['latest'].keys()), {'id', 'type', 'at'})
+        self.assertEqual(set(snap['lifecycle']['latest'].keys()), {'id', 'type', 'at', 'publisher', 'subject'})
 
         self.assertEqual(len(snap['schedules']), 1)
         self.assertEqual(snap['schedules'][0], {
@@ -391,6 +393,7 @@ class DashboardTests(unittest.TestCase):
             'cron': '0 9 * * 1-5',
             'timezone': 'UTC',
             'next_due': 1700050000.0,
+            'finished': False,
         })
 
         serialized = json.dumps(snap)
@@ -435,6 +438,42 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(by_id['ext_live']['actual_phase'], 'active')
         self.assertEqual(by_id['ext_dead']['actual_phase'], 'complete')
         self.assertIn("p === 'active'", dashboard.page())
+
+    def test_event_tail_drives_activity_alerts_probe_and_finished_timers(self):
+        import secrets, time
+        secret = 'SENTINEL_PAYLOAD_' + secrets.token_hex(8)
+        self._seed_state()
+        now = time.time()
+        rows = [
+            ('ev-probe', 'system.health.probe', 'health.probe', {}, 'system', now - 30),
+            ('ev-alert-old', 'system.health', 'service.unresponsive', {'summary': secret}, 'system', now - 7200),
+            ('ev-alert', 'system.health', 'service.unresponsive', {'summary': secret}, 'system', now - 600),
+            ('ev-alert-2', 'system.health', 'service.unresponsive', {'summary': secret}, 'system', now - 300),
+            ('ev-run', 'agent.lifecycle', 'execution.request.running', {'identity': 'alpha', 'execution': 'inst-alpha', 'text': secret}, 'runtime', now - 120),
+            ('ev-bad', 'agent.lifecycle', 'execution.request.running', None, 'runtime', now - 60),
+        ]
+        with dbs.transaction(self.root) as db:
+            for ident, stream, kind, payload, publisher, at in rows:
+                db.execute('INSERT INTO events(id, stream, type, payload, publisher, at, causation, operation, fingerprint) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)',
+                           (ident, stream, kind, 'not json' if payload is None else json.dumps(payload), publisher, at, None, 'op-' + ident, 'fp-' + ident))
+            dbs.put(db, 'sources', 'once.fired', {'id': 'once.fired', 'kind': 'timer', 'enabled': True, 'at': '2026-01-01T00:00:00Z'})
+            dbs.put(db, 'cursors', 'once.fired', {'next': now - 86400, 'finished': True})
+            dbs.put(db, 'control_intents', 'ctl-refused', {'id': 'ctl-refused', 'identity': 'alpha', 'state': 'refused'})
+        snap = asyncio.run(dashboard.snapshot(self.service, self._fake_runtime()))
+        self.assertAlmostEqual(snap['health']['last_probe_at'], now - 30, places=3)
+        self.assertEqual([(a['type'], a['count']) for a in snap['health']['alerts']], [('service.unresponsive', 2)])
+        self.assertNotIn('health.probe', [event['type'] for event in snap['lifecycle']['recent']])
+        running = next(event for event in snap['lifecycle']['recent'] if event['id'] == 'ev-run')
+        self.assertEqual(running['subject'], 'alpha')
+        alpha = next(item for item in snap['identities'] if item['id'] == 'alpha')
+        self.assertAlmostEqual(alpha['last_active'], now - 120, places=3)
+        fired = next(item for item in snap['schedules'] if item['id'] == 'once.fired')
+        self.assertTrue(fired['finished'])
+        # The seeded pending control still counts; a refused one is terminal.
+        self.assertEqual(snap['counts']['controls_by_state'].get('refused'), 1)
+        self.assertEqual(snap['counts']['pending_controls'], 1)
+        self.assertNotIn(secret, json.dumps(snap))
 
 if __name__ == '__main__':
     unittest.main()

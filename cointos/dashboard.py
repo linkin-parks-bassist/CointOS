@@ -9,7 +9,7 @@ import time
 
 from . import storage as dbs, telemetry
 
-_TERMINAL_CONTROLS = {'applied', 'completed', 'done', 'cancelled'}
+_TERMINAL_CONTROLS = {'applied', 'completed', 'done', 'cancelled', 'refused'}
 _TERMINAL_JOB_PHASES = {'complete', 'failed', 'deleted', 'cancelled', 'stopped'}
 _TOKEN_KEYS = ('prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens')
 _METRIC_KEYS = ('requests', 'completed', 'failed', 'uncertain', 'queued',
@@ -17,6 +17,11 @@ _METRIC_KEYS = ('requests', 'completed', 'failed', 'uncertain', 'queued',
                 'generation_tps_avg', 'prefill_tps_ewma', 'generation_tps_ewma')
 _GRANT_KEYS = {'scope', 'mode', 'path', 'access', 'read', 'write', 'execute'}
 _COUNT_KEYS = ('queued', 'running', 'completed', 'failed')
+# Event-log tail scanned for activity and alerts; the events table has no time index.
+_EVENT_TAIL = 5000
+_ALERT_WINDOW_SECONDS = 3600
+_ALERT_MARKERS = ('fail', 'died', 'exhausted', 'unresponsive', 'wedged', 'stall', 'stuck', 'broken',
+                  'storm', 'pressure', 'memory.high', 'refusal', 'expired', 'hanging', 'push_lag', 'error')
 
 
 def _str_list(value):
@@ -88,14 +93,47 @@ def _schedule_views(sources, cursors):
             continue
         cursor = cursors.get(source['id'], {})
         due = cursor.get('next', source.get('next_due')) if isinstance(cursor, dict) else None
+        finished = isinstance(cursor, dict) and cursor.get('finished') is True
         schedules.append({
             'id': source['id'], 'kind': source.get('kind', 'timer'),
             'enabled': source.get('enabled', True),
             'cron': source.get('cron') if isinstance(source.get('cron'), str) else None,
             'timezone': source.get('timezone') if isinstance(source.get('timezone'), str) else None,
             'next_due': due if type(due) in (int, float) and math.isfinite(due) else None,
+            'finished': finished,
         })
     return schedules
+
+
+def _event_views(tail, now):
+    """Derive recent events, probe liveness, per-subject activity and alert counts from the log tail."""
+    recent, last_active, alerts, last_probe = [], {}, {}, None
+    for row in tail:
+        kind, at = row['type'], telemetry.number(row['at'])
+        if at is None or not isinstance(kind, str):
+            continue
+        if kind == 'health.probe':
+            last_probe = max(last_probe or at, at)
+            continue
+        for subject in (row['subject'], row['execution']):
+            if isinstance(subject, str) and subject:
+                last_active[subject] = max(last_active.get(subject, at), at)
+        if len(recent) < 30:
+            publisher = row['publisher'] if isinstance(row['publisher'], str) else None
+            subject = next((value for value in (row['subject'], row['execution'])
+                            if isinstance(value, str) and value), None)
+            recent.append({'id': row['id'], 'type': kind, 'at': at, 'publisher': publisher, 'subject': subject})
+        if now - at <= _ALERT_WINDOW_SECONDS and any(marker in kind for marker in _ALERT_MARKERS):
+            entry = alerts.setdefault(kind, {'type': kind, 'count': 0, 'last_at': at})
+            entry['count'] += 1
+            entry['last_at'] = max(entry['last_at'], at)
+    return (recent, last_probe, last_active,
+            sorted(alerts.values(), key=lambda item: item['last_at'], reverse=True))
+
+
+def _latest_activity(last_active, *keys):
+    times = [last_active[key] for key in keys if isinstance(key, str) and key in last_active]
+    return max(times) if times else None
 
 
 async def _runtime_get(service, runtime, action):
@@ -199,10 +237,16 @@ async def _build_snapshot(service, runtime):
         source_status = dbs.objects(db, 'source_status')
         cursors = {row['id']: json.loads(row['body'])
                    for row in db.execute("SELECT id, body FROM objects WHERE kind='cursors'")}
-        recent = [dict(row) for row in db.execute('SELECT id, type, at FROM events ORDER BY seq DESC LIMIT 20')]
+        # Only the subject id is read from payloads, to time each agent's and job's latest activity.
+        tail = list(db.execute(
+            "SELECT id, type, at, publisher, CASE WHEN json_valid(payload) THEN "
+            "COALESCE(json_extract(payload, '$.job'), json_extract(payload, '$.identity')) END AS subject, "
+            "CASE WHEN json_valid(payload) THEN json_extract(payload, '$.execution') END AS execution "
+            "FROM events ORDER BY seq DESC LIMIT ?", (_EVENT_TAIL,)))
         delivery_rows = list(db.execute('SELECT target, status, COUNT(*) AS n FROM deliveries GROUP BY target, status'))
         scheduled_jobs = dbs.objects(db, 'scheduled_jobs')
 
+    recent, last_probe, last_active, alerts = _event_views(tail, time.time())
     backends = await _runtime_get(service, runtime, 'backends') or {}
     metrics = _metrics(await _runtime_get(service, runtime, 'metrics'))
     subjects = [(identity, identity['instance']) for identity in identities] + [(job, job['id']) for job in jobs]
@@ -227,7 +271,8 @@ async def _build_snapshot(service, runtime):
     for job in jobs:
         child = {'id': job['id'], 'name': job.get('name'), 'title': job.get('title'),
                  'parent': job.get('parent'), 'station': job.get('station'),
-                 'created_at': job.get('created_at'), **executions[job['id']]}
+                 'created_at': job.get('created_at'),
+                 'last_active': _latest_activity(last_active, job['id']), **executions[job['id']]}
         children.append(child)
         children_by_parent.setdefault(child['parent'], []).append(child)
     views = []
@@ -237,6 +282,7 @@ async def _build_snapshot(service, runtime):
         views.append({
             'id': ident, 'name': identity.get('definition', {}).get('name', ident),
             'instance': identity['instance'], **executions[identity['instance']],
+            'last_active': _latest_activity(last_active, ident, identity['instance']),
             'compaction': identity.get('compaction', True), 'station': identity['station'],
             'station_grants': _station_grants(stations.get(identity['station']), identity['station']),
             'children': own_children,
@@ -251,6 +297,7 @@ async def _build_snapshot(service, runtime):
         'scheduled_jobs': scheduled_jobs,
         'children': {'total': len(children), 'by_phase': dict(Counter(child['actual_phase'] for child in children)), 'items': children},
         'metrics': metrics, 'lifecycle': {'latest': recent[0] if recent else None, 'recent': recent},
+        'health': {'last_probe_at': last_probe, 'alert_window_seconds': _ALERT_WINDOW_SECONDS, 'alerts': alerts},
         'schedules': schedules,
         'counts': {
             'identities': len(views), 'children': len(children),
@@ -278,550 +325,383 @@ _HTML = """<!DOCTYPE html>
 <style>
 :root{
   color-scheme:light;
-  --bg:#f3f6fa;
-  --bg-2:#edf2f8;
-  --surface:#ffffff;
-  --surface-2:#f8fafc;
-  --ink:#132137;
-  --ink-2:#3c506b;
-  --ink-3:#53657e;
-  --line:#dce4ef;
-  --line-2:#c5d1e1;
-  --rose:#2358d5;
-  --rose-deep:#1943ab;
-  --rose-bg:#edf3ff;
-  --rose-line:#c5d6ff;
-  --active:#0f766e;
-  --active-bright:#14b8a6;
-  --active-bg:#f0fdfa;
-  --active-line:#99f6e4;
-  --dark:#14223b;
-  --dark-2:#1e304c;
-  --dark-line:#344561;
-  --dark-ink:#f1f6ff;
-  --dark-2ink:#b5c6e4;
-  --dark-3ink:#a4b6d5;
-  --ok:#1e7a49;
-  --ok-bg:#ecf7f0;
-  --ok-line:#bce3ca;
-  --ok-bright:#5ee09b;
-  --warn:#a96300;
-  --warn-bg:#fef6e8;
-  --warn-line:#f0d29c;
-  --danger:#c22540;
-  --danger-bg:#fdecef;
-  --danger-line:#f2bcc6;
+  --bg:#f4f4f1;
+  --panel:#ffffff;
+  --sunk:#f9f9f7;
+  --ink:#17191e;
+  --ink-2:#4b505a;
+  --ink-3:#787d87;
+  --line:#e7e6e1;
+  --line-2:#d5d4cd;
+  --live:#0b7a69;
+  --live-bg:#e4f3ef;
+  --live-line:#a9dccf;
+  --warn:#965600;
+  --warn-bg:#fcf2df;
+  --warn-line:#efd09a;
+  --fault:#b3202e;
+  --fault-bg:#fbe9eb;
+  --fault-line:#efb8be;
   --r:10px;
-  --r-sm:7px;
-  --r-xs:5px;
-  --sh:0 1px 2px rgba(27,24,30,.05);
-  --sh-md:0 6px 20px rgba(27,24,30,.07),0 1px 3px rgba(27,24,30,.04);
   --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,"SFMono-Regular","JetBrains Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box;}
 [hidden] { display: none !important; }
-html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:13.5px/1.45 var(--sans);
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans);
   font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;}
-
-/* Header */
-.topbar{
-  position:sticky;top:0;z-index:30;
-  background:rgba(255,255,255,.96);backdrop-filter:blur(10px);
-  border-bottom:1px solid var(--line);
-}
-.topbar-in{
-  max-width:1480px;margin:0 auto;padding:10px 22px;
-  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
-}
-.brand{display:flex;align-items:center;gap:10px;}
-
-h1{margin:0;font-size:18px;font-weight:850;letter-spacing:-.04em;line-height:1;}
-.live-btn{
-  display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;
-  font:650 11.5px/1.3 var(--sans);background:var(--ok-bg);border:1px solid var(--ok-line);
-  color:var(--ok);cursor:pointer;box-shadow:none;
-}
-.live-btn.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn);}
-.live-btn.err{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger);}
-.live-btn:hover{filter:brightness(.97);}
-.dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex-shrink:0;}
-.dot.pulse{animation:pulse 1.8s ease-in-out infinite;}
-@keyframes pulse{0%,100%{opacity:1;transform:scale(1);}50%{opacity:.35;transform:scale(.8);}}
-.ts{font:500 11.5px/1 var(--mono);color:var(--ink-3);}
-.top-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+button,input,select,textarea{font:inherit;color:inherit;}
+.num{font-variant-numeric:tabular-nums;}
+.muted{color:var(--ink-3);}
+.sub{font-size:12.5px;color:var(--ink-3);margin-top:1px;}
+.nowrap{white-space:nowrap;}
 
 /* Buttons */
-button{
-  appearance:none;border:1px solid var(--line-2);background:var(--surface);color:var(--ink);
-  border-radius:var(--r-sm);padding:5px 10px;font:600 12px/1.25 var(--sans);
-  cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
-  box-shadow:var(--sh);transition:border-color .12s,background .12s,color .12s;
-}
-button:hover:not(:disabled){border-color:var(--rose);color:var(--rose-deep);background:var(--rose-bg);}
-button:disabled{opacity:.45;cursor:not-allowed;}
-button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{
-  outline:2px solid var(--rose);outline-offset:2px;
-}
-button.primary{background:var(--dark);border-color:var(--dark);color:#fff;}
-button.primary:hover:not(:disabled){background:var(--rose-deep);border-color:var(--rose-deep);color:#fff;}
-button.rose{background:var(--rose);border-color:var(--rose);color:#fff;}
-button.rose:hover:not(:disabled){background:var(--rose-deep);border-color:var(--rose-deep);color:#fff;}
-button.ghost{background:transparent;border-color:transparent;box-shadow:none;color:var(--ink-2);}
-button.ghost:hover:not(:disabled){background:var(--bg-2);color:var(--ink);border-color:transparent;}
-button.xs{padding:3px 8px;font-size:11.5px;border-radius:var(--r-xs);}
+.btn{appearance:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;
+  padding:5px 11px;border-radius:7px;border:1px solid var(--line-2);background:var(--panel);
+  font-size:13px;font-weight:560;line-height:1.3;transition:background .12s,border-color .12s;}
+.btn:hover:not(:disabled){background:var(--sunk);border-color:var(--ink-3);}
+.btn:disabled{opacity:.45;cursor:not-allowed;}
+.btn:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--live);outline-offset:2px;}
+.btn.primary{background:var(--ink);border-color:var(--ink);color:#fff;}
+.btn.primary:hover:not(:disabled){background:#30343c;border-color:#30343c;}
+.btn.quiet{background:transparent;border-color:transparent;color:var(--ink-2);}
+.btn.quiet:hover:not(:disabled){background:rgba(0,0,0,.05);border-color:transparent;color:var(--ink);}
+.btn.stop:hover:not(:disabled){color:var(--fault);background:var(--fault-bg);}
+.btn.sm{padding:3px 9px;font-size:12.5px;border-radius:6px;}
+.link{appearance:none;border:0;background:none;padding:0;cursor:pointer;color:var(--ink-2);
+  text-decoration:underline;text-decoration-color:var(--line-2);text-underline-offset:3px;font-size:inherit;}
+.link:hover{color:var(--ink);text-decoration-color:var(--ink-3);}
 
-/* Main container */
-main{max-width:1480px;margin:0 auto;padding:16px 22px 48px;display:flex;flex-direction:column;gap:18px;}
+/* Header */
+.top{position:sticky;top:0;z-index:20;background:rgba(244,244,241,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);}
+.top-in{max-width:1240px;margin:0 auto;padding:9px 24px;display:flex;align-items:center;gap:14px;}
+.brand{font-weight:760;letter-spacing:-.02em;font-size:15px;}
+.summary{flex:1;min-width:0;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.top-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.conn{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--line-2);background:var(--panel);font-size:12.5px;font-weight:600;color:var(--ink-2);}
+.conn.ok{color:var(--live);border-color:var(--live-line);background:var(--live-bg);}
+.conn.warn{color:var(--warn);border-color:var(--warn-line);background:var(--warn-bg);}
+.conn.err{color:var(--fault);border-color:var(--fault-line);background:var(--fault-bg);}
+.conn .ts{font:500 12px/1 var(--mono);opacity:.8;}
+.ro{font-size:12.5px;color:var(--ink-3);}
+.menu{position:relative;}
+.menu summary{list-style:none;}
+.menu summary::-webkit-details-marker{display:none;}
+.menu-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:200px;padding:5px;
+  background:var(--panel);border:1px solid var(--line-2);border-radius:9px;box-shadow:0 10px 28px rgba(20,20,25,.12);
+  display:flex;flex-direction:column;}
+.menu-pop .btn{justify-content:flex-start;width:100%;}
 
-/* Unified Telemetry Instrument Bar */
-.inst-bar{
-  background:var(--dark);color:var(--dark-ink);border-radius:var(--r);
-  border:1px solid var(--dark-line);
-  display:grid;grid-template-columns:1.15fr 1.15fr 1.25fr 1fr;
-  overflow:hidden;
-}
-@media (max-width:1100px){.inst-bar{grid-template-columns:repeat(2,1fr);}}
-@media (max-width:600px){.inst-bar{grid-template-columns:1fr;}}
-.inst-seg{
-  padding:12px 16px;display:flex;flex-direction:column;gap:4px;min-width:0;
-  border-right:1px solid var(--dark-line);
-}
-.inst-seg:last-child{border-right:none;}
-.inst-top{display:flex;align-items:center;justify-content:space-between;gap:8px;}
-.inst-k{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--dark-3ink);}
-.inst-meta{font:500 11px/1.2 var(--mono);color:var(--dark-2ink);}
-.inst-row{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;}
-.inst-v{font-size:21px;font-weight:800;letter-spacing:-.035em;line-height:1.1;color:#fff;}
-.inst-sub{font-size:11.5px;color:var(--dark-2ink);overflow-wrap:anywhere;}
-.spark{width:76px;height:24px;flex-shrink:0;overflow:visible;}
-.spark-area{fill:rgba(97,149,255,.22);}
-.spark-line{fill:none;stroke:var(--rose);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
-.spark.green .spark-area{fill:rgba(94,224,155,.18);}
-.spark.green .spark-line{stroke:var(--ok-bright);}
-.mini-bars{margin-top:4px;}
-.mbar-track{height:5px;border-radius:999px;background:var(--dark-2);overflow:hidden;}
-.mbar-fill{height:100%;border-radius:999px;background:var(--rose);}
+/* Layout */
+main{max-width:1240px;margin:0 auto;padding:18px 24px 56px;display:flex;flex-direction:column;gap:22px;}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);min-width:0;}
+.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 2px 8px;flex-wrap:wrap;}
+h2{margin:0;font-size:15px;font-weight:680;letter-spacing:-.01em;}
+h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
+.eyebrow{font-size:12.5px;color:var(--ink-3);}
 
-/* Section headers */
-.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap;}
-h2{margin:0;font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-2);}
-.sec-sub{font-size:12px;color:var(--ink-3);}
+/* Attention */
+.attention{display:flex;flex-direction:column;gap:6px;}
+.att{display:flex;align-items:baseline;gap:10px;padding:9px 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);}
+.att .dot{transform:translateY(-1px);}
+.att b{font-weight:640;}
+.att .att-detail{color:var(--ink-2);}
+.att .att-act{margin-left:auto;flex-shrink:0;}
+.att.fault{background:var(--fault-bg);border-color:var(--fault-line);color:var(--fault);}
+.att.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn);}
+.att.info{color:var(--ink-2);}
+.att.fault b,.att.warn b,.att.info b{color:var(--ink);}
+.att.clear{border:0;background:transparent;padding:0 2px;color:var(--ink-3);}
 
-/* HERO: Persistent Agents */
-.agents-grid{
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:14px;
-}
-article.agent{
-  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
-  padding:15px 16px 13px;box-shadow:var(--sh);
-  display:flex;flex-direction:column;gap:10px;position:relative;
-  transition:border-color .15s,box-shadow .15s;
-}
-article.agent.is-running{
-  border-color:var(--active-bright);
-  box-shadow:0 0 0 1px var(--active-line),0 6px 18px rgba(15,118,110,.08);
-  background:linear-gradient(180deg,var(--active-bg) 0%,#ffffff 34%);
-}
-article.agent.is-paused{border-color:var(--warn-line);}
-article.agent.is-stopped,article.agent.is-exhausted{border-color:var(--danger-line);}
+/* State marks */
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:none;}
+.dot.hollow{background:transparent;box-shadow:inset 0 0 0 1.5px currentColor;}
+.pulse{animation:pulse 1.6s ease-in-out infinite;}
+@keyframes pulse{0%,100%{opacity:1;}50%{opacity:.3;}}
+.state{display:inline-flex;align-items:center;gap:7px;font-weight:600;font-size:13px;white-space:nowrap;}
+.state.live{color:var(--live);}
+.state.warn{color:var(--warn);}
+.state.fault{color:var(--fault);}
+.state.idle{color:var(--ink-2);}
+.state.done{color:var(--ink-3);font-weight:500;}
 
-.ag-head{display:flex;align-items:center;justify-content:space-between;gap:10px;}
-.ag-name{font-size:17px;font-weight:800;letter-spacing:-.03em;color:var(--ink);line-height:1.2;}
-.ag-pills{display:flex;align-items:center;gap:5px;flex-wrap:wrap;}
-
-.pill{
-  display:inline-flex;align-items:center;gap:5px;
-  padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;
-  letter-spacing:.02em;text-transform:uppercase;white-space:nowrap;
-  border:1px solid var(--line-2);background:var(--bg-2);color:var(--ink-2);
-}
-.pill.ok{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok);}
-.pill.running{background:var(--active);border-color:var(--active);color:#fff;}
-.pill.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn);}
-.pill.danger{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger);}
-.pill.rose{background:var(--active-bg);border-color:var(--active-line);color:var(--active);}
-
-/* Live focal readout inside agent card */
-.ag-live{
-  display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;
-  padding:10px 12px;border-radius:var(--r-sm);
-  background:var(--active-bg);border:1px solid var(--active-line);
-}
-.ag-live-ctx{font:500 12px/1.35 var(--mono);color:var(--ink-2);}
-.ag-quiet{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
-  padding:8px 11px;border-radius:var(--r-sm);
-  background:var(--surface-2);border:1px solid var(--line);
-  font:500 12px/1.35 var(--mono);color:var(--ink-2);
-}
-.ag-quiet strong{color:var(--ink);font-weight:700;}
-
-.ag-foot{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
-  font-size:12px;color:var(--ink-3);
-}
-.ag-foot-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
-.link-chip{
-  color:var(--ink-2);font-weight:600;cursor:pointer;text-decoration:none;
-  padding:1px 6px;border-radius:4px;background:var(--bg-2);font-size:11.5px;
-}
-.link-chip:hover{background:var(--rose-bg);color:var(--rose-deep);}
-
-.ag-details{
-  font-size:11.5px;color:var(--ink-3);border-top:1px dashed var(--line);padding-top:8px;
-}
-.ag-details summary{cursor:pointer;font-weight:600;color:var(--ink-3);user-select:none;list-style:none;}
-.ag-details summary::-webkit-details-marker{display:none;}
-.ag-details summary:hover{color:var(--ink);}
-.ag-det-grid{
-  margin-top:7px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;
-  font-family:var(--mono);font-size:11px;color:var(--ink-2);
-}
-
-.ag-actions{
-  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
-  margin-top:auto;padding-top:10px;border-top:1px solid var(--line);
-}
-.ag-actions .sp{flex:1;}
-
-/* Panels */
-.panel{
-  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
-  padding:14px 16px;box-shadow:var(--sh);min-width:0;
-}
-
-/* Ephemera toolbar */
-.toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;}
-.tabs{display:inline-flex;background:var(--bg-2);padding:2px;border-radius:var(--r-sm);border:1px solid var(--line);gap:2px;flex-wrap:wrap;}
-.tab{
-  border:none;background:transparent;box-shadow:none;color:var(--ink-2);
-  padding:4px 9px;border-radius:var(--r-xs);font-size:12px;font-weight:650;
-}
-.tab:hover:not(:disabled){background:rgba(255,255,255,.7);color:var(--ink);border:none;}
-.tab.active{background:var(--surface);color:var(--ink);box-shadow:var(--sh);}
-.tab .cnt{font:600 10.5px/1 var(--mono);color:var(--ink-3);margin-left:3px;}
-.tab.active .cnt{color:var(--rose-deep);}
-.search-in{
-  width:220px;max-width:100%;padding:5px 9px;font-size:12px;
-  border:1px solid var(--line-2);border-radius:var(--r-xs);background:var(--surface);color:var(--ink);
-}
+/* Local inference */
+.engine{display:grid;grid-template-columns:minmax(0,1fr) 330px;}
+.engine-main{padding:18px 22px 16px;min-width:0;display:flex;flex-direction:column;}
+.engine-side{border-left:1px solid var(--line);background:var(--sunk);border-radius:0 var(--r) var(--r) 0;
+  padding:16px 20px;display:flex;flex-direction:column;gap:13px;min-width:0;}
+.engine-top{display:block;}
+.engine-foot{display:flex;justify-content:space-between;align-items:baseline;gap:8px 18px;flex-wrap:wrap;
+  margin-top:14px;padding-top:11px;border-top:1px solid var(--line);font-size:13px;}
+.engine-foot b{font-weight:600;}
+.engine-state{font-size:34px;font-weight:720;letter-spacing:-.035em;line-height:1.1;margin-top:3px;}
+.engine-state.live{color:var(--live);}
+.engine-state.off{color:var(--ink-3);}
+.engine-state .unit{font-size:15px;font-weight:550;letter-spacing:0;color:var(--ink-3);margin-left:6px;}
+.engine-sub{color:var(--ink-2);margin-top:3px;}
+.spark-box{margin-top:12px;flex:1;display:flex;flex-direction:column;min-height:76px;}
+.spark{width:100%;flex:1;min-height:52px;max-height:110px;display:block;overflow:visible;}
+.spark-area{fill:var(--live-bg);}
+.spark-line{fill:none;stroke:var(--live);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
+.spark-base{stroke:var(--line-2);stroke-width:1;}
+.spark-cap{font-size:12px;color:var(--ink-3);margin-top:4px;display:flex;justify-content:space-between;}
+.lanes{margin-top:14px;border-top:1px solid var(--line);}
+.lane{display:grid;grid-template-columns:minmax(0,1.2fr) 150px minmax(0,1.6fr);gap:14px;align-items:baseline;
+  padding:9px 0;border-bottom:1px solid var(--line);}
+.lane:last-child{border-bottom:0;}
+.lane-name{font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.lane-nums{color:var(--ink-2);font-size:13px;}
+.gauge-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px;}
+.gauge-k{font-size:12.5px;color:var(--ink-3);}
+.gauge-v{font-weight:650;}
+.bar{height:6px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden;}
+.bar > i{display:block;height:100%;width:0;background:var(--ink-2);border-radius:3px;transition:width .3s;}
+.bar.warn > i{background:var(--warn);}
+.bar.fault > i{background:var(--fault);}
+.gauge-sub{font-size:12.5px;color:var(--ink-3);margin-top:4px;}
+.side-rule{border-top:1px solid var(--line);}
+.kv{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:13px;}
+.kv > span{color:var(--ink-3);flex-shrink:0;}
+.kv > b{font-weight:600;text-align:right;min-width:0;overflow-wrap:anywhere;}
+.kv > b.warn{color:var(--warn);}
+.kv > b.fault{color:var(--fault);}
+.sched-form{display:grid;grid-template-columns:repeat(3,minmax(0,150px));gap:8px;margin-top:10px;justify-content:end;}
+.sched-form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ink-3);}
+.sched-form input{width:100%;padding:5px 7px;border:1px solid var(--line-2);border-radius:6px;background:var(--panel);font-family:var(--mono);font-size:13px;}
+.sched-form .row{grid-column:1/-1;display:flex;gap:6px;align-items:center;justify-content:flex-end;}
+.sched-msg{font-size:12.5px;}
+.sched-msg.err{color:var(--fault);}
+.sched-msg.ok{color:var(--live);}
 
 /* Tables */
 .tbl-wrap{overflow-x:auto;}
-table{width:100%;border-collapse:collapse;font-size:12px;}
-th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle;}
-th{
-  font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3);
-  font-weight:750;white-space:nowrap;border-bottom:1px solid var(--line-2);
-}
-tbody tr:hover{background:var(--surface-2);}
-tbody tr:last-child td{border-bottom:none;}
-.mono{font-family:var(--mono);font-size:11.5px;}
-.muted{color:var(--ink-3);}
-.copy-id{
-  font:500 11px/1.2 var(--mono);color:var(--ink-2);background:var(--bg-2);
-  padding:2px 5px;border-radius:4px;cursor:pointer;white-space:nowrap;
-}
-.copy-id:hover{background:var(--rose-bg);color:var(--rose-deep);}
-.tbl-foot{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3);
-}
+table{width:100%;border-collapse:collapse;}
+th{font-size:12px;font-weight:560;color:var(--ink-3);text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap;}
+td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;}
+tbody tr:last-child td{border-bottom:0;}
+th.r,td.r{text-align:right;}
+tr.is-live td:first-child{box-shadow:inset 3px 0 var(--live);}
+.agent-name{appearance:none;border:0;background:none;padding:0;cursor:pointer;font-weight:660;font-size:14.5px;text-align:left;}
+.agent-name:hover{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-2);}
+.agent-name::after{content:" ▸";font-size:10px;color:var(--ink-3);}
+.agent-name[aria-expanded="true"]::after{content:" ▾";}
+.speed{display:grid;grid-template-columns:auto auto;gap:0 8px;justify-content:start;font-size:13px;}
+.speed span{color:var(--ink-3);}
+.actions{display:flex;gap:5px;justify-content:flex-end;}
+table.agents td{white-space:nowrap;}
+table.agents tr.details td{white-space:normal;}
+.agent-name{white-space:nowrap;}
+tr.details td{background:var(--sunk);font-size:12.5px;color:var(--ink-2);padding-top:9px;padding-bottom:11px;}
+.det-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:5px 20px;}
+.det-grid span{color:var(--ink-3);margin-right:6px;}
+.copy-id{font:500 11.5px/1.3 var(--mono);color:var(--ink-3);cursor:pointer;border-radius:4px;padding:0 3px;margin-left:-3px;}
+.copy-id:hover{background:var(--line);color:var(--ink);}
+.empty{padding:16px 12px;color:var(--ink-3);}
 
-/* Bottom 3-column Utility Row */
-.ops-grid{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:14px;align-items:start;}
-@media (max-width:1180px){.ops-grid{grid-template-columns:1fr 1fr;}}
-@media (max-width:780px){.ops-grid{grid-template-columns:1fr;}}
+/* Work */
+.work-tools{display:flex;align-items:center;gap:6px;}
+.search{width:250px;max-width:100%;padding:5px 10px;border:1px solid var(--line-2);border-radius:7px;background:var(--panel);font-size:13px;}
+.group-h{display:flex;align-items:baseline;gap:8px;padding:16px 12px 4px;font-size:12.5px;font-weight:620;color:var(--ink-2);border-top:1px solid var(--line);}
+.group-h .muted{font-weight:500;}
+.group-h:first-child{padding-top:10px;}
+.group-foot{padding:8px 12px 12px;font-size:12.5px;color:var(--ink-3);display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;}
+.history{border-top:1px solid var(--line);padding:11px 12px;font-size:12.5px;color:var(--ink-3);}
+tr.group td{padding:14px 12px 6px;font-size:12.5px;font-weight:620;color:var(--ink-2);border-bottom:1px solid var(--line);background:var(--sunk);}
+tr.group td .muted{font-weight:500;}
+tr.more td{padding:6px 12px;font-size:12.5px;}
+.sessions{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:0 18px;padding:0 12px 10px;}
+.session{padding:7px 0;border-bottom:1px solid var(--line);min-width:0;}
+.session .sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+table.jobs td:nth-child(2),table.jobs td:nth-child(3),table.jobs td:nth-child(5),table.jobs td:nth-child(6){white-space:nowrap;}
 
-.sched-form{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:8px;}
-.sched-form label{
-  display:flex;flex-direction:column;gap:3px;
-  font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);
-}
-input[type="number"],select,textarea{
-  background:var(--surface);color:var(--ink);border:1px solid var(--line-2);
-  border-radius:var(--r-xs);padding:5px 8px;font:550 12.5px/1.3 var(--sans);
-}
-input[type="number"]{width:96px;font-family:var(--mono);}
-.sched-msg{font-size:11.5px;font-weight:600;margin-top:6px;min-height:15px;}
-.sched-msg.err{color:var(--danger);}
-.sched-msg.ok{color:var(--ok);}
+/* Lower row */
+.lower{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,.9fr);gap:16px;align-items:start;}
+.lower .panel{padding:14px 16px;}
+.list{display:flex;flex-direction:column;}
+.row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px;}
+.row:last-child{border-bottom:0;}
+.row-main{min-width:0;}
+.row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.row-end{flex-shrink:0;text-align:right;white-space:nowrap;}
+.row-end.warn{color:var(--warn);font-weight:600;}
+.ev{display:flex;align-items:baseline;gap:8px;min-width:0;}
+.ev .dot{transform:translateY(-1px);color:var(--line-2);}
+.ev.warn .dot{color:var(--warn);}
+.ev.fault .dot{color:var(--fault);}
+.ev.fault .row-title{color:var(--fault);}
+.times{color:var(--ink-3);font-size:12.5px;}
+.totals{display:flex;flex-direction:column;gap:11px;}
+.totals .gauge-sub{text-align:right;}
+.total-v{font-weight:650;}
+.foot-note{font-size:12.5px;color:var(--ink-3);margin-top:8px;}
 
-.kv-list{
-  margin-top:12px;padding-top:10px;border-top:1px solid var(--line);
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;font-size:12px;
-}
-.kv-item{display:flex;flex-direction:column;gap:1px;min-width:0;}
-.kv-item span{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);font-weight:700;}
-.kv-item b{font-family:var(--mono);font-size:12.5px;color:var(--ink);font-weight:700;overflow-wrap:anywhere;}
-.note{font-size:11px;color:var(--ink-3);margin-top:8px;line-height:1.35;}
+/* Dialogs and toast */
+dialog{border:1px solid var(--line-2);border-radius:12px;padding:0;width:min(500px,calc(100vw - 28px));
+  background:var(--panel);color:var(--ink);box-shadow:0 24px 60px rgba(20,20,25,.22);}
+dialog::backdrop{background:rgba(20,20,25,.38);}
+.dlg-head{padding:13px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;}
+.dlg-head h3{margin:0;font-size:15px;font-weight:680;}
+.dlg-body{padding:16px 18px;display:flex;flex-direction:column;gap:12px;}
+.field{display:flex;flex-direction:column;gap:5px;}
+.field label{font-size:12.5px;color:var(--ink-2);font-weight:560;}
+.field select,.field textarea{border:1px solid var(--line-2);border-radius:7px;padding:7px 9px;background:var(--panel);font-size:13.5px;}
+.field textarea{min-height:110px;resize:vertical;}
+.dlg-foot{padding:11px 18px;border-top:1px solid var(--line);background:var(--sunk);display:flex;justify-content:flex-end;gap:8px;border-radius:0 0 12px 12px;}
+.toast{position:fixed;right:20px;bottom:20px;z-index:60;background:var(--ink);color:#fff;border-radius:8px;
+  padding:9px 14px;font-size:13px;font-weight:550;max-width:400px;opacity:0;transform:translateY(6px);
+  pointer-events:none;transition:opacity .16s,transform .16s;box-shadow:0 8px 24px rgba(20,20,25,.18);}
+.toast.show{opacity:1;transform:none;}
+.toast.err{background:var(--fault);}
 
-/* Compact event log & schedule list */
-.log-list{display:flex;flex-direction:column;max-height:310px;overflow-y:auto;}
-.log-row{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  padding:5px 2px;border-bottom:1px solid var(--line);font-size:12px;
+@media (max-width:1020px){
+  .engine{grid-template-columns:1fr;}
+  .engine-side{border-left:0;border-top:1px solid var(--line);border-radius:0 0 var(--r) var(--r);}
+  .lower{grid-template-columns:1fr;}
 }
-.log-row:last-child{border-bottom:none;}
-.log-left{display:flex;align-items:center;gap:8px;min-width:0;}
-.log-time{font:500 11px/1 var(--mono);color:var(--ink-3);white-space:nowrap;}
-.sched-row{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  padding:6px 2px;border-bottom:1px solid var(--line);font-size:12px;
-}
-.sched-row:last-child{border-bottom:none;}
-.sched-main{min-width:0;}
-.sched-name{font:600 12px/1.25 var(--mono);color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.sched-meta{font:500 11px/1.2 var(--mono);color:var(--ink-3);margin-top:2px;}
-.sched-due{text-align:right;white-space:nowrap;flex-shrink:0;}
-.sched-eta{font-weight:700;font-size:12px;color:var(--ink);}
-
-.empty{padding:16px;border-radius:var(--r-sm);border:1px dashed var(--line-2);color:var(--ink-3);text-align:center;font-size:12.5px;}
-
-/* Modals & Toast */
-dialog{
-  border:1px solid var(--line-2);border-radius:var(--r);padding:0;
-  width:min(480px,calc(100vw - 28px));background:var(--surface);color:var(--ink);
-  box-shadow:0 24px 60px rgba(27,24,30,.24);
-}
-dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
-.dlg-head{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;}
-.dlg-head h3{margin:0;font-size:14.5px;font-weight:800;}
-.dlg-body{padding:14px 16px;display:flex;flex-direction:column;gap:10px;}
-.field{display:flex;flex-direction:column;gap:4px;}
-.field label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);}
-.field textarea{min-height:96px;resize:vertical;}
-.dlg-foot{padding:10px 16px;border-top:1px solid var(--line);background:var(--surface-2);display:flex;justify-content:flex-end;gap:8px;}
-
-.toast{
-  position:fixed;right:20px;bottom:20px;z-index:60;
-  background:var(--dark);color:var(--dark-ink);border:1px solid var(--dark-line);
-  border-radius:var(--r-sm);padding:9px 13px;font-size:12px;font-weight:600;
-  box-shadow:var(--sh-md);max-width:380px;opacity:0;transform:translateY(6px);
-  pointer-events:none;transition:opacity .16s,transform .16s;
-}
-.toast.show{opacity:1;transform:translateY(0);}
-.toast.err{background:#4b1521;border-color:var(--rose);}
-
-/* Workspace structure and inference table */
-.workspace-nav{max-width:1280px;margin:auto;padding:0 28px;display:flex;gap:24px;overflow:auto;white-space:nowrap;}
-.workspace-nav a{padding:10px 0;color:var(--ink-2);text-decoration:none;font-weight:650;}
-.workspace-nav a:hover,.workspace-nav a:focus-visible{color:var(--rose);text-decoration:underline;text-underline-offset:4px;}
-.topbar-in{max-width:1280px;padding:14px 28px 5px;}
-main{max-width:1280px;padding:26px 28px 48px;gap:26px;}
-.workspace-section,#inference{scroll-margin-top:120px;}
-.inference-panel{border:1px solid var(--line);border-radius:14px;background:var(--surface);overflow:hidden;}
-.inference-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;background:#eaf1ff;padding:20px 24px;}
-.inference-head h2{font-size:29px;font-weight:740;letter-spacing:-.035em;text-transform:none;}
-.inference-head p{margin:3px 0 0;color:var(--ink-2);}
-.inference-now{padding:5px 10px;background:#fff;border:1px solid var(--line);border-radius:7px;white-space:nowrap;font-weight:650;}
-#inference-rates th,#inference-rates td{padding:11px 24px;}
-#inference-rates th{background:var(--surface-2);text-transform:none;letter-spacing:0;font-size:12px;}
-#inference-rates td:not(:first-child),#inference-rates th:not(:first-child){text-align:right;white-space:nowrap;}
-.inference-agent{display:grid;gap:2px;}
-.inference-agent strong{font-size:14px;}
-.phase-number{font-family:var(--mono);font-size:19px;font-weight:700;letter-spacing:-.035em;}
-.narrow-live{display:none;}
-.sec-head h2,.toolbar h2{font-size:19px;letter-spacing:-.02em;text-transform:none;}
-.agents-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));}
-article.agent.is-running{background:var(--surface);border-color:var(--active-line);box-shadow:inset 3px 0 var(--active-bright);}
-.ag-live,.ag-quiet{padding:7px 0;background:transparent;border:0;gap:4px;}
-.ag-live-ctx,.ag-quiet{font-family:var(--sans);}
-.ag-head .pill{letter-spacing:0;text-transform:none;}
-.ag-foot .link-chip{margin-left:auto;}
-.inst-bar{background:var(--surface);color:var(--ink);border-color:var(--line);}
-.inst-seg{border-color:var(--line);}
-.inst-k,.inst-meta,.inst-sub{color:var(--ink-2);}
-.inst-v{color:var(--ink);font-size:18px;}
-.mbar-track{background:var(--bg-2);}
-@media(max-width:640px){
-  main,.topbar-in,.workspace-nav{padding-left:14px;padding-right:14px;}
-  .workspace-nav{gap:0 15px;flex-wrap:wrap;}
-  .workspace-nav a{padding:6px 0;}
-  .inference-head{padding:14px;}
-  .inference-head h2{font-size:23px;}
-  #inference-rates th,#inference-rates td{padding:9px 8px;}
-  #inference-rates th:last-child,#inference-rates td:last-child{display:none;}
-  .inference-agent{overflow-wrap:anywhere;}
-  .narrow-live{display:block;font-size:10px;}
-  .inference-now{white-space:normal;text-align:right;}
-  .phase-number{font-size:16px;}
+@media (max-width:680px){
+  .top-in,main{padding-left:14px;padding-right:14px;}
+  .summary{display:none;}
+  .engine-top{flex-direction:column;align-items:flex-start;}
+  .spark{width:100%;}
+  .lane{grid-template-columns:1fr;gap:2px;}
 }
 </style>
 </head>
 <body>
-<header class="topbar">
-  <div class="topbar-in">
-    <div class="brand">
-
-      <h1>CointOS</h1>
-      <button id="live-btn" type="button" class="live-btn warn" title="Pause or resume dashboard updates">
-        <span id="conn-dot" class="dot pulse"></span><span id="conn-status">Connecting…</span>
+<header class="top">
+  <div class="top-in">
+    <span class="brand">CointOS</span>
+    <span id="summary" class="summary"></span>
+    <div class="top-actions">
+      <button id="retry-btn" type="button" class="btn sm" hidden>Retry</button>
+      <button id="live-btn" type="button" class="conn warn" title="Pause or resume updates">
+        <span id="conn-dot" class="dot pulse"></span><span id="conn-status">Connecting…</span><span id="updated-at" class="ts"></span>
       </button>
-      <span id="updated-at" class="ts"></span>
-      <span id="ro-pill" class="pill" hidden>Read-only</span>
-    </div>
-    <div class="top-right">
-      <button id="retry-btn" type="button" class="xs rose" hidden>Retry</button>
-      <span id="global-controls" class="top-right" hidden>
-        <button id="btn-msg-open" type="button" class="primary">Message</button>
-        <button id="btn-spawn-open" type="button">Spawn</button>
-        <button id="btn-pause-all" type="button" class="ghost">Pause all</button>
-        <button id="btn-resume-all" type="button" class="ghost">Resume all</button>
+      <span id="ro-pill" class="ro" hidden>Read-only</span>
+      <span id="global-controls" class="top-actions" hidden>
+        <button id="btn-msg-open" type="button" class="btn sm">Message</button>
+        <button id="btn-spawn-open" type="button" class="btn sm">Spawn job</button>
+        <details id="more-menu" class="menu">
+          <summary class="btn sm quiet" aria-label="More actions">More ▾</summary>
+          <div class="menu-pop">
+            <button id="btn-pause-all" type="button" class="btn quiet">Pause all agents</button>
+            <button id="btn-resume-all" type="button" class="btn quiet">Resume all agents</button>
+            <button id="btn-discover" type="button" class="btn quiet">Rediscover models</button>
+          </div>
+        </details>
       </span>
     </div>
   </div>
-  <nav class="workspace-nav" aria-label="Dashboard sections">
-    <a href="#inference">Inference</a><a href="#agents">Agents</a><a href="#work">Jobs &amp; sessions</a><a href="#system">System</a><a href="#activity">Activity</a>
-  </nav>
 </header>
 
 <main>
-  <section id="inference" class="inference-panel" aria-labelledby="inference-title">
-    <div class="inference-head">
-      <div>
-        <h2 id="inference-title">Inference</h2>
-        <p>Smoothed token rates. Prefill processes new input; decode generates output.</p>
-      </div>
-      <div id="inference-now" class="inference-now"></div>
-    </div>
-    <div id="inference-rates"></div>
-  </section>
+  <section id="attention" class="attention" aria-live="polite"></section>
 
-  <section id="agents" class="workspace-section">
-    <div class="sec-head">
-      <h2>Agents</h2>
-      <span id="agents-sub" class="sec-sub"></span>
-    </div>
-    <div id="cards" class="agents-grid"></div>
-  </section>
-
-  <section id="work" class="panel workspace-section">
-    <div class="toolbar">
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <h2>Jobs &amp; sessions</h2>
-        <div id="eph-tabs" class="tabs" role="tablist">
-          <button type="button" class="tab active" data-tab="active">Active <span id="cnt-active" class="cnt">0</span></button>
-          <button type="button" class="tab" data-tab="jobs">Jobs <span id="cnt-jobs" class="cnt">0</span></button>
-          <button type="button" class="tab" data-tab="interactive">Interactive <span id="cnt-interactive" class="cnt">0</span></button>
-          <button type="button" class="tab" data-tab="all">All <span id="cnt-all" class="cnt">0</span></button>
-        </div>
+  <section class="panel engine" aria-labelledby="engine-title">
+    <div class="engine-main">
+      <div id="engine-title" class="eyebrow">Local inference</div>
+      <div class="engine-top">
+        <div id="engine-state" class="engine-state">—</div>
+        <div id="engine-sub" class="engine-sub"></div>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <input id="eph-search" class="search-in" type="search" placeholder="Search jobs and sessions" aria-label="Search jobs and sessions">
-        <button id="eph-clear" type="button" class="xs ghost" hidden>Clear</button>
-      </div>
-    </div>
-    <div id="ephemera"></div>
-  </section>
-
-  <section id="system" class="workspace-section">
-    <div class="sec-head"><h2>System</h2></div>
-  <section class="inst-bar" aria-label="Live telemetry">
-    <div class="inst-seg">
-      <div class="inst-top"><span class="inst-k">Local Generation</span><span id="inst-ewma" class="inst-meta">—</span></div>
-      <div class="inst-row">
-        <div>
-          <div id="inst-tps" class="inst-v">unavailable</div>
-          <div id="inst-tps-sub" class="inst-sub">Sum of active local agents</div>
-        </div>
-        <svg class="spark" viewBox="0 0 76 24" preserveAspectRatio="none" aria-hidden="true">
-          <path id="spark-tps-area" class="spark-area" d=""></path>
-          <path id="spark-tps-line" class="spark-line" d=""></path>
+      <div class="spark-box">
+        <svg class="spark" viewBox="0 0 600 64" preserveAspectRatio="none" aria-hidden="true">
+          <line class="spark-base" x1="0" y1="63.5" x2="600" y2="63.5" vector-effect="non-scaling-stroke"></line>
+          <path id="spark-area" class="spark-area" d=""></path>
+          <path id="spark-line" class="spark-line" d="" vector-effect="non-scaling-stroke"></path>
         </svg>
+        <div class="spark-cap"><span id="spark-cap"></span><span>now</span></div>
       </div>
-    </div>
-    <div class="inst-seg">
-      <div class="inst-top"><span class="inst-k">GPU</span><span id="inst-gpu-meta" class="inst-meta">—</span></div>
-      <div class="inst-row">
-        <div>
-          <div id="inst-gpu" class="inst-v">unavailable</div>
-          <div id="inst-gpu-sub" class="inst-sub">Temperature and power</div>
-        </div>
-        <svg class="spark green" viewBox="0 0 76 24" preserveAspectRatio="none" aria-hidden="true">
-          <path id="spark-gpu-area" class="spark-area" d=""></path>
-          <path id="spark-gpu-line" class="spark-line" d=""></path>
-        </svg>
+      <div id="lanes" class="lanes" hidden></div>
+      <div class="engine-foot">
+        <div id="models"></div>
+        <div><span class="muted">Scheduler</span> <b id="sched-v" class="num">unavailable</b> <button id="sched-edit" type="button" class="link" hidden>Adjust</button></div>
       </div>
-    </div>
-    <div class="inst-seg">
-      <div class="inst-top"><span class="inst-k">Unified Memory</span><span id="inst-headroom" class="inst-meta">headroom —</span></div>
-      <div id="inst-ram" class="inst-v">unavailable</div>
-      <div class="mini-bars">
-        <div class="mbar-track"><div id="bar-ram" class="mbar-fill" style="width:0%"></div></div>
-      </div>
-      <div id="inst-mem-sub" class="inst-sub">Available system memory</div>
-    </div>
-    <div class="inst-seg">
-      <div class="inst-top"><span class="inst-k">Runtime</span><span id="inst-src" class="inst-meta">Sources —</span></div>
-      <div id="inst-reuse" class="inst-v">unavailable</div>
-      <div id="inst-rt-sub" class="inst-sub">Cache reuse · completed avg</div>
-    </div>
-  </section>
-
-  </section>
-  <div id="activity" class="ops-grid workspace-section">
-    <section class="panel">
-      <div class="sec-head">
-        <h2>Scheduler &amp; Runtime</h2>
-        <button id="btn-discover" type="button" class="xs" hidden>Discover models</button>
-      </div>
-      <div id="sched-view" style="font-size:12px;color:var(--ink-2);"></div>
       <form id="sched-form" class="sched-form" hidden>
-        <label>Chunk<input id="in-chunk" type="number" min="1" step="1" required></label>
-        <label>Prefill<input id="in-read" type="number" min="1" step="1" required></label>
+        <label>Decode chunk<input id="in-chunk" type="number" min="1" step="1" required></label>
+        <label>Prefill batch<input id="in-read" type="number" min="1" step="1" required></label>
         <label>Slice (s)<input id="in-slice" type="number" min="0.01" step="any" required></label>
-        <button id="sched-submit" type="submit" class="primary">Apply</button>
+        <div class="row">
+          <span id="sched-msg" class="sched-msg"></span>
+          <button id="sched-cancel" type="button" class="btn sm quiet">Cancel</button>
+          <button id="sched-submit" type="submit" class="btn sm primary">Apply</button>
+        </div>
       </form>
-      <div id="sched-msg" class="sched-msg"></div>
-      <div id="rt-details" class="kv-list"></div>
-      <div id="model-footprints"></div>
-    </section>
-
-    <section class="panel">
-      <div class="sec-head">
-        <h2>Schedules</h2>
-        <span id="schedules-sub" class="sec-sub"></span>
+    </div>
+    <div class="engine-side">
+      <div>
+        <div class="gauge-top"><span class="gauge-k">GPU</span><span id="gpu-v" class="gauge-v num">unavailable</span></div>
+        <div id="gpu-bar" class="bar"><i></i></div>
+        <div id="gpu-sub" class="gauge-sub"></div>
       </div>
-      <div id="schedules"></div>
-    </section>
-
-    <section class="panel">
-      <div class="sec-head">
-        <h2>Recent Events</h2>
-        <span id="lifecycle-sub" class="sec-sub"></span>
+      <div>
+        <div class="gauge-top"><span class="gauge-k">Memory in use</span><span id="mem-v" class="gauge-v num">unavailable</span></div>
+        <div id="mem-bar" class="bar"><i></i></div>
+        <div id="mem-sub" class="gauge-sub"></div>
       </div>
-      <div id="lifecycle"></div>
+      <div class="kv" title="Runtime admission headroom for new GPU work. Not the same as free OS memory."><span>GPU admission headroom</span><b id="headroom-v" class="num">unavailable</b></div>
+    </div>
+  </section>
+
+  <section id="agents" aria-labelledby="agents-title">
+    <div class="sec-head"><h2 id="agents-title">Agents<span id="agents-count" class="count"></span></h2></div>
+    <div class="panel tbl-wrap" id="agents-body"></div>
+  </section>
+
+  <section id="work-section" aria-labelledby="work-title">
+    <div class="sec-head">
+      <h2 id="work-title">Jobs and sessions<span id="work-count" class="count"></span></h2>
+      <div class="work-tools">
+        <input id="work-search" class="search" type="search" placeholder="Search all jobs, including finished" aria-label="Search jobs and sessions">
+        <button id="work-clear" type="button" class="btn sm quiet" hidden>Clear</button>
+      </div>
+    </div>
+    <div class="panel" id="work"></div>
+  </section>
+
+  <div class="lower">
+    <section class="panel" aria-labelledby="upcoming-title">
+      <div class="sec-head"><h2 id="upcoming-title">Upcoming</h2><span id="upcoming-count" class="eyebrow"></span></div>
+      <div id="upcoming"></div>
+    </section>
+    <section class="panel" aria-labelledby="activity-title">
+      <div class="sec-head"><h2 id="activity-title">Activity</h2><span class="eyebrow">health probes hidden</span></div>
+      <div id="activity"></div>
+    </section>
+    <section class="panel" aria-labelledby="totals-title">
+      <div class="sec-head"><h2 id="totals-title">Runtime totals</h2></div>
+      <div id="totals" class="totals"></div>
     </section>
   </div>
 </main>
 
 <dialog id="dlg-message">
   <form id="form-message">
-    <div class="dlg-head"><h3>Send Message</h3><button type="button" class="xs ghost" data-close="dlg-message">Close</button></div>
+    <div class="dlg-head"><h3>Message an agent</h3><button type="button" class="btn sm quiet" data-close="dlg-message">Close</button></div>
     <div class="dlg-body">
       <div class="field"><label for="msg-to">Agent</label><select id="msg-to" required></select></div>
-      <div class="field"><label for="msg-text">Message</label><textarea id="msg-text" placeholder="Message to deliver…" required></textarea></div>
+      <div class="field"><label for="msg-text">Message</label><textarea id="msg-text" placeholder="Delivered like any other inbound message" required></textarea></div>
     </div>
     <div class="dlg-foot">
-      <button type="button" data-close="dlg-message">Cancel</button>
-      <button type="submit" class="rose">Send</button>
+      <button type="button" class="btn" data-close="dlg-message">Cancel</button>
+      <button type="submit" class="btn primary">Send</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="dlg-spawn">
   <form id="form-spawn">
-    <div class="dlg-head"><h3>Spawn Ephemeral Job</h3><button type="button" class="xs ghost" data-close="dlg-spawn">Close</button></div>
+    <div class="dlg-head"><h3>Spawn a job</h3><button type="button" class="btn sm quiet" data-close="dlg-spawn">Close</button></div>
     <div class="dlg-body">
-      <div class="field"><label for="spawn-id">Parent Agent</label><select id="spawn-id" required></select></div>
-      <div class="field"><label for="spawn-backend">Backend (optional)</label><select id="spawn-backend"><option value="">Default for agent</option></select></div>
-      <div class="field"><label for="spawn-text">Task</label><textarea id="spawn-text" placeholder="One-shot job prompt…" required></textarea></div>
+      <div class="field"><label for="spawn-id">Parent agent</label><select id="spawn-id" required></select></div>
+      <div class="field"><label for="spawn-backend">Model</label><select id="spawn-backend"></select></div>
+      <div class="field"><label for="spawn-text">Task</label><textarea id="spawn-text" placeholder="One-shot task for the job" required></textarea></div>
     </div>
     <div class="dlg-foot">
-      <button type="button" data-close="dlg-spawn">Cancel</button>
-      <button type="submit" class="rose">Spawn</button>
+      <button type="button" class="btn" data-close="dlg-spawn">Cancel</button>
+      <button type="submit" class="btn primary">Spawn</button>
     </div>
   </form>
 </dialog>
@@ -835,680 +715,851 @@ article.agent.is-running{background:var(--surface);border-color:var(--active-lin
   let pollPaused = false;
   let inFlight = false;
   let lastData = null;
-  let lastOkMs = 0;
   let schedDirty = false;
   let schedBusy = false;
-  let ephTab = 'active';
-  let ephQuery = '';
-  let ephShowAll = false;
-  let schedShowAll = false;
+  let schedOpen = false;
+  let workQuery = '';
+  let waitingAll = false;
+  let sessionsAll = false;
   let toastTimer = null;
+  let lastSampleAt = null;
   const openDetails = new Set();
   const inflightIds = new Set();
   const tpsHist = [];
-  const gpuHist = [];
-  const MAX_HIST = 45;
+  const MAX_HIST = 120;
+  const SAMPLE_SECONDS = 3;
+  const ALERT_MARKERS = ['fail', 'died', 'exhausted', 'unresponsive', 'wedged', 'stall', 'stuck', 'broken',
+    'storm', 'pressure', 'memory.high', 'refusal', 'expired', 'hanging', 'push_lag', 'error'];
+  const FAULT_MARKERS = ['fail', 'died', 'wedged', 'broken', 'exhausted', 'error'];
+  const TERMINAL = ['complete', 'stopped', 'deleted', 'failed', 'cancelled'];
+  const SPEED_HELP = 'Typical speed: weighted average over completed requests, with 25% weight on each new sample. ' +
+    'Prefill counts new prompt tokens per second; decode counts generated tokens per second.';
 
   const $ = (id) => document.getElementById(id);
   const liveBtn = $('live-btn');
   const connDot = $('conn-dot');
   const connStatus = $('conn-status');
-  const roPill = $('ro-pill');
-  const retryBtn = $('retry-btn');
   const updatedAt = $('updated-at');
+  const retryBtn = $('retry-btn');
+  const roPill = $('ro-pill');
   const globalControls = $('global-controls');
-  const cardsEl = $('cards');
-  const schedView = $('sched-view');
   const schedForm = $('sched-form');
+  const schedEdit = $('sched-edit');
   const inChunk = $('in-chunk');
-  const inSlice = $('in-slice');
   const inRead = $('in-read');
+  const inSlice = $('in-slice');
   const schedSubmit = $('sched-submit');
   const schedMsg = $('sched-msg');
-  const rtDetails = $('rt-details');
-  const modelFootprints = $('model-footprints');
-  const ephemeraEl = $('ephemera');
-  const schedulesEl = $('schedules');
-  const lifecycleEl = $('lifecycle');
-  const ephSearch = $('eph-search');
-  const ephClear = $('eph-clear');
-  const btnDiscover = $('btn-discover');
+  const workSearch = $('work-search');
+  const workClear = $('work-clear');
   const dlgMsg = $('dlg-message');
   const dlgSpawn = $('dlg-spawn');
   const toastEl = $('toast');
 
+  /* ---------- helpers ---------- */
   function el(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text !== undefined && text !== null) n.textContent = String(text);
     return n;
   }
-
+  function isNum(v) { return typeof v === 'number' && Number.isFinite(v); }
+  function fmtInt(v) { return isNum(v) ? Math.round(v).toLocaleString() : 'unavailable'; }
+  function fmtCompact(v) {
+    if (!isNum(v)) return 'unavailable';
+    const a = Math.abs(v);
+    if (a >= 1e9) return (v / 1e9).toFixed(2) + 'B';
+    if (a >= 1e6) return (v / 1e6).toFixed(a >= 1e8 ? 0 : 1) + 'M';
+    if (a >= 1e4) return (v / 1e3).toFixed(1) + 'k';
+    return Math.round(v).toLocaleString();
+  }
+  function fmtRate(v) { return isNum(v) ? v.toFixed(v >= 100 ? 0 : 1) + ' tok/s' : 'unavailable'; }
+  function fmtPct(v, d) { return isNum(v) ? v.toFixed(d === undefined ? 0 : d) + '%' : 'unavailable'; }
+  function fmtBytes(b) {
+    if (!isNum(b)) return 'unavailable';
+    const sign = b < 0 ? '−' : '';
+    let v = Math.abs(b), i = 0;
+    const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return sign + (i === 0 ? Math.round(v) : v.toFixed(v >= 100 ? 0 : 1)) + ' ' + u[i];
+  }
+  function fmtDur(sec) {
+    if (!isNum(sec)) return 'unknown';
+    const s = Math.max(0, Math.floor(sec));
+    if (s < 60) return s + 's';
+    if (s < 3600) return Math.floor(s / 60) + 'm';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
+    return Math.floor(s / 86400) + 'd ' + Math.floor((s % 86400) / 3600) + 'h';
+  }
+  function nowOf(data) { return data && isNum(data.generated_at) ? data.generated_at : Date.now() / 1000; }
+  function fmtAgo(ts, now) { return isNum(ts) ? fmtDur(now - ts) + ' ago' : 'unknown'; }
+  function fmtStamp(ts) { return isNum(ts) ? new Date(ts * 1000).toLocaleString() : 'unavailable'; }
+  function fmtClock(ts) { return isNum(ts) ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''; }
+  function shortId(id) {
+    if (!id || typeof id !== 'string') return 'unknown';
+    return id.length <= 18 ? id : id.slice(0, 10) + '…' + id.slice(-4);
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
   function showToast(msg, isErr) {
     toastEl.textContent = msg;
     toastEl.className = 'toast show' + (isErr ? ' err' : '');
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 3400);
   }
-
-  function copyText(text, label) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => showToast('Copied ' + (label || text))).catch(() => {});
-    }
-  }
-
-  function isNum(v) { return typeof v === 'number' && Number.isFinite(v); }
-  function fmtNum(v, d) { return isNum(v) ? (d ? v.toFixed(d) : Math.round(v).toLocaleString()) : 'unavailable'; }
-  function fmtCompact(v) {
-    if (!isNum(v)) return 'unavailable';
-    const a = Math.abs(v);
-    if (a >= 1e9) return (v / 1e9).toFixed(2) + 'B';
-    if (a >= 1e6) return (v / 1e6).toFixed(1) + 'M';
-    if (a >= 1e4) return (v / 1e3).toFixed(1) + 'k';
-    return Math.round(v).toLocaleString();
-  }
-  function fmtRate(v) { return isNum(v) ? v.toFixed(1) + ' tok/s' : 'unavailable'; }
-  function fmtPct(v) { return isNum(v) ? v.toFixed(1) + '%' : 'unavailable'; }
-  function fmtBytes(b) {
-    if (!isNum(b) || b < 0) return 'unavailable';
-    const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-    let i = 0, v = b;
-    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-    return (i === 0 ? Math.round(v) : v.toFixed(v >= 100 ? 0 : 1)) + ' ' + u[i];
-  }
-  function fmtTime(ts) {
-    if (!isNum(ts)) return 'unavailable';
-    return new Date(ts < 1e12 ? ts * 1000 : ts).toLocaleTimeString();
-  }
-  function fmtDateTime(ts) {
-    if (!isNum(ts)) return 'unavailable';
-    return new Date(ts < 1e12 ? ts * 1000 : ts).toLocaleString();
-  }
-  function fmtAge(ts, nowSec) {
-    if (!isNum(ts)) return 'unknown';
-    const s = Math.max(0, Math.floor((isNum(nowSec) ? nowSec : Date.now() / 1000) - ts));
-    if (s < 60) return s + 's';
-    if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
-    if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
-    return Math.floor(s / 86400) + 'd ' + Math.floor((s % 86400) / 3600) + 'h';
-  }
-  function fmtEta(ts, nowSec) {
-    if (!isNum(ts)) return 'unavailable';
-    const diff = Math.floor(ts - (isNum(nowSec) ? nowSec : Date.now() / 1000));
-    if (diff <= 0) return 'due now';
-    if (diff < 60) return 'in ' + diff + 's';
-    if (diff < 3600) return 'in ' + Math.floor(diff / 60) + 'm';
-    if (diff < 86400) return 'in ' + Math.floor(diff / 3600) + 'h ' + Math.floor((diff % 3600) / 60) + 'm';
-    return 'in ' + Math.floor(diff / 86400) + 'd ' + Math.floor((diff % 86400) / 3600) + 'h';
-  }
-  function shortId(id) {
-    if (!id || typeof id !== 'string') return 'unknown';
-    if (id.length <= 16) return id;
-    return id.slice(0, 10) + '…' + id.slice(-4);
-  }
-  function makeCopyId(id) {
+  function copyId(id) {
     const s = el('span', 'copy-id', shortId(id));
-    s.title = id + ' (click to copy)';
-    s.addEventListener('click', () => copyText(id, shortId(id)));
+    s.title = id + ' · click to copy';
+    s.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(id).then(() => showToast('Copied ' + shortId(id))).catch(() => {});
+      }
+    });
     return s;
   }
-
-  const phaseRateHelp = 'Smoothed over completed requests. Each measured phase updates separately, with 25% weight on the new sample.';
-  function fmtInstSpeed(ic, im) {
-    const rates = [];
-    if (im && isNum(im.prefill_tps_ewma)) rates.push('Prefill ' + fmtRate(im.prefill_tps_ewma));
-    if (im && isNum(im.generation_tps_ewma)) rates.push('Decode ' + fmtRate(im.generation_tps_ewma));
-    if (rates.length) return rates.join(' · ');
-    if (ic && ic.active && isNum(ic.active_decode_tps)) return 'Live decode ' + fmtRate(ic.active_decode_tps);
-    if (ic && ic.active && isNum(ic.reading) && ic.reading > 0) return 'Prefilling';
-    if (ic && ic.active) return 'Waiting for request timing';
-    return 'No timing samples';
+  function btn(label, cls, onClick, title) {
+    const b = el('button', 'btn ' + (cls || ''), label);
+    b.type = 'button';
+    if (title) b.title = title;
+    if (onClick) b.addEventListener('click', onClick);
+    return b;
   }
-  function fmtRequestCounts(counts) {
-    const fields = [['queued', 'queued'], ['running', 'running'], ['completed', 'completed'], ['failed', 'failed']];
-    const reported = fields.filter(([key]) => counts && isNum(counts[key]));
-    if (!reported.length) return '—';
-    return reported.filter(([key]) => counts[key] > 0)
-      .map(([key, label]) => fmtNum(counts[key]) + ' ' + label).join(' · ') || 'No requests';
+  function stack(main, sub) {
+    const d = el('div');
+    if (main instanceof Node) d.append(main); else d.append(el('div', '', main));
+    if (sub) d.append(sub instanceof Node ? sub : el('div', 'sub', sub));
+    return d;
   }
-  function fmtInstCtx(ic, im) {
-    if (ic && ic.active) {
-      const parts = [];
-      if (isNum(ic.prompt_tokens)) parts.push('prompt ' + fmtCompact(ic.prompt_tokens));
-      if (isNum(ic.generated_tokens)) parts.push('gen ' + fmtCompact(ic.generated_tokens));
-      if (isNum(ic.cache_tokens)) parts.push('cache ' + fmtCompact(ic.cache_tokens));
-      if (parts.length) return 'Live tokens: ' + parts.join(' · ');
-    }
-    const latest = im && im.tokens && im.tokens.latest;
-    if (latest && (isNum(latest.prompt_tokens) || isNum(latest.completion_tokens) || isNum(latest.cached_tokens))) {
-      const parts = [];
-      if (isNum(latest.prompt_tokens)) parts.push('prompt ' + fmtCompact(latest.prompt_tokens));
-      if (isNum(latest.completion_tokens)) parts.push('out ' + fmtCompact(latest.completion_tokens));
-      if (isNum(latest.cached_tokens)) parts.push('cached ' + fmtCompact(latest.cached_tokens));
-      return 'Last reported tokens: ' + parts.join(' · ');
-    }
-    if (ic && (isNum(ic.last_prefill_tokens) || isNum(ic.last_cache_tokens))) {
-      const parts = [];
-      if (isNum(ic.last_prefill_tokens)) parts.push('prefill ' + fmtCompact(ic.last_prefill_tokens));
-      if (isNum(ic.last_cache_tokens)) parts.push('cache ' + fmtCompact(ic.last_cache_tokens));
-      return 'Last chunk tokens: ' + parts.join(' · ');
-    }
-    return 'No token counts reported';
+  function table(headers, rows, opts) {
+    const t = el('table');
+    const thead = el('thead'), trh = el('tr');
+    headers.forEach((h, i) => {
+      const th = el('th', (opts && opts.right && opts.right.includes(i)) ? 'r' : '', h);
+      if (opts && opts.titles && opts.titles[i]) th.title = opts.titles[i];
+      trh.append(th);
+    });
+    thead.append(trh);
+    const tbody = el('tbody');
+    for (const r of rows) tbody.append(r instanceof Node ? r : rowOf(r, opts));
+    t.append(thead, tbody);
+    return t;
   }
-
-
-  function phaseClass(p) {
-    if (p === 'running') return 'running';
-    if (p === 'active' || p === 'idle' || p === 'queued' || p === 'complete') return 'ok';
-    if (p === 'paused' || p === 'creating' || p === 'unknown' || p === 'interrupted') return 'warn';
-    if (p === 'stopped' || p === 'deleted' || p === 'failed') return 'danger';
+  function rowOf(cells, opts) {
+    const tr = el('tr');
+    cells.forEach((c, i) => {
+      const td = el('td', (opts && opts.right && opts.right.includes(i)) ? 'r' : '');
+      if (c instanceof Node) td.append(c); else td.textContent = c === undefined || c === null ? '' : String(c);
+      tr.append(td);
+    });
+    return tr;
+  }
+  function markerTone(type) {
+    if (!type) return '';
+    if (FAULT_MARKERS.some((m) => type.includes(m))) return 'fault';
+    if (ALERT_MARKERS.some((m) => type.includes(m))) return 'warn';
     return '';
   }
-
-  function updateSpark(lineId, areaId, arr, maxCap) {
-    const line = $(lineId), area = $(areaId);
-    if (!line || !area || !arr.length) return;
-    const series = arr.length === 1 ? [arr[0], arr[0]] : arr;
-    const w = 76, h = 22, pad = 2;
-    const hi = maxCap || Math.max(1, ...series) * 1.15;
-    const pts = series.map((v, i) => [
-      ((i / (series.length - 1)) * w).toFixed(1),
-      (h - pad - (Math.max(0, Math.min(hi, v)) / hi) * (h - pad * 2)).toFixed(1)
-    ]);
-    const dLine = 'M' + pts.map((p) => p[0] + ',' + p[1]).join(' L');
-    line.setAttribute('d', dLine);
-    area.setAttribute('d', dLine + ' L' + w + ',' + h + ' L0,' + h + ' Z');
+  function humanType(type) {
+    const s = String(type || 'unknown').replace(/^execution[.]/, '').replace(/^ephemeral[.]/, 'job ').replace(/[._]+/g, ' ');
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+  function backendParts(b) {
+    if (!b) return ['none', ''];
+    const i = b.indexOf('/');
+    return i < 0 ? [b, ''] : [b.slice(i + 1), b.slice(0, i)];
+  }
+  function modelCell(backend, locality) {
+    const [model, provider] = backendParts(backend);
+    if (model === 'default' && provider) return stack(el('div', 'nowrap', provider), 'default model');
+    return stack(el('div', 'nowrap', model), provider || (locality === 'local' ? 'this machine' : ''));
   }
 
-  function makeTable(headers, rows) {
-    const wrap = el('div', 'tbl-wrap');
-    const tbl = el('table');
-    const trH = el('tr');
-    for (const h of headers) trH.append(el('th', '', h));
-    const thead = el('thead');
-    thead.append(trH);
-    const tbody = el('tbody');
-    for (const r of rows) {
-      const tr = el('tr');
-      for (const cell of r) {
-        const td = el('td');
-        if (cell instanceof Node) td.append(cell);
-        else td.textContent = cell !== undefined && cell !== null ? String(cell) : 'unavailable';
-        tr.append(td);
-      }
-      tbody.append(tr);
-    }
-    tbl.append(thead, tbody);
-    wrap.append(tbl);
-    return wrap;
+  /* ---------- derived state ---------- */
+  function liveOf(data, inst) {
+    const t = ((data.telemetry || {}).instances || {})[inst];
+    return t && t.active ? t : null;
+  }
+  function livePhase(t) {
+    if (!t) return null;
+    if (isNum(t.reading) && t.reading > 0) return 'prefill';
+    if (isNum(t.generated_tokens) && t.generated_tokens > 0) return 'decode';
+    if (isNum(t.running) && t.running > 0) return 'prefill';
+    if (isNum(t.queued) && t.queued > 0) return 'queued';
+    return 'active';
+  }
+  function stateOf(data, s, inst) {
+    const t = liveOf(data, inst);
+    const lp = livePhase(t);
+    const p = s.actual_phase || 'unknown';
+    if (s.exhausted) return { label: 'Exhausted', tone: 'fault' };
+    if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, detail: isNum(t.active_decode_tps) ? fmtRate(t.active_decode_tps) + ' now' : '' };
+    if (lp === 'prefill') return { label: 'Prefilling', tone: 'live', pulse: true, detail: isNum(t.prompt_tokens) ? fmtCompact(t.prompt_tokens) + ' token prompt' : '' };
+    if (lp === 'queued') return { label: 'Waiting for GPU', tone: 'live' };
+    if (p === 'running' || lp === 'active') return { label: 'Running', tone: 'live', pulse: true };
+    if (p === 'queued') return { label: 'Queued', tone: 'live' };
+    if (p === 'idle') return { label: 'Idle', tone: 'idle', hollow: true };
+    if (p === 'active') return { label: 'Open', tone: 'idle' };
+    if (p === 'creating') return { label: 'Starting', tone: 'idle' };
+    if (p === 'paused') return { label: 'Paused', tone: 'warn', hollow: true };
+    if (p === 'interrupted') return { label: 'Interrupted', tone: 'warn' };
+    if (p === 'complete') return { label: 'Complete', tone: 'done', hollow: true };
+    if (p === 'stopped') return { label: 'Stopped', tone: 'done', hollow: true };
+    if (p === 'deleted') return { label: 'Deleted', tone: 'done', hollow: true };
+    if (p === 'failed') return { label: 'Failed', tone: 'fault' };
+    return { label: p === 'unknown' ? 'Unknown' : p, tone: 'warn' };
+  }
+  function stateEl(st) {
+    const s = el('span', 'state ' + st.tone);
+    s.append(el('span', 'dot' + (st.pulse ? ' pulse' : '') + (st.hollow ? ' hollow' : '')), document.createTextNode(st.label));
+    return s;
+  }
+  function isWorking(data, c) {
+    return c.actual_phase === 'running' || c.actual_phase === 'queued' || Boolean(liveOf(data, c.id));
+  }
+  function isSession(c) { return c.actual_phase === 'active'; }
+  function nameIndex(data) {
+    const idx = {};
+    for (const a of data.identities || []) idx[a.id] = a.name || a.id;
+    return idx;
+  }
+  function parentLabel(c, names) {
+    if (c.parent === '__interactive__') return 'interactive session';
+    if (c.parent === '__standalone__') return 'standalone';
+    return names[c.parent] || c.parent || 'none';
+  }
+  function jobTitle(c) { return c.title || c.name || 'Untitled job'; }
+  function subjects(data) {
+    const map = {};
+    for (const a of data.identities || []) map[a.instance] = { name: a.name || a.id, kind: 'agent', locality: a.locality, ref: a };
+    for (const c of (data.children && data.children.items) || []) map[c.id] = { name: jobTitle(c), kind: 'job', locality: c.locality, ref: c };
+    return map;
   }
 
+  /* ---------- connection ---------- */
   function setConn(state, text) {
-    liveBtn.className = 'live-btn' + (state === 'err' ? ' err' : state === 'warn' ? ' warn' : '');
+    liveBtn.className = 'conn ' + state;
     connDot.className = 'dot' + (state === 'ok' && !pollPaused ? ' pulse' : '');
     connStatus.textContent = text;
     retryBtn.hidden = state !== 'err';
   }
 
-  function renderInference(data) {
-    const metrics = (data.metrics && data.metrics.instances) || {};
-    const telemetry = data.telemetry || {};
-    const agents = telemetry.instances || {};
-    const rows = (data.identities || []).map((identity) => {
-      const measured = metrics[identity.instance] || {};
-      const live = agents[identity.instance] || {};
-      const rate = (value) => el('span', 'phase-number', isNum(value) ? value.toFixed(1) : '—');
-      const name = el('div', 'inference-agent');
-      name.append(el('strong', '', identity.name || identity.id));
-      if (identity.backend) name.append(el('span', 'muted', identity.backend));
-      const decode = live.active && isNum(live.active_decode_tps) ? fmtRate(live.active_decode_tps) : '—';
-      const decodeCell = el('div', 'phase-cell');
-      decodeCell.append(rate(measured.generation_tps_ewma));
-      if (decode !== '—') decodeCell.append(el('span', 'narrow-live muted', decode + ' live'));
-      return [name, rate(measured.prefill_tps_ewma), decodeCell, decode];
-    });
-    const target = $('inference-rates');
-    target.title = phaseRateHelp;
-    target.replaceChildren(rows.length
-      ? makeTable(['Agent', 'Prefill · tok/s', 'Decode · tok/s', 'Live decode'], rows)
-      : el('p', 'empty', 'No agents reporting inference.'));
-    const active = telemetry.generation;
-    const now = $('inference-now');
-    const running = (data.identities || []).filter((identity) => identity.actual_phase === 'running').length;
-    const counts = [running ? running + ' running' : 'No agents running'];
-    if (active && isNum(active.queued) && active.queued > 0) counts.push(active.queued + ' queued');
-    now.textContent = counts.join(' · ');
+  /* ---------- attention ---------- */
+  function attentionItems(data) {
+    const items = [];
+    const now = nowOf(data);
+    const t = data.telemetry || {};
+    const sched = t.scheduler || {};
+    const mem = t.memory || {};
+    const host = t.host || {};
+    const counts = data.counts || {};
+    const runtimeUp = Boolean(sched.available);
+    if (!runtimeUp) {
+      items.push({ tone: 'fault', title: 'Scheduler runtime is not responding.', detail: 'Agent states, speeds and GPU telemetry are unknown until it answers.' });
+    }
+    for (const a of data.identities || []) {
+      const name = a.name || a.id;
+      const p = a.actual_phase;
+      if (a.exhausted) {
+        items.push({ tone: 'fault', title: name + ' is exhausted.', detail: 'Its runtime instance reports exhaustion.', act: canControl ? ['Open console', () => openViewer({ identity: a.id })] : null });
+      } else if (a.desired_phase === 'active' && (p === 'stopped' || p === 'failed' || p === 'deleted')) {
+        items.push({ tone: 'fault', title: name + ' is ' + p + '.', detail: 'It is meant to be running.', act: canControl ? ['Resume', () => sendAction(a.id, 'resume')] : null });
+      } else if (runtimeUp && p === 'unknown') {
+        items.push({ tone: 'warn', title: name + ' has an unknown state.', detail: 'The runtime did not report its instance.' });
+      }
+      const pending = (a.counts && a.counts.pending_deliveries) || 0;
+      if (pending > 0 && p !== 'running' && !liveOf(data, a.instance)) {
+        items.push({ tone: 'warn', title: plural(pending, 'message') + ' waiting for ' + name + '.', detail: 'It is not running, so they are not being consumed.' });
+      }
+    }
+    if (isNum(mem.headroom_bytes) && mem.headroom_bytes < 0) {
+      items.push({ tone: 'fault', title: 'GPU admission headroom is negative (' + fmtBytes(mem.headroom_bytes) + ').', detail: 'New local work cannot be admitted.' });
+    } else if (isNum(mem.headroom_bytes) && mem.headroom_bytes < 4 * 1024 ** 3) {
+      items.push({ tone: 'warn', title: 'GPU admission headroom is low (' + fmtBytes(mem.headroom_bytes) + ').', detail: '' });
+    }
+    if (isNum(host.gpu_temp_c) && host.gpu_temp_c >= 90) {
+      items.push({ tone: 'warn', title: 'GPU is at ' + host.gpu_temp_c.toFixed(0) + '°C.', detail: '' });
+    }
+    const unhealthy = counts.sources && counts.sources.unhealthy;
+    if (unhealthy > 0) items.push({ tone: 'warn', title: plural(unhealthy, 'event source') + ' failing.', detail: 'Their triggers are not being delivered.' });
+    const overdue = (data.schedules || []).filter((s) => s.enabled && !s.finished && isNum(s.next_due) && s.next_due < now - 120)
+      .sort((a, b) => a.next_due - b.next_due);
+    if (overdue.length) {
+      items.push({ tone: 'warn', title: plural(overdue.length, 'schedule') + ' overdue.',
+        detail: overdue.slice(0, 3).map((s) => s.id).join(', ') + (overdue.length > 3 ? ' and ' + (overdue.length - 3) + ' more' : '') + ' · oldest by ' + fmtDur(now - overdue[0].next_due) });
+    }
+    const failedJobs = ((data.children && data.children.items) || []).filter((c) => c.actual_phase === 'failed' && (c.last_active || c.created_at || 0) > now - 86400);
+    if (failedJobs.length) {
+      items.push({ tone: 'warn', title: plural(failedJobs.length, 'job') + ' failed in the last day.', detail: failedJobs.slice(0, 3).map(jobTitle).join(', '),
+        act: ['Show', () => setWorkQuery('failed')] });
+    }
+    const health = data.health || {};
+    const alerts = health.alerts || [];
+    if (alerts.length) {
+      const fault = alerts.some((a) => markerTone(a.type) === 'fault');
+      items.push({ tone: fault ? 'fault' : 'warn', title: 'Health alerts in the last hour:',
+        detail: alerts.map((a) => humanType(a.type) + ' ×' + a.count + ' (latest ' + fmtAgo(a.last_at, now) + ')').join(' · ') });
+    }
+    if (!isNum(health.last_probe_at)) {
+      items.push({ tone: 'warn', title: 'No health probe in recent events.', detail: 'The health sidecar may not be running.' });
+    } else if (now - health.last_probe_at > 300) {
+      items.push({ tone: 'warn', title: 'Health sidecar silent for ' + fmtDur(now - health.last_probe_at) + '.', detail: 'Its last probe was at ' + fmtStamp(health.last_probe_at) + '.' });
+    }
+    if ((counts.pending_controls || 0) > 0) {
+      items.push({ tone: 'info', title: plural(counts.pending_controls, 'control command') + ' waiting to apply.', detail: '' });
+    }
+    const rank = { fault: 0, warn: 1, info: 2 };
+    return items.sort((a, b) => rank[a.tone] - rank[b.tone]);
   }
 
-  function renderInstrumentBar(data) {
-    const c = data.counts || {};
-    const src = c.sources || {};
-    const m = data.metrics || null;
-    const mt = m && m.available ? m.totals : null;
-    const t = data.telemetry || null;
-    const g = t && t.generation;
-    const h = t && t.host;
-    const mem = t && t.memory;
+  function renderAttention(data) {
+    const target = $('attention');
+    const items = attentionItems(data);
+    target.replaceChildren();
+    if (!items.length) {
+      const ok = el('div', 'att clear');
+      ok.append(el('span', '', 'Nothing needs attention.'));
+      target.append(ok);
+      return;
+    }
+    for (const it of items) {
+      const row = el('div', 'att ' + it.tone);
+      row.append(el('span', 'dot'), el('b', '', it.title));
+      if (it.detail) row.append(el('span', 'att-detail', it.detail));
+      if (it.act) {
+        const b = btn(it.act[0], 'sm att-act', it.act[1]);
+        row.append(b);
+      }
+      target.append(row);
+    }
+  }
 
-    // 1. Local generation: sum of each active local agent's own decode speed
-    const lg = t && t.local_generation;
-    const lgTps = lg && isNum(lg.tps) ? lg.tps : null;
-    $('inst-tps').textContent = isNum(lgTps) ? fmtRate(lgTps) : '—';
-    $('inst-ewma').textContent = lg && isNum(lg.agents) ? lg.agents + ' active' : '—';
-    const qr = g && g.available && (isNum(g.queued) || isNum(g.running)) ? ' · ' + fmtNum(g.queued) + ' queued · ' + fmtNum(g.running) + ' running' : '';
-    $('inst-tps-sub').textContent = 'Live decode' + qr;
-    if (isNum(lgTps)) {
-      tpsHist.push(lgTps);
+  /* ---------- header summary ---------- */
+  function renderSummary(data) {
+    const parts = [];
+    const ids = data.identities || [];
+    const busy = ids.filter((a) => a.actual_phase === 'running' || liveOf(data, a.instance));
+    if (busy.length) parts.push(busy.map((a) => (a.name || a.id) + ' ' + stateOf(data, a, a.instance).label.toLowerCase()).join(', '));
+    else if (ids.length) parts.push(ids.length === 1 ? 'Agent idle' : 'All ' + ids.length + ' agents idle');
+    const items = (data.children && data.children.items) || [];
+    const working = items.filter((c) => isWorking(data, c)).length;
+    if (working) parts.push(plural(working, 'job') + ' running');
+    const sessions = items.filter(isSession).length;
+    if (sessions) parts.push(plural(sessions, 'session') + ' open');
+    $('summary').textContent = parts.join(' · ');
+  }
+
+  /* ---------- local inference ---------- */
+  function updateSpark() {
+    const line = $('spark-line'), area = $('spark-area');
+    if (!tpsHist.length) { line.setAttribute('d', ''); area.setAttribute('d', ''); return; }
+    const w = 600, h = 64, top = 4;
+    const series = tpsHist.length === 1 ? [tpsHist[0], tpsHist[0]] : tpsHist;
+    const hi = Math.max(10, ...series) * 1.1;
+    const step = w / (MAX_HIST - 1);
+    const x0 = w - (series.length - 1) * step;
+    const pts = series.map((v, i) => [(x0 + i * step).toFixed(1), (h - (Math.max(0, v) / hi) * (h - top)).toFixed(1)]);
+    const d = 'M' + pts.map((p) => p[0] + ',' + p[1]).join(' L');
+    line.setAttribute('d', d);
+    area.setAttribute('d', d + ' L' + w + ',' + h + ' L' + pts[0][0] + ',' + h + ' Z');
+    const peak = Math.max(...tpsHist);
+    const span = fmtDur(tpsHist.length * SAMPLE_SECONDS);
+    $('spark-cap').textContent = 'Decode, last ' + span + (peak > 0 ? ' · peak ' + fmtRate(peak) : ' · no decoding');
+  }
+
+  function renderEngine(data) {
+    const t = data.telemetry || {};
+    const host = t.host || {};
+    const mem = t.memory || {};
+    const sched = t.scheduler || {};
+    const lg = t.local_generation || {};
+    const now = nowOf(data);
+    const subj = subjects(data);
+    const lanes = Object.entries(t.instances || {})
+      .filter(([id, x]) => x && x.active && !(subj[id] && subj[id].locality === 'hosted'));
+
+    if (lastSampleAt !== data.generated_at) {
+      lastSampleAt = data.generated_at;
+      tpsHist.push(isNum(lg.tps) ? lg.tps : 0);
       if (tpsHist.length > MAX_HIST) tpsHist.shift();
-      updateSpark('spark-tps-line', 'spark-tps-area', tpsHist, null);
     }
+    updateSpark();
 
-    // 2. GPU
-    $('inst-gpu').textContent = h ? fmtPct(h.gpu_busy_percent) : 'unavailable';
-    $('inst-gpu-meta').textContent = h && isNum(h.gpu_clock_mhz) ? Math.round(h.gpu_clock_mhz) + ' MHz' : '—';
-    const tempS = h && isNum(h.gpu_temp_c) ? h.gpu_temp_c.toFixed(0) + '°C' : '—';
-    const pwrS = h && isNum(h.gpu_power_w) ? h.gpu_power_w.toFixed(0) + 'W' : '—';
-    $('inst-gpu-sub').textContent = tempS + ' · ' + pwrS + (h && h.power_sensor_label === 'PPT' ? ' PPT' : '');
-    if (h && isNum(h.gpu_busy_percent)) {
-      gpuHist.push(h.gpu_busy_percent);
-      if (gpuHist.length > MAX_HIST) gpuHist.shift();
-      updateSpark('spark-gpu-line', 'spark-gpu-area', gpuHist, 100);
-    }
-
-    // 3. Unified memory (RAM + GPU admission headroom; omit swap and BIOS VRAM carveout)
-    const hr = mem && isNum(mem.headroom_bytes) ? (mem.headroom_bytes < 0 ? '−' + fmtBytes(-mem.headroom_bytes) : fmtBytes(mem.headroom_bytes)) : 'unavailable';
-    $('inst-headroom').textContent = 'GPU headroom ' + hr;
-    if (h && isNum(h.ram_used_bytes) && isNum(h.ram_total_bytes) && h.ram_total_bytes > 0) {
-      $('inst-ram').textContent = fmtBytes(h.ram_used_bytes) + ' / ' + fmtBytes(h.ram_total_bytes);
-      $('bar-ram').style.width = Math.min(100, (h.ram_used_bytes / h.ram_total_bytes) * 100).toFixed(1) + '%';
-      $('inst-mem-sub').textContent = 'OS MemAvailable ' + fmtBytes(h.ram_available_bytes);
+    const state = $('engine-state');
+    state.replaceChildren();
+    const phases = lanes.map(([, x]) => livePhase(x));
+    if (isNum(lg.tps)) {
+      state.className = 'engine-state live num';
+      state.append(document.createTextNode(lg.tps.toFixed(1)), el('span', 'unit', 'tok/s decode'));
+    } else if (phases.includes('prefill')) {
+      state.className = 'engine-state live';
+      state.textContent = 'Prefilling';
+    } else if (lanes.length) {
+      state.className = 'engine-state live';
+      state.textContent = phases.every((p) => p === 'queued') ? 'Queued' : 'Working';
+    } else if (!sched.available) {
+      state.className = 'engine-state off';
+      state.textContent = 'unavailable';
     } else {
-      $('inst-ram').textContent = 'unavailable';
-      $('bar-ram').style.width = '0%';
-      $('inst-mem-sub').textContent = 'Host memory unavailable';
+      state.className = 'engine-state';
+      state.textContent = 'Idle';
     }
 
-    // 4. Runtime
-    $('inst-reuse').textContent = mt && isNum(mt.cache_reuse_ratio) ? (mt.cache_reuse_ratio * 100).toFixed(1) + '% cache' : 'unavailable';
-    $('inst-src').textContent = 'Sources ' + (isNum(src.healthy) ? src.healthy : '—') + '/' + (isNum(src.total) ? src.total : '—');
-    const pending = (c.pending_deliveries || 0) + (c.pending_controls || 0);
-    $('inst-rt-sub').textContent = (mt ? fmtNum(mt.requests) + ' reqs' : 'Metrics unavailable') + (pending ? ' · ' + pending + ' pending' : '');
-  }
-
-  function renderCards(data) {
-    cardsEl.replaceChildren();
-    const identities = data.identities || [];
-    const instCounts = (data.telemetry && data.telemetry.instances) || {};
-    const instMetrics = (data.metrics && data.metrics.instances) || {};
-    const runningN = identities.filter((i) => i.actual_phase === 'running').length;
-    $('agents-sub').textContent = runningN ? runningN + ' running · ' + identities.length + ' total' : identities.length + ' idle';
-    if (!identities.length) {
-      cardsEl.append(el('div', 'empty', 'No persistent identities registered.'));
-      return;
-    }
-
-    for (const item of identities) {
-      const actual = item.actual_phase || 'unknown';
-      const desired = item.desired_phase || 'unknown';
-      const ic = instCounts[item.instance] || item.input_counts || null;
-      const im = instMetrics[item.instance] || null;
-      const isLive = Boolean((ic && ic.active) || actual === 'running');
-      const tone = item.exhausted ? 'is-exhausted' : actual === 'running' ? 'is-running' : actual === 'paused' ? 'is-paused' : (actual === 'stopped' || actual === 'failed') ? 'is-stopped' : '';
-
-      const card = el('article', 'agent ' + tone);
-
-      // Header: Name + Status Pill
-      const head = el('div', 'ag-head');
-      const nameEl = el('div', 'ag-name', item.name || item.id);
-      const pills = el('div', 'ag-pills');
-      const pPill = el('span', 'pill ' + phaseClass(actual));
-      pPill.append(el('span', 'dot' + (isLive ? ' pulse' : '')), document.createTextNode(actual));
-      pills.append(pPill);
-      if (desired !== actual && !(desired === 'active' && (actual === 'idle' || actual === 'running'))) {
-        pills.append(el('span', 'pill ' + phaseClass(desired), '→ ' + desired));
-      }
-      if (item.exhausted) pills.append(el('span', 'pill danger', 'exhausted'));
-      head.append(nameEl, pills);
-      card.append(head);
-
-      // Primary readout: prominent when running, calm single box when idle
-      if (isLive) {
-        const liveBox = el('div', 'ag-live');
-        liveBox.append(
-          el('div', 'ag-live-ctx', fmtInstCtx(ic, im))
-        );
-        card.append(liveBox);
-      } else {
-        const quietBox = el('div', 'ag-quiet');
-        const right = el('div', 'muted', fmtInstCtx(ic, im));
-        quietBox.append(right);
-        card.append(quietBox);
-      }
-
-      // Concise operational footer: backend + clickable ephemera count + any nonzero queue/failures
-      const c = item.counts || {};
-      const foot = el('div', 'ag-foot');
-      const fl = el('div', 'ag-foot-left');
-      fl.append(el('span', 'mono', (item.backend || 'none')));
-      if (ic && ic.queued > 0) fl.append(el('span', 'pill warn', ic.queued + ' queued'));
-      if (ic && ic.failed > 0) fl.append(el('span', 'pill danger', ic.failed + ' failed'));
-      if ((c.pending_deliveries || 0) > 0) fl.append(el('span', 'pill warn', c.pending_deliveries + ' pending'));
-
-      const ephN = isNum(c.children) ? c.children : 0;
-      const ephLink = el('button', 'xs ghost link-chip', ephN + (ephN === 1 ? ' job' : ' jobs'));
-      ephLink.title = 'Filter ephemera by ' + item.id;
-      ephLink.addEventListener('click', () => {
-        ephTab = 'jobs';
-        ephQuery = item.id;
-        ephSearch.value = item.id;
-        ephClear.hidden = false;
-        syncTabButtons();
-        if (lastData) renderEphemera(lastData);
-        ephemeraEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      });
-      foot.append(fl, ephLink);
-      card.append(foot);
-
-      // Collapsible secondary details (station, grants, request counts, rev, compaction)
-      const grants = item.station_grants || {};
-      const mcp = (grants.mcp_servers && grants.mcp_servers.length) ? grants.mcp_servers.join(', ') : 'none';
-      const det = el('details', 'ag-details');
-      if (openDetails.has(item.id)) det.open = true;
-      det.addEventListener('toggle', () => {
-        if (det.open) openDetails.add(item.id);
-        else openDetails.delete(item.id);
-      });
-      det.append(el('summary', '', 'Agent details'));
-      const dg = el('div', 'ag-det-grid');
-      dg.append(
-        el('div', '', 'Station ' + (item.station || '—')),
-        el('div', '', 'locality: ' + (item.locality || 'unknown')),
-        el('div', '', fmtRequestCounts(ic)),
-        el('div', '', 'compaction: ' + (item.compaction ? 'on' : 'off')),
-        el('div', '', 'rev: ' + (isNum(item.runtime_revision) ? item.runtime_revision : '—')),
-        el('div', '', 'MCP: ' + mcp)
-      );
-      det.append(dg);
-      card.append(det);
-
-      // Actions
-      if (canControl) {
-        const actions = el('div', 'ag-actions');
-        const busy = inflightIds.has(item.id);
-        const viewBtn = el('button', 'primary xs', 'Open console');
-        viewBtn.type = 'button';
-        viewBtn.addEventListener('click', () => openViewer({ identity: item.id }));
-        actions.append(viewBtn);
-
-        const msgBtn = el('button', 'xs', 'Message');
-        msgBtn.type = 'button';
-        msgBtn.addEventListener('click', () => openMessageModal(item.id));
-        actions.append(msgBtn);
-
-        actions.append(el('span', 'sp'));
-
-        for (const [act, label] of [['pause', 'Pause'], ['resume', 'Resume'], ['stop', 'Stop']]) {
-          const btn = el('button', 'xs ghost', busy ? '…' : label);
-          btn.type = 'button';
-          btn.disabled = busy;
-          btn.addEventListener('click', () => sendAction(item.id, act));
-          actions.append(btn);
-        }
-        card.append(actions);
-      }
-      cardsEl.append(card);
-    }
-  }
-
-  function renderOpsPanel(data) {
-    schedView.replaceChildren();
-    rtDetails.replaceChildren();
-    modelFootprints.replaceChildren();
-
-    const t = data.telemetry || null;
-    const g = t && t.generation;
-    const h = t && t.host;
-    const mem = t && t.memory;
-    const s = t && t.scheduler;
-    const m = data.metrics || null;
-    const mt = m && m.available ? m.totals : null;
-
-    if (s && s.available) {
-      schedView.textContent = 'Batch: chunk=' + fmtNum(s.chunk_tokens) + ' · prefill=' + fmtNum(s.read_chunk_tokens) + ' · slice=' + (isNum(s.slice_seconds) ? s.slice_seconds + 's' : 'unavailable');
+    const sub = $('engine-sub');
+    if (lanes.length) {
+      const queued = phases.filter((p) => p === 'queued').length;
+      sub.textContent = plural(lanes.length - queued, 'request') + ' on the GPU' + (queued ? ' · ' + queued + ' waiting' : '');
     } else {
-      schedView.textContent = 'Scheduler batch: unavailable';
+      let latest = null;
+      for (const s of Object.values(subj)) {
+        if (s.locality !== 'local' || !isNum(s.ref.last_active)) continue;
+        if (!latest || s.ref.last_active > latest.ref.last_active) latest = s;
+      }
+      sub.textContent = latest ? 'Last local activity ' + fmtAgo(latest.ref.last_active, now) + ' · ' + latest.name : 'No local requests in progress';
     }
 
-    const canEdit = canControl && Boolean(s && s.available && s.can_control === true);
-    schedForm.hidden = !canEdit;
-    btnDiscover.hidden = !canControl;
-    if (canEdit && !schedDirty && !schedBusy && document.activeElement !== inChunk && document.activeElement !== inSlice && document.activeElement !== inRead) {
-      if (isNum(s.chunk_tokens)) inChunk.value = String(s.chunk_tokens);
-      if (isNum(s.slice_seconds)) inSlice.value = String(s.slice_seconds);
-      if (isNum(s.read_chunk_tokens)) inRead.value = String(s.read_chunk_tokens);
+    const lanesEl = $('lanes');
+    lanesEl.replaceChildren();
+    lanesEl.hidden = !lanes.length;
+    for (const [id, x] of lanes) {
+      const s = subj[id];
+      const lane = el('div', 'lane');
+      const who = el('div');
+      who.append(el('div', 'lane-name', s ? s.name : shortId(id)));
+      who.append(el('div', 'sub', s ? (s.kind === 'agent' ? 'agent' : 'job of ' + parentLabel(s.ref, nameIndex(data))) : 'unregistered instance'));
+      const ph = livePhase(x);
+      const st = ph === 'decode' ? { label: 'Decoding', tone: 'live', pulse: true }
+        : ph === 'prefill' ? { label: 'Prefilling', tone: 'live', pulse: true }
+        : ph === 'queued' ? { label: 'Waiting for GPU', tone: 'live' } : { label: 'Working', tone: 'live', pulse: true };
+      const nums = [];
+      if (ph === 'decode') {
+        if (isNum(x.active_decode_tps)) nums.push(fmtRate(x.active_decode_tps));
+        if (isNum(x.generated_tokens)) nums.push(fmtInt(x.generated_tokens) + ' tokens written');
+      }
+      if (isNum(x.prompt_tokens)) nums.push(fmtCompact(x.prompt_tokens) + ' token prompt');
+      if (ph === 'prefill' && isNum(x.prefill_tokens)) nums.push(fmtCompact(x.prefill_tokens) + ' prefilled');
+      if (isNum(x.cache_tokens) && x.cache_tokens > 0) nums.push(fmtCompact(x.cache_tokens) + ' from cache');
+      if (isNum(x.queued) && x.queued > 0 && ph !== 'queued') nums.push(x.queued + ' more queued');
+      lane.append(who, stateEl(st), el('div', 'lane-nums num', nums.join(' · ') || 'Waiting for the first chunk'));
+      lanesEl.append(lane);
     }
 
-    const addKv = (k, v, title) => {
-      const box = el('div', 'kv-item');
-      box.append(el('span', '', k), el('b', '', v));
-      if (title) box.title = title;
-      rtDetails.append(box);
-    };
-    const tok = (mt && mt.tokens && mt.tokens.total) || {};
-    addKv('Runtime EWMA', g && g.available ? fmtRate(g.live_ewma_tps) : 'unavailable', 'Runtime native-chunk EWMA');
-    addKv('Avg Latency', mt && isNum(mt.wall_seconds_avg) ? mt.wall_seconds_avg.toFixed(2) + 's (first ' + (isNum(mt.first_output_seconds_avg) ? mt.first_output_seconds_avg.toFixed(2) + 's' : '—') + ')' : 'unavailable');
-    addKv('Runtime Tokens', isNum(tok.total_tokens) ? fmtCompact(tok.total_tokens) + ' (' + fmtCompact(tok.cached_tokens) + ' cached)' : 'unavailable', isNum(tok.total_tokens) ? tok.total_tokens.toLocaleString() + ' total' : '');
+    // GPU
+    const busy = isNum(host.gpu_busy_percent) ? host.gpu_busy_percent : null;
+    $('gpu-v').textContent = busy === null ? 'unavailable' : fmtPct(busy) + ' busy';
+    $('gpu-bar').firstElementChild.style.width = (busy || 0) + '%';
+    $('gpu-bar').className = 'bar' + (isNum(host.gpu_temp_c) && host.gpu_temp_c >= 90 ? ' warn' : '');
+    const g = [];
+    if (isNum(host.gpu_temp_c)) g.push(host.gpu_temp_c.toFixed(0) + '°C');
+    if (isNum(host.gpu_power_w)) g.push(host.gpu_power_w.toFixed(0) + ' W' + (host.power_sensor_label === 'PPT' ? ' package' : ''));
+    if (isNum(host.gpu_clock_mhz)) g.push(Math.round(host.gpu_clock_mhz) + ' MHz');
+    $('gpu-sub').textContent = g.join(' · ');
 
-    if (mem && mem.models && mem.models.length) {
-      modelFootprints.append(el('div', 'note', 'Configured model weights (unified memory estimate; not added to OS RAM):'));
-      modelFootprints.append(makeTable(['Model', 'Weights', 'Reclaimable'], mem.models.map((mod) => [
-        el('span', 'mono', mod.id),
-        fmtBytes(mod.weights_bytes),
-        typeof mod.weights_reclaimable === 'boolean' ? (mod.weights_reclaimable ? 'yes' : 'no') : 'unavailable'
-      ])));
+    // Memory (OS view; model weights are not added to it)
+    if (isNum(host.ram_used_bytes) && isNum(host.ram_total_bytes) && host.ram_total_bytes > 0) {
+      const frac = host.ram_used_bytes / host.ram_total_bytes;
+      $('mem-v').textContent = fmtBytes(host.ram_used_bytes) + ' of ' + fmtBytes(host.ram_total_bytes);
+      $('mem-bar').firstElementChild.style.width = Math.min(100, frac * 100).toFixed(1) + '%';
+      $('mem-bar').className = 'bar' + (frac > .95 ? ' fault' : frac > .85 ? ' warn' : '');
+      $('mem-sub').textContent = fmtBytes(host.ram_available_bytes) + ' available to the OS';
+    } else {
+      $('mem-v').textContent = 'unavailable';
+      $('mem-bar').firstElementChild.style.width = '0%';
+      $('mem-sub').textContent = '';
+    }
+    const hr = $('headroom-v');
+    hr.textContent = mem.available ? fmtBytes(mem.headroom_bytes) : 'unavailable';
+    hr.className = 'num' + (isNum(mem.headroom_bytes) && mem.headroom_bytes < 0 ? ' fault' : isNum(mem.headroom_bytes) && mem.headroom_bytes < 4 * 1024 ** 3 ? ' warn' : '');
+
+    // Models
+    const models = $('models');
+    models.replaceChildren();
+    for (const m of mem.models || []) {
+      const row = el('div');
+      row.append(el('span', 'muted', 'Model '), el('b', '', m.id || 'unknown'),
+        el('span', 'muted', ' · ' + fmtBytes(m.weights_bytes) + ' weights' + (m.weights_reclaimable === true ? ', reclaimable' : m.weights_reclaimable === false ? ', pinned' : '')));
+      models.append(row);
+    }
+
+    // Scheduler
+    $('sched-v').textContent = sched.available
+      ? 'chunk ' + fmtInt(sched.chunk_tokens) + ' · prefill ' + fmtInt(sched.read_chunk_tokens) + ' · slice ' + (isNum(sched.slice_seconds) ? sched.slice_seconds + ' s' : 'unavailable')
+      : 'unavailable';
+    const canEdit = canControl && Boolean(sched.available && sched.can_control === true);
+    schedEdit.hidden = !canEdit || schedOpen;
+    schedForm.hidden = !canEdit || !schedOpen;
+    if (canEdit && !schedDirty && !schedBusy && ![inChunk, inRead, inSlice].includes(document.activeElement)) {
+      if (isNum(sched.chunk_tokens)) inChunk.value = String(sched.chunk_tokens);
+      if (isNum(sched.read_chunk_tokens)) inRead.value = String(sched.read_chunk_tokens);
+      if (isNum(sched.slice_seconds)) inSlice.value = String(sched.slice_seconds);
     }
   }
 
-  function isLivePhase(p) { return p === 'running' || p === 'queued' || p === 'idle' || p === 'interrupted' || p === 'active'; }
-  function phaseRank(p) {
-    return p === 'running' ? 0 : p === 'queued' ? 1 : p === 'interrupted' ? 2 : p === 'idle' ? 3 : p === 'paused' ? 4 : p === 'complete' ? 5 : p === 'stopped' ? 6 : 7;
-  }
+  /* ---------- agents ---------- */
+  function renderAgents(data) {
+    const body = $('agents-body');
+    const ids = data.identities || [];
+    const metrics = (data.metrics && data.metrics.instances) || {};
+    const now = nowOf(data);
+    const children = (data.children && data.children.items) || [];
+    $('agents-count').textContent = ids.length ? String(ids.length) : '';
+    body.replaceChildren();
+    if (!ids.length) { body.append(el('div', 'empty', 'No persistent agents registered.')); return; }
 
-  function syncTabButtons() {
-    for (const btn of $('eph-tabs').querySelectorAll('.tab')) {
-      btn.classList.toggle('active', btn.dataset.tab === ephTab);
-    }
-  }
-
-  function renderEphemera(data) {
-    ephemeraEl.replaceChildren();
-    const rawItems = (data.children && data.children.items) || [];
-    const inst = (data.telemetry && data.telemetry.instances) || {};
-    const instMetrics = (data.metrics && data.metrics.instances) || {};
-
-    const activeList = rawItems.filter((c) => isLivePhase(c.actual_phase));
-    const jobsList = rawItems.filter((c) => c.parent !== '__interactive__');
-    const interactiveList = rawItems.filter((c) => c.parent === '__interactive__');
-
-    $('cnt-active').textContent = activeList.length;
-    $('cnt-jobs').textContent = jobsList.length;
-    $('cnt-interactive').textContent = interactiveList.length;
-    $('cnt-all').textContent = rawItems.length;
-
-    let list = ephTab === 'active' ? activeList : ephTab === 'jobs' ? jobsList : ephTab === 'interactive' ? interactiveList : rawItems;
-    const q = ephQuery.trim().toLowerCase();
-    if (q) {
-      list = list.filter((c) =>
-        (c.id || '').toLowerCase().includes(q) ||
-        (c.name || '').toLowerCase().includes(q) ||
-        (c.title || '').toLowerCase().includes(q) ||
-        (c.parent || '').toLowerCase().includes(q) ||
-        (c.backend || '').toLowerCase().includes(q) ||
-        (c.station || '').toLowerCase().includes(q) ||
-        (c.actual_phase || '').toLowerCase().includes(q)
-      );
-    }
-
-    list = [...list].sort((a, b) => {
-      const ra = phaseRank(a.actual_phase), rb = phaseRank(b.actual_phase);
-      if (ra !== rb) return ra - rb;
-      return (b.created_at || 0) - (a.created_at || 0);
-    });
-
-    if (!list.length) {
-      ephemeraEl.append(el('div', 'empty', q ? 'No ephemera match "' + ephQuery + '".' : (ephTab === 'active' ? 'No active ephemera right now.' : 'No ephemera tracked.')));
-      return;
-    }
-
-    const limit = ephShowAll ? list.length : 12;
-    const visible = list.slice(0, limit);
-    const headers = ['ID', 'Parent', 'State', 'Backend', 'Requests', 'Speed', 'Age'];
+    const headers = ['Agent', 'State', 'Model', 'Typical speed', 'Last request', 'Jobs'];
     if (canControl) headers.push('');
+    const rows = [];
+    for (const a of ids) {
+      const st = stateOf(data, a, a.instance);
+      const im = metrics[a.instance] || null;
+      const tr = el('tr', st.tone === 'live' ? 'is-live' : '');
 
-    const rows = visible.map((c) => {
-      const ic = inst[c.id] || c.input_counts || null;
-      const im = instMetrics[c.id] || null;
-      const actual = c.actual_phase || 'unknown';
-      const stateBadge = el('span', 'pill ' + phaseClass(actual));
-      if (actual === 'running') stateBadge.append(el('span', 'dot pulse'));
-      stateBadge.append(document.createTextNode(actual));
+      const nameBtn = el('button', 'agent-name', a.name || a.id);
+      nameBtn.type = 'button';
+      nameBtn.setAttribute('aria-expanded', openDetails.has(a.id) ? 'true' : 'false');
+      nameBtn.addEventListener('click', () => {
+        if (openDetails.has(a.id)) openDetails.delete(a.id); else openDetails.add(a.id);
+        if (lastData) renderAgents(lastData);
+      });
+      const nameCell = stack(nameBtn, isNum(a.last_active) ? 'active ' + fmtAgo(a.last_active, now) : 'no recent activity');
 
-      const parentLabel = c.parent === '__interactive__' ? 'interactive' : (c.parent === '__standalone__' ? 'standalone' : (c.parent || 'none'));
-      const speedCell = el('span', 'mono', fmtInstSpeed(ic, im));
-      speedCell.title = phaseRateHelp;
+      const stateCell = el('div');
+      stateCell.append(stateEl(st));
+      const wanted = a.desired_phase;
+      const trivial = wanted === a.actual_phase || (wanted === 'active' && ['idle', 'running', 'queued'].includes(a.actual_phase));
+      if (st.detail) stateCell.append(el('div', 'sub num', st.detail));
+      else if (!trivial && wanted && wanted !== 'unknown') stateCell.append(el('div', 'sub', 'requested: ' + wanted));
 
-      const idCell = el('div', '');
-      if (c.name || c.title) {
-        const labelTxt = c.name && c.title ? (c.name + ' — ' + c.title) : (c.name || c.title);
-        idCell.append(el('div', '', labelTxt));
-        const subId = makeCopyId(c.id);
-        subId.classList.add('muted');
-        idCell.append(subId);
+      let speed;
+      if (im && (isNum(im.prefill_tps_ewma) || isNum(im.generation_tps_ewma))) {
+        speed = el('div', 'speed num');
+        speed.title = SPEED_HELP;
+        speed.append(el('span', '', 'prefill'), el('b', '', isNum(im.prefill_tps_ewma) ? fmtRate(im.prefill_tps_ewma) : '—'));
+        speed.append(el('span', '', 'decode'), el('b', '', isNum(im.generation_tps_ewma) ? fmtRate(im.generation_tps_ewma) : '—'));
       } else {
-        idCell.append(makeCopyId(c.id));
+        speed = el('span', 'muted', 'no completed requests');
       }
 
-      const row = [
-        idCell,
-        el('span', 'mono', parentLabel),
-        stateBadge,
-        el('span', 'mono', c.backend || 'none'),
-        el('span', 'mono muted', fmtRequestCounts(ic)),
-        speedCell,
-        el('span', 'mono muted', fmtAge(c.created_at, data.generated_at))
-      ];
+      const latest = im && im.tokens && im.tokens.latest;
+      let last;
+      if (latest && isNum(latest.prompt_tokens)) {
+        const cached = isNum(latest.cached_tokens) && latest.prompt_tokens > 0 ? Math.round(latest.cached_tokens / latest.prompt_tokens * 100) + '% of prompt cached' : '';
+        last = stack(el('div', 'num nowrap', fmtCompact(latest.prompt_tokens) + ' in · ' + fmtCompact(latest.completion_tokens) + ' out'), cached);
+        last.title = 'Latest completed request: ' + fmtInt(latest.prompt_tokens) + ' prompt tokens, ' + fmtInt(latest.completion_tokens) + ' generated, ' + fmtInt(latest.cached_tokens) + ' served from cache';
+      } else {
+        last = el('span', 'muted', '—');
+      }
+
+      const own = children.filter((c) => c.parent === a.id);
+      const openJobs = own.filter((c) => !TERMINAL.includes(c.actual_phase)).length;
+      const jobsCell = stack(own.length ? el('button', 'link', openJobs ? plural(openJobs, 'open job') : 'none open') : el('span', 'muted', 'none'),
+        own.length ? own.length.toLocaleString() + ' total' : '');
+      const jobLink = jobsCell.querySelector('button');
+      if (jobLink) jobLink.addEventListener('click', () => setWorkQuery(a.id));
+
+      const cells = [nameCell, stateCell, modelCell(a.backend, a.locality), speed, last, jobsCell];
       if (canControl) {
-        if (c.parent !== '__interactive__' && actual !== 'deleted') {
-          const vBtn = el('button', 'xs', 'View');
-          vBtn.type = 'button';
-          vBtn.addEventListener('click', () => openViewer({ job: c.id }));
-          row.push(vBtn);
-        } else {
-          row.push(el('span', 'muted', '—'));
-        }
+        const busy = inflightIds.has(a.id);
+        const acts = el('div', 'actions');
+        acts.append(btn('Console', 'sm primary', () => openViewer({ identity: a.id }), 'Open the native console in a terminal'));
+        acts.append(btn('Message', 'sm', () => openMessageModal(a.id)));
+        const paused = a.actual_phase === 'paused' || a.desired_phase === 'paused' || a.actual_phase === 'stopped';
+        const toggle = paused
+          ? btn(busy ? '…' : 'Resume', 'sm', () => sendAction(a.id, 'resume'))
+          : btn(busy ? '…' : 'Pause', 'sm quiet', () => sendAction(a.id, 'pause'));
+        toggle.disabled = busy;
+        acts.append(toggle);
+        const stopB = btn(busy ? '…' : 'Stop', 'sm quiet stop', () => {
+          if (confirm('Stop ' + (a.name || a.id) + '? It will not wake for new events until resumed.')) sendAction(a.id, 'stop');
+        });
+        stopB.disabled = busy || a.actual_phase === 'stopped';
+        acts.append(stopB);
+        cells.push(acts);
       }
-      return row;
-    });
+      cells.forEach((c) => { const td = el('td'); td.append(c); tr.append(td); });
+      rows.push(tr);
 
-    ephemeraEl.append(makeTable(headers, rows));
-
-    if (list.length > 12) {
-      const foot = el('div', 'tbl-foot');
-      foot.append(el('span', '', 'Showing ' + visible.length + ' of ' + list.length));
-      const toggleBtn = el('button', 'xs ghost', ephShowAll ? 'Show fewer' : 'Show all (' + list.length + ')');
-      toggleBtn.type = 'button';
-      toggleBtn.addEventListener('click', () => { ephShowAll = !ephShowAll; if (lastData) renderEphemera(lastData); });
-      foot.append(toggleBtn);
-      ephemeraEl.append(foot);
+      if (openDetails.has(a.id)) {
+        const dt = el('tr', 'details');
+        const td = el('td');
+        td.colSpan = headers.length;
+        const g = el('div', 'det-grid');
+        const grants = a.station_grants || {};
+        const kv = (k, v) => { const d = el('div'); d.append(el('span', '', k), v instanceof Node ? v : document.createTextNode(v)); g.append(d); };
+        kv('Station', (a.station || '—') + (grants.directory ? ' · ' + grants.directory : ''));
+        kv('MCP servers', grants.mcp_servers && grants.mcp_servers.length ? grants.mcp_servers.join(', ') : 'none');
+        kv('Compaction', a.compaction ? 'on' : 'off');
+        kv('Runs on', a.locality || 'unknown');
+        const ic = a.input_counts || {};
+        kv('Requests', ['completed', 'failed', 'running', 'queued'].filter((k) => isNum(ic[k]) && (ic[k] > 0 || k === 'completed')).map((k) => fmtInt(ic[k]) + ' ' + k).join(' · ') || 'unavailable');
+        kv('Runtime revision', isNum(a.runtime_revision) ? String(a.runtime_revision) : 'unavailable');
+        kv('Instance', copyId(a.instance));
+        kv('Pending', plural((a.counts && a.counts.pending_deliveries) || 0, 'message') + ' · ' + plural((a.counts && a.counts.pending_controls) || 0, 'control'));
+        td.append(g);
+        dt.append(td);
+        rows.push(dt);
+      }
     }
+    const t = table(headers, rows, { titles: { 3: SPEED_HELP, 4: 'Token counts of the latest completed request' } });
+    t.className = 'agents';
+    body.append(t);
   }
 
-  function renderSchedules(schedules, nowSec) {
-    schedulesEl.replaceChildren();
-    const list = schedules || [];
-    const enabled = list.filter((s) => s.enabled);
-    $('schedules-sub').textContent = enabled.length + ' enabled / ' + list.length;
-    if (!list.length) {
-      schedulesEl.append(el('div', 'empty', 'No schedules registered.'));
+  /* ---------- jobs and sessions ---------- */
+  function setWorkQuery(q) {
+    workQuery = q;
+    workSearch.value = q;
+    workClear.hidden = !q;
+    if (lastData) renderWork(lastData);
+    $('work-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function phaseRank(p) {
+    return { running: 0, queued: 1, interrupted: 2, creating: 3, idle: 4, paused: 5, active: 6, failed: 7, complete: 8, stopped: 9, deleted: 10 }[p] ?? 11;
+  }
+  function activityCell(c, now) {
+    if (isNum(c.last_active)) return stack(el('div', 'nowrap', 'active ' + fmtAgo(c.last_active, now)), isNum(c.created_at) ? 'started ' + fmtAgo(c.created_at, now) : '');
+    return stack(el('div', 'nowrap', isNum(c.created_at) ? 'started ' + fmtAgo(c.created_at, now) : 'unknown'), '');
+  }
+  function jobRows(data, list, names, withView) {
+    const now = nowOf(data);
+    const metrics = (data.metrics && data.metrics.instances) || {};
+    return list.map((c) => {
+      const st = stateOf(data, c, c.id);
+      const titleEl = el('div', '', jobTitle(c));
+      const subEl = el('div', 'sub');
+      if (c.title && c.name) subEl.append(document.createTextNode(c.name + ' · '));
+      subEl.append(copyId(c.id));
+      const job = el('div');
+      if (!c.title && !c.name) titleEl.className = 'muted';
+      job.append(titleEl, subEl);
+      const stateCell = el('div');
+      stateCell.append(stateEl(st));
+      if (st.detail) stateCell.append(el('div', 'sub num', st.detail));
+      const im = metrics[c.id];
+      const speed = im && isNum(im.generation_tps_ewma) ? el('span', 'num nowrap', fmtRate(im.generation_tps_ewma)) : el('span', 'muted', '');
+      if (im && isNum(im.generation_tps_ewma)) speed.title = SPEED_HELP;
+      const cells = [job, el('span', '', parentLabel(c, names)), stateCell, modelCell(c.backend, c.locality), activityCell(c, now), speed];
+      if (withView) {
+        cells.push(isSession(c) || c.actual_phase === 'deleted'
+          ? el('span')
+          : btn('View', 'sm', () => openViewer({ job: c.id }), 'Open this job in a terminal'));
+      }
+      const tr = rowOf(cells, { right: withView ? [6] : [] });
+      if (st.tone === 'live') tr.className = 'is-live';
+      return tr;
+    });
+  }
+  function jobTable(data, groups, names) {
+    const headers = ['Job', 'Started by', 'State', 'Model', 'Activity', 'Decode'];
+    if (canControl) headers.push('');
+    const span = headers.length;
+    const rows = [];
+    for (const g of groups) {
+      if (g.label) {
+        const tr = el('tr', 'group');
+        const td = el('td');
+        td.colSpan = span;
+        td.append(document.createTextNode(g.label), el('span', 'muted', ' ' + g.total + (g.note ? ' · ' + g.note : '')));
+        tr.append(td);
+        rows.push(tr);
+      }
+      rows.push(...jobRows(data, g.list, names, canControl));
+      if (g.toggle) {
+        const tr = el('tr', 'more');
+        const td = el('td');
+        td.colSpan = span;
+        td.append(el('span', 'muted', 'Showing ' + g.list.length + ' of ' + g.total + ' '), btn(g.all ? 'Show fewer' : 'Show all ' + g.total, 'sm quiet', g.toggle));
+        tr.append(td);
+        rows.push(tr);
+      }
+    }
+    const wrap = el('div', 'tbl-wrap');
+    const t = table(headers, rows, { right: canControl ? [6] : [], titles: { 5: SPEED_HELP } });
+    t.className = 'jobs';
+    wrap.append(t);
+    return wrap;
+  }
+  function renderWork(data) {
+    const target = $('work');
+    const items = (data.children && data.children.items) || [];
+    const names = nameIndex(data);
+    const now = nowOf(data);
+    target.replaceChildren();
+    const recency = (a, b) => (b.last_active || b.created_at || 0) - (a.last_active || a.created_at || 0);
+
+    const q = workQuery.trim().toLowerCase();
+    if (q) {
+      const matches = items.filter((c) => [c.id, c.name, c.title, c.parent, names[c.parent], c.backend, c.station, c.actual_phase]
+        .some((v) => typeof v === 'string' && v.toLowerCase().includes(q)))
+        .sort((a, b) => phaseRank(a.actual_phase) - phaseRank(b.actual_phase) || recency(a, b));
+      $('work-count').textContent = plural(matches.length, 'match', 'matches');
+      if (!matches.length) { target.append(el('div', 'empty', 'Nothing matches “' + workQuery + '”.')); return; }
+      target.append(jobTable(data, [{ list: matches.slice(0, 60), total: matches.length }], names));
+      if (matches.length > 60) target.append(el('div', 'group-foot', 'Showing the first 60. Narrow the search to see others.'));
       return;
     }
-    const sorted = [...list].sort((a, b) => {
-      if (Boolean(a.enabled) !== Boolean(b.enabled)) return a.enabled ? -1 : 1;
-      return (isNum(a.next_due) ? a.next_due : Infinity) - (isNum(b.next_due) ? b.next_due : Infinity);
-    });
-    const visible = schedShowAll ? sorted : sorted.slice(0, 6);
-    for (const s of visible) {
-      const row = el('div', 'sched-row');
-      const main = el('div', 'sched-main');
-      const nm = el('div', 'sched-name', (s.id || '').replace(/^schedule\\./, ''));
-      nm.title = s.id;
-      const meta = el('div', 'sched-meta', (s.cron || s.kind || 'timer') + (s.timezone ? ' · ' + s.timezone : ''));
-      main.append(nm, meta);
 
-      const due = el('div', 'sched-due');
-      if (s.enabled) {
-        const eta = el('div', 'sched-eta', fmtEta(s.next_due, nowSec));
-        eta.title = fmtDateTime(s.next_due);
-        due.append(eta);
-      } else {
-        due.append(el('span', 'pill warn', 'disabled'));
+    const working = items.filter((c) => isWorking(data, c)).sort(recency);
+    const waiting = items.filter((c) => !isWorking(data, c) && !isSession(c) && !TERMINAL.includes(c.actual_phase)).sort(recency);
+    const sessions = items.filter((c) => isSession(c) && !isWorking(data, c)).sort(recency);
+    const history = items.filter((c) => TERMINAL.includes(c.actual_phase));
+    const open = working.length + waiting.length + sessions.length;
+    $('work-count').textContent = open ? open + ' open' : '';
+
+    const groups = [];
+    if (working.length) groups.push({ label: 'Running', list: working, total: working.length });
+    if (waiting.length) {
+      const shown = waitingAll ? waiting : waiting.slice(0, 6);
+      groups.push({ label: 'Waiting', note: 'idle or paused, holding their context', list: shown, total: waiting.length, all: waitingAll,
+        toggle: waiting.length > 6 ? () => { waitingAll = !waitingAll; renderWork(lastData); } : null });
+    }
+    if (groups.length) target.append(jobTable(data, groups, names));
+
+    if (sessions.length) {
+      target.append(el('div', 'group-h', 'Interactive sessions'));
+      target.lastChild.append(el('span', 'muted', String(sessions.length) + ' · Codex and OpenCode windows registered with CointOS'));
+      const grid = el('div', 'sessions');
+      for (const c of sessions) {
+        const card = el('div', 'session');
+        const [model, provider] = backendParts(c.backend);
+        card.append(el('div', 'row-title', jobTitle(c)));
+        const sub = el('div', 'sub');
+        sub.textContent = [c.name, model === 'default' ? provider : model, isNum(c.created_at) ? 'open ' + fmtDur(now - c.created_at) : ''].filter(Boolean).join(' · ');
+        card.title = c.id;
+        card.append(sub);
+        grid.append(card);
       }
-      row.append(main, due);
-      schedulesEl.append(row);
+      target.append(grid);
     }
-    if (sorted.length > 6) {
-      const foot = el('div', 'tbl-foot');
-      foot.append(el('span', '', visible.length + ' of ' + sorted.length));
-      const btn = el('button', 'xs ghost', schedShowAll ? 'Show fewer' : 'Show all (' + sorted.length + ')');
-      btn.type = 'button';
-      btn.addEventListener('click', () => { schedShowAll = !schedShowAll; if (lastData) renderSchedules(lastData.schedules || [], lastData.generated_at); });
-      foot.append(btn);
-      schedulesEl.append(foot);
+    if (!open) target.append(el('div', 'empty', 'No open jobs or sessions.'));
+    if (history.length) {
+      const byPhase = {};
+      for (const c of history) byPhase[c.actual_phase] = (byPhase[c.actual_phase] || 0) + 1;
+      target.append(el('div', 'history', 'Finished: ' + Object.entries(byPhase).sort((x, y) => y[1] - x[1])
+        .map(([p, n]) => n.toLocaleString() + ' ' + p).join(' · ') + '. Search above to find one.'));
     }
   }
 
-  function eventTone(type) {
-    if (!type) return '';
-    if (type.includes('complete') || type.includes('resumed') || type.includes('delivered')) return 'ok';
-    if (type.includes('running') || type.includes('accepted') || type.includes('message')) return 'rose';
-    if (type.includes('interrupted') || type.includes('paused') || type.includes('cancelled')) return 'warn';
-    if (type.includes('failed') || type.includes('died') || type.includes('exhausted') || type.includes('stopped')) return 'danger';
-    return '';
-  }
-
-  function renderLifecycle(lifecycle, nowSec) {
-    lifecycleEl.replaceChildren();
-    const recent = (lifecycle && lifecycle.recent) || [];
-    $('lifecycle-sub').textContent = recent.length + ' recent';
-    if (!recent.length) {
-      lifecycleEl.append(el('div', 'empty', 'No recent events.'));
-      return;
-    }
-    const list = el('div', 'log-list');
-    for (const ev of recent.slice(0, 15)) {
-      const row = el('div', 'log-row');
-      const left = el('div', 'log-left');
-      const t = el('span', 'log-time', fmtTime(ev.at));
-      t.title = fmtAge(ev.at, nowSec) + ' ago';
-      left.append(t, el('span', 'pill ' + eventTone(ev.type), (ev.type || 'unknown').replace(/^execution\\./, '')));
-      row.append(left, makeCopyId(ev.id || 'unknown'));
+  /* ---------- lower row ---------- */
+  function renderUpcoming(data) {
+    const target = $('upcoming');
+    const now = nowOf(data);
+    const all = data.schedules || [];
+    const pending = all.filter((s) => s.enabled && !s.finished).sort((a, b) => (isNum(a.next_due) ? a.next_due : Infinity) - (isNum(b.next_due) ? b.next_due : Infinity));
+    const finished = all.filter((s) => s.finished).length;
+    const disabled = all.filter((s) => !s.enabled && !s.finished).length;
+    $('upcoming-count').textContent = pending.length ? String(pending.length) + ' scheduled' : '';
+    target.replaceChildren();
+    if (!pending.length) target.append(el('div', 'empty', 'Nothing scheduled.'));
+    const list = el('div', 'list');
+    for (const s of pending.slice(0, 8)) {
+      const row = el('div', 'row');
+      const id = (s.id || '').replace(/^schedule[.]/, '');
+      const dot = id.indexOf('.');
+      const main = el('div', 'row-main');
+      main.append(el('div', 'row-title', dot > 0 ? id.slice(dot + 1) : id));
+      main.append(el('div', 'sub', [dot > 0 ? id.slice(0, dot) : '', (s.cron || 'once') + (s.timezone ? ' ' + s.timezone : '')].filter(Boolean).join(' · ')));
+      main.title = s.id || '';
+      let endText = 'unscheduled', endCls = 'row-end';
+      if (isNum(s.next_due)) {
+        const d = s.next_due - now;
+        if (d < -120) { endText = 'overdue ' + fmtDur(-d); endCls += ' warn'; }
+        else if (d <= 0) endText = 'due now';
+        else endText = 'in ' + fmtDur(d);
+      }
+      const end = el('div', endCls, endText);
+      end.title = fmtStamp(s.next_due);
+      row.append(main, end);
       list.append(row);
     }
-    lifecycleEl.append(list);
+    target.append(list);
+    const notes = [];
+    if (pending.length > 8) notes.push((pending.length - 8) + ' more later');
+    if (finished) notes.push(finished + ' finished one-off');
+    if (disabled) notes.push(disabled + ' disabled');
+    if (notes.length) target.append(el('div', 'foot-note', notes.join(' · ') + ' not shown'));
+  }
+
+  function renderActivity(data) {
+    const target = $('activity');
+    const now = nowOf(data);
+    const names = nameIndex(data);
+    const subj = subjects(data);
+    const recent = (data.lifecycle && data.lifecycle.recent) || [];
+    target.replaceChildren();
+    if (!recent.length) { target.append(el('div', 'empty', 'No recent events.')); return; }
+    const grouped = [];
+    for (const ev of recent) {
+      const prev = grouped[grouped.length - 1];
+      if (prev && prev.type === ev.type && prev.publisher === ev.publisher && prev.subject === ev.subject) { prev.n += 1; prev.first = ev.at; continue; }
+      grouped.push({ type: ev.type, publisher: ev.publisher, subject: ev.subject, at: ev.at, first: ev.at, n: 1 });
+    }
+    const list = el('div', 'list');
+    for (const g of grouped.slice(0, 12)) {
+      const row = el('div', 'row');
+      const left = el('div', 'ev ' + markerTone(g.type));
+      const txt = el('div', 'row-main');
+      txt.append(el('div', 'row-title', humanType(g.type) + (g.n > 1 ? ' ×' + g.n : '')));
+      const who = g.subject && subj[g.subject] ? subj[g.subject].name : g.subject ? (names[g.subject] || shortId(g.subject)) : '';
+      const pub = g.publisher && !['runtime', 'system'].includes(g.publisher) ? (names[g.publisher] || g.publisher) : '';
+      const line = [who, pub && pub !== who ? pub : ''].filter(Boolean).join(' · ');
+      if (line) txt.append(el('div', 'sub', line));
+      left.append(el('span', 'dot'), txt);
+      const end = el('div', 'row-end times', fmtAgo(g.at, now));
+      end.title = fmtStamp(g.at) + (g.n > 1 ? ' (first ' + fmtClock(g.first) + ')' : '');
+      row.append(left, end);
+      list.append(row);
+    }
+    target.append(list);
+  }
+
+  function renderTotals(data) {
+    const target = $('totals');
+    const m = data.metrics || {};
+    const mt = m.available ? m.totals : null;
+    const c = data.counts || {};
+    const src = c.sources || {};
+    const now = nowOf(data);
+    const health = data.health || {};
+    target.replaceChildren();
+    const add = (k, v, sub, title) => {
+      const d = el('div');
+      const top = el('div', 'kv');
+      top.append(el('span', '', k), el('b', 'num', v));
+      d.append(top);
+      if (sub) d.append(el('div', 'gauge-sub', sub));
+      if (title) d.title = title;
+      target.append(d);
+    };
+    if (mt) {
+      add('Requests', fmtInt(mt.requests), [fmtInt(mt.completed) + ' completed', mt.failed ? fmtInt(mt.failed) + ' failed' : '', mt.uncertain ? fmtInt(mt.uncertain) + ' uncertain' : ''].filter(Boolean).join(' · '),
+        'Uncertain requests were interrupted before their outcome was recorded.');
+      add('Prompt cache reuse', isNum(mt.cache_reuse_ratio) ? fmtPct(mt.cache_reuse_ratio * 100, 1) : 'unavailable', 'share of prompt tokens served from cache');
+      add('Request time', isNum(mt.wall_seconds_avg) ? mt.wall_seconds_avg.toFixed(1) + ' s avg' : 'unavailable',
+        isNum(mt.first_output_seconds_avg) ? 'first output after ' + mt.first_output_seconds_avg.toFixed(1) + ' s' : '');
+      const tok = (mt.tokens && mt.tokens.total) || {};
+      add('Tokens processed', fmtCompact(tok.total_tokens), [isNum(tok.cached_tokens) ? fmtCompact(tok.cached_tokens) + ' from cache' : '', isNum(tok.completion_tokens) ? fmtCompact(tok.completion_tokens) + ' generated' : ''].filter(Boolean).join(' · '),
+        isNum(tok.total_tokens) ? tok.total_tokens.toLocaleString() + ' tokens' : '');
+    } else {
+      add('Requests', 'unavailable', 'the runtime reported no request metrics');
+    }
+    add('Event sources', isNum(src.total) ? (src.healthy || 0) + ' of ' + src.total + ' healthy' : 'unavailable', isNum(src.enabled) ? src.enabled + ' enabled' : '');
+    add('Health probe', isNum(health.last_probe_at) ? fmtAgo(health.last_probe_at, now) : 'none recent', '');
   }
 
   function renderAll(data) {
     roPill.hidden = canControl;
     globalControls.hidden = !canControl;
-    renderInference(data);
-    renderInstrumentBar(data);
-    renderCards(data);
-    renderEphemera(data);
-    renderOpsPanel(data);
-    renderSchedules(data.schedules || [], data.generated_at);
-    renderLifecycle(data.lifecycle || null, data.generated_at);
+    renderSummary(data);
+    renderAttention(data);
+    renderEngine(data);
+    renderAgents(data);
+    renderWork(data);
+    renderUpcoming(data);
+    renderActivity(data);
+    renderTotals(data);
   }
 
+  /* ---------- dialogs and actions ---------- */
   function populateSelects(targetId) {
     const ids = (lastData && lastData.identities) || [];
     for (const selId of ['msg-to', 'spawn-id']) {
@@ -1525,17 +1576,23 @@ article.agent.is-running{background:var(--surface);border-color:var(--active-lin
     const bSel = $('spawn-backend');
     const prevB = bSel.value;
     bSel.replaceChildren();
-    const defOpt = el('option', '', 'Default for agent');
-    defOpt.value = '';
-    bSel.append(defOpt);
+    const def = el('option', '', 'Agent default');
+    def.value = '';
+    bSel.append(def);
+    const groups = {};
     for (const b of ((lastData && lastData.backends) || [])) {
-      const opt = el('option', '', b);
-      opt.value = b;
-      bSel.append(opt);
+      const [, provider] = backendParts(b);
+      (groups[provider || 'local'] = groups[provider || 'local'] || []).push(b);
+    }
+    const order = Object.keys(groups).sort((a, b) => (a === 'local' ? -1 : b === 'local' ? 1 : a.localeCompare(b)));
+    for (const g of order) {
+      const og = document.createElement('optgroup');
+      og.label = g;
+      for (const b of groups[g]) { const o = el('option', '', backendParts(b)[0]); o.value = b; og.append(o); }
+      bSel.append(og);
     }
     if (prevB) bSel.value = prevB;
   }
-
   function openMessageModal(id) { populateSelects(id); $('msg-text').value = ''; dlgMsg.showModal(); $('msg-text').focus(); }
   function openSpawnModal(id) { populateSelects(id); $('spawn-text').value = ''; dlgSpawn.showModal(); $('spawn-text').focus(); }
 
@@ -1546,44 +1603,43 @@ article.agent.is-running{background:var(--surface);border-color:var(--active-lin
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      if (!res.ok) { showToast('Viewer failed (' + res.status + ')', true); return; }
-      showToast('Opened TUI for ' + (payload.identity || shortId(payload.job)));
+      if (!res.ok) { showToast('Could not open the console (' + res.status + ')', true); return; }
+      showToast('Opened console for ' + (payload.identity || shortId(payload.job)));
     } catch (err) {
-      showToast('Viewer error: ' + err.message, true);
+      showToast('Console error: ' + err.message, true);
     }
   }
 
   async function sendAction(identityId, action) {
     if (!canControl || inflightIds.has(identityId)) return;
-    const reqId = crypto.randomUUID();
     inflightIds.add(identityId);
-    showToast('Sending ' + action + ' → ' + identityId + '…');
-    if (lastData) renderCards(lastData);
+    if (lastData) renderAgents(lastData);
     try {
       const res = await fetch('/dashboard/control/' + encodeURIComponent(identityId) + '/' + action, {
         method: 'POST', cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: reqId })
+        body: JSON.stringify({ id: crypto.randomUUID() })
       });
       if (res.status === 401) {
         canControl = false;
-        showToast('Unauthorized (401). Switched to read-only.', true);
+        showToast('Not authorised; the dashboard is now read-only.', true);
         if (lastData) renderAll(lastData);
         return;
       }
-      if (!res.ok) { showToast('Action ' + action + ' failed (' + res.status + ')', true); return; }
-      showToast('Accepted ' + action + ' for ' + identityId);
+      if (!res.ok) { showToast(action + ' failed (' + res.status + ')', true); return; }
+      showToast(action.charAt(0).toUpperCase() + action.slice(1) + ' accepted for ' + identityId);
       await refresh();
     } catch (err) {
-      showToast('Action error: ' + err.message, true);
+      showToast(action + ' error: ' + err.message, true);
     } finally {
       inflightIds.delete(identityId);
-      if (lastData) renderCards(lastData);
+      if (lastData) renderAgents(lastData);
     }
   }
 
   async function sendBulk(endpoint, label) {
     if (!canControl) return;
+    if (!confirm(label + '?')) return;
     try {
       const res = await fetch('/dashboard/' + endpoint, {
         method: 'POST', cache: 'no-store',
@@ -1601,31 +1657,32 @@ article.agent.is-running{background:var(--surface);border-color:var(--active-lin
   async function submitScheduler(ev) {
     ev.preventDefault();
     if (!canControl || schedBusy) return;
-    const ct = Number(inChunk.value), ss = Number(inSlice.value), rt = Number(inRead.value);
-    if (!Number.isInteger(rt) || rt <= 0) { schedMsg.className = 'sched-msg err'; schedMsg.textContent = 'Prefill must be a positive integer.'; return; }
-    if (!Number.isInteger(ct) || ct <= 0) { schedMsg.className = 'sched-msg err'; schedMsg.textContent = 'Chunk must be a positive integer.'; return; }
-    if (!Number.isFinite(ss) || ss <= 0) { schedMsg.className = 'sched-msg err'; schedMsg.textContent = 'Slice must be a positive number.'; return; }
+    const ct = Number(inChunk.value), rt = Number(inRead.value), ss = Number(inSlice.value);
+    const fail = (msg) => { schedMsg.className = 'sched-msg err'; schedMsg.textContent = msg; };
+    if (!Number.isInteger(ct) || ct <= 0) return fail('Decode chunk must be a positive integer.');
+    if (!Number.isInteger(rt) || rt <= 0) return fail('Prefill batch must be a positive integer.');
+    if (!Number.isFinite(ss) || ss <= 0) return fail('Slice must be a positive number.');
     schedBusy = true; schedSubmit.disabled = true;
-    schedMsg.className = 'sched-msg'; schedMsg.textContent = 'Updating…';
+    schedMsg.className = 'sched-msg'; schedMsg.textContent = 'Applying…';
     try {
       const res = await fetch('/dashboard/scheduler', {
         method: 'POST', cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chunk_tokens: ct, read_chunk_tokens: rt, slice_seconds: ss })
       });
-      if (res.status === 401) { canControl = false; schedMsg.className = 'sched-msg err'; schedMsg.textContent = 'Unauthorized (401).'; if (lastData) renderAll(lastData); return; }
-      if (!res.ok) { schedMsg.className = 'sched-msg err'; schedMsg.textContent = 'Update failed (' + res.status + ').'; return; }
+      if (res.status === 401) { canControl = false; fail('Not authorised.'); if (lastData) renderAll(lastData); return; }
+      if (!res.ok) return fail('Update failed (' + res.status + ').');
       const updated = await res.json();
       schedDirty = false;
       if (updated && isNum(updated.chunk_tokens)) inChunk.value = String(updated.chunk_tokens);
-      if (updated && isNum(updated.slice_seconds)) inSlice.value = String(updated.slice_seconds);
       if (updated && isNum(updated.read_chunk_tokens)) inRead.value = String(updated.read_chunk_tokens);
-      schedMsg.className = 'sched-msg ok';
-      schedMsg.textContent = 'Saved.';
+      if (updated && isNum(updated.slice_seconds)) inSlice.value = String(updated.slice_seconds);
+      schedMsg.className = 'sched-msg ok'; schedMsg.textContent = 'Applied.';
+      schedOpen = false;
       showToast('Scheduler updated');
       await refresh();
     } catch (err) {
-      schedMsg.className = 'sched-msg err'; schedMsg.textContent = 'Error: ' + err.message;
+      fail('Error: ' + err.message);
     } finally {
       schedBusy = false; schedSubmit.disabled = false;
     }
@@ -1636,26 +1693,26 @@ article.agent.is-running{background:var(--surface);border-color:var(--active-lin
     inFlight = true;
     try {
       const res = await fetch('/dashboard/data', { cache: 'no-store' });
-      if (res.status === 401) { canControl = false; setConn('err', 'Unauthorized (401)'); return; }
-      if (!res.ok) { setConn('err', 'Stale (' + res.status + ') · retrying…'); return; }
+      if (res.status === 401) { canControl = false; setConn('err', 'Not authorised'); return; }
+      if (!res.ok) { setConn('err', 'Stale · ' + res.status); return; }
       const data = await res.json();
       canControl=Boolean(data.can_control);
       lastData = data;
-      lastOkMs = Date.now();
       renderAll(data);
       setConn('ok', 'Live');
-      updatedAt.textContent = new Date(lastOkMs).toLocaleTimeString();
+      updatedAt.textContent = new Date().toLocaleTimeString();
     } catch (err) {
-      setConn('err', 'Offline · retrying…');
+      setConn('err', 'Offline · showing last data');
     } finally {
       inFlight = false;
     }
   }
 
-  inChunk.addEventListener('input', () => { schedDirty = true; });
-  inSlice.addEventListener('input', () => { schedDirty = true; });
-  inRead.addEventListener('input', () => { schedDirty = true; });
+  /* ---------- wiring ---------- */
+  for (const input of [inChunk, inRead, inSlice]) input.addEventListener('input', () => { schedDirty = true; });
   schedForm.addEventListener('submit', submitScheduler);
+  schedEdit.addEventListener('click', () => { schedOpen = true; schedMsg.textContent = ''; if (lastData) renderEngine(lastData); inChunk.focus(); });
+  $('sched-cancel').addEventListener('click', () => { schedOpen = false; schedDirty = false; if (lastData) renderEngine(lastData); });
 
   liveBtn.addEventListener('click', () => {
     pollPaused = !pollPaused;
@@ -1664,41 +1721,33 @@ article.agent.is-running{background:var(--surface);border-color:var(--active-lin
   });
   retryBtn.addEventListener('click', () => { pollPaused = false; refresh(); });
 
-  $('eph-tabs').addEventListener('click', (ev) => {
-    const btn = ev.target.closest('.tab');
-    if (!btn) return;
-    ephTab = btn.dataset.tab;
-    ephShowAll = false;
-    syncTabButtons();
-    if (lastData) renderEphemera(lastData);
+  workSearch.addEventListener('input', () => {
+    workQuery = workSearch.value;
+    workClear.hidden = !workQuery;
+    if (lastData) renderWork(lastData);
   });
-  ephSearch.addEventListener('input', () => {
-    ephQuery = ephSearch.value;
-    ephClear.hidden = !ephQuery;
-    ephShowAll = false;
-    if (lastData) renderEphemera(lastData);
-  });
-  ephClear.addEventListener('click', () => {
-    ephQuery = ''; ephSearch.value = ''; ephClear.hidden = true;
-    if (lastData) renderEphemera(lastData);
-  });
+  workClear.addEventListener('click', () => { workQuery = ''; workSearch.value = ''; workClear.hidden = true; if (lastData) renderWork(lastData); });
 
+  const moreMenu = $('more-menu');
+  document.addEventListener('click', (ev) => { if (moreMenu.open && !moreMenu.contains(ev.target)) moreMenu.open = false; });
   $('btn-msg-open').addEventListener('click', () => openMessageModal());
   $('btn-spawn-open').addEventListener('click', () => openSpawnModal());
-  $('btn-pause-all').addEventListener('click', () => sendBulk('pause-all', 'Pause all'));
-  $('btn-resume-all').addEventListener('click', () => sendBulk('resume-all', 'Resume all'));
-  btnDiscover.addEventListener('click', async () => {
-    btnDiscover.disabled = true;
+  $('btn-pause-all').addEventListener('click', () => { moreMenu.open = false; sendBulk('pause-all', 'Pause all agents'); });
+  $('btn-resume-all').addEventListener('click', () => { moreMenu.open = false; sendBulk('resume-all', 'Resume all agents'); });
+  $('btn-discover').addEventListener('click', async () => {
+    moreMenu.open = false;
+    const b = $('btn-discover');
+    b.disabled = true;
     try {
       const res = await fetch('/dashboard/discover-models', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      showToast(res.ok ? 'Models refreshed' : 'Discover failed (' + res.status + ')', !res.ok);
+      showToast(res.ok ? 'Model list refreshed' : 'Discovery failed (' + res.status + ')', !res.ok);
       if (res.ok) await refresh();
-    } catch (err) { showToast('Discover error: ' + err.message, true); }
-    finally { btnDiscover.disabled = false; }
+    } catch (err) { showToast('Discovery error: ' + err.message, true); }
+    finally { b.disabled = false; }
   });
 
-  for (const btn of document.querySelectorAll('[data-close]')) {
-    btn.addEventListener('click', () => $(btn.dataset.close).close());
+  for (const b of document.querySelectorAll('[data-close]')) {
+    b.addEventListener('click', () => $(b.dataset.close).close());
   }
 
   $('form-message').addEventListener('submit', async (ev) => {
@@ -1727,13 +1776,13 @@ article.agent.is-running{background:var(--surface);border-color:var(--active-lin
         body: JSON.stringify({ identity, backend, text, id: crypto.randomUUID() })
       });
       if (!res.ok) { showToast('Spawn failed (' + res.status + ')', true); return; }
-      dlgSpawn.close(); showToast('Spawned job on ' + identity); await refresh();
+      dlgSpawn.close(); showToast('Spawned a job for ' + identity); await refresh();
     } catch (err) { showToast('Spawn error: ' + err.message, true); }
   });
 
   function startPoll() {
     if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+    pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, SAMPLE_SECONDS * 1000);
   }
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refresh();

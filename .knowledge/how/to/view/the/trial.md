@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-11-30T15:44:05+11:00"
+revised_at: "2026-12-04T05:05:17+00:00"
 ---
 
-Open the CointOS service's loopback /dashboard for the CointOS-styled live view. One-second nonoverlapping refresh shows a compact top telemetry bar (native chunk speed, EWMA, GPU utilization/clocks/temperature/power, unified memory with GPU admission headroom, and runtime cache/source health), hero agent cards (with collapsible secondary details), tabbed/searchable ephemera, scheduler controls, upcoming schedules, and recent lifecycle events. On unified-memory hosts, omit swap and BIOS VRAM carveouts from the UI; OS MemAvailable is not GPU admission headroom, and configured model weights must not be added to OS RAM totals. Reserve red for errors, offline states, and faults rather than active/running work, and keep stale/offline status in the sticky header so disconnects never cause layout shift. Agent cards and ephemera distinguish active decode/context telemetry from completed-request averages and latest completed counts; native chunk speed, EWMA, and whole-request metrics have separate labels, and unknown telemetry stays unavailable.
+Open the CointOS service's loopback /dashboard for the live view. Its layout, attention rules, presentation rules and data projection:
+
+![[what/does/the/cointos/dashboard/show.md]]
 
 Scheduler chunk, prefill-batch, and time-slice controls use the public scheduler API; identity pause/resume/stop uses durable control intent, alongside dashboard modals for messaging, spawning ephemera, bulk pause/resume, model discovery, and native TUI viewers for identities and live jobs. Forms retain edits across refreshes, and failed refreshes keep the last snapshot with a visible stale header state. Payloads, prompts, and credentials are excluded. With dashboard_local_controls:true, loopback requests enable dashboard controls directly under same-origin POST checks without granting other admin routes; other profiles use the one-use ticket/cookie flow via cointos-dashboard --profile NAME, with no bearer-token form.
 
