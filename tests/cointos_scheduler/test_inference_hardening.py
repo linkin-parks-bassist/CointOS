@@ -9,6 +9,15 @@ class InferenceHardeningTests(unittest.TestCase):
         self.assertTrue(model.is_context_error(msg))
         self.assertTrue(model.is_context_error({'error': {'message': msg}}))
 
+    def test_llama_cpp_exceeds_available_context_size_is_context_error(self):
+        msg = ('request (131318 tokens) exceeds the available context size '
+               '(131072 tokens), try increasing it')
+        self.assertTrue(model.is_context_error(msg))
+        self.assertTrue(model.is_context_error({'error': {'message': msg}}))
+        # The provider may wrap the upstream text inside a retry record.
+        self.assertTrue(model.is_context_error({'response': {'body': msg}}))
+        self.assertFalse(model.is_context_error('upstream refused request (HTTP 400): credential invalid'))
+
     def test_repetition_loop_detector_catches_token_and_alternating_line_loops(self):
         # Exact repeating token cycle (period 10 repeated 10 times)
         unit = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010]
