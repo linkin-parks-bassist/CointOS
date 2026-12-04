@@ -14,7 +14,7 @@ _TERMINAL_JOB_PHASES = {'complete', 'failed', 'deleted', 'cancelled', 'stopped'}
 _TOKEN_KEYS = ('prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens')
 _METRIC_KEYS = ('requests', 'completed', 'failed', 'uncertain', 'queued',
                 'wall_seconds_avg', 'first_output_seconds_avg', 'cache_reuse_ratio',
-                'generation_tps_avg', 'prefill_tps_latest', 'generation_tps_latest')
+                'generation_tps_avg', 'prefill_tps_ewma', 'generation_tps_ewma')
 _GRANT_KEYS = {'scope', 'mode', 'path', 'access', 'read', 'write', 'execute'}
 _COUNT_KEYS = ('queued', 'running', 'completed', 'failed')
 
@@ -278,29 +278,29 @@ _HTML = """<!DOCTYPE html>
 <style>
 :root{
   color-scheme:light;
-  --bg:#f8f5f2;
-  --bg-2:#f1ebe6;
+  --bg:#f3f6fa;
+  --bg-2:#edf2f8;
   --surface:#ffffff;
-  --surface-2:#fbf9f7;
-  --ink:#1b181e;
-  --ink-2:#4f4852;
-  --ink-3:#807682;
-  --line:#e7ded8;
-  --line-2:#d5c7bf;
-  --rose:#d64264;
-  --rose-deep:#a72a48;
-  --rose-bg:#fdf0f3;
-  --rose-line:#f3c4cf;
+  --surface-2:#f8fafc;
+  --ink:#132137;
+  --ink-2:#3c506b;
+  --ink-3:#53657e;
+  --line:#dce4ef;
+  --line-2:#c5d1e1;
+  --rose:#2358d5;
+  --rose-deep:#1943ab;
+  --rose-bg:#edf3ff;
+  --rose-line:#c5d6ff;
   --active:#0f766e;
   --active-bright:#14b8a6;
   --active-bg:#f0fdfa;
   --active-line:#99f6e4;
-  --dark:#1a171e;
-  --dark-2:#242029;
-  --dark-line:#342e3b;
-  --dark-ink:#faf5f2;
-  --dark-2ink:#b5aab3;
-  --dark-3ink:#7f7480;
+  --dark:#14223b;
+  --dark-2:#1e304c;
+  --dark-line:#344561;
+  --dark-ink:#f1f6ff;
+  --dark-2ink:#b5c6e4;
+  --dark-3ink:#a4b6d5;
   --ok:#1e7a49;
   --ok-bg:#ecf7f0;
   --ok-line:#bce3ca;
@@ -327,7 +327,7 @@ html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:13.5px/1
 /* Header */
 .topbar{
   position:sticky;top:0;z-index:30;
-  background:rgba(248,245,242,.9);backdrop-filter:blur(10px);
+  background:rgba(255,255,255,.96);backdrop-filter:blur(10px);
   border-bottom:1px solid var(--line);
 }
 .topbar-in{
@@ -335,13 +335,8 @@ html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:13.5px/1
   display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
 }
 .brand{display:flex;align-items:center;gap:10px;}
-.mark{
-  width:26px;height:26px;border-radius:7px;background:var(--dark);
-  display:grid;place-items:center;flex-shrink:0;
-}
-.mark i{width:9px;height:9px;border-radius:50%;background:var(--rose);display:block;}
+
 h1{margin:0;font-size:18px;font-weight:850;letter-spacing:-.04em;line-height:1;}
-h1 em{font-style:normal;color:var(--rose);}
 .live-btn{
   display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;
   font:650 11.5px/1.3 var(--sans);background:var(--ok-bg);border:1px solid var(--ok-line);
@@ -400,7 +395,7 @@ main{max-width:1480px;margin:0 auto;padding:16px 22px 48px;display:flex;flex-dir
 .inst-v{font-size:21px;font-weight:800;letter-spacing:-.035em;line-height:1.1;color:#fff;}
 .inst-sub{font-size:11.5px;color:var(--dark-2ink);overflow-wrap:anywhere;}
 .spark{width:76px;height:24px;flex-shrink:0;overflow:visible;}
-.spark-area{fill:rgba(214,66,100,.22);}
+.spark-area{fill:rgba(97,149,255,.22);}
 .spark-line{fill:none;stroke:var(--rose);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
 .spark.green .spark-area{fill:rgba(94,224,155,.18);}
 .spark.green .spark-line{stroke:var(--ok-bright);}
@@ -453,7 +448,6 @@ article.agent.is-stopped,article.agent.is-exhausted{border-color:var(--danger-li
   padding:10px 12px;border-radius:var(--r-sm);
   background:var(--active-bg);border:1px solid var(--active-line);
 }
-.ag-live-rate{font-size:18px;font-weight:800;letter-spacing:-.025em;color:var(--active);font-family:var(--mono);}
 .ag-live-ctx{font:500 12px/1.35 var(--mono);color:var(--ink-2);}
 .ag-quiet{
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
@@ -462,8 +456,6 @@ article.agent.is-stopped,article.agent.is-exhausted{border-color:var(--danger-li
   font:500 12px/1.35 var(--mono);color:var(--ink-2);
 }
 .ag-quiet strong{color:var(--ink);font-weight:700;}
-.cache-bar{height:3px;border-radius:999px;background:var(--bg-2);overflow:hidden;width:100%;margin-top:4px;}
-.cache-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--active-bright),var(--ok));}
 
 .ag-foot{
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
@@ -611,15 +603,60 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
 }
 .toast.show{opacity:1;transform:translateY(0);}
 .toast.err{background:#4b1521;border-color:var(--rose);}
+
+/* Workspace structure and inference table */
+.workspace-nav{max-width:1280px;margin:auto;padding:0 28px;display:flex;gap:24px;overflow:auto;white-space:nowrap;}
+.workspace-nav a{padding:10px 0;color:var(--ink-2);text-decoration:none;font-weight:650;}
+.workspace-nav a:hover,.workspace-nav a:focus-visible{color:var(--rose);text-decoration:underline;text-underline-offset:4px;}
+.topbar-in{max-width:1280px;padding:14px 28px 5px;}
+main{max-width:1280px;padding:26px 28px 48px;gap:26px;}
+.workspace-section,#inference{scroll-margin-top:120px;}
+.inference-panel{border:1px solid var(--line);border-radius:14px;background:var(--surface);overflow:hidden;}
+.inference-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;background:#eaf1ff;padding:20px 24px;}
+.inference-head h2{font-size:29px;font-weight:740;letter-spacing:-.035em;text-transform:none;}
+.inference-head p{margin:3px 0 0;color:var(--ink-2);}
+.inference-now{padding:5px 10px;background:#fff;border:1px solid var(--line);border-radius:7px;white-space:nowrap;font-weight:650;}
+#inference-rates th,#inference-rates td{padding:11px 24px;}
+#inference-rates th{background:var(--surface-2);text-transform:none;letter-spacing:0;font-size:12px;}
+#inference-rates td:not(:first-child),#inference-rates th:not(:first-child){text-align:right;white-space:nowrap;}
+.inference-agent{display:grid;gap:2px;}
+.inference-agent strong{font-size:14px;}
+.phase-number{font-family:var(--mono);font-size:19px;font-weight:700;letter-spacing:-.035em;}
+.narrow-live{display:none;}
+.sec-head h2,.toolbar h2{font-size:19px;letter-spacing:-.02em;text-transform:none;}
+.agents-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));}
+article.agent.is-running{background:var(--surface);border-color:var(--active-line);box-shadow:inset 3px 0 var(--active-bright);}
+.ag-live,.ag-quiet{padding:7px 0;background:transparent;border:0;gap:4px;}
+.ag-live-ctx,.ag-quiet{font-family:var(--sans);}
+.ag-head .pill{letter-spacing:0;text-transform:none;}
+.ag-foot .link-chip{margin-left:auto;}
+.inst-bar{background:var(--surface);color:var(--ink);border-color:var(--line);}
+.inst-seg{border-color:var(--line);}
+.inst-k,.inst-meta,.inst-sub{color:var(--ink-2);}
+.inst-v{color:var(--ink);font-size:18px;}
+.mbar-track{background:var(--bg-2);}
+@media(max-width:640px){
+  main,.topbar-in,.workspace-nav{padding-left:14px;padding-right:14px;}
+  .workspace-nav{gap:0 15px;flex-wrap:wrap;}
+  .workspace-nav a{padding:6px 0;}
+  .inference-head{padding:14px;}
+  .inference-head h2{font-size:23px;}
+  #inference-rates th,#inference-rates td{padding:9px 8px;}
+  #inference-rates th:last-child,#inference-rates td:last-child{display:none;}
+  .inference-agent{overflow-wrap:anywhere;}
+  .narrow-live{display:block;font-size:10px;}
+  .inference-now{white-space:normal;text-align:right;}
+  .phase-number{font-size:16px;}
+}
 </style>
 </head>
 <body>
 <header class="topbar">
   <div class="topbar-in">
     <div class="brand">
-      <div class="mark" aria-hidden="true"><i></i></div>
-      <h1>Coint<em>OS</em></h1>
-      <button id="live-btn" type="button" class="live-btn warn" title="Click to pause or resume 1s polling">
+
+      <h1>CointOS</h1>
+      <button id="live-btn" type="button" class="live-btn warn" title="Pause or resume dashboard updates">
         <span id="conn-dot" class="dot pulse"></span><span id="conn-status">Connecting…</span>
       </button>
       <span id="updated-at" class="ts"></span>
@@ -635,10 +672,52 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       </span>
     </div>
   </div>
+  <nav class="workspace-nav" aria-label="Dashboard sections">
+    <a href="#inference">Inference</a><a href="#agents">Agents</a><a href="#work">Jobs &amp; sessions</a><a href="#system">System</a><a href="#activity">Activity</a>
+  </nav>
 </header>
 
 <main>
-  <!-- Compact Unified Instrument Bar -->
+  <section id="inference" class="inference-panel" aria-labelledby="inference-title">
+    <div class="inference-head">
+      <div>
+        <h2 id="inference-title">Inference</h2>
+        <p>Smoothed token rates. Prefill processes new input; decode generates output.</p>
+      </div>
+      <div id="inference-now" class="inference-now"></div>
+    </div>
+    <div id="inference-rates"></div>
+  </section>
+
+  <section id="agents" class="workspace-section">
+    <div class="sec-head">
+      <h2>Agents</h2>
+      <span id="agents-sub" class="sec-sub"></span>
+    </div>
+    <div id="cards" class="agents-grid"></div>
+  </section>
+
+  <section id="work" class="panel workspace-section">
+    <div class="toolbar">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <h2>Jobs &amp; sessions</h2>
+        <div id="eph-tabs" class="tabs" role="tablist">
+          <button type="button" class="tab active" data-tab="active">Active <span id="cnt-active" class="cnt">0</span></button>
+          <button type="button" class="tab" data-tab="jobs">Jobs <span id="cnt-jobs" class="cnt">0</span></button>
+          <button type="button" class="tab" data-tab="interactive">Interactive <span id="cnt-interactive" class="cnt">0</span></button>
+          <button type="button" class="tab" data-tab="all">All <span id="cnt-all" class="cnt">0</span></button>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <input id="eph-search" class="search-in" type="search" placeholder="Search jobs and sessions" aria-label="Search jobs and sessions">
+        <button id="eph-clear" type="button" class="xs ghost" hidden>Clear</button>
+      </div>
+    </div>
+    <div id="ephemera"></div>
+  </section>
+
+  <section id="system" class="workspace-section">
+    <div class="sec-head"><h2>System</h2></div>
   <section class="inst-bar" aria-label="Live telemetry">
     <div class="inst-seg">
       <div class="inst-top"><span class="inst-k">Local Generation</span><span id="inst-ewma" class="inst-meta">—</span></div>
@@ -658,7 +737,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       <div class="inst-row">
         <div>
           <div id="inst-gpu" class="inst-v">unavailable</div>
-          <div id="inst-gpu-sub" class="inst-sub">Thermal &amp; power</div>
+          <div id="inst-gpu-sub" class="inst-sub">Temperature and power</div>
         </div>
         <svg class="spark green" viewBox="0 0 76 24" preserveAspectRatio="none" aria-hidden="true">
           <path id="spark-gpu-area" class="spark-area" d=""></path>
@@ -672,7 +751,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       <div class="mini-bars">
         <div class="mbar-track"><div id="bar-ram" class="mbar-fill" style="width:0%"></div></div>
       </div>
-      <div id="inst-mem-sub" class="inst-sub">OS MemAvailable (not GPU headroom)</div>
+      <div id="inst-mem-sub" class="inst-sub">Available system memory</div>
     </div>
     <div class="inst-seg">
       <div class="inst-top"><span class="inst-k">Runtime</span><span id="inst-src" class="inst-meta">Sources —</span></div>
@@ -681,37 +760,8 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     </div>
   </section>
 
-  <!-- HERO: Persistent Agents -->
-  <section>
-    <div class="sec-head">
-      <h2>Agents</h2>
-      <span id="agents-sub" class="sec-sub"></span>
-    </div>
-    <div id="cards" class="agents-grid"></div>
   </section>
-
-  <!-- Active Ephemera & Sessions -->
-  <section class="panel">
-    <div class="toolbar">
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <h2>Ephemera</h2>
-        <div id="eph-tabs" class="tabs" role="tablist">
-          <button type="button" class="tab active" data-tab="active">Active <span id="cnt-active" class="cnt">0</span></button>
-          <button type="button" class="tab" data-tab="jobs">Jobs <span id="cnt-jobs" class="cnt">0</span></button>
-          <button type="button" class="tab" data-tab="interactive">Interactive <span id="cnt-interactive" class="cnt">0</span></button>
-          <button type="button" class="tab" data-tab="all">All <span id="cnt-all" class="cnt">0</span></button>
-        </div>
-      </div>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <input id="eph-search" class="search-in" type="search" placeholder="Filter ID, parent, backend…">
-        <button id="eph-clear" type="button" class="xs ghost" hidden>Clear</button>
-      </div>
-    </div>
-    <div id="ephemera"></div>
-  </section>
-
-  <!-- Secondary Operations Row: Scheduler & Hardware, Schedules, Recent Events -->
-  <div class="ops-grid">
+  <div id="activity" class="ops-grid workspace-section">
     <section class="panel">
       <div class="sec-head">
         <h2>Scheduler &amp; Runtime</h2>
@@ -903,22 +953,23 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     return s;
   }
 
+  const phaseRateHelp = 'Smoothed over completed requests. Each measured phase updates separately, with 25% weight on the new sample.';
   function fmtInstSpeed(ic, im) {
     const rates = [];
-    if (ic && ic.active && isNum(ic.active_decode_tps)) {
-      rates.push('Decode ' + fmtRate(ic.active_decode_tps) + ' (live)');
-    } else if (im && isNum(im.generation_tps_latest)) {
-      rates.push('Decode ' + fmtRate(im.generation_tps_latest) + ' (last request)');
-    }
-    if (im && isNum(im.prefill_tps_latest)) {
-      rates.push('Prefill ' + fmtRate(im.prefill_tps_latest) + ' (last request)');
-    }
+    if (im && isNum(im.prefill_tps_ewma)) rates.push('Prefill ' + fmtRate(im.prefill_tps_ewma));
+    if (im && isNum(im.generation_tps_ewma)) rates.push('Decode ' + fmtRate(im.generation_tps_ewma));
     if (rates.length) return rates.join(' · ');
-    if (ic && ic.active && isNum(ic.native_chunk_tps)) return 'Native chunk ' + fmtRate(ic.native_chunk_tps);
+    if (ic && ic.active && isNum(ic.active_decode_tps)) return 'Live decode ' + fmtRate(ic.active_decode_tps);
     if (ic && ic.active && isNum(ic.reading) && ic.reading > 0) return 'Prefilling';
     if (ic && ic.active) return 'Waiting for request timing';
-    if (im && isNum(im.generation_tps_avg)) return 'Average decode ' + fmtRate(im.generation_tps_avg);
     return 'No timing samples';
+  }
+  function fmtRequestCounts(counts) {
+    const fields = [['queued', 'queued'], ['running', 'running'], ['completed', 'completed'], ['failed', 'failed']];
+    const reported = fields.filter(([key]) => counts && isNum(counts[key]));
+    if (!reported.length) return '—';
+    return reported.filter(([key]) => counts[key] > 0)
+      .map(([key, label]) => fmtNum(counts[key]) + ' ' + label).join(' · ') || 'No requests';
   }
   function fmtInstCtx(ic, im) {
     if (ic && ic.active) {
@@ -944,13 +995,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     }
     return 'No token counts reported';
   }
-  function instCachePct(ic, im) {
-    if (ic && ic.active && isNum(ic.cache_tokens) && isNum(ic.prompt_tokens) && ic.prompt_tokens > 0) {
-      return Math.min(100, (ic.cache_tokens / ic.prompt_tokens) * 100);
-    }
-    if (im && isNum(im.cache_reuse_ratio)) return Math.min(100, im.cache_reuse_ratio * 100);
-    return null;
-  }
+
 
   function phaseClass(p) {
     if (p === 'running') return 'running';
@@ -1005,6 +1050,36 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     retryBtn.hidden = state !== 'err';
   }
 
+  function renderInference(data) {
+    const metrics = (data.metrics && data.metrics.instances) || {};
+    const telemetry = data.telemetry || {};
+    const agents = telemetry.instances || {};
+    const rows = (data.identities || []).map((identity) => {
+      const measured = metrics[identity.instance] || {};
+      const live = agents[identity.instance] || {};
+      const rate = (value) => el('span', 'phase-number', isNum(value) ? value.toFixed(1) : '—');
+      const name = el('div', 'inference-agent');
+      name.append(el('strong', '', identity.name || identity.id));
+      if (identity.backend) name.append(el('span', 'muted', identity.backend));
+      const decode = live.active && isNum(live.active_decode_tps) ? fmtRate(live.active_decode_tps) : '—';
+      const decodeCell = el('div', 'phase-cell');
+      decodeCell.append(rate(measured.generation_tps_ewma));
+      if (decode !== '—') decodeCell.append(el('span', 'narrow-live muted', decode + ' live'));
+      return [name, rate(measured.prefill_tps_ewma), decodeCell, decode];
+    });
+    const target = $('inference-rates');
+    target.title = phaseRateHelp;
+    target.replaceChildren(rows.length
+      ? makeTable(['Agent', 'Prefill · tok/s', 'Decode · tok/s', 'Live decode'], rows)
+      : el('p', 'empty', 'No agents reporting inference.'));
+    const active = telemetry.generation;
+    const now = $('inference-now');
+    const running = (data.identities || []).filter((identity) => identity.actual_phase === 'running').length;
+    const counts = [running ? running + ' running' : 'No agents running'];
+    if (active && isNum(active.queued) && active.queued > 0) counts.push(active.queued + ' queued');
+    now.textContent = counts.join(' · ');
+  }
+
   function renderInstrumentBar(data) {
     const c = data.counts || {};
     const src = c.sources || {};
@@ -1017,11 +1092,11 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
 
     // 1. Local generation: sum of each active local agent's own decode speed
     const lg = t && t.local_generation;
-    const lgTps = lg && isNum(lg.tps) ? lg.tps : (g && g.available ? 0 : null);
-    $('inst-tps').textContent = isNum(lgTps) ? fmtRate(lgTps) : 'unavailable';
+    const lgTps = lg && isNum(lg.tps) ? lg.tps : null;
+    $('inst-tps').textContent = isNum(lgTps) ? fmtRate(lgTps) : '—';
     $('inst-ewma').textContent = lg && isNum(lg.agents) ? lg.agents + ' active' : '—';
-    const qr = g && g.available && (isNum(g.queued) || isNum(g.running)) ? ' · ' + fmtNum(g.queued) + 'Q/' + fmtNum(g.running) + 'R' : '';
-    $('inst-tps-sub').textContent = 'Sum of active local agents' + qr;
+    const qr = g && g.available && (isNum(g.queued) || isNum(g.running)) ? ' · ' + fmtNum(g.queued) + ' queued · ' + fmtNum(g.running) + ' running' : '';
+    $('inst-tps-sub').textContent = 'Live decode' + qr;
     if (isNum(lgTps)) {
       tpsHist.push(lgTps);
       if (tpsHist.length > MAX_HIST) tpsHist.shift();
@@ -1046,7 +1121,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
     if (h && isNum(h.ram_used_bytes) && isNum(h.ram_total_bytes) && h.ram_total_bytes > 0) {
       $('inst-ram').textContent = fmtBytes(h.ram_used_bytes) + ' / ' + fmtBytes(h.ram_total_bytes);
       $('bar-ram').style.width = Math.min(100, (h.ram_used_bytes / h.ram_total_bytes) * 100).toFixed(1) + '%';
-      $('inst-mem-sub').textContent = 'OS MemAvailable ' + fmtBytes(h.ram_available_bytes) + ' (not GPU headroom)';
+      $('inst-mem-sub').textContent = 'OS MemAvailable ' + fmtBytes(h.ram_available_bytes);
     } else {
       $('inst-ram').textContent = 'unavailable';
       $('bar-ram').style.width = '0%';
@@ -1097,34 +1172,16 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       card.append(head);
 
       // Primary readout: prominent when running, calm single box when idle
-      const cachePct = instCachePct(ic, im);
       if (isLive) {
         const liveBox = el('div', 'ag-live');
         liveBox.append(
-          el('div', 'ag-live-rate', fmtInstSpeed(ic, im)),
           el('div', 'ag-live-ctx', fmtInstCtx(ic, im))
         );
-        if (isNum(cachePct)) {
-          const bar = el('div', 'cache-bar');
-          const fill = el('i');
-          fill.style.width = cachePct.toFixed(1) + '%';
-          bar.append(fill);
-          liveBox.append(bar);
-        }
         card.append(liveBox);
       } else {
         const quietBox = el('div', 'ag-quiet');
-        const left = el('div');
-        left.append(el('strong', '', fmtInstSpeed(ic, im)));
         const right = el('div', 'muted', fmtInstCtx(ic, im));
-        quietBox.append(left, right);
-        if (isNum(cachePct)) {
-          const bar = el('div', 'cache-bar');
-          const fill = el('i');
-          fill.style.width = cachePct.toFixed(1) + '%';
-          bar.append(fill);
-          quietBox.append(bar);
-        }
+        quietBox.append(right);
         card.append(quietBox);
       }
 
@@ -1138,7 +1195,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       if ((c.pending_deliveries || 0) > 0) fl.append(el('span', 'pill warn', c.pending_deliveries + ' pending'));
 
       const ephN = isNum(c.children) ? c.children : 0;
-      const ephLink = el('span', 'link-chip', ephN + ' ephemera');
+      const ephLink = el('button', 'xs ghost link-chip', ephN + (ephN === 1 ? ' job' : ' jobs'));
       ephLink.title = 'Filter ephemera by ' + item.id;
       ephLink.addEventListener('click', () => {
         ephTab = 'jobs';
@@ -1152,7 +1209,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       foot.append(fl, ephLink);
       card.append(foot);
 
-      // Collapsible secondary details (station, grants, Q/R/C/F, rev, compaction)
+      // Collapsible secondary details (station, grants, request counts, rev, compaction)
       const grants = item.station_grants || {};
       const mcp = (grants.mcp_servers && grants.mcp_servers.length) ? grants.mcp_servers.join(', ') : 'none';
       const det = el('details', 'ag-details');
@@ -1161,13 +1218,12 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
         if (det.open) openDetails.add(item.id);
         else openDetails.delete(item.id);
       });
-      det.append(el('summary', '', 'Details · ' + (item.station || 'no station') + (mcp !== 'none' ? ' · MCP: ' + mcp : '')));
+      det.append(el('summary', '', 'Agent details'));
       const dg = el('div', 'ag-det-grid');
-      const qrcf = ic ? [ic.queued, ic.running, ic.completed, ic.failed].map((v) => isNum(v) ? v : '—').join(' / ') : '—';
       dg.append(
-        el('div', '', 'id: ' + item.id),
+        el('div', '', 'Station ' + (item.station || '—')),
         el('div', '', 'locality: ' + (item.locality || 'unknown')),
-        el('div', '', 'Q/R/C/F: ' + qrcf),
+        el('div', '', fmtRequestCounts(ic)),
         el('div', '', 'compaction: ' + (item.compaction ? 'on' : 'off')),
         el('div', '', 'rev: ' + (isNum(item.runtime_revision) ? item.runtime_revision : '—')),
         el('div', '', 'MCP: ' + mcp)
@@ -1179,7 +1235,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       if (canControl) {
         const actions = el('div', 'ag-actions');
         const busy = inflightIds.has(item.id);
-        const viewBtn = el('button', 'primary xs', 'View TUI');
+        const viewBtn = el('button', 'primary xs', 'Open console');
         viewBtn.type = 'button';
         viewBtn.addEventListener('click', () => openViewer({ identity: item.id }));
         actions.append(viewBtn);
@@ -1306,7 +1362,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
 
     const limit = ephShowAll ? list.length : 12;
     const visible = list.slice(0, limit);
-    const headers = ['ID', 'Parent', 'State', 'Backend', 'Q/R/C/F', 'Speed', 'Age'];
+    const headers = ['ID', 'Parent', 'State', 'Backend', 'Requests', 'Speed', 'Age'];
     if (canControl) headers.push('');
 
     const rows = visible.map((c) => {
@@ -1317,9 +1373,9 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       if (actual === 'running') stateBadge.append(el('span', 'dot pulse'));
       stateBadge.append(document.createTextNode(actual));
 
-      const qrcf = ic ? [ic.queued, ic.running, ic.completed, ic.failed].map((v) => isNum(v) ? v : '—').join('/') : '—';
       const parentLabel = c.parent === '__interactive__' ? 'interactive' : (c.parent === '__standalone__' ? 'standalone' : (c.parent || 'none'));
-      const speedTxt = fmtInstSpeed(ic, im);
+      const speedCell = el('span', 'mono', fmtInstSpeed(ic, im));
+      speedCell.title = phaseRateHelp;
 
       const idCell = el('div', '');
       if (c.name || c.title) {
@@ -1337,8 +1393,8 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
         el('span', 'mono', parentLabel),
         stateBadge,
         el('span', 'mono', c.backend || 'none'),
-        el('span', 'mono muted', qrcf),
-        el('span', 'mono ' + (speedTxt === 'unavailable' ? 'muted' : ''), speedTxt === 'unavailable' ? '—' : speedTxt),
+        el('span', 'mono muted', fmtRequestCounts(ic)),
+        speedCell,
         el('span', 'mono muted', fmtAge(c.created_at, data.generated_at))
       ];
       if (canControl) {
@@ -1444,6 +1500,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
   function renderAll(data) {
     roPill.hidden = canControl;
     globalControls.hidden = !canControl;
+    renderInference(data);
     renderInstrumentBar(data);
     renderCards(data);
     renderEphemera(data);
@@ -1586,7 +1643,7 @@ dialog::backdrop{background:rgba(27,24,30,.45);backdrop-filter:blur(2px);}
       lastData = data;
       lastOkMs = Date.now();
       renderAll(data);
-      setConn('ok', 'Live · 1s');
+      setConn('ok', 'Live');
       updatedAt.textContent = new Date(lastOkMs).toLocaleTimeString();
     } catch (err) {
       setConn('err', 'Offline · retrying…');

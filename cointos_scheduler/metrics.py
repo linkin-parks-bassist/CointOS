@@ -141,11 +141,21 @@ def _average(items, key):
     return sum(values) / len(values) if values else None
 
 
+def _phase_rates(items, backend):
+    rates = dict.fromkeys(('prefill_tps', 'generation_tps'))
+    completed = sorted((item for item in items if item['state'] == 'complete' and item['backend'] == backend),
+                       key=lambda item: item['recorded_at'] or 0)
+    for item in completed:
+        for key, previous in rates.items():
+            sample = item[key]
+            if sample is not None and sample > 0:
+                rates[key] = sample if previous is None else 0.25 * sample + 0.75 * previous
+    return {key + '_ewma': value for key, value in rates.items()}
+
+
 def _aggregate(items):
     states = Counter(item['state'] for item in items)
     latest = max(items, key=lambda item: item['recorded_at'] or 0, default={})
-    latest_complete = max((item for item in items if item['state'] == 'complete'),
-                          key=lambda item: item['recorded_at'] or 0, default={})
     with_usage = [item for item in items if any(item[key] is not None for key in TOKENS)]
     latest_usage = max(with_usage, key=lambda item: item['recorded_at'] or 0, default={})
     totals = {}
@@ -162,8 +172,7 @@ def _aggregate(items):
                               sum(item['prompt_tokens'] for item in paired)) if paired else None,
         'wall_seconds_avg': _average(items, 'wall_seconds'),
         'first_output_seconds_avg': _average(items, 'first_output_seconds'),
-        'prefill_tps_latest': latest_complete.get('prefill_tps'),
-        'generation_tps_latest': latest_complete.get('generation_tps'),
+        **_phase_rates(items, latest.get('backend')),
         'generation_tps_avg': _average(items, 'generation_tps'),
         'backend': latest.get('backend'), 'location': latest.get('location'),
     }
@@ -182,7 +191,7 @@ def snapshot(root):
     totals.pop('backend')
     totals.pop('location')
     # A speed averaged across local and hosted agents means nothing; speed is reported per agent.
-    for key in ('prefill_tps_latest', 'generation_tps_latest', 'generation_tps_avg'):
+    for key in ('prefill_tps_ewma', 'generation_tps_ewma', 'generation_tps_avg'):
         totals.pop(key)
     return {'totals': totals, 'instances': {
         ident: {'instance': ident, **_aggregate(items)} for ident, items in sorted(groups.items())}}

@@ -219,6 +219,12 @@ class MetricsSnapshotTests(unittest.TestCase):
         s4['recorded_at'] = 1030.0
         self.persist('inf-4', s4)
 
+        with store.transaction(self.root) as db:
+            for ident, tokens in [('inf-1', 50), ('inf-2', 0)]:
+                sample = store.get(db, 'metrics', ident)
+                sample.update(native_prefill_tokens=tokens, native_prefill_seconds=0.1)
+                store.put(db, 'metrics', ident, sample)
+
         snap = metrics.snapshot(self.root)
         self.assertEqual(snap['totals']['requests'], 4)
         self.assertEqual(snap['totals']['completed'], 2)
@@ -229,6 +235,8 @@ class MetricsSnapshotTests(unittest.TestCase):
         self.assertAlmostEqual(snap['totals']['cache_reuse_ratio'], 200 / 400)
 
         alpha = snap['instances']['run-alpha']
+        self.assertAlmostEqual(alpha['prefill_tps_ewma'], 500.0)
+        self.assertAlmostEqual(alpha['generation_tps_ewma'], 0.75 * 40 / 1.8 + 0.25 * 60 / 3.6)
         self.assertEqual(alpha['backend'], 'local-qwen')
         self.assertEqual(alpha['location'], 'local')
         self.assertEqual(alpha['requests'], 3)
