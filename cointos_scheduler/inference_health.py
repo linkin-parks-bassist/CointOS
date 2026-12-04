@@ -5,7 +5,12 @@ from . import store
 
 def category(error):
     text = str(error).lower()
-    if any(term in text for term in ('model unavailable', 'model not found', 'model_not_found', 'unknown model', 'providermodelnotfound')):
+    if any(term in text for term in (
+        'model unavailable', 'model not found', 'model_not_found',
+        'unknown model', 'providermodelnotfound',
+        'model_not_available_for_integrator', 'model_not_available',
+        'model is not available', 'model_not_supported', 'model is not supported',
+    )):
         return 'model_unavailable'
     if any(term in text for term in ('unauthorized', 'authentication', 'invalid api key', 'permission denied', 'access denied',
                                      'sign-in has expired', 'sign in has expired', 'sign-in was revoked',

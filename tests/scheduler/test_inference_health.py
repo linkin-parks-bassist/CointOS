@@ -113,3 +113,28 @@ def test_explicit_provider_schema_rejection_is_terminal_but_transport_errors_ret
                 assert store.events(db, owner='job')[0]['data']['retrying'] is False
     for error in ('HTTP 400', 'HTTP 429 rate limit', 'HTTP 503', 'connection reset by peer'):
         assert health.category(error) == 'inference_error'
+
+
+def test_integrator_model_unavailability_overrides_invalid_request_wrapper():
+    errors = [
+        {
+            'type': 'provider.invalid-request',
+            'status': 400,
+            'message': 'The requested model is not available for integrator "opencode". Verify the correct Copilot-Integration-Id header is being sent.',
+            'response': {
+                'body': '{"error":{"message":"The requested model is not available for integrator \\"opencode\\".","code":"model_not_available_for_integrator","param":"model","type":"invalid_request_error"}}'
+            },
+        },
+        'provider.invalid-request: model_not_supported for this endpoint',
+    ]
+    for error in errors:
+        assert health.category(error) == 'model_unavailable'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(tmp)
+            with store.transaction(root) as db:
+                assert health.failure(db, {'id': 'job', 'backend': 'github-copilot/gpt-5.4-nano'}, {'id': 'input'}, error)
+                event = store.events(db, owner='job')[0]
+                assert event['data']['reason'] == 'model_unavailable'
+                assert event['data']['retrying'] is False
+            advertised = health.advertised(root, {'github-copilot/gpt-5.4-nano': {'location': 'hosted'}})
+            assert advertised['github-copilot/gpt-5.4-nano']['available'] is False

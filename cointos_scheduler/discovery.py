@@ -7,8 +7,15 @@ from pathlib import Path
 import sqlite3
 import subprocess
 from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 DEFAULT_EXCLUDE_PROVIDERS = ('cointos', 'runtime', 'runtime-local')
+COPILOT_MODELS_URL = 'https://api.githubcopilot.com/models'
+
+
+class _NoCredentialRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def default_xdg():
@@ -49,6 +56,56 @@ def _provider_location(provider_id, provider_cfg):
         if _is_loopback(settings.get('baseURL') or settings.get('base_url')):
             return 'local'
     return 'hosted'
+
+
+def copilot_integrator_models(source_db, provider_cfg=None, *, timeout=5.0):
+    """Return model IDs enabled for integrator 'opencode', or None if unavailable."""
+    row = _selected_row(_credential_rows(source_db, 'github-copilot')) if source_db else None
+    if not row:
+        return None
+    try:
+        credential = json.loads(row['value'])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(credential, dict):
+        return None
+    token = credential.get('refresh') or credential.get('access')
+    if not isinstance(token, str) or not token:
+        return None
+    url = COPILOT_MODELS_URL
+    if isinstance(provider_cfg, dict):
+        settings = provider_cfg.get('settings') or provider_cfg.get('options') or {}
+        base = settings.get('baseURL') or settings.get('base_url') if isinstance(settings, dict) else None
+        if isinstance(base, str) and base:
+            if urlparse(base).scheme != 'https':
+                return None
+            url = base.rstrip('/') + '/models'
+    request = Request(url, headers={
+        'Authorization': f'Bearer {token}',
+        'Copilot-Integration-Id': 'opencode',
+        'Editor-Version': 'opencode',
+        'Accept': 'application/json',
+    })
+    try:
+        with build_opener(_NoCredentialRedirects()).open(request, timeout=timeout) as response:
+            payload = json.load(response)
+    except (OSError, ValueError, TypeError):
+        return None
+    items = payload.get('data') if isinstance(payload, dict) else payload
+    if not isinstance(items, list) or not items:
+        return None
+    allowed = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get('id')
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        policy = item.get('policy')
+        if isinstance(policy, dict) and policy.get('state') not in (None, 'enabled'):
+            continue
+        allowed.add(model_id)
+    return allowed or None
 
 
 def discover_opencode(config):
@@ -123,6 +180,21 @@ def discover_opencode(config):
         if isinstance(provider_cfg, dict):
             entry['provider_config'] = provider_cfg
         discovered[f'{provider}/{model_id}'] = entry
+    if (
+        opts.get('verify_copilot_models', True)
+        and any(entry['provider'] == 'github-copilot' for entry in discovered.values())
+    ):
+        allowed_copilot = copilot_integrator_models(
+            source_db,
+            custom_providers.get('github-copilot'),
+            timeout=min(float(opts.get('timeout', 15)), 5.0),
+        )
+        if allowed_copilot is not None:
+            discovered = {
+                name: entry
+                for name, entry in discovered.items()
+                if entry['provider'] != 'github-copilot' or entry['model'] in allowed_copilot
+            }
     return discovered
 
 

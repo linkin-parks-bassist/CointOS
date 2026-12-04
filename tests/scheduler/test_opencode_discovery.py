@@ -400,6 +400,93 @@ class OpencodeDiscoveryTests(unittest.TestCase):
         self.assertNotIn('providers', cfg)
         self.assertEqual(worker.session_model(config, instance), {'providerID': 'github-copilot', 'id': 'gemini-4-neon'})
 
+    def test_discover_filters_copilot_models_to_opencode_integrator_catalog(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / 'opencode'
+            fake_bin.write_text('#!/bin/sh\n')
+            data_home = root / 'data'
+            db_path = data_home / 'opencode/opencode.db'
+            db_path.parent.mkdir(parents=True)
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                'CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, '
+                'value text NOT NULL, connector_id text, method_id text, active integer, '
+                'time_created integer NOT NULL, time_updated integer NOT NULL)'
+            )
+            conn.execute(
+                "INSERT INTO credential VALUES ('c1','github-copilot','OAuth',?,NULL,NULL,1,1,10)",
+                (json.dumps({'type': 'oauth', 'refresh': 'tok-secret', 'access': 'tok-secret'}),),
+            )
+            conn.commit()
+            conn.close()
+
+            fake_out = '\n'.join([
+                'github-copilot/gpt-5.4-nano',
+                'github-copilot/claude-fable-5',
+                'github-copilot/mai-code-2-flash',
+                'github-copilot/gemini-4-neon',
+                'github-copilot/unconfigured-model',
+                'opencode-go/deepseek-v4.1-flash',
+            ])
+            config = {
+                'opencode_discovery': {
+                    'binary': str(fake_bin),
+                    'xdg_config_home': str(root / 'config'),
+                    'xdg_data_home': str(data_home),
+                },
+                'backends': {},
+            }
+            fake_proc = type('Proc', (), {'returncode': 0, 'stdout': fake_out})()
+            captured = {}
+
+            class FakeOpener:
+                def open(self, req, timeout=None):
+                    captured['url'] = req.full_url
+                    captured['headers'] = {k.lower(): v for k, v in req.header_items()}
+                    captured['timeout'] = timeout
+                    payload = json.dumps({'data': [
+                        {'id': 'mai-code-2-flash', 'policy': {'state': 'enabled'}},
+                        {'id': 'gemini-4-neon', 'policy': None},
+                        {'id': 'unconfigured-model', 'policy': {'state': 'unconfigured'}},
+                    ]}).encode('utf-8')
+                    return io.BytesIO(payload)
+
+            with patch.object(discovery.subprocess, 'run', return_value=fake_proc), \
+                 patch.object(discovery, 'build_opener', return_value=FakeOpener()):
+                summary = discovery.merge_discovered(config)
+
+            self.assertEqual(captured['url'], discovery.COPILOT_MODELS_URL)
+            self.assertEqual(captured['headers']['copilot-integration-id'], 'opencode')
+            self.assertEqual(captured['headers']['authorization'], 'Bearer tok-secret')
+            self.assertIn('github-copilot/mai-code-2-flash', config['backends'])
+            self.assertIn('github-copilot/gemini-4-neon', config['backends'])
+            self.assertIn('opencode-go/deepseek-v4.1-flash', config['backends'])
+            self.assertNotIn('github-copilot/gpt-5.4-nano', config['backends'])
+            self.assertNotIn('github-copilot/claude-fable-5', config['backends'])
+            self.assertNotIn('github-copilot/unconfigured-model', config['backends'])
+            self.assertEqual(summary['discovered'], 3)
+
+            # Live check failures fail open instead of wiping discovered Copilot backends.
+            class FailingOpener:
+                def open(self, req, timeout=None):
+                    raise OSError('offline')
+
+            with patch.object(discovery.subprocess, 'run', return_value=fake_proc), \
+                 patch.object(discovery, 'build_opener', return_value=FailingOpener()):
+                discovery.merge_discovered(config)
+            self.assertIn('github-copilot/gpt-5.4-nano', config['backends'])
+            self.assertIn('github-copilot/mai-code-2-flash', config['backends'])
+
+            # Explicit opt-out skips the live integrator query.
+            config['opencode_discovery']['verify_copilot_models'] = False
+            with patch.object(discovery.subprocess, 'run', return_value=fake_proc), \
+                 patch.object(discovery, 'copilot_integrator_models') as probe:
+                discovery.merge_discovered(config)
+            probe.assert_not_called()
+            self.assertIn('github-copilot/gpt-5.4-nano', config['backends'])
+
 
 if __name__ == '__main__':
     unittest.main()
