@@ -732,8 +732,14 @@ class HealthSidecarTests(unittest.TestCase):
                      {'workingset_refault_file': 120, 'compact_stall': 12},
                  ])), \
                  patch.object(health_sidecar, 'read_process_io', side_effect=rec('io', [
-                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 100}}},
-                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 2100}}},
+                     {'samples': {
+                         42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 100, 'write_bytes': 0},
+                         43: {'start_ticks': 6, 'ppid': 1, 'comm': 'curl', 'read_bytes': 0, 'write_bytes': 1000},
+                     }},
+                     {'samples': {
+                         42: {'start_ticks': 5, 'ppid': 1, 'comm': 'grep', 'read_bytes': 2100, 'write_bytes': 0},
+                         43: {'start_ticks': 6, 'ppid': 1, 'comm': 'curl', 'read_bytes': 0, 'write_bytes': 21000},
+                     }},
                  ])), \
                  patch.object(health_sidecar, 'read_halogen_kfd_snapshot', return_value={
                      'halogen': [{'pid': 99, 'rss_file_gib': 51.0, 'kfd_evicted_ms': 1234}],
@@ -769,6 +775,8 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(details['vmstat_interval_seconds'], 1.0)
             self.assertEqual(details['process_io']['top_readers'][0]['pid'], 42)
             self.assertEqual(details['process_io']['top_readers'][0]['read_bytes_delta'], 2000)
+            self.assertEqual(details['process_io']['top_writers'][0]['pid'], 43)
+            self.assertEqual(details['process_io']['top_writers'][0]['write_bytes_delta'], 20000)
 
     def test_psi_watcher_does_not_take_posttrigger_zones_without_real_stall(self):
         for ready in ([], [(999, health_sidecar.select.POLLPRI)]):

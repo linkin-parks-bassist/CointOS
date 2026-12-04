@@ -16,7 +16,7 @@ class PressureProcessIO(unittest.TestCase):
                 # stat suffix starts at field 3; starttime is field 22.
                 fields = ['R', '7'] + ['0'] * 17 + ['123']
                 (base / 'stat').write_text(f'{pid} (scan (worker)) ' + ' '.join(fields))
-                (base / 'io').write_text('rchar: 99999\nread_bytes: 1024\n')
+                (base / 'io').write_text('rchar: 99999\nread_bytes: 1024\nwrite_bytes: 4096\n')
                 (base / 'cgroup').write_text('0::/test\n')
             cgroup = proc / 'groups' / 'test'
             cgroup.mkdir(parents=True)
@@ -44,7 +44,7 @@ class PressureProcessIO(unittest.TestCase):
             self.assertEqual(snapshot['skipped'], 1)
             self.assertEqual(snapshot['samples'][10], {
                 'start_ticks': 123, 'ppid': 7, 'comm': 'scan (worker)', 'read_bytes': 1024,
-                'major_faults': 0, 'cgroup': '/test',
+                'write_bytes': 4096, 'major_faults': 0, 'cgroup': '/test',
             })
             capped = read_process_io(proc, limit=2)
             self.assertEqual(capped['examined'], 2)
@@ -165,6 +165,46 @@ class PressureProcessIO(unittest.TestCase):
         self.assertEqual(process_io_evidence(before, after, 0)['process_io']['top_readers'], [])
         before['skipped'] = 1
         self.assertTrue(process_io_evidence(before, after, 2)['process_io']['partial'])
+
+    def test_top_writers_rank_cap_and_reject_negative_write_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            fields = ['S', '1'] + ['0'] * 17 + ['77']
+            good = proc / '10'
+            good.mkdir()
+            (good / 'stat').write_text('10 (curl) ' + ' '.join(fields))
+            (good / 'io').write_text('read_bytes: 0\nwrite_bytes: 2048\n')
+            (good / 'cgroup').write_text('0::/download.service\n')
+            bad = proc / '11'
+            bad.mkdir()
+            (bad / 'stat').write_text('11 (curl) ' + ' '.join(fields))
+            (bad / 'io').write_text('read_bytes: 512\nwrite_bytes: -1\n')
+            (bad / 'cgroup').write_text('0::/download.service\n')
+            snapshot = read_process_io(proc, cgroup_limit=0)
+            self.assertEqual(snapshot['samples'][10]['write_bytes'], 2048)
+            self.assertNotIn('read_bytes', snapshot['samples'][11])
+            self.assertNotIn('write_bytes', snapshot['samples'][11])
+            self.assertEqual(snapshot['io_skipped'], 1)
+
+        def row(value, start=1):
+            return {
+                'start_ticks': start, 'ppid': 7, 'comm': 'curl',
+                'read_bytes': 0, 'write_bytes': value, 'cgroup': '/download.service',
+            }
+        before = {'samples': {pid: row(100) for pid in range(10)}}
+        after = {'samples': {pid: row(100 + pid * 1000) for pid in range(10)}}
+        after['samples'][1] = row(999999, start=2)  # Reused PID.
+        after['samples'][2] = row(1)  # Reset counter.
+        del after['samples'][3]  # Exited process.
+        after['samples'][20] = row(999999)  # No baseline.
+        evidence = process_io_evidence(before, after, 2)['process_io']
+        writers = evidence['top_writers']
+        self.assertEqual(evidence['top_readers'], [])
+        self.assertEqual([w['pid'] for w in writers], [9, 8, 7, 6, 5])
+        self.assertEqual(writers[0]['write_bytes_delta'], 9000)
+        self.assertEqual(writers[0]['write_bytes_per_second'], 4500)
+        self.assertEqual(writers[0]['cgroup'], '/download.service')
+        self.assertEqual(process_io_evidence(before, after, 0)['process_io']['top_writers'], [])
 
     def test_search_policy_remains_narrow_and_does_not_treat_head_as_a_bound(self):
         policy = (Path(__file__).resolve().parents[2] / 'templates/coordinator.md').read_text()

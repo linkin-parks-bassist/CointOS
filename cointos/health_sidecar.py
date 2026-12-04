@@ -462,10 +462,16 @@ def read_process_io(
                 try:
                     counters = dict(line.split(":", 1) for line in
                                     (base / "io").read_text(encoding="ascii").splitlines())
-                    read_bytes = int(counters["read_bytes"])
-                    if read_bytes < 0:
-                        raise ValueError("negative I/O counter")
-                    sample["read_bytes"] = read_bytes
+                    parsed_io = {}
+                    for io_key in ("read_bytes", "write_bytes"):
+                        if io_key in counters:
+                            value = int(counters[io_key])
+                            if value < 0:
+                                raise ValueError("negative I/O counter")
+                            parsed_io[io_key] = value
+                    if not parsed_io:
+                        raise KeyError("read_bytes")
+                    sample.update(parsed_io)
                 except (OSError, ValueError, KeyError):
                     # Kernel workers and other UIDs can expose stat but deny io.
                     io_skipped += 1
@@ -540,6 +546,7 @@ def read_cgroup_pressure(base: Path) -> dict[str, int]:
 def process_io_evidence(before: dict, after: dict, elapsed: float) -> dict:
     """Rank I/O and faults independently; unavailable counters never imply zero."""
     readers = []
+    writers = []
     faulters = []
     groups = []
     if elapsed > 0:
@@ -555,6 +562,7 @@ def process_io_evidence(before: dict, after: dict, elapsed: float) -> dict:
                 identity["cgroup"] = current["cgroup"]
             for key, ranked, delta_key, rate_key in (
                 ("read_bytes", readers, "read_bytes_delta", "read_bytes_per_second"),
+                ("write_bytes", writers, "write_bytes_delta", "write_bytes_per_second"),
                 ("major_faults", faulters, "major_faults_delta", "major_faults_per_second"),
             ):
                 if key in current and key in previous:
@@ -573,12 +581,14 @@ def process_io_evidence(before: dict, after: dict, elapsed: float) -> dict:
             if any(delta.values()):
                 groups.append({"cgroup": group, "delta": delta})
     readers.sort(key=lambda item: item["read_bytes_delta"], reverse=True)
+    writers.sort(key=lambda item: item["write_bytes_delta"], reverse=True)
     faulters.sort(key=lambda item: item["major_faults_delta"], reverse=True)
     groups.sort(key=lambda item: item["delta"].get("full_total_us", 0), reverse=True)
     return {
         "process_io": {
             "interval_seconds": round(max(0.0, elapsed), 6),
             "top_readers": readers[:5],
+            "top_writers": writers[:5],
             "top_major_faulters": faulters[:5],
             "cgroup_deltas": groups[:5],
             "examined_before": before.get("examined", 0),
