@@ -3075,6 +3075,22 @@ class HealthSidecar:
                     except OSError:
                         pass
 
+    def _open_tool_call_running(self, owner: str) -> bool:
+        """True when the owner's worker is inside a tool call bounded by its own timeout."""
+        now = time.time()
+        try:
+            conn = sqlite3.connect(f"file:{self.runtime_db}?mode=ro", uri=True, timeout=5)
+            try:
+                call = _open_tool_call(conn, owner, since=now - 900.0)
+            finally:
+                conn.close()
+        except Exception:
+            return False
+        if call is None:
+            return False
+        started_at, timeout = call
+        return timeout is not None and (now - started_at) < timeout
+
     def handle_runtime_event(self, payload: dict) -> None:
         """Consume content-free failure facts even when no input is running."""
         seq = payload.get("seq")
@@ -3090,6 +3106,13 @@ class HealthSidecar:
             if reason not in {"context_limit", "model_unavailable", "access_refused", "invalid_request", "inference_error", "no_native_progress"}:
                 reason = "native_failure"
             owner = str(payload.get("owner", "unknown"))
+            # The worker watchdog cannot see that a long declared tool call is
+            # still executing; treat its bounded silence as activity, not a wedge.
+            suppress_tool_call = (
+                kind == "inference.stalled"
+                and reason == "no_native_progress"
+                and self._open_tool_call_running(owner)
+            )
             if kind == "request.failed" and data.get("retrying") is False and not self.dry_run:
                 # This is the final worker decision after bounded recovery/fallback,
                 # unlike the earlier native.error observation. No model is needed
@@ -3112,7 +3135,9 @@ class HealthSidecar:
                 if not duplicate:
                     seen[failure_key] = now
                 self._state["runtime_failures"] = seen
-            if duplicate:
+            if suppress_tool_call:
+                LOG.info("Suppressed inference.stalled alert for %s: declared tool call still running.", owner)
+            elif duplicate:
                 LOG.info("Suppressed duplicate runtime failure alert for %s within %.0fs.",
                          failure_key, RUNTIME_FAILURE_SUPPRESS_SECONDS)
             else:

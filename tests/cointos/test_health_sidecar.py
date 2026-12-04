@@ -3,6 +3,7 @@ import json
 import io
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -863,6 +864,40 @@ class HealthSidecarTests(unittest.TestCase):
                 {h['request_id'] for h in hanging},
                 {'req_tool_expired', 'req_tool_no_timeout', 'req_tool_done'},
             )
+
+    def test_inference_stalled_event_is_suppressed_while_declared_tool_call_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            started = time.time() - 100.0
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_tool', 'output',
+                 json.dumps({'output': {'type': 'session.tool.called', 'data': {
+                     'id': 'call_sleep', 'input': {'command': 'sleep 330', 'timeout': 400000}}}}), started),
+            )
+            conn.commit()
+            conn.close()
+
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True, runtime_db=rt_db)
+            emitted = []
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))):
+                sidecar.handle_runtime_event({
+                    'seq': 1, 'kind': 'inference.stalled', 'owner': 'inst_tool',
+                    'data': {'id': 'job', 'backend': 'opencode-go/x', 'reason': 'no_native_progress'},
+                })
+                self.assertEqual(emitted, [])
+                sidecar.handle_runtime_event({
+                    'seq': 2, 'kind': 'inference.stalled', 'owner': 'inst_idle',
+                    'data': {'id': 'job2', 'backend': 'opencode-go/x', 'reason': 'no_native_progress'},
+                })
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0][0][0], 'inference.failure')
 
     def test_psi_stall_delta_filters_spurious_initial_wakeup(self):
         baseline_txt = (
