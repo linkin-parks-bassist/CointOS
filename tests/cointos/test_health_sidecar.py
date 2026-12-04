@@ -794,6 +794,103 @@ class HealthSidecarTests(unittest.TestCase):
                 kfd_snap.assert_not_called()
                 emit.assert_not_called()
 
+    def test_psi_watcher_retains_previous_baseline_across_poll_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            with patch.object(health_sidecar, 'STOP_EVENT') as stop, \
+                 patch.object(health_sidecar.os, 'open', return_value=999), \
+                 patch.object(health_sidecar.os, 'write'), \
+                 patch.object(health_sidecar.os, 'close'), \
+                 patch.object(health_sidecar.select, 'poll') as poll, \
+                 patch.object(Path, 'read_text', side_effect=[
+                     'some total=1000000',   # startup
+                     'some total=5000000',   # after idle poll 0 (4s of earlier drift)
+                     'some total=5400000',   # after idle poll 1 (400ms stall started mid-window)
+                     'some total=5650000',   # POLLPRI 0.3s into poll 2 (+650ms since poll 1 start)
+                 ]), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'read_pressure_zones', side_effect=[
+                     {'zones': [{'free': 2000}]},  # poll 0 before
+                     {'zones': [{'free': 1000}]},  # poll 1 before (pre-stall)
+                     {'zones': [{'free': 950}]},   # poll 2 before (mid/post-stall)
+                     {'zones': [{'free': 940}]},   # poll 2 after
+                 ]), \
+                 patch.object(health_sidecar, 'read_pressure_buddyinfo', side_effect=[
+                     {'zones': [{'zone': 'Normal', 'orders': [10, 5]}]},
+                     {'zones': [{'zone': 'Normal', 'orders': [10, 4]}]},
+                     {'zones': [{'zone': 'Normal', 'orders': [10, 0]}]},
+                     {'zones': [{'zone': 'Normal', 'orders': [10, 0]}]},
+                 ]), \
+                 patch.object(health_sidecar, 'read_pressure_vmstat', side_effect=[
+                     {'compact_stall': 5},    # poll 0 before
+                     {'compact_stall': 10},   # poll 1 before (pre-stall)
+                     {'compact_stall': 50},   # poll 2 before (after burst)
+                     {'compact_stall': 55},   # poll 2 after
+                 ]), \
+                 patch.object(health_sidecar, 'read_process_io', side_effect=[
+                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'rg', 'read_bytes': 0}}},
+                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'rg', 'read_bytes': 100}}},
+                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'rg', 'read_bytes': 500000100}}},
+                     {'samples': {42: {'start_ticks': 5, 'ppid': 1, 'comm': 'rg', 'read_bytes': 500000100}}},
+                 ]), \
+                 patch.object(health_sidecar, 'read_halogen_kfd_snapshot', return_value={}), \
+                 patch.object(health_sidecar.time, 'monotonic', side_effect=[
+                     10.0, 10.0,   # poll 0 vm_started, io_started
+                     12.0, 12.0,   # poll 1 vm_started, io_started
+                     14.0, 14.0,   # poll 2 vm_started, io_started
+                     14.3,         # poll 2 wakeup now_mono
+                     14.3, 14.3,   # poll 2 vm_after, io_after
+                 ]), \
+                 patch.object(sc, 'emit') as emit:
+                stop.is_set.side_effect = [False, False, False, False, True, True]
+                poll.return_value.poll.side_effect = [
+                    [],
+                    [],
+                    [(999, health_sidecar.select.POLLPRI)],
+                ]
+                sc.watch_memory_psi()
+            emit.assert_called_once()
+            details = emit.call_args.args[-1]
+            self.assertEqual(details['stall_delta_ms'], 650.0)
+            self.assertEqual(details['zone_watermarks']['before'], {'zones': [{'free': 1000}]})
+            self.assertEqual(details['zone_watermarks']['after'], {'zones': [{'free': 940}]})
+            self.assertEqual(details['buddyinfo']['before'], {'zones': [{'zone': 'Normal', 'orders': [10, 4]}]})
+            self.assertEqual(details['vmstat_delta'], {'compact_stall': 45})
+            self.assertEqual(details['vmstat_interval_seconds'], 2.3)
+            self.assertEqual(details['process_io']['top_readers'][0]['read_bytes_delta'], 500000000)
+
+    def test_psi_watcher_suppresses_spurious_pollpri_after_prior_idle_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            with patch.object(health_sidecar, 'STOP_EVENT') as stop, \
+                 patch.object(health_sidecar.os, 'open', return_value=999), \
+                 patch.object(health_sidecar.os, 'write'), \
+                 patch.object(health_sidecar.os, 'close'), \
+                 patch.object(health_sidecar.select, 'poll') as poll, \
+                 patch.object(Path, 'read_text', side_effect=[
+                     'some total=1000000',   # startup
+                     'some total=5000000',   # idle poll 0 accumulated earlier drift
+                     'some total=5000000',   # idle poll 1 quiet
+                     'some total=5000049',   # spurious POLLPRI (+49 us)
+                 ]), \
+                 patch.object(health_sidecar, 'read_pressure_vmstat', return_value={}), \
+                 patch.object(health_sidecar, 'read_process_io', return_value={}), \
+                 patch.object(health_sidecar, 'read_pressure_zones', return_value={}), \
+                 patch.object(health_sidecar, 'read_pressure_buddyinfo', return_value={}), \
+                 patch.object(health_sidecar, 'read_halogen_kfd_snapshot', return_value={}), \
+                 patch.object(health_sidecar.time, 'monotonic', side_effect=[
+                     10.0, 10.0, 12.0, 12.0, 14.0, 14.0, 14.2,
+                 ]), \
+                 patch.object(sc, 'emit') as emit:
+                stop.is_set.side_effect = [False, False, False, False, True, True]
+                poll.return_value.poll.side_effect = [
+                    [],
+                    [],
+                    [(999, health_sidecar.select.POLLPRI)],
+                ]
+                sc.watch_memory_psi()
+            emit.assert_not_called()
+
     def test_outage_alert_bypasses_advisory_global_spawn_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             sc = health_sidecar.HealthSidecar(

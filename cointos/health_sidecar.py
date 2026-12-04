@@ -2509,6 +2509,7 @@ class HealthSidecar:
         psi_path = "/proc/pressure/memory"
         if not os.path.exists(psi_path):
             return
+        window_s = PSI_WINDOW_US / 1_000_000.0
         while not STOP_EVENT.is_set():
             fd = -1
             try:
@@ -2520,20 +2521,36 @@ class HealthSidecar:
                 os.write(fd, f"some {PSI_STALL_THRESHOLD_US} {PSI_WINDOW_US}\x00".encode("ascii"))
                 poller = select.poll()
                 poller.register(fd, select.POLLPRI)
+                prev_baseline = None
                 while not STOP_EVENT.is_set():
                     # Refresh immediately before waiting so an alert has a recent
                     # baseline rather than boot totals or post-recovery guesses.
                     # Capture fast single-file zone/buddy baselines before slower
                     # process scanning so an immediate POLLPRI wakeup still brackets
-                    # the baseline window.
+                    # the baseline window. Retain the immediately preceding poll's
+                    # baseline so a stall straddling the 2s poll timeout does not
+                    # collapse evidence into a short post-stall tail, and refresh
+                    # last_total on idle polls so stall_delta_ms reflects this
+                    # window rather than hours of prior sub-threshold stalls.
                     vm_before = read_pressure_vmstat()
                     vm_started = time.monotonic()
                     zones_before = read_pressure_zones()
                     buddy_before = read_pressure_buddyinfo()
                     io_before = read_process_io()
                     io_started = time.monotonic()
+                    curr_baseline = (
+                        vm_before, vm_started, zones_before, buddy_before,
+                        io_before, io_started, last_total,
+                    )
                     ready = poller.poll(2000)
                     if not ready:
+                        prev_baseline = curr_baseline
+                        try:
+                            cur_idle = parse_psi_some_total(Path(psi_path).read_text(encoding="utf-8"))
+                            if cur_idle is not None:
+                                last_total = cur_idle
+                        except OSError:
+                            pass
                         continue
                     for _rfd, ev_mask in ready:
                         if ev_mask & select.POLLPRI:
@@ -2541,7 +2558,20 @@ class HealthSidecar:
                                 psi_txt = Path(psi_path).read_text(encoding="utf-8").strip()
                             except OSError:
                                 psi_txt = ""
-                            triggered, last_total, delta_us = check_psi_stall_delta(last_total, psi_txt)
+                            baseline = curr_baseline
+                            if prev_baseline is not None:
+                                now_mono = time.monotonic()
+                                if (
+                                    (now_mono - vm_started) < window_s
+                                    and (now_mono - prev_baseline[1]) <= (window_s * 3.0)
+                                ):
+                                    baseline = prev_baseline
+                            (
+                                base_vm, base_vm_started, base_zones, base_buddy,
+                                base_io, base_io_started, base_psi_total,
+                            ) = baseline
+                            triggered, last_total, delta_us = check_psi_stall_delta(base_psi_total, psi_txt)
+                            prev_baseline = None
                             if not triggered:
                                 LOG.debug(
                                     "Ignoring spurious PSI POLLPRI (delta=%sus < %sus).",
@@ -2563,20 +2593,20 @@ class HealthSidecar:
                                 if key in mem:
                                     details[field] = round(mem[key] / (1024 * 1024), 2)
                             details["zone_watermarks"] = {
-                                "before": zones_before, "after": zones_after,
+                                "before": base_zones, "after": zones_after,
                             }
                             details["buddyinfo"] = {
-                                "before": buddy_before, "after": buddy_after,
+                                "before": base_buddy, "after": buddy_after,
                             }
                             if delta_us is not None:
                                 details["stall_delta_ms"] = round(delta_us / 1000.0, 1)
                             vm_after = read_pressure_vmstat()
                             details.update(pressure_vmstat_evidence(
-                                vm_before, vm_after, time.monotonic() - vm_started,
+                                base_vm, vm_after, time.monotonic() - base_vm_started,
                             ))
                             io_after = read_process_io()
                             details.update(process_io_evidence(
-                                io_before, io_after, time.monotonic() - io_started,
+                                base_io, io_after, time.monotonic() - base_io_started,
                             ))
                             details["kfd_memory"] = read_halogen_kfd_snapshot()
                             self.emit(
