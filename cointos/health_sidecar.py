@@ -1177,7 +1177,11 @@ def check_stuck_deliveries(events_db: Path) -> list[dict]:
 
 
 def _open_tool_call(
-    conn: sqlite3.Connection, instance: str, *, since: float
+    conn: sqlite3.Connection,
+    instance: str,
+    *,
+    since: float,
+    until: float | None = None,
 ) -> tuple[float, float | None] | None:
     """Return `(started_at, timeout_seconds)` for a tool call still running for `instance`.
 
@@ -1188,17 +1192,26 @@ def _open_tool_call(
     the worker is doing exactly the work it was asked to do. An open call is
     active work only up to the timeout the caller declared; the harness ends
     the call at that bound, so a genuinely wedged tool still alerts afterwards.
+
+    `until` bounds the evidence to the instant the probe decided to evaluate.
+    A slow probe captures `now` and then scans for many seconds; without the
+    upper bound it can read calls that started and finished after `now`,
+    conclude the still-open benchmark call had returned, and flag live work.
     """
     pending: dict[str, tuple[float, float | None]] = {}
+    query = (
+        "SELECT at, json_extract(body, '$.output.type'), "
+        "json_extract(body, '$.output.data.id'), "
+        "json_extract(body, '$.output.data.input.timeout') "
+        "FROM events WHERE owner=? AND kind='output' AND at>=? "
+    )
+    params: list[object] = [instance, since]
+    if until is not None:
+        query += "AND at<=? "
+        params.append(until)
+    query += "ORDER BY seq DESC LIMIT 4000"
     try:
-        rows = conn.execute(
-            "SELECT at, json_extract(body, '$.output.type'), "
-            "json_extract(body, '$.output.data.id'), "
-            "json_extract(body, '$.output.data.input.timeout') "
-            "FROM events WHERE owner=? AND kind='output' AND at>=? "
-            "ORDER BY seq DESC LIMIT 4000",
-            (instance, since),
-        ).fetchall()
+        rows = conn.execute(query, params).fetchall()
     except sqlite3.OperationalError:
         return None
     rows.reverse()
@@ -1216,7 +1229,7 @@ def _open_tool_call(
 
 
 def _recent_inference_chunks_by_instance(
-    conn: sqlite3.Connection, *, cutoff: float
+    conn: sqlite3.Connection, *, cutoff: float, until: float | None = None
 ) -> dict[str, float]:
     """Return latest `chunk` event timestamp per instance for chunks at or after `cutoff`.
 
@@ -1236,6 +1249,8 @@ def _recent_inference_chunks_by_instance(
             at_f = float(at)
             if at_f < cutoff - 60.0:
                 break
+            if until is not None and at_f > until:
+                continue
             if at_f < cutoff:
                 continue
             if isinstance(owner, str) and owner and owner not in latest_by_inf:
@@ -1262,7 +1277,7 @@ def _recent_inference_chunks_by_instance(
 
 
 def _recent_completed_metrics_by_instance(
-    conn: sqlite3.Connection, *, cutoff: float
+    conn: sqlite3.Connection, *, cutoff: float, until: float | None = None
 ) -> dict[str, float]:
     """Return latest `recorded_at` per instance for completed inference metrics at or after `cutoff`.
 
@@ -1272,19 +1287,23 @@ def _recent_completed_metrics_by_instance(
     progress so failed or uncertain loops still alert.
     """
     latest_by_instance: dict[str, float] = {}
+    query = (
+        "SELECT json_extract(body, '$.instance'), "
+        "MAX(json_extract(body, '$.recorded_at')) "
+        "FROM records WHERE kind='metrics' "
+        "AND json_valid(body) AND json_type(body) = 'object' "
+        "AND json_extract(body, '$.state') = 'complete' "
+        "AND json_type(body, '$.instance') = 'text' "
+        "AND json_type(body, '$.recorded_at') IN ('integer', 'real') "
+        "AND json_extract(body, '$.recorded_at') >= ? "
+    )
+    params: list[object] = [cutoff]
+    if until is not None:
+        query += "AND json_extract(body, '$.recorded_at') <= ? "
+        params.append(until)
+    query += "GROUP BY json_extract(body, '$.instance')"
     try:
-        rows = conn.execute(
-            "SELECT json_extract(body, '$.instance'), "
-            "MAX(json_extract(body, '$.recorded_at')) "
-            "FROM records WHERE kind='metrics' "
-            "AND json_valid(body) AND json_type(body) = 'object' "
-            "AND json_extract(body, '$.state') = 'complete' "
-            "AND json_type(body, '$.instance') = 'text' "
-            "AND json_type(body, '$.recorded_at') IN ('integer', 'real') "
-            "AND json_extract(body, '$.recorded_at') >= ? "
-            "GROUP BY json_extract(body, '$.instance')",
-            (cutoff,),
-        ).fetchall()
+        rows = conn.execute(query, params).fetchall()
     except sqlite3.OperationalError:
         return {}
     for inst, recorded_at in rows:
@@ -1546,8 +1565,8 @@ def check_hanging_requests(
                         # instead of scanning events_kind across unrelated instances.
                         ev_row = conn.execute(
                             "SELECT at FROM events WHERE owner=? AND +kind IN ('output', 'chunk') "
-                            "ORDER BY seq DESC LIMIT 1",
-                            (instance,),
+                            "AND at<=? ORDER BY seq DESC LIMIT 1",
+                            (instance, ts_now),
                         ).fetchone()
                     except sqlite3.OperationalError:
                         ev_row = None
@@ -1560,7 +1579,7 @@ def check_hanging_requests(
                     # prefill/decode turns that stream chunks before emitting instance output).
                     if recent_inf_chunks is None:
                         recent_inf_chunks = _recent_inference_chunks_by_instance(
-                            conn, cutoff=ts_now - max_age_seconds
+                            conn, cutoff=ts_now - max_age_seconds, until=ts_now
                         )
                     chunk_at = recent_inf_chunks.get(instance)
                     if chunk_at is not None and chunk_at >= started_f and (ts_now - chunk_at) < max_age_seconds:
@@ -1569,7 +1588,7 @@ def check_hanging_requests(
                     # instances with diagnostics disabled still register turn progress.
                     if recent_completed_metrics is None:
                         recent_completed_metrics = _recent_completed_metrics_by_instance(
-                            conn, cutoff=ts_now - max_age_seconds
+                            conn, cutoff=ts_now - max_age_seconds, until=ts_now
                         )
                     metric_at = recent_completed_metrics.get(instance)
                     if metric_at is not None and metric_at >= started_f and (ts_now - metric_at) < max_age_seconds:
@@ -1578,7 +1597,9 @@ def check_hanging_requests(
                     # silent request. Honour only the timeout the caller declared,
                     # within a bounded scan window, so a wedged tool still alerts.
                     open_call = _open_tool_call(
-                        conn, instance, since=ts_now - max_age_seconds - 600.0,
+                        conn, instance,
+                        since=ts_now - max_age_seconds - 600.0,
+                        until=ts_now,
                     )
                     if open_call is not None:
                         call_at, call_timeout = open_call
@@ -3083,7 +3104,7 @@ class HealthSidecar:
         try:
             conn = sqlite3.connect(f"file:{self.runtime_db}?mode=ro", uri=True, timeout=5)
             try:
-                call = _open_tool_call(conn, owner, since=now - 900.0)
+                call = _open_tool_call(conn, owner, since=now - 900.0, until=now)
             finally:
                 conn.close()
         except Exception:

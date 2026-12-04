@@ -865,6 +865,83 @@ class HealthSidecarTests(unittest.TestCase):
                 {'req_tool_expired', 'req_tool_no_timeout', 'req_tool_done'},
             )
 
+    def test_open_tool_call_ignores_events_after_probe_instant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+
+            def tool(event_type, call_id, at, timeout=None):
+                data = {'id': call_id, 'sessionID': 'ses'}
+                if timeout is not None:
+                    data['input'] = {'command': 'sleep 900', 'timeout': timeout}
+                conn.execute(
+                    'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                    ('inst_tool', 'output',
+                     json.dumps({'output': {'type': event_type, 'data': data}}), at),
+                )
+
+            # A slow probe captures now=2600 and then scans. At that instant the
+            # benchmark call is still open; its success and the next tool call are
+            # later facts and must not decide the probe.
+            tool('session.tool.called', 'call_bench', 2400.0, timeout=1200000)
+            tool('session.tool.success', 'call_bench', 2650.0)
+            tool('session.tool.called', 'call_next', 2660.0)
+            conn.commit()
+            conn.close()
+
+            conn = sqlite3.connect(rt_db)
+            try:
+                bounded = health_sidecar._open_tool_call(
+                    conn, 'inst_tool', since=2300.0, until=2600.0
+                )
+                unbounded = health_sidecar._open_tool_call(
+                    conn, 'inst_tool', since=2300.0
+                )
+            finally:
+                conn.close()
+            self.assertEqual(bounded, (2400.0, 1200.0))
+            self.assertEqual(unbounded, (2660.0, None))
+
+    def test_hanging_requests_bounds_tool_call_evidence_to_probe_instant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_tool_bounded',
+                 json.dumps({'instance': 'inst_tool', 'state': 'running', 'started_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_tool', 'output',
+                 json.dumps({'output': {'type': 'session.tool.called', 'data': {
+                     'id': 'call_bench', 'input': {'command': 'sleep 900', 'timeout': 1200000}}}}), 2200.0),
+            )
+            conn.commit()
+            conn.close()
+
+            with patch.object(
+                health_sidecar, '_open_tool_call', wraps=health_sidecar._open_tool_call
+            ) as wrapped:
+                hanging = health_sidecar.check_hanging_requests(
+                    rt_db, max_age_seconds=300.0, now=2600.0
+                )
+            self.assertEqual(hanging, [])
+            self.assertTrue(wrapped.call_args_list)
+            for call in wrapped.call_args_list:
+                self.assertEqual(call.kwargs.get('until'), 2600.0)
+
     def test_inference_stalled_event_is_suppressed_while_declared_tool_call_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             rt_db = Path(tmp) / 'state.sqlite3'
