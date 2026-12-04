@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T06:37:53+00:00"
+revised_at: "2026-12-04T07:30:17+00:00"
 ---
 
 Qualify interactive-session model defaults independently of autonomous child spawning.
@@ -31,6 +31,6 @@ Add bounded liveness recovery for a live-but-unresponsive native OpenCode server
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 
-Qualify representative long-context performance, sustained hosted-provider reliability and semantic triggers. Desktop verification remains deferred under the no-computer-use instruction.
+Qualify representative long-context decode with matched prompts and chunk sizes, timing prefill, native decode and scheduler overhead separately. Qualify sustained hosted-provider reliability and semantic triggers. Desktop verification remains deferred under the no-computer-use instruction.
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
