@@ -1557,6 +1557,15 @@ async def wait_for_admission(service, actor, body, observed):
     return None
 
 
+def _check_child_result_access(db, actor, job):
+    station = dbs.get(db, 'stations', job.get('station'))
+    options = job.get('options') or {}
+    limits = spawning.effective_allowed_providers(job, station, options, options.get('station'))
+    if not spawning.provider_permitted(actor.get('locality', 'hosted'), actor.get('provider'), limits):
+        raise ValueError('job result is restricted by provider policy')
+
+
+
 async def tool(service, actor, name, body):
     from . import tool_results
     if name in ('read_transcript', 'read_previous_transcript'):
@@ -1565,7 +1574,7 @@ async def tool(service, actor, name, body):
     value = await _tool(service, actor, name, body)
     if name in ('catalog', 'provider_tools', 'version'):
         return value
-    return tool_results.present(service, actor, name, value)
+    return tool_results.present(service, actor, name, value, include_result=name == 'ephemeral_status' and body.get('include_result') is True)
 
 
 async def _manage_event_resource(service, actor, identity, binding, name, body):
@@ -1805,6 +1814,10 @@ async def _tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 job = _resolve_ephemeral(db, body['id'])
                 current = lifecycle.current_job(db, job)
+                if body.get('include_result') is True:
+                    if current.get('parent') != '__interactive__' or current.get('parent_job') != sender:
+                        raise ValueError('ephemeral job belongs to another identity')
+                    _check_child_result_access(db, actor, current)
             observed = await execution_state.snapshot(service, current['id'], runtime)
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
@@ -2296,6 +2309,8 @@ async def _tool(service, actor, name, body):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             child = _resolve_ephemeral(db, body['id'], actor=actor)
             current=lifecycle.current_job(db,child)
+            if name == 'ephemeral_status' and body.get('include_result') is True:
+                _check_child_result_access(db, actor, current)
         if name=='control_ephemeral':
             if body.get('action') not in ('pause','resume','stop','delete'):
                 raise ValueError('control_ephemeral action must be pause, resume, stop or delete')

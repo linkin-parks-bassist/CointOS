@@ -51,6 +51,7 @@ def _fake_runtime():
                 'instance': {
                     'id': ident,
                     'station': inst['station'],
+                    'result': inst.get('result'),
                 },
                 'requests': list(inst['requests']),
             }
@@ -219,7 +220,14 @@ class ExternalSpawnContractTests(unittest.TestCase):
                     self.assertTrue(any(ev['payload'].get('text') == 'hello parent' for ev in inbox))
 
                     # ephemeral_status must not leak COINTOS_TOKEN or raw runtime_status.
+                    instances[child_id]['result'] = 'Recorded completion'
                     status = await service.tool(svc, ext_actor, 'ephemeral_status', {'id': child_id})
+                    self.assertNotIn('result', status)
+                    self.assertEqual(status['result_read'],
+                                     {'tool': 'ephemeral_status', 'id': child_id, 'include_result': True})
+                    detail = await service.tool(svc, ext_actor, 'ephemeral_status',
+                                                {'id': child_id, 'include_result': True})
+                    self.assertEqual(detail['result'], 'Recorded completion')
                     self.assertNotIn('COINTOS_TOKEN', json.dumps(status))
                     self.assertNotIn('runtime_status', status)
                     self.assertEqual(status['parent_knowledge'], 'read')

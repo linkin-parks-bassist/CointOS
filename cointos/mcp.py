@@ -1,4 +1,5 @@
 """Station tool server: caller identity is bound by its configured bearer credential."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import sys
 import threading
 import uuid
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
 from cointos_scheduler.client import call
@@ -47,8 +49,8 @@ TOOLS = [
     tool('list_ephemera', 'List your owned ephemeral jobs with their id, generated name, title, state, backend, and created_at. Defaults to active jobs; pass state="all" for full history.',
          {'state': {'type': 'string', 'enum': ['active', 'all', 'completed', 'failed', 'stopped', 'paused']},
           'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}, ()),
-    tool('ephemeral_status', 'Inspect job state and result availability by id or generated name. Read result content through an explicitly selected transcript turn. A completion event also wakes you when it finishes.',
-         {'id': {'type': 'string'}}, ('id',)),
+    tool('ephemeral_status', 'Inspect your child job by id or generated name. Set include_result=true to read its recorded completion result.',
+         {'id': {'type': 'string'}, 'include_result': {'type': 'boolean'}}, ('id',)),
     tool('read_transcript', 'Read a deliberately selected turn or span from a job transcript. Supply index (-1 is latest) or span {start,end}, end exclusive. Full transcript reads are forbidden in every format.',
          {'id': {'type': 'string'}, 'format': {'type': 'string', 'enum': ['text', 'markdown', 'json', 'log']},
           'index': {'type': 'integer'}, 'span': {'type': 'object', 'properties': {'start': {'type': 'integer'}, 'end': {'type': 'integer'}}, 'required': ['start','end'], 'additionalProperties': False}}, ('id',)),
@@ -110,6 +112,21 @@ def _token():
     return _connection_setting('TOKEN')
 
 
+def _call_with_connect_retry(url, token, action, arguments, *, timeout):
+    """Retry a refused connection, before a request could reach the server."""
+    deadline = time.monotonic() + min(timeout, 10)
+    delay = 0.25
+    while True:
+        try:
+            return call(url, token, action, arguments, timeout=timeout)
+        except urllib.error.URLError as error:
+            if getattr(error.reason, 'errno', None) != errno.ECONNREFUSED or time.monotonic() + delay > deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 1)
+
+
+
 def respond(request, token=None):
     method = request['method']
     if method == 'initialize':
@@ -118,7 +135,7 @@ def respond(request, token=None):
     if method == 'tools/list':
         token = token or _token()
         list_timeout = float(os.environ.get('COINTOS_TIMEOUT', '30'))
-        catalog = call(_connection_setting('URL'), token, 'tools/catalog', {}, timeout=list_timeout)
+        catalog = _call_with_connect_retry(_connection_setting('URL'), token, 'tools/catalog', {}, timeout=list_timeout)
         return {'tools': catalog}
     if method == 'ping':
         return {}
@@ -140,8 +157,9 @@ def respond(request, token=None):
             retry_delay = 0.25
             while True:
                 try:
-                    result = call(_connection_setting('URL'), token,
-                                  'tools/' + parameters['name'], arguments, timeout=call_timeout)
+                    request_call = call if waiting else _call_with_connect_retry
+                    result = request_call(_connection_setting('URL'), token,
+                                          'tools/' + parameters['name'], arguments, timeout=call_timeout)
                     break
                 except (OSError,ValueError) as error:
                     if not waiting or (isinstance(error,ValueError) and not str(error).startswith(('HTTP 408:','HTTP 429:','HTTP 500:','HTTP 502:','HTTP 503:','HTTP 504:'))):raise

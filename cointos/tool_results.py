@@ -7,7 +7,7 @@ RECEIPT_FIELDS = ('id','seq','state','status','accepted','ok','queued','delivery
                   'type','publisher','causation','enabled','paused','outcome','error','operation','request','count','cron','daily','at','every_seconds','timezone','kind','duplicate','recorded_at','retried','succeeded','failed','skipped','location','milestone')
 
 
-def present(service,actor,name,value):
+def present(service,actor,name,value, *, include_result=False):
     if name == 'report_result' and isinstance(value,dict):
         record=value.get('record') or {}
         value={'duplicate':bool(value.get('duplicate')), **{key:record[key] for key in ('location','milestone','recorded_at') if key in record}}
@@ -36,10 +36,12 @@ def present(service,actor,name,value):
         value=[{key:item[key] for key in ('id','enabled','paused','at','daily','cron','every_seconds','timezone','station','backend') if key in item} for item in value]
     if name == 'ephemeral_status' and isinstance(value, dict):
         result = value.get('result')
-        value = {key: item for key, item in value.items() if key != 'result'}
+        value = dict(value)
         value['result_available'] = result is not None
-        if result is not None:
-            value['result_read'] = {'tool': 'read_transcript', 'id': value.get('id'), 'index': -1}
+        if not include_result:
+            value.pop('result', None)
+            if result is not None:
+                value['result_read'] = {'tool': 'ephemeral_status', 'id': value.get('id'), 'include_result': True}
     if name == 'list_ephemera' and isinstance(value, dict):
         value = {**value, 'ephemera': [{key: item for key, item in row.items() if key not in ('result', 'ancestors')}
                                       for row in value.get('ephemera', [])]}
