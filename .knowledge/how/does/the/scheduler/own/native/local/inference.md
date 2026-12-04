@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T06:35:03+00:00"
+revised_at: "2026-12-04T19:17:24+00:00"
 ---
 
-cointos-scheduler owns local scheduling directly. A step backend uses `adapter:cointos_scheduler.control_socket` with a compatible UNIX control socket or HTTP URL; `native_http.py` transports the same token/cache operations over `/control`. There is no CointOS import, gateway, daemon or fallback. Arbitrary OpenAI-compatible endpoints retain request mode; safe preemption requires the native step protocol.
+cointos-scheduler owns local scheduling directly. A step backend uses `adapter:cointos_scheduler.control_socket` with a compatible UNIX control socket or HTTP URL; `native_http.py` transports the same token/cache operations over `/control`. There is no CointOS import, gateway, daemon or fallback. Arbitrary OpenAI-compatible endpoints retain request mode; safe preemption requires the native step protocol. See [[why/does/qwen4/decode/slow/down/during/long/prefill.md]] for the observed effect on concurrent requests.
 
 `engine.py` supervises the independently configured Podman Halogen engine through `systemd/cointos-inference.service`, which needs `Delegate=yes`. The config names image, weights, state, context and port. The supervisor installs the packaged `halogen_control.py` frontend hook, retries startup failures and stops its container on service termination. Mounts contain runtime source and engine/model state, never CointOS state. [Gated health recovery](how/does/inference/control/health/recover/from/stalls.md) owns control liveness.
 
