@@ -12,7 +12,7 @@ def _fake_runtime():
     instances = {}
 
     async def runtime(svc, path, body=None, method=None):
-        if path == 'backends':
+        if path.split('?', 1)[0] == 'backends':
             return {
                 'local-default': {'location': 'local', 'model': 'test-local', 'default': True},
                 'reserved-local': {'location': 'local', 'model': 'test-local'},

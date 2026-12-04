@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import time
+from urllib.parse import urlencode
 
 TERMINAL_JOB_PHASES = ('complete','failed','deleted','cancelled','stopped')
 EXPLICIT_HOLD_STATES = ('paused','stopped','deleted')
@@ -1598,7 +1599,9 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, binding, id
     compaction = event_context.validate_compaction(body.get('compaction', True))
     if type(body.get('budget', False)) is not bool:
         raise ValueError('budget must be a boolean')
-    backends = await runtime(service, 'backends')
+    local_id = service.get('config', {}).get('spawn_local_backend')
+    action = 'backends?' + urlencode({'observe_local': local_id}) if local_id and provider in (None, 'local') else 'backends'
+    backends = await runtime(service, action)
     rows = spawning.backend_catalog(
         service.get('config', {}), parent, stations, backends, station_id=station_id,
         compaction=compaction, binding=binding, identity=identity,

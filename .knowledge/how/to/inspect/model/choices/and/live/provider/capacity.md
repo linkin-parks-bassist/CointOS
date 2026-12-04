@@ -1,12 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-04T06:55:43+00:00"
+revised_at: "2026-12-04T07:06:32+00:00"
 ---
 
 ![[how/to/launch/a/cointos/child.md]]
 
 
-The catalog filters caller, station and directory policy before querying providers. On cointel, `local` is the shared QFN binding. `spawn_reserved_backends` conceals identity-specific bindings such as `local_cointelprofessional` from new agent-tool jobs. The agent catalog exposes only `local` for local inference through the profile’s `spawn_local_backend` setting. Hosted providers are discovered through OpenCode.
+The catalog filters caller, station and directory policy before querying providers. On cointel, `local` is the shared QFN binding. `spawn_reserved_backends` conceals identity-specific bindings such as `local_cointelprofessional` from new agent-tool jobs. The agent catalog exposes only `local` for local inference through the profile’s `spawn_local_backend` setting. Hosted providers are discovered through OpenCode. For `local`, `serving` shows the model IDs reported by the configured loopback `/v1/models` endpoint and the observation time. The `model` field is the configured label. An unavailable probe returns `serving.status: unknown`.
 
 `available: false` means a current temporary exclusion. After its retry window, both `available` fields become unknown and `last_observed_available` preserves the last result.
 

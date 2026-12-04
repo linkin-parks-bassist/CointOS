@@ -1522,8 +1522,17 @@ async def handle(request):
             return await throughput_stream(service, request)
         if parts == ['backends']:
             from . import inference_health
-            return web.json_response(inference_health.advertised(service['root'], {key: {k: v for k, v in value.items() if 'key' not in k and k != 'provider_config'}
-                                      for key, value in service['config']['backends'].items()}))
+            backends = service['config']['backends']
+            advertised = inference_health.advertised(service['root'], {
+                name: {key: value for key, value in info.items() if 'key' not in key and key != 'provider_config'}
+                for name, info in backends.items()
+            })
+            local_name = request.query.get('observe_local')
+            if local_name in advertised and backends[local_name].get('location') == 'local':
+                from . import provider_budget
+                advertised[local_name]['serving'] = await asyncio.to_thread(
+                    provider_budget.observe_local_models, backends[local_name])
+            return web.json_response(advertised)
         if parts == ['backends', 'budget'] and request.method == 'POST':
             from . import provider_budget
             ids = body.get('backend_ids')

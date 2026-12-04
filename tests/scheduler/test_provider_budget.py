@@ -85,3 +85,16 @@ def test_openai_usage_uses_only_the_bound_codex_account(tmp_path):
         binding['credential_id'] = 'other-row'
         provider_budget.read_allowance('openai', '/db', codex_binding=binding)
         assert fetch.call_args.args[1] == 'opencode'
+
+
+def test_local_serving_identity_comes_from_the_endpoint():
+    from io import BytesIO
+
+    payload = b'{"data":[{"id":"active-model","display_name":"Active Model","path":"/internal/weights"}]}'
+    with patch.object(provider_budget, 'build_opener') as opener:
+        opener.return_value.open.return_value = BytesIO(payload)
+        result = provider_budget.observe_local_models({'url': 'http://127.0.0.1:8731/v1'})
+        opener.return_value.open.assert_called_once_with('http://127.0.0.1:8731/v1/models', timeout=2)
+    assert result['status'] == 'reported'
+    assert result['models'] == [{'id': 'active-model', 'display_name': 'Active Model'}]
+    assert provider_budget.observe_local_models({'url': 'https://example.invalid'}) == {'status': 'unknown'}

@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 from time import monotonic
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from cointos_router.policy import backend_provider
@@ -34,6 +35,31 @@ def read_json(url, token, *, scheme='Bearer', headers=None):
     })
     with build_opener(NoCredentialRedirects()).open(request, timeout=5) as response:
         return json.load(response)
+
+
+def observe_local_models(backend):
+    """Identify models reported by the configured local serving endpoint."""
+    endpoint = backend.get('url') or ''
+    try:
+        url = urlsplit(endpoint)
+        if url.scheme != 'http' or url.hostname not in ('127.0.0.1', '::1', 'localhost'):
+            return {'status': 'unknown'}
+        if url.username or url.password or url.query or url.fragment:
+            return {'status': 'unknown'}
+        endpoint = endpoint.rstrip('/')
+        endpoint += '/models' if endpoint.endswith('/v1') else '/v1/models'
+        with build_opener(NoCredentialRedirects()).open(endpoint, timeout=2) as response:
+            payload = json.load(response)
+        models = []
+        for item in payload.get('data', []):
+            if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+                continue
+            models.append({key: item[key] for key in ('id', 'display_name') if isinstance(item.get(key), str)})
+        if models:
+            return {'status': 'reported', 'models': models, 'observed_at': datetime.now(timezone.utc).isoformat()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return {'status': 'unknown'}
 
 
 def copilot_allowance(credential):
