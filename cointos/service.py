@@ -618,7 +618,10 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 key = (budget_actor, options['station_id'], options['backend'])
                 seen_at = service.get('spawn_budget_views', {}).get(key)
                 if seen_at is None or time.monotonic() - seen_at >= SPAWN_BUDGET_MAX_AGE:
-                    raise ValueError('call list_backends(budget=true) for this station and backend before spawning')
+                    raise ValueError(
+                        'call list_backends(budget=true) for this station and backend, then retry; '
+                        'omit backend to start locally now'
+                    )
                 options['model_choice'] = model_choice.strip()
             if evaluation is not None or condition is not None:
                 options['notify_parent'] = False
@@ -1575,20 +1578,25 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, binding, id
     if not body.get('budget'):
         return rows
     try:
-        providers = await runtime(service, 'backends/budget', {'backend_ids': [row['id'] for row in rows]})
+        providers = await asyncio.wait_for(
+            runtime(service, 'backends/budget', {'backend_ids': [row['id'] for row in rows]}),
+            timeout=12,
+        )
     except (OSError, ValueError):
-        providers = None
+        providers = {}
     station_id = station_id or parent['station']
-    if isinstance(providers, dict):
-        now = time.monotonic()
-        recent = {key: observed for key, observed in service.get('spawn_budget_views', {}).items()
-                  if now - observed < SPAWN_BUDGET_MAX_AGE}
-        for row in rows:
-            if row.get('location') == 'hosted' and any(
-                    row['id'] in allowance.get('backend_ids', [])
-                    for allowance in providers.get(row['provider'], {}).get('allowances', [])):
-                recent[(execution, station_id, row['id'])] = now
-        service['spawn_budget_views'] = recent
+    now = time.monotonic()
+    recent = {key: observed for key, observed in service.get('spawn_budget_views', {}).items()
+              if now - observed < SPAWN_BUDGET_MAX_AGE}
+    for row in rows:
+        if row.get('location') != 'hosted':
+            continue
+        entry = providers.setdefault(row['provider'], {'allowances': [], 'models': {}})
+        if not any(row['id'] in allowance.get('backend_ids', []) for allowance in entry['allowances']):
+            entry['allowances'].append({'backend_ids': [row['id']], 'status': 'unknown',
+                                        'reason': 'budget_lookup_unavailable'})
+        recent[(execution, station_id, row['id'])] = now
+    service['spawn_budget_views'] = recent
     return {'station': station_id, 'backends': rows, 'providers': providers}
 
 

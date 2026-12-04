@@ -18,7 +18,7 @@ def _fake_runtime():
                 'go': {'location': 'hosted', 'provider': 'opencode-go', 'model': 'test-hosted'},
             }
         if path == 'backends/budget':
-            return {'opencode-go': {'allowances': [{'backend_ids': ['go'], 'status': 'reported'}]}}
+            raise OSError('budget service unavailable')
         if path == 'instances' and body is not None:
             ident = body['id']
             instances[ident] = {
@@ -152,7 +152,10 @@ class ExternalSpawnContractTests(unittest.TestCase):
                                'model_choice': 'The long repo inspection needs tool use and Go has capacity.'}
                     with self.assertRaisesRegex(ValueError, 'call list_backends'):
                         await service.tool(svc, ext_actor, 'spawn_ephemeral', options)
-                    await service.tool(svc, ext_actor, 'list_backends', {'budget': True})
+                    view = await service.tool(svc, ext_actor, 'list_backends', {'budget': True})
+                    allowance, = view['providers']['opencode-go']['allowances']
+                    self.assertEqual(allowance['status'], 'unknown')
+                    options['model_choice'] = 'The task needs hosted tool use and the Go allowance is unknown.'
                     with self.assertRaisesRegex(ValueError, 'model_choice'):
                         await service.tool(svc, ext_actor, 'spawn_ephemeral', {**options, 'model_choice': ''})
                     child = await service.tool(

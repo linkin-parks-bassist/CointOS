@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T03:29:08+00:00"
+revised_at: "2026-12-04T03:30:14+00:00"
 ---
 
 Use `list_backends()` for public model metadata, availability, and exact backend IDs. Pass `station` for another granted spawn station, `provider` to narrow the result or `compaction=false` for a child that requires local inference. The tool checks the caller and target station, including directory restrictions, before requesting provider data.
@@ -11,6 +11,6 @@ The scheduler fetches usage live for each request. Copilot reports provider cred
 
 On halomit, the operator confirmed the OpenCode and Codex OpenAI logins share an account. The scheduler's private `openai_codex_usage` config binds the exact OpenCode credential row and database to the Codex auth file and expected OpenAI user and account IDs. The usage adapter reads the current Codex token and verifies the returned identity before publishing windows with source `codex`. Usage reads do not change either login or select credentials for inference.
 
-An agent's new hosted spawn requires a budget view from the preceding five minutes for the same caller, target station and exact backend, plus a `model_choice` explanation of task needs, model capability and allowance. The service checks that the caller viewed the budget recently and supplied a nonempty explanation. The text records the parent’s reasoning and carries no spending controls. Local spawns use local selection without a hosted budget lookup.
+An agent's new hosted spawn requires a budget view from the preceding five minutes for the same caller, target station and exact backend, plus a `model_choice` explanation of task needs, model capability and allowance. The service checks that the caller viewed the budget recently and supplied a nonempty explanation. The text records the parent’s reasoning and carries no spending controls. If the budget endpoint is unavailable or exceeds 12 seconds, the catalog supplies an unknown allowance for visible hosted choices and still counts as a budget view. The parent can explain the uncertainty in `model_choice` or choose local inference. Missing or expired views return an immediate tool error before admission with instructions to refresh or start locally. Local spawns use local selection without a hosted budget lookup.
 
 The scheduler reads its canonical provider credential and sends it only to that provider's configured usage endpoint. MCP results contain sanitized allowance and pricing fields. See `cointos_scheduler/provider_budget.py`, `cointos/spawning.py` and `cointos/service.py`.
