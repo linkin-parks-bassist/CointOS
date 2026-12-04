@@ -1195,11 +1195,13 @@ def _open_tool_call(
             "SELECT at, json_extract(body, '$.output.type'), "
             "json_extract(body, '$.output.data.id'), "
             "json_extract(body, '$.output.data.input.timeout') "
-            "FROM events WHERE owner=? AND kind='output' AND at>=? ORDER BY seq",
+            "FROM events WHERE owner=? AND kind='output' AND at>=? "
+            "ORDER BY seq DESC LIMIT 4000",
             (instance, since),
         ).fetchall()
     except sqlite3.OperationalError:
         return None
+    rows.reverse()
     for at, event_type, call_id, timeout in rows:
         if not isinstance(at, (int, float)) or not isinstance(call_id, str):
             continue
