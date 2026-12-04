@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T09:07:51+00:00"
+revised_at: "2026-12-04T19:48:23+00:00"
 ---
 
 `cointos.health_telegram` lets the operator reply to a `[health-sidecar]` Telegram message or send `/health TEXT` to the configured health bot. Its `poll` plugin delegates to the existing Telegram source, preserving its cursor and credentials. Addressed requests get `payload.route=health-sidecar`, so the normal identity subscription requiring `route=bound` does not answer them. Other messages retain ordinary routing.
@@ -13,6 +13,6 @@ Communication requires a deliberate agent tool call. The worker gives the model 
 
 A flock-guarded worker runs in independent `cointos-health-chat.scope` with diagnostic resource limits. It runs the configured model in the health directory with `KT_ACTOR=cointos-health`. Known incidents fork retained conversations; older quoted alerts seed fresh conversations with their report and health-tree guidance. Native sessions enter the existing registry.
 
-Pending requests become running, then done or failed according to the process exit code. Restarted running requests and legacy answered requests become interrupted without rerunning repairs or sending captured text. Completed requests never rerun. Queue and failure state remain local for inspection. Messenger retries apply only to deliberately submitted messages. Inbound delivery depends on the existing CointOS Telegram source; autonomous probes and outbound alerts retain their independent services.
+The single worker drains pending requests in order of their SHA-256 filenames. A long request holds the worker, so a later message can be answered ahead of older queued messages and several explicit replies can arrive as the queue clears. Pending requests become running, then done or failed according to the process exit code. Restarted running requests and legacy answered requests become interrupted without rerunning repairs or sending captured text. Completed requests never rerun. Queue and failure state remain local for inspection. Messenger retries apply only to deliberately submitted messages. Inbound delivery depends on the existing CointOS Telegram source; autonomous probes and outbound alerts retain their independent services.
 
 Evidence: `health_telegram.py`, watcher startup in `health_sidecar.py`, and `tests/cointos/test_health_telegram.py`, covering authorization, source publisher, routing, cursor/replay, older reports, session retention, explicit sends and the absence of sends on transcript output, completion, failure, interruption and legacy captured answers.
