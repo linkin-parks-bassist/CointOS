@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +62,8 @@ DEFAULT_EVENTS_DB = HOME / f".local/state/cointos/{DEFAULT_PROFILE}/events.sqlit
 DEFAULT_RUNTIME_URL = os.environ.get("COINTOS_SCHEDULER_URL", str(_CFG.get("scheduler_url") or "http://127.0.0.1:4212"))
 DEFAULT_RUNTIME_TOKEN_FILE = HOME / f".local/state/cointos-scheduler/{DEFAULT_PROFILE}/token"
 DEFAULT_RUNTIME_DB = HOME / f".local/state/cointos-scheduler/{DEFAULT_PROFILE}/state.sqlite3"
+DEFAULT_SCHEDULER_CONFIG = Path(os.environ.get("COINTOS_SCHEDULER_CONFIG", str(HOME / f".config/cointos-scheduler/{DEFAULT_PROFILE}.json")))
+DEFAULT_COINTOS_CONFIG = Path(os.environ.get("COINTOS_CONFIG", str(HOME / f".config/cointos/{DEFAULT_PROFILE}.json")))
 DEFAULT_HALOGEN_URL = os.environ.get("COINTOS_HALOGEN_URL", str(_CFG.get("halogen_url") or "http://127.0.0.1:8731/health"))
 DEFAULT_MESSENGER_URL = os.environ.get("COINTOS_MESSENGER_URL", str(_CFG.get("messenger_url") or "http://127.0.0.1:4225"))
 DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
@@ -99,7 +102,75 @@ CRITICAL_IDENTITY_PRIORITY = 500
 DEFAULT_IDENTITY_WEIGHT = 1000.0
 
 # Losing one of these services is a core outage regardless of any identity map.
-CORE_SERVICE_TARGETS = frozenset({"cointos", "cointos-scheduler", "halogen"})
+CORE_SERVICE_TARGETS = frozenset({"cointos", "cointos-scheduler", "halogen", "local-inference"})
+_LOCAL_INFERENCE_TARGETS = ("halogen", "local-inference")
+
+
+def _health_url_from_backend_url(url: str) -> str | None:
+    """Derive a local inference `/health` URL from a scheduler backend base URL."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    path = parsed.path.rstrip("/")
+    if path.endswith("/health"):
+        health_path = path
+    elif path.endswith("/v1"):
+        health_path = f"{path[:-3]}/health"
+    else:
+        health_path = f"{path}/health"
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, health_path, "", ""))
+
+
+def resolve_local_inference_probe(
+    scheduler_config: Path | None = None,
+    cointos_config: Path | None = None,
+    fallback_url: str | None = None,
+) -> tuple[str, str, tuple[str, ...], bool]:
+    """Resolve active local inference probe `(target, health_url, proc_substrs, is_halogen)`.
+
+    Follows the live scheduler backend configuration so switching local engines
+    (for example Halogen on :8731 <-> llama-server on :8732) updates health and
+    D-state monitoring automatically without stale false-outage storms.
+    """
+    env_inf_url = os.environ.get("COINTOS_INFERENCE_URL", "").strip()
+    if env_inf_url:
+        return ("local-inference", env_inf_url, ("llama-server", "flash_serve"), False)
+    env_hal_url = os.environ.get("COINTOS_HALOGEN_URL", "").strip()
+    if env_hal_url:
+        return ("halogen", env_hal_url, ("flash_serve", "llama-server"), True)
+
+    sched_path = scheduler_config if scheduler_config is not None else DEFAULT_SCHEDULER_CONFIG
+    cointos_path = cointos_config if cointos_config is not None else DEFAULT_COINTOS_CONFIG
+    sched_cfg = _load_sidecar_config(sched_path)
+    cointos_cfg = _load_sidecar_config(cointos_path)
+    backends = sched_cfg.get("backends")
+    if isinstance(backends, dict):
+        preferred = (
+            cointos_cfg.get("default_local_backend")
+            or sched_cfg.get("default_backend")
+            or "local"
+        )
+        backend = backends.get(str(preferred))
+        if not isinstance(backend, dict) or backend.get("location") != "local":
+            fallback_backend = backends.get("local")
+            backend = fallback_backend if isinstance(fallback_backend, dict) and fallback_backend.get("location") == "local" else None
+        if isinstance(backend, dict) and isinstance(backend.get("url"), str):
+            health_url = _health_url_from_backend_url(backend["url"])
+            if health_url:
+                is_halogen = (
+                    backend.get("adapter") == "cointos_scheduler.control_socket"
+                    or backend.get("mode") == "step"
+                    or "halogen" in str(backend.get("model") or "").lower()
+                )
+                if is_halogen:
+                    return ("halogen", health_url, ("flash_serve",), True)
+                return ("local-inference", health_url, ("llama-server", "flash_serve"), False)
+
+    url = fallback_url if fallback_url is not None else DEFAULT_HALOGEN_URL
+    return ("halogen", url, ("flash_serve", "llama-server"), True)
 CORE_OUTAGE_EVENT_TYPES = frozenset({
     "service.unresponsive",
     "service.wedged",
@@ -689,7 +760,7 @@ def read_halogen_kfd_snapshot(
                 except (OSError, ValueError, IndexError):
                     skipped += 1
                     continue
-                if comm == "flash_serve" and len(engine_pids) < max_engines:
+                if comm in ("flash_serve", "llama-server") and len(engine_pids) < max_engines:
                     engine_pids.append(pid)
                 if comm and rss_pages > 0:
                     bucket = comm_totals.get(comm)
@@ -808,8 +879,12 @@ _JOURNAL_HALOGEN_EVIDENCE_EVENTS = frozenset({
 })
 
 
-def collect_halogen_stall_evidence(health_url: str = DEFAULT_HALOGEN_URL) -> dict[str, Any]:
-    """Collect bounded meminfo, vmstat, KFD/comm-RSS, and control info for Halogen stalls."""
+def collect_halogen_stall_evidence(
+    health_url: str = DEFAULT_HALOGEN_URL,
+    *,
+    include_control: bool = True,
+) -> dict[str, Any]:
+    """Collect bounded meminfo, vmstat, KFD/comm-RSS, and optional Halogen control info."""
     evidence: dict[str, Any] = {}
     mem_summary = _meminfo_summary_gib(read_meminfo())
     if mem_summary:
@@ -824,9 +899,10 @@ def collect_halogen_stall_evidence(health_url: str = DEFAULT_HALOGEN_URL) -> dic
         if vm_subset:
             evidence["vmstat"] = vm_subset
     evidence["kfd_memory"] = read_halogen_kfd_snapshot()
-    ctrl_info = probe_halogen_control_info(health_url)
-    if ctrl_info is not None:
-        evidence["control_info"] = ctrl_info
+    if include_control:
+        ctrl_info = probe_halogen_control_info(health_url)
+        if ctrl_info is not None:
+            evidence["control_info"] = ctrl_info
     return evidence
 
 
@@ -1897,6 +1973,8 @@ class HealthSidecar:
         max_concurrent_agents: int = 2,
         events_db: Path | None = None,
         runtime_db: Path | None = None,
+        scheduler_config: Path | None = None,
+        cointos_config: Path | None = None,
         min_priority_weight: float = CRITICAL_IDENTITY_WEIGHT,
         min_priority_value: int = CRITICAL_IDENTITY_PRIORITY,
     ) -> None:
@@ -1917,6 +1995,8 @@ class HealthSidecar:
         self.max_concurrent_agents = max_concurrent_agents
         self.events_db = events_db if events_db is not None else DEFAULT_EVENTS_DB
         self.runtime_db = runtime_db if runtime_db is not None else DEFAULT_RUNTIME_DB
+        self.scheduler_config = scheduler_config if scheduler_config is not None else DEFAULT_SCHEDULER_CONFIG
+        self.cointos_config = cointos_config if cointos_config is not None else DEFAULT_COINTOS_CONFIG
         self.min_priority_weight = min_priority_weight
         self.min_priority_value = min_priority_value
         self._lock = threading.Lock()
@@ -2306,10 +2386,19 @@ class HealthSidecar:
 
         # 1. Service responsiveness + end-to-end zero-inference pipeline flex
         ev_tok = _read_token(DEFAULT_EVENTS_TOKEN_FILE)
+        inf_target, inf_url, inf_procs, inf_is_halogen = resolve_local_inference_probe(
+            scheduler_config=self.scheduler_config,
+            cointos_config=self.cointos_config,
+            fallback_url=DEFAULT_HALOGEN_URL,
+        )
+        for retired in _LOCAL_INFERENCE_TARGETS:
+            if retired != inf_target:
+                self._unresponsive_since.pop(retired, None)
+                self._wedged_since.pop(retired, None)
         probes = [
             ("cointos", f"{DEFAULT_EVENTS_URL.rstrip('/')}/identities", ev_tok),
             ("cointos-scheduler", f"{DEFAULT_RUNTIME_URL.rstrip('/')}/backends", _read_token(DEFAULT_RUNTIME_TOKEN_FILE)),
-            ("halogen", DEFAULT_HALOGEN_URL, None),
+            (inf_target, inf_url, None),
         ]
         if DEFAULT_MESSENGER_TOKEN_FILE.is_file():
             probes.append(("cointos-messenger", f"{DEFAULT_MESSENGER_URL.rstrip('/')}/health", None))
@@ -2328,8 +2417,8 @@ class HealthSidecar:
                         "elapsed_seconds": round(elapsed, 1),
                         "error": info,
                     }
-                    if name == "halogen":
-                        details.update(collect_halogen_stall_evidence(url))
+                    if name == inf_target:
+                        details.update(collect_halogen_stall_evidence(url, include_control=inf_is_halogen))
                     ev = self.emit(
                         "service.unresponsive",
                         name,
@@ -2341,13 +2430,14 @@ class HealthSidecar:
                         emitted.append(ev)
 
         # 1b. Wedged (D-state) process detection
-        for target, substr in (
-            ("cointos", "cointos-service serve"),
-            ("cointos-scheduler", "cointos-scheduler serve"),
-            ("halogen", "flash_serve"),
+        for target, substrs in (
+            ("cointos", ("cointos-service serve",)),
+            ("cointos-scheduler", ("cointos-scheduler serve",)),
+            (inf_target, inf_procs),
         ):
-            states = find_process_state(substr)
-            wedged = [p for p in states if p[1] == "D"]
+            wedged = []
+            for substr in substrs:
+                wedged.extend(p for p in find_process_state(substr) if p[1] == "D")
             if wedged:
                 since = self._wedged_since.setdefault(target, now)
                 elapsed = now - since

@@ -1169,6 +1169,8 @@ class HealthSidecarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(
                 state_dir=Path(tmp),
+                scheduler_config=Path(tmp) / 'missing-scheduler.json',
+                cointos_config=Path(tmp) / 'missing-cointos.json',
                 cooldown_seconds=0.0,
                 unresponsive_seconds=0.0,
                 dry_run=True,
@@ -1196,6 +1198,136 @@ class HealthSidecarTests(unittest.TestCase):
                     emitted = sidecar.run_probes()
                     self.assertEqual([(e['type'], e['target']) for e in emitted], [('service.unresponsive', 'halogen')])
                     systemctl.assert_not_called()
+
+    def test_local_inference_probe_follows_scheduler_backend_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sched_cfg = Path(tmp) / 'cointel.json'
+            cointos_cfg = Path(tmp) / 'cointos.json'
+            cointos_cfg.write_text(json.dumps({'default_local_backend': 'local'}), encoding='utf-8')
+            sched_cfg.write_text(json.dumps({
+                'default_backend': 'go',
+                'backends': {
+                    'go': {'location': 'hosted', 'url': 'https://example.invalid/v1', 'model': 'hosted-model'},
+                    'local': {
+                        'location': 'local',
+                        'mode': 'step',
+                        'adapter': 'cointos_scheduler.control_socket',
+                        'model': 'Qwen3.8-Flash-Next-Halogen',
+                        'url': 'http://127.0.0.1:8731',
+                    },
+                },
+            }), encoding='utf-8')
+
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                scheduler_config=sched_cfg,
+                cointos_config=cointos_cfg,
+                cooldown_seconds=0.0,
+                unresponsive_seconds=0.0,
+                dry_run=True,
+            )
+
+            # 1. With Halogen configured on :8731 and :8731 down -> alerts halogen.
+            probed_urls = []
+
+            def _fake_probe_halogen_down(url, token=None, timeout=5.0):
+                probed_urls.append(url)
+                if url == 'http://127.0.0.1:8731/health':
+                    return False, '<urlopen error [Errno 111] Connection refused>'
+                return True, 'HTTP 200'
+
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'probe_http', side_effect=_fake_probe_halogen_down), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', return_value=[]), \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'read_pressure_vmstat', return_value={}), \
+                 patch.object(health_sidecar, 'read_halogen_kfd_snapshot', return_value={'halogen': [], 'top_rss_comms': []}), \
+                 patch.object(health_sidecar, 'probe_halogen_control_info', return_value=None), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
+                emitted = sidecar.run_probes()
+                self.assertEqual([(e['type'], e['target']) for e in emitted], [('service.unresponsive', 'halogen')])
+                self.assertIn('http://127.0.0.1:8731/health', probed_urls)
+                self.assertIn('halogen', sidecar._unresponsive_since)
+
+            # 2. Switch local backend to llama-server Qwen4 on :8732/v1.
+            #    :8731 stays down, :8732/health is up -> no false halogen alert, stale timer cleared.
+            sched_cfg.write_text(json.dumps({
+                'default_backend': 'local',
+                'backends': {
+                    'local': {
+                        'location': 'local',
+                        'mode': 'request',
+                        'model': 'Qwen4-35B-A3B-Q4_K_M',
+                        'url': 'http://127.0.0.1:8732/v1',
+                    },
+                },
+            }), encoding='utf-8')
+            probed_urls.clear()
+
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'probe_http', side_effect=_fake_probe_halogen_down), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', return_value=[]), \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
+                emitted = sidecar.run_probes()
+                self.assertEqual(emitted, [])
+                self.assertIn('http://127.0.0.1:8732/health', probed_urls)
+                self.assertNotIn('http://127.0.0.1:8731/health', probed_urls)
+                self.assertNotIn('halogen', sidecar._unresponsive_since)
+
+            # 3. If :8732/health goes down or llama-server wedges in D-state,
+            #    it emits critical local-inference alerts without Halogen /control probing.
+            def _fake_probe_qwen_down(url, token=None, timeout=5.0):
+                if url == 'http://127.0.0.1:8732/health':
+                    return False, '<urlopen error [Errno 111] Connection refused>'
+                return True, 'HTTP 200'
+
+            def _fake_proc_state(substr):
+                if substr == 'llama-server':
+                    return [(4242, 'D', 'llama-server')]
+                return []
+
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'probe_http', side_effect=_fake_probe_qwen_down), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', side_effect=_fake_proc_state), \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'read_pressure_vmstat', return_value={}), \
+                 patch.object(health_sidecar, 'read_halogen_kfd_snapshot', return_value={'halogen': [], 'top_rss_comms': []}), \
+                 patch.object(health_sidecar, 'probe_halogen_control_info') as ctrl_probe, \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])), \
+                 patch.object(health_sidecar.subprocess, 'run') as systemctl:
+                emitted = sidecar.run_probes()
+                self.assertEqual(
+                    [(e['type'], e['target']) for e in emitted],
+                    [('service.unresponsive', 'local-inference'), ('service.wedged', 'local-inference')],
+                )
+                self.assertEqual(emitted[0]['details']['url'], 'http://127.0.0.1:8732/health')
+                ctrl_probe.assert_not_called()
+                systemctl.assert_not_called()
+                self.assertTrue(health_sidecar.is_critical_outage(
+                    emitted[0]['type'], emitted[0]['target'], {}, emitted[0]['details'],
+                ))
 
     # --- Priority layers -------------------------------------------------
 

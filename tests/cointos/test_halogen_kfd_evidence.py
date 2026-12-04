@@ -110,6 +110,35 @@ class HalogenKfdEvidenceTests(unittest.TestCase):
             self.assertEqual(capped["examined"], 2)
             self.assertTrue(health_sidecar.read_halogen_kfd_snapshot(proc / "missing")["unavailable"])
 
+    def test_kfd_snapshot_captures_llama_server_engine_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "proc"
+            kfd = Path(tmp) / "kfd"
+            proc.mkdir()
+            kfd.mkdir()
+            pages_per_gib = 262144
+            eng = proc / "321"
+            eng.mkdir()
+            (eng / "stat").write_text(_stat_line(321, "llama-server", 28 * pages_per_gib))
+            (eng / "status").write_text(
+                "Name:\tllama-server\n"
+                "State:\tS (sleeping)\n"
+                "VmRSS:\t29360128 kB\n"
+                "RssAnon:\t1048576 kB\n"
+                "RssFile:\t28311552 kB\n"
+                "VmSwap:\t0 kB\n"
+            )
+            with patch.object(health_sidecar.os, "sysconf", return_value=4096):
+                snap = health_sidecar.read_halogen_kfd_snapshot(proc, kfd)
+            self.assertEqual(snap["halogen"], [{
+                "pid": 321,
+                "state": "S",
+                "rss_gib": 28.0,
+                "rss_anon_gib": 1.0,
+                "rss_file_gib": 27.0,
+                "swap_gib": 0.0,
+            }])
+
     def test_probe_halogen_control_info_extracts_bounded_op(self):
         payload = json.dumps({
             "result": {
@@ -141,6 +170,8 @@ class HalogenKfdEvidenceTests(unittest.TestCase):
                 state_dir=Path(tmp),
                 events_db=Path(tmp) / "events.sqlite3",
                 runtime_db=Path(tmp) / "runtime.sqlite3",
+                scheduler_config=Path(tmp) / "missing-scheduler.json",
+                cointos_config=Path(tmp) / "missing-cointos.json",
                 unresponsive_seconds=60.0,
                 dry_run=True,
             )
