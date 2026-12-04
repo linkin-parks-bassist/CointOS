@@ -3452,8 +3452,6 @@ async def handle(request):
                 raise ValueError('viewer requires identity or job')
             subprocess.Popen(cmd, start_new_session=True)
             return web.json_response({'launched': True})
-        if parts==['dashboard','alerts','dismiss'] and request.method=='POST':
-            return web.json_response(dashboard.dismiss_alerts(service,body))
         if parts==['dashboard','discover-models'] and request.method=='POST':
             return web.json_response(await runtime(service, 'backends/discover', {}))
         if not admin and not metadata_auth and parts!=['dashboard','data']:

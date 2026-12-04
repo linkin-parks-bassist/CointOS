@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T06:34:30+00:00"
+revised_at: "2026-12-04T07:13:01+00:00"
 ---
 
 David does not accept a dashboard that reflows, resizes or moves things around its contents, or text that wraps or overflows. The page in `cointos/dashboard.py` (`_HTML`) therefore follows these rules:
@@ -12,5 +12,6 @@ David does not accept a dashboard that reflows, resizes or moves things around i
 - A section replaces its children only when its rendered markup changes (`swap`), and keeps its scroll position. Relative times (`data-at`, `data-due`) and live rates (`data-rate`) update text in place.
 - Ordering is stable: agents by name, jobs and sessions newest first, lanes by name. Rows move only when items appear or finish, not when their activity changes.
 - The headline number sits in a fixed-width box, so digit changes never shift its unit.
+- The throughput chart's vertical scale starts at 100 tok/s and only grows, to the next round step above a higher observed rate. A scale fitted to the visible window squeezed and stretched the curve as peaks entered and left it.
 
-Verification is a headless browser check against a mock backend, not a unit test. Across changing data, idle and busy phases, and alert dismissal, no probed panel moved or resized, and no text node wrapped or overflowed without an ellipsis, in either control or read-only mode.
+Verification is a headless browser check against a mock backend, not a unit test. Across changing data and idle and busy phases, no probed panel moved or resized, and no text node wrapped or overflowed without an ellipsis, in either control or read-only mode.

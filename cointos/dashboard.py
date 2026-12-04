@@ -23,7 +23,6 @@ _COUNT_KEYS = ('queued', 'running', 'completed', 'failed')
 # Event-log tail scanned for activity and alerts; the events table has no time index.
 _EVENT_TAIL = 5000
 _ALERT_WINDOW_SECONDS = 3600
-_ALERT_ACKS = 'dashboard_alert_acks'
 _STREAM_RETRY_MIN = 0.5
 _STREAM_RETRY_MAX = 30.0
 _ALERT_MARKERS = ('fail', 'died', 'exhausted', 'unresponsive', 'wedge', 'stall', 'stuck', 'broken',
@@ -111,12 +110,8 @@ def _schedule_views(sources, cursors):
     return schedules
 
 
-def _event_views(tail, now, dismissed=None):
-    """Derive recent events, probe liveness, per-subject activity and alert counts from the log tail.
-
-    An alert type dismissed up to time T only counts its events after T.
-    """
-    dismissed = dismissed or {}
+def _event_views(tail, now):
+    """Derive recent events, probe liveness, per-subject activity and alert counts from the log tail."""
     recent, last_active, alerts, last_probe = [], {}, {}, None
     for row in tail:
         kind, at = row['type'], telemetry.number(row['at'])
@@ -133,8 +128,7 @@ def _event_views(tail, now, dismissed=None):
             subject = next((value for value in (row['subject'], row['execution'])
                             if isinstance(value, str) and value), None)
             recent.append({'id': row['id'], 'type': kind, 'at': at, 'publisher': publisher, 'subject': subject})
-        if (now - at <= _ALERT_WINDOW_SECONDS and any(marker in kind for marker in _ALERT_MARKERS)
-                and at > dismissed.get(kind, float('-inf'))):
+        if now - at <= _ALERT_WINDOW_SECONDS and any(marker in kind for marker in _ALERT_MARKERS):
             entry = alerts.setdefault(kind, {'type': kind, 'count': 0, 'last_at': at})
             entry['count'] += 1
             entry['last_at'] = max(entry['last_at'], at)
@@ -256,10 +250,8 @@ async def _build_snapshot(service, runtime):
             "FROM events ORDER BY seq DESC LIMIT ?", (_EVENT_TAIL,)))
         delivery_rows = list(db.execute('SELECT target, status, COUNT(*) AS n FROM deliveries GROUP BY target, status'))
         scheduled_jobs = dbs.objects(db, 'scheduled_jobs')
-        dismissed = {ack['type']: ack['until'] for ack in dbs.objects(db, _ALERT_ACKS)
-                     if isinstance(ack.get('type'), str) and telemetry.number(ack.get('until')) is not None}
 
-    recent, last_probe, last_active, alerts = _event_views(tail, time.time(), dismissed)
+    recent, last_probe, last_active, alerts = _event_views(tail, time.time())
     backends = await _runtime_get(service, runtime, 'backends') or {}
     metrics = _metrics(await _runtime_get(service, runtime, 'metrics'))
     subjects = [(identity, identity['instance']) for identity in identities] + [(job, job['id']) for job in jobs]
@@ -322,22 +314,6 @@ async def _build_snapshot(service, runtime):
             'schedules': len(schedules),
         },
     }
-
-
-def dismiss_alerts(service, body):
-    """Hide the named alert types' events up to `until` (default now); later events show again."""
-    types = body.get('types') if isinstance(body, dict) else None
-    if (not isinstance(types, list) or not types or len(types) > 64
-            or any(not isinstance(kind, str) or not kind or len(kind) > 128 for kind in types)):
-        raise ValueError('types must be a nonempty list of alert event types')
-    now = time.time()
-    until = telemetry.number(body.get('until'))
-    until = now if until is None else min(until, now)
-    with dbs.transaction(service['root']) as db:
-        for kind in types:
-            dbs.put(db, _ALERT_ACKS, kind, {'id': kind, 'type': kind, 'until': until})
-    service.pop('_dashboard_cache', None)
-    return {'dismissed': types, 'until': until}
 
 
 def _throughput_view(raw):
@@ -500,20 +476,6 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .state.done{color:var(--ink-3);font-weight:500;}
 
 /* Attention */
-.attn{height:136px;display:flex;flex-direction:column;}
-.attn-head{height:36px;flex:none;display:flex;align-items:center;gap:10px;padding:0 8px 0 14px;border-bottom:1px solid var(--line);}
-.attn-head h2{font-size:13.5px;flex:1;}
-.attn-list{flex:1;}
-.att{height:33px;display:flex;align-items:center;gap:10px;padding:0 8px 0 14px;border-bottom:1px solid var(--line);}
-.att b{flex:0 1 auto;max-width:46%;font-weight:640;}
-.att .att-detail{flex:1 1 0;color:var(--ink-2);}
-.att .acts{flex:none;display:flex;gap:4px;}
-.att.fault{background:var(--fault-bg);}
-.att.fault .dot,.att.fault b{color:var(--fault);}
-.att.warn{background:var(--warn-bg);}
-.att.warn .dot{color:var(--warn);}
-.att.info .dot{color:var(--ink-3);}
-.att-clear{height:33px;display:flex;align-items:center;padding:0 14px;color:var(--ink-3);}
 
 /* Local inference */
 .engine{height:316px;display:grid;grid-template-columns:minmax(0,1fr) 340px;}
@@ -676,14 +638,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 </header>
 
 <main>
-  <section class="panel attn" aria-labelledby="attn-title">
-    <div class="attn-head">
-      <h2 id="attn-title" class="t">Needs attention<span id="attn-count" class="count"></span></h2>
-      <button id="btn-dismiss-all" type="button" class="btn sm quiet" style="visibility:hidden">Dismiss all alerts</button>
-    </div>
-    <div id="attention" class="attn-list scroll" aria-live="polite"></div>
-  </section>
-
   <section class="panel engine" aria-labelledby="engine-title">
     <div class="eng-main">
       <div class="eng-eyebrow">
@@ -831,7 +785,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   let detailsId = null;
   let schedBusy = false;
   const inflightIds = new Set();
-  const dismissedNow = new Map();
   const sigs = new WeakMap();
   const SAMPLE_SECONDS = 3;
   const WINDOW_SECONDS = 120;
@@ -906,9 +859,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 3400);
   }
   /* A relative time whose text is refreshed in place, so re-renders that only move the clock change nothing else. */
-  function ago(ts, cls, pre, post) {
-    if (!isNum(ts)) return t('div', cls, (pre || '') + 'unknown');
-    const n = t('div', cls, '', fmtStamp(ts));
+  function ago(ts, cls, pre, post, tag) {
+    if (!isNum(ts)) return t(tag || 'div', cls, (pre || '') + 'unknown');
+    const n = t(tag || 'div', cls, '', fmtStamp(ts));
     n.dataset.at = String(ts);
     n.dataset.pre = pre || '';
     n.dataset.post = post === undefined ? ' ago' : post;
@@ -1018,7 +971,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
      exponential moving average over wall-clock time. Between pushes the page decays the same
      state itself, so the curve falls smoothly towards zero when nothing decodes, with no
      requests at all. Animation runs only while there is movement to draw. */
-  const live = { tau: 2, inst: {}, knots: [], connected: false, known: false, lastNonzero: null };
+  const live = { tau: 3, inst: {}, knots: [], connected: false, known: false, lastNonzero: null, scale: 100 };
   let rateEls = [];
   let rafId = 0;
   let lastDraw = 0;
@@ -1066,7 +1019,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       if (v > peak) peak = v;
       pts.push([i / N * w, v]);
     }
-    const scale = niceCeil(Math.max(peak, 1) * 1.08);
+    /* The vertical scale never shrinks, so the curve is not squeezed and stretched as peaks enter and leave the window. */
+    live.scale = Math.max(live.scale, niceCeil(peak * 1.08));
+    const scale = live.scale;
     const line = $('spark-line'), area = $('spark-area');
     if (pts.length < 2) {
       line.setAttribute('d', '');
@@ -1195,103 +1150,12 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     for (const c of (data.children && data.children.items) || []) map[c.id] = { name: jobTitle(c), kind: 'job', locality: c.locality, ref: c };
     return map;
   }
-  function visibleAlerts(data) {
-    return ((data.health || {}).alerts || []).filter((a) => !(dismissedNow.has(a.type) && a.last_at <= dismissedNow.get(a.type)));
-  }
 
   /* ---------- connection ---------- */
   function setConn(state, text) {
     liveBtn.className = 'conn ' + state;
     connDot.className = 'dot' + (state === 'ok' && !pollPaused ? ' pulse' : '');
     connText.textContent = text;
-  }
-
-  /* ---------- attention ---------- */
-  function attentionItems(data) {
-    const items = [];
-    const now = nowOf(data);
-    const tel = data.telemetry || {};
-    const sched = tel.scheduler || {};
-    const mem = tel.memory || {};
-    const host = tel.host || {};
-    const counts = data.counts || {};
-    const runtimeUp = Boolean(sched.available);
-    if (!runtimeUp) {
-      items.push({ tone: 'fault', title: 'Scheduler runtime is not responding.', detail: 'Agent states, speeds and GPU telemetry are unknown until it answers.' });
-    }
-    for (const a of data.identities || []) {
-      const name = a.name || a.id;
-      const p = a.actual_phase;
-      if (a.exhausted) {
-        items.push({ tone: 'fault', title: name + ' is exhausted.', detail: 'Its runtime instance reports exhaustion.', acts: canControl ? [['Open console', () => openViewer({ identity: a.id })]] : [] });
-      } else if (a.desired_phase === 'active' && (p === 'stopped' || p === 'failed' || p === 'deleted')) {
-        items.push({ tone: 'fault', title: name + ' is ' + p + '.', detail: 'It is meant to be running.', acts: canControl ? [['Resume', () => sendAction(a.id, 'resume')]] : [] });
-      } else if (runtimeUp && p === 'unknown') {
-        items.push({ tone: 'warn', title: name + ' has an unknown state.', detail: 'The runtime did not report its instance.' });
-      }
-      const pending = (a.counts && a.counts.pending_deliveries) || 0;
-      if (pending > 0 && p !== 'running' && !liveOf(data, a.instance)) {
-        items.push({ tone: 'warn', title: plural(pending, 'message') + ' waiting for ' + name + '.', detail: 'It is not running, so they are not being consumed.' });
-      }
-    }
-    if (isNum(mem.headroom_bytes) && mem.headroom_bytes < 0) {
-      items.push({ tone: 'fault', title: 'GPU admission headroom is negative (' + fmtBytes(mem.headroom_bytes) + ').', detail: 'New local work cannot be admitted.' });
-    } else if (isNum(mem.headroom_bytes) && mem.headroom_bytes < 4 * 1024 ** 3) {
-      items.push({ tone: 'warn', title: 'GPU admission headroom is low (' + fmtBytes(mem.headroom_bytes) + ').', detail: '' });
-    }
-    if (isNum(host.gpu_temp_c) && host.gpu_temp_c >= 90) {
-      items.push({ tone: 'warn', title: 'GPU is at ' + host.gpu_temp_c.toFixed(0) + '°C.', detail: '' });
-    }
-    const unhealthy = counts.sources && counts.sources.unhealthy;
-    if (unhealthy > 0) items.push({ tone: 'warn', title: plural(unhealthy, 'event source') + ' failing.', detail: 'Their triggers are not being delivered.' });
-    const overdue = (data.schedules || []).filter((s) => s.enabled && !s.finished && isNum(s.next_due) && s.next_due < now - 120)
-      .sort((a, b) => a.next_due - b.next_due);
-    if (overdue.length) {
-      items.push({ tone: 'warn', title: plural(overdue.length, 'schedule') + ' overdue.',
-        detail: overdue.slice(0, 3).map((s) => s.id).join(', ') + (overdue.length > 3 ? ' and ' + (overdue.length - 3) + ' more' : '') + ' · oldest by ' + fmtDur(now - overdue[0].next_due) });
-    }
-    const failedJobs = ((data.children && data.children.items) || []).filter((c) => c.actual_phase === 'failed' && (c.last_active || c.created_at || 0) > now - 86400);
-    if (failedJobs.length) {
-      items.push({ tone: 'warn', title: plural(failedJobs.length, 'job') + ' failed in the last day.', detail: failedJobs.slice(0, 3).map(jobTitle).join(', '),
-        acts: [['Show', () => setWorkQuery('failed')]] });
-    }
-    const health = data.health || {};
-    for (const a of visibleAlerts(data)) {
-      items.push({ tone: markerTone(a.type) === 'fault' ? 'fault' : 'warn', title: humanType(a.type) + (a.count > 1 ? ' ×' + a.count : ''),
-        at: a.last_at, atPre: 'health alert · latest ', atPost: ' ago', acts: canControl ? [['Dismiss', () => dismissAlerts([a])]] : [] });
-    }
-    if (!isNum(health.last_probe_at)) {
-      items.push({ tone: 'warn', title: 'No health probe in recent events.', detail: 'The health sidecar may not be running.' });
-    } else if (now - health.last_probe_at > 300) {
-      items.push({ tone: 'warn', title: 'Health sidecar silent for ' + fmtDur(now - health.last_probe_at) + '.', detail: 'Its last probe was at ' + fmtStamp(health.last_probe_at) + '.' });
-    }
-    if ((counts.pending_controls || 0) > 0) {
-      items.push({ tone: 'info', title: plural(counts.pending_controls, 'control command') + ' waiting to apply.', detail: '' });
-    }
-    const rank = { fault: 0, warn: 1, info: 2 };
-    return items.sort((a, b) => rank[a.tone] - rank[b.tone]);
-  }
-
-  function renderAttention(data) {
-    const items = attentionItems(data);
-    const alerts = visibleAlerts(data);
-    $('attn-count').textContent = items.length ? String(items.length) : '';
-    $('btn-dismiss-all').style.visibility = canControl && alerts.length > 1 ? 'visible' : 'hidden';
-    if (!items.length) {
-      swap($('attention'), [t('div', 'att-clear', 'Nothing needs attention.')]);
-      return;
-    }
-    swap($('attention'), items.map((it) => {
-      const r = el('div', 'att ' + it.tone);
-      r.append(el('span', 'dot'), t('b', '', it.title));
-      r.append(isNum(it.at) ? ago(it.at, 'att-detail', it.atPre, it.atPost) : t('span', 'att-detail', it.detail || ''));
-      if (it.acts && it.acts.length) {
-        const acts = el('span', 'acts');
-        for (const [label, fn] of it.acts) acts.append(btn(label, 'sm', fn));
-        r.append(acts);
-      }
-      return r;
-    }));
   }
 
   /* ---------- header summary ---------- */
@@ -1653,7 +1517,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       add('Requests', 'unavailable', 'the runtime reported no request metrics');
     }
     add('Event sources', isNum(src.total) ? (src.healthy || 0) + ' of ' + src.total + ' healthy' : 'unavailable', isNum(src.enabled) ? src.enabled + ' enabled' : '');
-    add('Health probe', isNum(health.last_probe_at) ? ago(health.last_probe_at, '', '') : t('b', '', 'none recent'), '');
+    const now = nowOf(data);
+    const silent = !isNum(health.last_probe_at) || now - health.last_probe_at > 300;
+    const probe = isNum(health.last_probe_at) ? ago(health.last_probe_at, silent ? 'warn' : '', '', undefined, 'b') : t('b', 'warn', 'none recent');
+    add('Health probe', probe, silent ? 'the health sidecar may not be running' : '');
     swap($('totals'), rows);
   }
 
@@ -1661,7 +1528,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('ro-pill').hidden = canControl;
     $('global-controls').hidden = !canControl;
     renderSummary(data);
-    renderAttention(data);
     renderEngine(data);
     renderAgents(data);
     renderWork(data);
@@ -1780,28 +1646,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
   }
 
-  /* Dismissed alerts stay hidden until an alert of the same type happens after the newest one dismissed. */
-  async function dismissAlerts(list) {
-    if (!canControl || !list.length) return;
-    const until = Math.max(...list.map((a) => a.last_at));
-    const undo = () => { for (const a of list) dismissedNow.delete(a.type); if (lastData) renderAttention(lastData); };
-    for (const a of list) dismissedNow.set(a.type, until);
-    if (lastData) renderAttention(lastData);
-    try {
-      const res = await fetch('/dashboard/alerts/dismiss', {
-        method: 'POST', cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ types: list.map((a) => a.type), until: until })
-      });
-      if (!res.ok) { undo(); showToast('Dismiss failed (' + res.status + ')', true); return; }
-      showToast(list.length === 1 ? 'Dismissed ' + humanType(list[0].type) : 'Dismissed ' + list.length + ' alerts');
-      await refresh();
-    } catch (err) {
-      undo();
-      showToast('Dismiss error: ' + err.message, true);
-    }
-  }
-
   async function submitScheduler(ev) {
     ev.preventDefault();
     if (!canControl || schedBusy) return;
@@ -1874,7 +1718,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 
   $('form-sched').addEventListener('submit', submitScheduler);
   $('sched-edit').addEventListener('click', openSchedModal);
-  $('btn-dismiss-all').addEventListener('click', () => { if (lastData) dismissAlerts(visibleAlerts(lastData)); });
 
   liveBtn.addEventListener('click', () => {
     if (liveBtn.classList.contains('err')) { pollPaused = false; refresh(); return; }
