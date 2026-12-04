@@ -43,12 +43,56 @@ class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
                 rows, subscriptions = service._pending_deliveries(db)
             with patch.object(service, 'runtime', fake_runtime):
                 await service._deliver_batch(state, rows, subscriptions)
-            self.assertEqual(len(calls), 9)
+            # Reuses the stopped snapshot across the backlog within one batch
+            # while still classifying every pending row and refunding pacing slots.
+            self.assertEqual(len(calls), 1)
             self.assertEqual(len(_pending(root)), 9)
             self.assertTrue(all(row['error'] == 'job is explicitly stopped; delivery retained'
                                 and row['request'] is None for row in _pending(root)))
             self.assertTrue(all(entry['count'] == 0
                                 for entry in state['delivery_pacing'].values()))
+
+            # A repeated batch over the already-classified stopped backlog makes
+            # one status check and opens zero SQLite write transactions.
+            calls.clear()
+            with contextlib.closing(dbs.connect(root)) as db:
+                rows, subscriptions = service._pending_deliveries(db)
+            with patch.object(service, 'runtime', fake_runtime), \
+                 patch.object(dbs, 'transaction', side_effect=AssertionError('unexpected write transaction')):
+                await service._deliver_batch(state, rows, subscriptions, respect_backoff=False)
+            self.assertEqual(len(calls), 1)
+
+    async def test_owner_backoff_clear_keeps_unrelated_stopped_jobs_in_backoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state = {'root': root, 'config': {'poll_seconds': 2.0}}
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'actors', 'flapping-job', {'identity': 'alice', 'execution': 'flapping-job', 'ephemeral': True})
+                dbs.put(db, 'actors', 'alice-exec', {'identity': 'alice', 'execution': 'alice-exec', 'ephemeral': False})
+                dbs.put(db, 'actors', 'stopped-job', {'identity': '__interactive__', 'execution': 'stopped-job', 'ephemeral': True})
+                dbs.put(db, 'ephemera', 'flapping-job', {'id': 'flapping-job', 'origin': 'flapping-origin', 'parent': 'alice'})
+                dbs.put(db, 'ephemera', 'stopped-job', {'id': 'stopped-job', 'parent': '__interactive__', 'state': 'stopped'})
+            now = 1000.0
+            service._record_delivery_failure(state, 'd-stopped', now, held=True, target=None, execution='stopped-job')
+            service._record_delivery_failure(state, 'd-flapping', now, held=True, target=None, execution='flapping-job')
+            service._record_delivery_failure(state, 'd-origin', now, held=True, target=None, execution='flapping-origin')
+            service._record_delivery_failure(state, 'd-alice', now, held=True, target='alice', execution=None)
+
+            # Unrelated ephemeral daemon.ready/resume must not wake stopped-job or alice.
+            service._clear_owner_delivery_backoff(state, 'flapping-job')
+            self.assertIn('d-stopped', state['delivery_backoff'])
+            self.assertIn('d-alice', state['delivery_backoff'])
+            self.assertNotIn('d-flapping', state['delivery_backoff'])
+            self.assertNotIn('d-origin', state['delivery_backoff'])
+
+            # Persistent identity daemon.ready/resume clears alice, not unrelated stopped-job.
+            service._clear_owner_delivery_backoff(state, 'alice-exec')
+            self.assertIn('d-stopped', state['delivery_backoff'])
+            self.assertNotIn('d-alice', state['delivery_backoff'])
+
+            # Stopped job's own resume clears its held deliveries.
+            service._clear_owner_delivery_backoff(state, 'stopped-job')
+            self.assertNotIn('d-stopped', state['delivery_backoff'])
 
     async def test_held_retries_do_not_starve_later_rows_of_same_subscription(self):
         with tempfile.TemporaryDirectory() as directory:

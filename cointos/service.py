@@ -1044,26 +1044,31 @@ async def deliver(service, row):
         if ephemeral:
             ephemeral = lifecycle.current_job(db, ephemeral)
             recipient = ephemeral['id']
-    initial_observed = await execution_state.snapshot(service, recipient, runtime) if ephemeral else None
+    held_snapshots = service.get('_batch_held_snapshots') if not prior_request else None
+    if ephemeral and held_snapshots is not None and recipient in held_snapshots:
+        initial_observed = held_snapshots[recipient]
+    else:
+        initial_observed = await execution_state.snapshot(service, recipient, runtime) if ephemeral else None
     if identity['state'] in EXPLICIT_HOLD_STATES:
         raise DeliveryHeld('identity is inactive; delivery retained')
     if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
-    with dbs.transaction(service['root']) as db:
+    with contextlib.closing(dbs.connect(service['root'])) as db:
         target = identity if standalone_target else dbs.require(db,'identities',identity['id'])
         target_location=disclosure.execution_location(db,target,recipient if ephemeral else None)
         target_provider=disclosure.execution_provider(db,target,recipient if ephemeral else None)
         ev_allowed = disclosure.event_allowed_providers(db, event)
-        if ev_allowed is not None:
-            if standalone_target:
-                if not disclosure.readable(db, event, target_location, target_provider):
-                    raise ValueError('restricted event cannot be delivered to unauthorized standalone ephemeral')
-            else:
-                disclosure.require_route(db, event, identity['id'], recipient if ephemeral else None)
-                tainted = spawning.intersect_allowed_providers(target, {'allowed_providers': ev_allowed})
-                target = spawning.normalize_providers(target)
-                if tainted is not None:
-                    target['allowed_providers'] = tainted
-                dbs.put(db, 'identities', target['id'], target)
+        if ev_allowed is not None and standalone_target:
+            if not disclosure.readable(db, event, target_location, target_provider):
+                raise ValueError('restricted event cannot be delivered to unauthorized standalone ephemeral')
+    if ev_allowed is not None and not standalone_target:
+        with dbs.transaction(service['root']) as db:
+            target = dbs.require(db,'identities',identity['id'])
+            disclosure.require_route(db, event, identity['id'], recipient if ephemeral else None)
+            tainted = spawning.intersect_allowed_providers(target, {'allowed_providers': ev_allowed})
+            target = spawning.normalize_providers(target)
+            if tainted is not None:
+                target['allowed_providers'] = tainted
+            dbs.put(db, 'identities', target['id'], target)
     observed = initial_observed
     if prior_request and not subscription.get('condition'):
         original_recipient=request.get('_recipient',recipient)
@@ -1095,7 +1100,10 @@ async def deliver(service, row):
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
             return
-        if ephemeral_phase=='stopped':raise DeliveryHeld('job is explicitly stopped; delivery retained')
+        if ephemeral_phase=='stopped':
+            if held_snapshots is not None:
+                held_snapshots[recipient] = observed
+            raise DeliveryHeld('job is explicitly stopped; delivery retained')
         if ephemeral_phase in TERMINAL_JOB_PHASES:
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
@@ -1834,7 +1842,7 @@ async def _tool(service, actor, name, body):
                 runtime, '__interactive__',
             )
             if action == 'resume':
-                _clear_delivery_backoff(service)
+                _clear_delivery_backoff(service, execution={current['id'], job['id'], *([current['origin']] if current.get('origin') else [])})
                 if service.get('wake') is not None:
                     service['wake'].set()
             new_state = (observed.get('phase') if isinstance(observed, dict) else None) or {
@@ -2297,7 +2305,7 @@ async def _tool(service, actor, name, body):
                 raise ValueError('external interactive sessions cannot be controlled via runtime')
             observed=await execution_state.control(service,current['id'],body['action'],body.get('operation') or dbs.identifier('control'),runtime,actor['identity'])
             if body['action'] == 'resume':
-                _clear_delivery_backoff(service)
+                _clear_delivery_backoff(service, execution={current['id'], child['id'], *([current['origin']] if current.get('origin') else [])})
                 if service.get('wake') is not None:
                     service['wake'].set()
         else:observed=await execution_state.snapshot(service,current['id'],runtime)
@@ -2942,7 +2950,7 @@ async def control_identity(service, ident, action, operation=None):
             dbs.put(db, 'identities', identity['id'], identity)
     observed = await execution_state.control(service, intent['execution'], action, operation, runtime, identity['id'])
     if action == 'resume':
-        _clear_delivery_backoff(service)
+        _clear_delivery_backoff(service, target=identity['id'], execution=identity['instance'])
         if service.get('wake') is not None:
             service['wake'].set()
     with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -2966,23 +2974,55 @@ def _delivery_backoff_ready(service, delivery_id, now):
     return entry is None or now >= entry['next_at']
 
 
-def _record_delivery_failure(service, delivery_id, now, *, held=False):
+def _record_delivery_failure(service, delivery_id, now, *, held=False, target=None, execution=None):
     backoff = service.setdefault('delivery_backoff', {})
     count = backoff.get(delivery_id, {}).get('failures', 0) + 1
     base = max(0.1, min(float(service.get('config', {}).get('poll_seconds', 0.25)), 1.0))
     cap = 60.0 if held else 5.0
     delay = min(base * (2 ** min(count - 1, 8)), cap)
-    backoff[delivery_id] = {'failures': count, 'next_at': now + delay}
+    entry = {'failures': count, 'next_at': now + delay}
+    if target is not None:
+        entry['target'] = target
+    if execution is not None:
+        entry['execution'] = execution
+    backoff[delivery_id] = entry
 
 
-def _clear_delivery_backoff(service, delivery_id=None):
+def _clear_delivery_backoff(service, delivery_id=None, *, target=None, execution=None):
     backoff = service.get('delivery_backoff')
     if not backoff:
         return
-    if delivery_id is None:
-        backoff.clear()
-    else:
+    if delivery_id is not None:
         backoff.pop(delivery_id, None)
+        return
+    if target is None and execution is None:
+        backoff.clear()
+        return
+    executions = {execution} if isinstance(execution, str) else set(execution or ())
+    for key in list(backoff):
+        entry = backoff[key]
+        entry_target = entry.get('target')
+        entry_execution = entry.get('execution')
+        if entry_target is None and entry_execution is None:
+            backoff.pop(key, None)
+        elif (target is not None and entry_target == target) or (entry_execution is not None and entry_execution in executions):
+            backoff.pop(key, None)
+
+
+def _clear_owner_delivery_backoff(service, owner):
+    if not owner:
+        return
+    target = None
+    executions = {owner}
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        actor = dbs.get(db, 'actors', owner)
+        if actor and not actor.get('ephemeral'):
+            target = actor.get('identity')
+        elif actor:
+            job = dbs.get(db, 'ephemera', owner)
+            if job and job.get('origin'):
+                executions.add(job['origin'])
+    _clear_delivery_backoff(service, target=target, execution=executions)
 
 
 def _delivery_idle_timeout(service, now):
@@ -3118,55 +3158,75 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
     failed = set()
     respawn_succeeded = False
     now = time.monotonic()
-    for row in _fair_delivery_order(rows, subs):
-        if respect_backoff and not _delivery_backoff_ready(service, row['id'], now):
-            continue
-        subscription = subs.get(row['subscription']) or {}
-        budget = []
-        if not _delivery_is_critical(subscription):
-            ready, budget = _delivery_budget(service, row, now, subscription)
-            if not ready:
-                # Leave the delivery pending; it is retried when the burst window
-                # reopens. Other targets keep flowing thanks to fair ordering.
-                retry_at = max(entry['start'] + _burst_window(service) for entry in budget)
-                service['delivery_retry_at'] = min(
-                    service.get('delivery_retry_at', retry_at), retry_at)
+    held_snapshots = {}
+    previous_held_snapshots = service.get('_batch_held_snapshots')
+    service['_batch_held_snapshots'] = held_snapshots
+    try:
+        for row in _fair_delivery_order(rows, subs):
+            if respect_backoff and not _delivery_backoff_ready(service, row['id'], now):
                 continue
-            for entry in budget:
-                entry['count'] += 1
-        attempted.add(row['id'])
-        try:
-            await deliver(service, row)
-            with contextlib.closing(dbs.connect(service['root'])) as db:
-                result=db.execute('SELECT status FROM deliveries WHERE id=?',(row['id'],)).fetchone()
-            if result and result['status']=='uncertain':
-                _record_delivery_failure(service,row['id'],time.monotonic())
-                failed.add(row['id'])
-                continue
-            _clear_delivery_backoff(service, row['id'])
-            if (subs.get(row['subscription']) or {}).get('action') == 'respawn':
-                respawn_succeeded = True
-                _clear_delivery_backoff(service)
-        except KeyError as error:
-            failed.add(row['id'])
-            _clear_delivery_backoff(service, row['id'])
-            with dbs.transaction(service['root']) as db:
-                db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?", (str(error), row['id']))
-        except Exception as error:
-            held = isinstance(error, DeliveryHeld)
-            if held:
-                # Held retries never reached admission. Keeping their slots would
-                # repeatedly starve later rows of this very subscription.
+            subscription = subs.get(row['subscription']) or {}
+            row_target = row.get('target')
+            backoff_target = None if row_target in ('__interactive__', '__standalone__') else row_target
+            backoff_execution = subscription.get('execution')
+            budget = []
+            if not _delivery_is_critical(subscription):
+                ready, budget = _delivery_budget(service, row, now, subscription)
+                if not ready:
+                    # Leave the delivery pending; it is retried when the burst window
+                    # reopens. Other targets keep flowing thanks to fair ordering.
+                    retry_at = max(entry['start'] + _burst_window(service) for entry in budget)
+                    service['delivery_retry_at'] = min(
+                        service.get('delivery_retry_at', retry_at), retry_at)
+                    continue
                 for entry in budget:
-                    entry['count'] -= 1
-            failed.add(row['id'])
-            _record_delivery_failure(service, row['id'], now if held else time.monotonic(), held=held)
-            error_text = str(error)
-            with contextlib.closing(dbs.connect(service['root'])) as db:
-                current_row = db.execute('SELECT status, error FROM deliveries WHERE id=?', (row['id'],)).fetchone()
-            if current_row is None or current_row['status'] == 'admitting' or current_row['error'] != error_text:
+                    entry['count'] += 1
+            attempted.add(row['id'])
+            try:
+                await deliver(service, row)
+                with contextlib.closing(dbs.connect(service['root'])) as db:
+                    result=db.execute('SELECT status FROM deliveries WHERE id=?',(row['id'],)).fetchone()
+                if result and result['status']=='uncertain':
+                    _record_delivery_failure(
+                        service, row['id'], time.monotonic(),
+                        target=backoff_target, execution=backoff_execution,
+                    )
+                    failed.add(row['id'])
+                    continue
+                _clear_delivery_backoff(service, row['id'])
+                if (subs.get(row['subscription']) or {}).get('action') == 'respawn':
+                    respawn_succeeded = True
+                    _clear_delivery_backoff(service)
+            except KeyError as error:
+                failed.add(row['id'])
+                _clear_delivery_backoff(service, row['id'])
                 with dbs.transaction(service['root']) as db:
-                    db.execute("UPDATE deliveries SET status=CASE WHEN status='admitting' THEN 'pending' ELSE status END,error=? WHERE id=?", (error_text, row['id']))
+                    db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?", (str(error), row['id']))
+            except Exception as error:
+                held = isinstance(error, DeliveryHeld)
+                if held:
+                    # Held retries never reached admission. Keeping their slots would
+                    # repeatedly starve later rows of this very subscription.
+                    for entry in budget:
+                        entry['count'] -= 1
+                failed.add(row['id'])
+                _record_delivery_failure(
+                    service, row['id'], now if held else time.monotonic(),
+                    held=held, target=backoff_target, execution=backoff_execution,
+                )
+                error_text = str(error)
+                if held and row.get('status') == 'pending' and row.get('error') == error_text:
+                    continue
+                with contextlib.closing(dbs.connect(service['root'])) as db:
+                    current_row = db.execute('SELECT status, error FROM deliveries WHERE id=?', (row['id'],)).fetchone()
+                if current_row is None or current_row['status'] == 'admitting' or current_row['error'] != error_text:
+                    with dbs.transaction(service['root']) as db:
+                        db.execute("UPDATE deliveries SET status=CASE WHEN status='admitting' THEN 'pending' ELSE status END,error=? WHERE id=?", (error_text, row['id']))
+    finally:
+        if previous_held_snapshots is None:
+            service.pop('_batch_held_snapshots', None)
+        else:
+            service['_batch_held_snapshots'] = previous_held_snapshots
     return attempted, failed, respawn_succeeded
 
 
@@ -3878,7 +3938,7 @@ def application(root, config, url):
                 async for record in runtime_feed.iter_lifecycle_events(service['config']['scheduler_url'],service['runtime_token'],after=after,sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0),reconnect_delay=service['config'].get('lifecycle_reconnect_seconds',0.25)):
                     wake_viewer(service,record)
                     if record.get('kind') in ('instance.resume', 'context.exhausted', 'daemon.ready'):
-                        _clear_delivery_backoff(service)
+                        _clear_owner_delivery_backoff(service, record.get('owner'))
                     async with service['delivery_lock']:
                         # Observe jobs before committing the cursor, so a failed observation replays.
                         await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},respect_backoff=True,raise_on_observation_error=True)
