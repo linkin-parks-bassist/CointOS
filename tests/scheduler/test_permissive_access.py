@@ -68,6 +68,15 @@ class PermissiveDefaultsAndMasking(unittest.TestCase):
             self.assertTrue(narrowed['tools']['read'])
             self.assertFalse(narrowed['tools']['shell'])
 
+    def test_runtime_model_label_keeps_existing_model_reference(self):
+        instance = {'backend': 'local', 'station': {'directory': '/tmp'}}
+        config = {'backends': {'local': {'mode': 'step', 'location': 'local', 'model': 'configured-label'}}}
+        display = worker.settings(instance, 'http://rt', 'cred', config, display_model='serving-label')
+        self.assertEqual(display['model'], 'runtime/default')
+        self.assertEqual(display['providers']['runtime']['models']['default']['name'], 'serving-label')
+        fallback = worker.settings(instance, 'http://rt', 'cred', config)
+        self.assertEqual(fallback['providers']['runtime']['models']['default']['name'], 'configured-label')
+
     def test_bwrap_command_builds_mode_000_ro_mask_and_deduplicates_nested(self):
         if not shutil.which('bwrap'):
             self.skipTest('bwrap binary not installed')

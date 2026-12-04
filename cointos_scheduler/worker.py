@@ -199,7 +199,7 @@ def relocate_native_session(directory, instance):
                        (instance['station']['directory'], instance['session'], instance['station']['directory']))
 
 
-def settings(instance, url, credential, config):
+def settings(instance, url, credential, config, *, display_model=None):
     station = instance['station']
     servers={name:{**{key:value for key,value in item.items() if key!='enabled'},
                    **({'disabled':not item['enabled']} if 'enabled' in item else {})}
@@ -259,7 +259,7 @@ def settings(instance, url, credential, config):
     value = {'model': 'runtime/default', 'providers': {'runtime': {
         'package': '@opencode/ai/providers/openai-compatible',
         'settings': {'baseURL': url + '/v1', 'apiKey': credential, 'timeout': False, 'headerTimeout': False, 'chunkTimeout': False},
-        'models': {'default': {'name': 'Selected runtime backend', 'limit': {
+        'models': {'default': {'name': display_model or backend.get('model') or instance['backend'], 'limit': {
             'context': backend.get('context', 131072),
             'output': backend.get('output', 32768)}}}}},
         'mcp': {'servers': servers}, 'permission': permissions,
@@ -309,6 +309,16 @@ def environment(directory, instance, config):
     return env
 
 
+def runtime_model_label(backend):
+    if backend.get('location') == 'local' and backend.get('mode') != 'opencode':
+        from .provider_budget import observe_local_models
+        reported = observe_local_models(backend).get('models', [])
+        if len(reported) == 1:
+            return reported[0].get('display_name') or reported[0]['id']
+    return backend.get('model')
+
+
+
 def launch(directory, instance, config, url, credential):
     (directory / 'tmp').mkdir(exist_ok=True)
     if not (directory / 'password').exists():
@@ -318,7 +328,9 @@ def launch(directory, instance, config, url, credential):
             stream.write(secrets.token_urlsafe(32))
     if instance.get('session'):
         relocate_native_session(directory, instance)
-    store.atomic_json(directory / 'opencode.json', settings(instance, url, credential, config))
+    display_model = runtime_model_label(config['backends'][instance['backend']])
+    store.atomic_json(directory / 'opencode.json',
+                      settings(instance, url, credential, config, display_model=display_model))
     env = environment(directory, instance, config)
     executable = binary(config)
     station = instance['station']
