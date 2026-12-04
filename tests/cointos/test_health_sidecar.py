@@ -787,6 +787,83 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertNotIn('idle_seconds', by_id['req_errors_only'])
             self.assertNotIn('idle_seconds', by_id['req_queued_old'])
 
+    def test_hanging_requests_excludes_open_tool_call_up_to_declared_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+
+            def tool(event_type, call_id, at, timeout=None):
+                data = {'id': call_id, 'sessionID': 'ses'}
+                if timeout is not None:
+                    data['input'] = {'command': 'sleep 330', 'timeout': timeout}
+                conn.execute(
+                    'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                    ('inst_tool', 'output',
+                     json.dumps({'output': {'type': event_type, 'data': data}}), at),
+                )
+
+            # Open `sleep 330` with a declared 400 s timeout: real work, not a hang.
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_tool_active',
+                 json.dumps({'instance': 'inst_tool', 'state': 'running', 'started_at': 1000.0})),
+            )
+            tool('session.tool.called', 'call_sleep', 2300.0, timeout=400000)
+            # A call whose declared timeout has elapsed no longer excuses silence.
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_tool_expired',
+                 json.dumps({'instance': 'inst_tool_expired', 'state': 'running', 'started_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_tool_expired', 'output',
+                 json.dumps({'output': {'type': 'session.tool.called', 'data': {
+                     'id': 'call_long', 'input': {'command': 'sleep 900', 'timeout': 400000}}}}), 2000.0),
+            )
+            # A tool without a declared timeout keeps the existing alert behaviour.
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_tool_no_timeout',
+                 json.dumps({'instance': 'inst_tool_plain', 'state': 'running', 'started_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_tool_plain', 'output',
+                 json.dumps({'output': {'type': 'session.tool.called', 'data': {'id': 'call_plain'}}}), 2300.0),
+            )
+            # A completed call stops counting: its success event is the newest output.
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_tool_done',
+                 json.dumps({'instance': 'inst_tool_done', 'state': 'running', 'started_at': 1000.0})),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_tool_done', 'output',
+                 json.dumps({'output': {'type': 'session.tool.called', 'data': {
+                     'id': 'call_done', 'input': {'command': 'sleep 330', 'timeout': 400000}}}}), 2000.0),
+            )
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_tool_done', 'output',
+                 json.dumps({'output': {'type': 'session.tool.success', 'data': {'id': 'call_done'}}}), 2200.0),
+            )
+            conn.commit()
+            conn.close()
+
+            hanging = health_sidecar.check_hanging_requests(rt_db, max_age_seconds=300.0, now=2600.0)
+            self.assertEqual(
+                {h['request_id'] for h in hanging},
+                {'req_tool_expired', 'req_tool_no_timeout', 'req_tool_done'},
+            )
+
     def test_psi_stall_delta_filters_spurious_initial_wakeup(self):
         baseline_txt = (
             'some avg10=0.00 avg60=0.00 avg300=0.00 total=575890505\n'

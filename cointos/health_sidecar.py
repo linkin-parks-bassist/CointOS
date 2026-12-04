@@ -1176,6 +1176,43 @@ def check_stuck_deliveries(events_db: Path) -> list[dict]:
         return []
 
 
+def _open_tool_call(
+    conn: sqlite3.Connection, instance: str, *, since: float
+) -> tuple[float, float | None] | None:
+    """Return `(started_at, timeout_seconds)` for a tool call still running for `instance`.
+
+    The native harness emits `session.tool.called` when a tool starts and
+    `session.tool.success`/`session.tool.failed` when that call ends. A shell
+    call that waits on a benchmark (`sleep 330` with a declared 400 s timeout)
+    emits nothing between those events, so the request looks silent although
+    the worker is doing exactly the work it was asked to do. An open call is
+    active work only up to the timeout the caller declared; the harness ends
+    the call at that bound, so a genuinely wedged tool still alerts afterwards.
+    """
+    pending: dict[str, tuple[float, float | None]] = {}
+    try:
+        rows = conn.execute(
+            "SELECT at, json_extract(body, '$.output.type'), "
+            "json_extract(body, '$.output.data.id'), "
+            "json_extract(body, '$.output.data.input.timeout') "
+            "FROM events WHERE owner=? AND kind='output' AND at>=? ORDER BY seq",
+            (instance, since),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return None
+    for at, event_type, call_id, timeout in rows:
+        if not isinstance(at, (int, float)) or not isinstance(call_id, str):
+            continue
+        if event_type == 'session.tool.called':
+            seconds = float(timeout) / 1000.0 if isinstance(timeout, (int, float)) and timeout > 0 else None
+            pending[call_id] = (float(at), seconds)
+        elif event_type in ('session.tool.success', 'session.tool.failed'):
+            pending.pop(call_id, None)
+    if not pending:
+        return None
+    return max(pending.values(), key=lambda item: item[0])
+
+
 def _recent_inference_chunks_by_instance(
     conn: sqlite3.Connection, *, cutoff: float
 ) -> dict[str, float]:
@@ -1535,6 +1572,16 @@ def check_hanging_requests(
                     metric_at = recent_completed_metrics.get(instance)
                     if metric_at is not None and metric_at >= started_f and (ts_now - metric_at) < max_age_seconds:
                         continue
+                    # A tool call that is still running is worker activity, not a
+                    # silent request. Honour only the timeout the caller declared,
+                    # within a bounded scan window, so a wedged tool still alerts.
+                    open_call = _open_tool_call(
+                        conn, instance, since=ts_now - max_age_seconds - 600.0,
+                    )
+                    if open_call is not None:
+                        call_at, call_timeout = open_call
+                        if call_timeout is not None and (ts_now - call_at) < call_timeout:
+                            continue
                 entry = {
                     "request_id": req_id,
                     "instance": instance,
