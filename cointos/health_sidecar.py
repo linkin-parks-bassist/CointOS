@@ -18,6 +18,7 @@ import fcntl
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import select
@@ -1265,6 +1266,51 @@ def parked_instances(runtime_db: Path | None, instance_ids: set[str]) -> set[str
     return parked
 
 
+def _is_finite_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def active_request_starts(runtime_db: Path | None, instance_ids: set[str]) -> dict[str, float]:
+    """Return the earliest active (queued/running) request timestamp per instance."""
+    if runtime_db is None or not instance_ids or not runtime_db.is_file():
+        return {}
+    ids = sorted(i for i in instance_ids if isinstance(i, str) and i)
+    if not ids:
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
+        try:
+            # Project only scalar timestamps in SQLite so large request payloads never enter Python.
+            rows = conn.execute(
+                "SELECT json_extract(body, '$.instance'), "
+                "CASE WHEN json_type(body, '$.started_at') IN ('integer', 'real') THEN json_extract(body, '$.started_at') END, "
+                "CASE WHEN json_type(body, '$.admitted_at') IN ('integer', 'real') THEN json_extract(body, '$.admitted_at') END, "
+                "CASE WHEN json_type(body, '$.created_at') IN ('integer', 'real') THEN json_extract(body, '$.created_at') END, "
+                "CASE WHEN json_type(body, '$.at') IN ('integer', 'real') THEN json_extract(body, '$.at') END "
+                "FROM records WHERE kind='requests' "
+                "AND json_valid(body) AND json_type(body) = 'object' "
+                "AND json_extract(body, '$.state') IN ('queued', 'running') "
+                "AND json_extract(body, '$.instance') IN ("
+                + ",".join("?" for _ in ids) + ")",
+                ids,
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    starts: dict[str, float] = {}
+    for inst_id, started_at, admitted_at, created_at, at_val in rows:
+        if not isinstance(inst_id, str) or not inst_id:
+            continue
+        ts = next((float(v) for v in (started_at, admitted_at, created_at, at_val) if _is_finite_number(v)), None)
+        if ts is None:
+            continue
+        prev = starts.get(inst_id)
+        if prev is None or ts < prev:
+            starts[inst_id] = ts
+    return starts
+
+
 def check_stalled_inference(
     runtime_url: str,
     runtime_token: str | None,
@@ -1273,12 +1319,21 @@ def check_stalled_inference(
     timeout: float = 5.0,
     now: float | None = None,
     runtime_db: Path | None = None,
+    last_idle: dict[str, float] | None = None,
 ) -> list[dict]:
     """Return active scheduler instances with running/queued work and no token progress for >= stall_seconds.
 
     Telemetry does not expose instance state, so a paused instance keeps
     ``running`` set and freezes ``updated_at``. Skip instances that the
     scheduler records as explicitly parked; their silence is intentional.
+
+    When an idle instance wakes up with a newly queued job (``running == 0``
+    and ``queued > 0``), ``updated_at`` still holds the previous turn's last
+    native step until the new job finishes its first step. Bound the stall
+    clock by ``queued_at`` (when present), the last observed idle poll time
+    (``last_idle``), and the earliest active request start in ``runtime_db``
+    so prior idle time is never mistaken for a queue stall while genuine
+    queue stalls still fire at ``stall_seconds``.
     """
     ts_now = time.time() if now is None else now
     url = runtime_url.rstrip("/") + "/telemetry"
@@ -1292,19 +1347,38 @@ def check_stalled_inference(
     instances = data.get("instances") if isinstance(data, dict) else None
     if not isinstance(instances, dict):
         return []
+    if last_idle is not None:
+        for old_id in list(last_idle):
+            if old_id not in instances:
+                last_idle.pop(old_id, None)
     stalled: list[dict] = []
+    activity_by_inst: dict[str, float] = {}
+    has_queued_at: set[str] = set()
     for inst_id, info in instances.items():
         if not isinstance(info, dict):
             continue
         running = int(info.get("running") or 0)
         queued = int(info.get("queued") or 0)
         if running <= 0 and queued <= 0:
+            if last_idle is not None:
+                last_idle[inst_id] = ts_now
             continue
         updated_at = info.get("updated_at")
-        if not isinstance(updated_at, (int, float)):
+        queued_at = info.get("queued_at")
+        activity_at: float | None = float(updated_at) if _is_finite_number(updated_at) else None
+        if _is_finite_number(queued_at):
+            has_queued_at.add(inst_id)
+            q_ts = float(queued_at)
+            activity_at = q_ts if activity_at is None else max(activity_at, q_ts)
+        if activity_at is None:
             continue
-        stale = ts_now - float(updated_at)
+        if running == 0 and queued > 0 and last_idle is not None:
+            idle_at = last_idle.get(inst_id)
+            if _is_finite_number(idle_at):
+                activity_at = max(activity_at, float(idle_at))
+        stale = ts_now - activity_at
         if stale >= stall_seconds:
+            activity_by_inst[inst_id] = activity_at
             stalled.append({
                 "instance": inst_id,
                 "running": running,
@@ -1315,6 +1389,26 @@ def check_stalled_inference(
     if stalled:
         parked = parked_instances(runtime_db, {item["instance"] for item in stalled})
         stalled = [item for item in stalled if item["instance"] not in parked]
+    queued_only = {
+        item["instance"]
+        for item in stalled
+        if item["running"] == 0 and item["queued"] > 0 and item["instance"] not in has_queued_at
+    }
+    if queued_only:
+        req_starts = active_request_starts(runtime_db, queued_only)
+        if req_starts:
+            filtered: list[dict] = []
+            for item in stalled:
+                inst_id = item["instance"]
+                req_start = req_starts.get(inst_id) if inst_id in queued_only else None
+                if req_start is not None:
+                    effective = max(activity_by_inst[inst_id], req_start)
+                    stale = ts_now - effective
+                    if stale < stall_seconds:
+                        continue
+                    item = {**item, "stale_seconds": round(stale, 1)}
+                filtered.append(item)
+            stalled = filtered
     stalled.sort(key=lambda item: item["stale_seconds"], reverse=True)
     return stalled
 
@@ -2153,6 +2247,7 @@ class HealthSidecar:
         self._unresponsive_since: dict[str, float] = {}
         self._wedged_since: dict[str, float] = {}
         self._stuck_delivery_since: dict[str, float] = {}
+        self._last_idle_telemetry_at: dict[str, float] = {}
         self._push_broken_since: float | None = None
         self._push_lag_since: float | None = None
         self._push_exhausted_since: float | None = None
@@ -2642,6 +2737,7 @@ class HealthSidecar:
         stalled = check_stalled_inference(
             DEFAULT_RUNTIME_URL, _read_token(DEFAULT_RUNTIME_TOKEN_FILE), stall_seconds=180.0, now=now,
             runtime_db=self.runtime_db,
+            last_idle=self._last_idle_telemetry_at,
         )
         if stalled:
             ev = self.emit(

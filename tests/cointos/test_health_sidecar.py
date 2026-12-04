@@ -1122,6 +1122,114 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual({item['instance'] for item in unfiltered},
                              {'event_paused', 'event_live'})
 
+    def test_check_stalled_inference_ignores_prior_idle_time_for_newly_queued_request(self):
+        def _resp(payload):
+            class _R:
+                def read(self):
+                    return json.dumps(payload).encode('utf-8')
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+            return _R()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))")
+            for inst in ('event_fresh', 'event_genuinely_queued', 'event_running_stale'):
+                conn.execute("INSERT INTO records VALUES('instances',?,?)",
+                             (inst, json.dumps({'id': inst, 'state': 'idle'})))
+            # Previous turn completed at t=595; brand-new request arrived at t=997.
+            conn.execute("INSERT INTO records VALUES('requests','req_old_done',?)", (json.dumps({
+                'id': 'req_old_done', 'instance': 'event_fresh', 'state': 'complete', 'created_at': 580.0,
+            }),))
+            conn.execute("INSERT INTO records VALUES('requests','req_new',?)", (json.dumps({
+                'id': 'req_new', 'instance': 'event_fresh', 'state': 'running', 'created_at': 997.0,
+            }),))
+            # Old stalled request plus a newer arrival must still use the earliest active request.
+            conn.execute("INSERT INTO records VALUES('requests','req_stuck',?)", (json.dumps({
+                'id': 'req_stuck', 'instance': 'event_genuinely_queued', 'state': 'running', 'created_at': 800.0,
+            }),))
+            conn.execute("INSERT INTO records VALUES('requests','req_later',?)", (json.dumps({
+                'id': 'req_later', 'instance': 'event_genuinely_queued', 'state': 'queued', 'created_at': 995.0,
+            }),))
+            # Running instance with a fresh request must still be flagged by its stale updated_at.
+            conn.execute("INSERT INTO records VALUES('requests','req_running',?)", (json.dumps({
+                'id': 'req_running', 'instance': 'event_running_stale', 'state': 'running', 'created_at': 995.0,
+            }),))
+            conn.commit()
+            conn.close()
+
+            payload = {'instances': {
+                'event_fresh': {'running': 0, 'queued': 1, 'updated_at': 595.0, 'generated_tokens': None},
+                'event_genuinely_queued': {'running': 0, 'queued': 1, 'updated_at': 595.0, 'generated_tokens': None},
+                'event_running_stale': {'running': 1, 'queued': 0, 'updated_at': 595.0, 'generated_tokens': 128},
+            }}
+            with patch.object(health_sidecar.urllib.request, 'urlopen', return_value=_resp(payload)):
+                stalled = health_sidecar.check_stalled_inference(
+                    'http://runtime', 'tok', stall_seconds=180.0, now=1000.0, runtime_db=db)
+            by_id = {item['instance']: item for item in stalled}
+            self.assertNotIn('event_fresh', by_id)
+            self.assertIn('event_genuinely_queued', by_id)
+            self.assertEqual(by_id['event_genuinely_queued']['stale_seconds'], 200.0)
+            self.assertIn('event_running_stale', by_id)
+            self.assertEqual(by_id['event_running_stale']['stale_seconds'], 405.0)
+
+            # Once event_fresh's new request actually sits queued for >= 180s, it fires.
+            with patch.object(health_sidecar.urllib.request, 'urlopen', return_value=_resp(payload)):
+                later = health_sidecar.check_stalled_inference(
+                    'http://runtime', 'tok', stall_seconds=180.0, now=1180.0, runtime_db=db)
+            later_by_id = {item['instance']: item for item in later}
+            self.assertIn('event_fresh', later_by_id)
+            self.assertEqual(later_by_id['event_fresh']['stale_seconds'], 183.0)
+
+    def test_check_stalled_inference_tracks_last_idle_and_queued_at(self):
+        def _resp(payload):
+            class _R:
+                def read(self):
+                    return json.dumps(payload).encode('utf-8')
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+            return _R()
+
+        last_idle: dict[str, float] = {}
+        # Poll 1: instance is idle (e.g. executing a long tool call) with old updated_at.
+        idle_payload = {'instances': {
+            'event_tool': {'running': 0, 'queued': 0, 'updated_at': 500.0},
+            'event_gone': {'running': 0, 'queued': 0, 'updated_at': 500.0},
+        }}
+        with patch.object(health_sidecar.urllib.request, 'urlopen', return_value=_resp(idle_payload)):
+            self.assertEqual(
+                health_sidecar.check_stalled_inference('http://runtime', 'tok', stall_seconds=180.0, now=940.0, last_idle=last_idle),
+                [],
+            )
+        self.assertEqual(last_idle, {'event_tool': 940.0, 'event_gone': 940.0})
+
+        # Poll 2: transitions to queued with stale previous updated_at; also check explicit queued_at.
+        queued_payload = {'instances': {
+            'event_tool': {'running': 0, 'queued': 1, 'updated_at': 500.0},
+            'event_new_fresh': {'running': 0, 'queued': 1, 'updated_at': 500.0, 'queued_at': 995.0},
+            'event_brand_new_stuck': {'running': 0, 'queued': 1, 'updated_at': None, 'queued_at': 800.0},
+        }}
+        with patch.object(health_sidecar.urllib.request, 'urlopen', return_value=_resp(queued_payload)):
+            stalled = health_sidecar.check_stalled_inference(
+                'http://runtime', 'tok', stall_seconds=180.0, now=1000.0, last_idle=last_idle)
+        self.assertEqual([item['instance'] for item in stalled], ['event_brand_new_stuck'])
+        self.assertEqual(stalled[0]['stale_seconds'], 200.0)
+        self.assertNotIn('event_gone', last_idle)
+
+        # Poll 3: if event_tool stays queued 180s past last_idle, it fires.
+        with patch.object(health_sidecar.urllib.request, 'urlopen', return_value=_resp(queued_payload)):
+            stalled2 = health_sidecar.check_stalled_inference(
+                'http://runtime', 'tok', stall_seconds=180.0, now=1120.0, last_idle=last_idle)
+        by_id = {item['instance']: item for item in stalled2}
+        self.assertIn('event_tool', by_id)
+        self.assertEqual(by_id['event_tool']['stale_seconds'], 180.0)
+        self.assertNotIn('event_new_fresh', by_id)
+
     def test_hanging_requests_skip_parked_instances(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'state.sqlite3'
