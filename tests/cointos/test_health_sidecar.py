@@ -405,12 +405,19 @@ class HealthSidecarTests(unittest.TestCase):
     def test_journal_patterns_match_model_reload_and_compaction_storm(self):
         lines = [
             ('inference.model_reloaded', 'Nov 30 18:00:51 host1 podman: container died abc (name=cointos-inference-halogen)'),
+            ('inference.model_reloaded', 'Dec 04 14:53:29 host1 podman[4156494]: 2026-12-04 14:53:29 +1100 AEDT container died 7eeda553 (image=ghcr.io/peonist-ai/halogen-flash-server@sha256:3041, name=agent-inference-halogen, org.opencontainers.image.title=halogen-flash-server)'),
             ('inference.compaction_storm', 'Nov 30 17:57:06 host1 cointos-inference-halogen: halogen: the engine has not answered PING for 45s: compact_stall +2799'),
             ('inference.engine_wedge', 'Dec 02 22:50:56 host1 agent-inference-halogen[216669]: halogen: the engine has not answered PING for 45s (engine state R, no compaction in progress)'),
         ]
         for expected_type, sample in lines:
             matched = [ev_type for ev_type, _, _, pat in health_sidecar.JOURNAL_RULES if pat.search(sample)]
             self.assertEqual(matched, [expected_type])
+        ephemeral_helper = (
+            'Dec 04 15:46:06 halomit podman[77942]: 2026-12-04 15:46:06.55844452 +1100 AEDT '
+            'm=+0.189401753 container died 9f23509b (image=ghcr.io/peonist-ai/halogen-flash-server@sha256:3041, '
+            'name=thirsty_diffie, org.opencontainers.image.title=halogen-flash-server)'
+        )
+        self.assertIsNone(health_sidecar.match_journal_line(ephemeral_helper))
 
     def test_host_swap_alert_requires_ram_pressure_or_near_exhaustion(self):
         with tempfile.TemporaryDirectory() as tmp:

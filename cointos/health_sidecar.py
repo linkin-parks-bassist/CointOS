@@ -220,10 +220,18 @@ LIFECYCLE_KINDS = frozenset({
 
 JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
     (
+        # Match Halogen container deaths by container name (e.g.
+        # agent-inference-halogen), not by image reference alone, so ephemeral
+        # one-shot helper containers such as engine.py's `podman run --rm
+        # --entrypoint cat <image> /halogen/tools/serve_api.py` (random names
+        # like thirsty_diffie) do not trigger false container-death alerts.
         "inference.model_reloaded",
         "halogen",
         "critical",
-        re.compile(r"(container died .*halogen|halogen: stop requested|halogen: engine listening after|checkpoint: pinned )", re.IGNORECASE),
+        re.compile(
+            r"(container died .*\bname=[^,\s)]*halogen|halogen: stop requested|halogen: engine listening after|checkpoint: pinned )",
+            re.IGNORECASE,
+        ),
     ),
     (
         "inference.compaction_storm",
