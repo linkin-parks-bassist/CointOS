@@ -1,4 +1,5 @@
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 from cointos_scheduler import inference_health as health, store
 from cointos_router import route
@@ -20,6 +21,12 @@ def test_rejection_excludes_advertised_model_until_retry_and_success_clears():
         decision = route(advertised, station={'directory': str(Path.home() / 'Work')},
                          selector='hosted_default', config={'roles': {'hosted_standard': 'fable'}})
         assert decision.backend == 'sonnet'
+        retry_at = advertised['fable']['availability']['retry_at']
+        with patch.object(health.time, 'time', return_value=retry_at):
+            expired = health.advertised(root, backends)['fable']
+        assert expired['available'] is None
+        assert expired['availability']['available'] is None
+        assert expired['availability']['last_observed_available'] is False
         with store.transaction(root) as db:
             health.success(db, inst)
         assert health.advertised(root, backends)['fable']['available'] is True

@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T06:51:18+00:00"
+revised_at: "2026-12-04T06:53:14+00:00"
 ---
 
-On a station with hosted options, call `list_backends` with the first argument object, then `spawn_ephemeral` with the second within five minutes. Omit `station` from both to use your current station.
+On a station with hosted options, call `list_backends` with the first argument object, then `spawn_ephemeral` with the second within five minutes. Omit `station` from both to use your current station. `cointel` is the profile name. Use a granted station ID such as `cointelprofessional` only when specifying a station.
 
 ```json
 {"station":"cointelprofessional","budget":true}
@@ -17,4 +17,4 @@ Pick an exact backend ID from the returned `backends` array. A local choice on a
 
 For local inference use `backend="local"`. David controls local model selection, loading and unloading. Discovery supplies hosted choices only.
 
-A hosted choice must meet the task’s requirements and fit the shared allowance until reset. Estimate the total usage of the job and any parallel children at that model’s rates. Compare it with the remaining capacity, time until the tightest reset, and usage expected before then. Keep headroom for David and other jobs. Unknown capacity does not establish budget fit. Choose the smallest current-generation model that also meets the reasoning, tool and context requirements. If no hosted choice fits, consider suitable local inference, a smaller job, or a later reset. Verify release and capability details when the catalog lacks them. Skip obsolete releases. OpenCode Personal is a last resort.
+A hosted choice must meet the task’s requirements and fit the shared allowance until reset. Estimate the total usage of the job and any parallel children at that model’s rates. Compare it with the remaining capacity, time until the tightest reset, and usage expected before then. Keep headroom for David and other jobs. Unknown capacity does not establish budget fit. Choose the smallest current-generation model that also meets the reasoning, tool and context requirements. If no hosted choice fits, consider suitable local inference, a smaller job, or a later reset. Verify release and capability details when the catalog lacks them. Skip obsolete releases. OpenCode Personal is disabled.

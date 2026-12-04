@@ -50,9 +50,20 @@ def advertised(root, backends):
     with store.connect(root) as db:
         health = {item['backend']: item for item in store.all_records(db, 'backend_health')}
     now = time.time()
-    return {name: {**info, **({'availability': health[name], 'available':
-                (True if health[name]['available'] else False if now < health[name].get('retry_at', 0) else None)} if name in health else {})}
-            for name, info in backends.items()}
+    advertised = dict(backends)
+    for name, info in backends.items():
+        observation = health.get(name)
+        if observation is None:
+            continue
+        available = observation['available']
+        if not available and now >= observation.get('retry_at', 0):
+            available = None
+        advertised[name] = {
+            **info, 'available': available,
+            'availability': {**observation, 'available': available,
+                             'last_observed_available': observation['available']},
+        }
+    return advertised
 
 
 def record_stream_progress(db, instance, event):

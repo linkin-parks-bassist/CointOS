@@ -76,8 +76,12 @@ class HealthSidecarTests(unittest.TestCase):
             (root / 'controller.json').write_text(json.dumps({'config': {'backends': {
                 'opencode-go/deepseek-v4.1-flash': {'mode': 'opencode', 'location': 'hosted', 'provider': 'opencode-go'}
             }}}))
-            models = health_sidecar.diagnostic_candidates({}, 'opencode/gemini-4-neon', root / 'state.sqlite3')
-            self.assertEqual(models[0], 'opencode/gemini-4-neon')
+            with patch.object(health_sidecar, '_CFG', {}):
+                models = health_sidecar.diagnostic_candidates({}, 'opencode/gemini-4-neon', root / 'state.sqlite3')
+                self.assertEqual(models[0], 'opencode/gemini-4-neon')
+            with patch.object(health_sidecar, '_CFG', {'excluded_providers': ['opencode']}):
+                models = health_sidecar.diagnostic_candidates({}, 'opencode/gemini-4-neon', root / 'state.sqlite3')
+                self.assertEqual(models, ['opencode-go/deepseek-v4.1-flash'])
 
     def setUp(self):
         # Unit tests must never consult the operator's live responders.

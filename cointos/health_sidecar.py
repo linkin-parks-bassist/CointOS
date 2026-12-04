@@ -71,7 +71,7 @@ DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
 DEFAULT_BOT = os.environ.get("COINTOS_HEALTH_BOT", str(_CFG.get("bot") or "default"))
 DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local/bin/opencode"))
 DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "opencode-go/deepseek-v4.1-flash"))
-DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or "opencode/gemini-4-neon"))
+DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or DEFAULT_DIAG_MODEL))
 
 HEALTH_STREAM = "system.health"
 PROBE_STREAM = "system.health.probe"
@@ -1951,6 +1951,9 @@ def diagnostic_candidates(event, preferred=None, runtime_db=None):
     backends.setdefault(preferred, {'mode': 'opencode', 'location': 'hosted',
                                    'provider': preferred.split('/')[0],
                                    'model': preferred.split('/', 1)[-1]})
+    excluded = set(_CFG.get('excluded_providers', ()))
+    backends = {name: info for name, info in backends.items()
+                if backend_provider(name, info) not in excluded}
     failed_backend = (event.get('details') or {}).get('backend')
     try:
         with sqlite3.connect(runtime_db.resolve().as_uri()+'?mode=ro', uri=True, timeout=2) as db:

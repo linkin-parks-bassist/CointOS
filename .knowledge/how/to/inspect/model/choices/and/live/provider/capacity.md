@@ -1,12 +1,14 @@
 ---
 status: green
-revised_at: "2026-12-04T06:51:18+00:00"
+revised_at: "2026-12-04T06:53:14+00:00"
 ---
 
 ![[how/to/launch/a/cointos/child.md]]
 
 
 The catalog filters caller, station and directory policy before querying providers. On cointel, `local` is the shared QFN binding. `spawn_reserved_backends` conceals identity-specific bindings such as `local_cointelprofessional` from new agent-tool jobs. The agent catalog exposes only `local` for local inference through the profile’s `spawn_local_backend` setting. Hosted providers are discovered through OpenCode.
+
+`available: false` means a current temporary exclusion. After its retry window, both `available` fields become unknown and `last_observed_available` preserves the last result.
 
 Budget results include token-price references in USD per million tokens and provider usage grouped by the backend IDs sharing a credential source. Prices come from models.dev with a 15-minute refresh window and a timestamped OpenCode cache fallback. Live allowance covers Copilot credits, OpenCode Go windows, OpenCode Personal workspace policies and Go windows, OpenAI rate-limit windows, DeepSeek balances and aggregate local capacity. David confirmed the OpenCode and Codex OpenAI logins share an account. The private `openai_codex_usage` binding pins the OpenCode credential row and expected Codex user and account before publishing Codex usage.
 
