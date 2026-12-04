@@ -24,6 +24,7 @@ import urllib.parse
 
 from . import confinement, processes, inference_health, native_events
 from . import history as retained_history, store, model, privacy, lifecycle_push
+from .client import native_message_id as request_message_id, opencode as native
 
 NATIVE_HARNESS = """Carry out the assigned task within granted scope and preserve existing work.
 Your identity, goals and event-handling policy come from the supplied startup context.
@@ -45,10 +46,6 @@ INCOMPLETE_FINISH_REASONS = (None, 'tool-calls', 'unknown', 'error', 'abort', 'c
 
 def is_terminal_instance(instance):
     return instance['state'] in TERMINAL_INSTANCE_STATES or bool(instance.get('exhausted')) or bool(instance.get('inference_blocked'))
-
-
-def request_message_id(request_id):
-    return 'msg_' + store.digest(request_id)[:32]
 
 
 def retry_delay(attempts, poll_seconds, max_retry_seconds=30.0):
@@ -90,16 +87,6 @@ def binary(config):
     if not target.is_file():
         raise ValueError('configure opencode_binary with the actual OpenCode 2 executable')
     return str(target.resolve())
-
-
-def native(url, password, action, body=None, method=None, *, timeout=None):
-    authorization = base64.b64encode(('opencode:' + password).encode()).decode()
-    request = urllib.request.Request(url + '/api/' + action,
-        None if body is None else json.dumps(body).encode(),
-        {'Authorization': 'Basic ' + authorization, 'Content-Type': 'application/json'}, method=method)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read()
-        return json.loads(raw) if raw else None
 
 
 def reconcile_mcp(url, password, station):

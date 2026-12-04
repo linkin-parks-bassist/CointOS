@@ -1,4 +1,5 @@
 import io
+from contextlib import nullcontext
 import hashlib
 import json
 import sqlite3
@@ -62,12 +63,15 @@ def test_transcript_and_hook_text_stay_internal(tmp_path):
                        for text in ('I verified the repair.', 'No leaf-worthy knowledge changed.')) + '\n'
     process = type('Process', (), {'stdout': io.StringIO(output), 'wait': lambda self: 0})()
     with patch.object(bridge.subprocess, 'Popen', return_value=process) as launch, \
+         patch.object(bridge, 'chat_server', return_value=nullcontext(('http://127.0.0.1:1', 'test', {}))), \
+         patch.object(bridge, 'native', side_effect=[{'data': {'id': 'ses_reply'}}, {'data': []}]), \
          patch.object(bridge.health, 'DEFAULT_DIAG_MODEL', 'opencode/gemini-4-neon'), \
          patch.object(bridge.health, 'send_telegram') as send:
         answer = bridge.chat_once(request, tmp_path)
     command = launch.call_args.args[0]
     assert 'opencode/gemini-4-neon' in command
-    assert '--session' not in command
+    assert command[command.index('--session') + 1] == 'ses_reply'
+    assert '--server' in command
     assert 'Prevention remains unresolved' in command[-1]
     assert 'please resolve prevention' in command[-1]
     assert answer == 0
@@ -87,6 +91,37 @@ def test_completion_is_silent_and_never_reexecutes_done(tmp_path):
     run.assert_called_once()
     send.assert_not_called()
     assert json.loads((tmp_path / 'telegram-inbox' / 'request.json').read_text())['status'] == 'done'
+
+
+def test_pending_messages_are_answered_in_arrival_order(tmp_path):
+    for path, timestamp in (('a', 20), ('z', 10)):
+        bridge.save(tmp_path / 'telegram-inbox' / (path + '.json'),
+                    {'id': path, 'status': 'pending', 'created_at': timestamp})
+    with patch.object(bridge, 'chat_once', return_value=0) as run:
+        bridge.drain(tmp_path)
+    assert [call.args[0]['id'] for call in run.call_args_list] == ['z', 'a']
+
+
+def test_steer_followups_into_active_session_without_crossing_chat_or_incident(tmp_path):
+    current = {'bot': 'default', 'chat_id': 1, 'quote': '[health-sidecar] health_active'}
+    inbox = tmp_path / 'telegram-inbox'
+    for ident, chat_id, quote in (('followup', 1, ''), ('other_chat', 2, ''),
+                                 ('other_incident', 1, '[health-sidecar] health_other')):
+        bridge.save(inbox / (ident + '.json'), {
+            'id': ident, 'bot': 'default', 'chat_id': chat_id, 'quote': quote, 'text': ident,
+            'status': 'pending', 'created_at': 1,
+        })
+    with patch.object(bridge, 'native') as native, patch.object(bridge.health, 'send_telegram') as send:
+        admitted = list(bridge.steer_followups(tmp_path, current, 'health_active',
+                                               'url', 'pass', 'ses_active'))
+    assert len(admitted) == 1
+    assert native.call_args.args[2] == 'session/ses_active/prompt'
+    assert native.call_args.args[3]['delivery'] == 'steer'
+    assert '--send-request followup --text' in native.call_args.args[3]['text']
+    assert json.loads((inbox / 'followup.json').read_text())['status'] == 'running'
+    assert all(json.loads((inbox / (name + '.json')).read_text())['status'] == 'pending'
+               for name in ('other_chat', 'other_incident'))
+    send.assert_not_called()
 
 
 def test_only_explicit_send_invocation_delivers_to_origin_chat(tmp_path):

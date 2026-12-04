@@ -1,8 +1,27 @@
 """Public HTTP client; consumers never import scheduler or storage internals."""
+import base64
+import hashlib
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+def native_message_id(request_id):
+    encoded = json.dumps(request_id, ensure_ascii=False, sort_keys=True,
+                         separators=(',', ':'), allow_nan=False).encode()
+    return 'msg_' + hashlib.sha256(encoded).hexdigest()[:32]
+
+
+def opencode(url, password, action, body=None, method=None, *, timeout=None):
+    """Call the native API of an independently owned OpenCode server."""
+    authorization = base64.b64encode(('opencode:' + password).encode()).decode()
+    request = urllib.request.Request(url + '/api/' + action,
+        None if body is None else json.dumps(body).encode(),
+        {'Authorization': 'Basic ' + authorization, 'Content-Type': 'application/json'}, method=method)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read()
+        return json.loads(raw) if raw else None
 
 
 def call(url, token, action, body=None, *, timeout=30):
