@@ -954,15 +954,7 @@ def find_process_state(match_substr: str) -> list[tuple[int, str, str]]:
     return results
 
 
-def find_process_started_at(
-    match_names: tuple[str, ...] | list[str],
-    *,
-    proc_root: Path = Path("/proc"),
-) -> float | None:
-    """Return newest wall-clock start timestamp (epoch seconds) for matching engine binaries."""
-    targets = {name for name in match_names if name}
-    if not targets:
-        return None
+def _read_proc_btime_and_clk_tck(proc_root: Path = Path("/proc")) -> tuple[float, float] | None:
     btime: float | None = None
     try:
         for line in (proc_root / "stat").read_text(encoding="utf-8", errors="replace").splitlines():
@@ -979,6 +971,35 @@ def find_process_started_at(
         return None
     if clk_tck <= 0:
         return None
+    return btime, clk_tck
+
+
+def _read_proc_start_time(entry: Path, btime: float, clk_tck: float) -> float | None:
+    try:
+        stat_txt = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+        rparen = stat_txt.rfind(")")
+        if rparen == -1:
+            return None
+        fields = stat_txt[rparen + 2:].split()
+        start_ticks = int(fields[19])
+        return btime + (start_ticks / clk_tck)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def find_process_started_at(
+    match_names: tuple[str, ...] | list[str],
+    *,
+    proc_root: Path = Path("/proc"),
+) -> float | None:
+    """Return newest wall-clock start timestamp (epoch seconds) for matching engine binaries."""
+    targets = {name for name in match_names if name}
+    if not targets:
+        return None
+    clock = _read_proc_btime_and_clk_tck(proc_root)
+    if clock is None:
+        return None
+    btime, clk_tck = clock
     newest: float | None = None
     try:
         entries = list(proc_root.iterdir())
@@ -994,18 +1015,67 @@ def find_process_started_at(
             comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
             if basename not in targets and comm not in targets:
                 continue
-            stat_txt = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-            rparen = stat_txt.rfind(")")
-            if rparen == -1:
-                continue
-            fields = stat_txt[rparen + 2:].split()
-            start_ticks = int(fields[19])
-            started_at = btime + (start_ticks / clk_tck)
-            if newest is None or started_at > newest:
-                newest = started_at
-        except (OSError, IndexError, ValueError):
+        except OSError:
             continue
+        started_at = _read_proc_start_time(entry, btime, clk_tck)
+        if started_at is not None and (newest is None or started_at > newest):
+            newest = started_at
     return newest
+
+
+def find_scheduler_started_at(
+    runtime_db: Path | None = None,
+    *,
+    proc_root: Path = Path("/proc"),
+) -> float | None:
+    """Return newest start timestamp (epoch seconds) for the matching `cointos-scheduler serve` process.
+
+    Falls back to host boot time (`btime`) when no matching scheduler process is running yet
+    so a fresh boot does not immediately flag pre-reboot persisted requests before startup completes.
+    """
+    clock = _read_proc_btime_and_clk_tck(proc_root)
+    if clock is None:
+        return None
+    btime, clk_tck = clock
+    target_root = os.path.normpath(str(runtime_db.parent)) if runtime_db is not None else None
+    newest: float | None = None
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return btime
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw_cmd = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        argv = [part.decode("utf-8", errors="replace") for part in raw_cmd.split(b"\0") if part]
+        if not argv:
+            continue
+        matched = any(
+            Path(argv[idx]).name == "cointos-scheduler"
+            and idx + 1 < len(argv)
+            and argv[idx + 1] == "serve"
+            for idx in range(min(2, len(argv)))
+        )
+        if not matched:
+            continue
+        if target_root is not None:
+            proc_root_arg: str | None = None
+            for idx, token in enumerate(argv):
+                if token == "--root" and idx + 1 < len(argv):
+                    proc_root_arg = os.path.normpath(argv[idx + 1])
+                    break
+                if token.startswith("--root="):
+                    proc_root_arg = os.path.normpath(token.split("=", 1)[1])
+                    break
+            if proc_root_arg is not None and proc_root_arg != target_root:
+                continue
+        started_at = _read_proc_start_time(entry, btime, clk_tck)
+        if started_at is not None and (newest is None or started_at > newest):
+            newest = started_at
+    return newest if newest is not None else btime
 
 
 def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.0) -> tuple[bool, str]:
@@ -1249,7 +1319,13 @@ def check_stalled_inference(
     return stalled
 
 
-def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, now: float | None = None) -> list[dict]:
+def check_hanging_requests(
+    runtime_db: Path,
+    *,
+    max_age_seconds: float = 900.0,
+    now: float | None = None,
+    scheduler_started_at: float | None = None,
+) -> list[dict]:
     """Return runtime requests stuck in queued/running without progress for >= max_age_seconds (read-only)."""
     if not runtime_db.is_file():
         return []
@@ -1281,6 +1357,13 @@ def check_hanging_requests(runtime_db: Path, *, max_age_seconds: float = 900.0, 
                 age = ts_now - started_f
                 if age < max_age_seconds:
                     continue
+                # A request persisted across a host reboot or scheduler restart could
+                # not progress while the scheduler was down; allow max_age_seconds
+                # after the current scheduler started before flagging it as hanging.
+                if isinstance(scheduler_started_at, (int, float)) and not isinstance(scheduler_started_at, bool):
+                    sched_start = float(scheduler_started_at)
+                    if sched_start <= ts_now + 60.0 and (ts_now - max(started_f, sched_start)) < max_age_seconds:
+                        continue
                 idle_seconds: float | None = None
                 if state == "running" and isinstance(instance, str) and instance:
                     if instance not in waiting_baselines:
@@ -2543,7 +2626,8 @@ class HealthSidecar:
             if ev:
                 emitted.append(ev)
 
-        hanging = check_hanging_requests(self.runtime_db, max_age_seconds=300.0, now=now)
+        scheduler_started_at = find_scheduler_started_at(self.runtime_db)
+        hanging = check_hanging_requests(self.runtime_db, max_age_seconds=300.0, now=now, scheduler_started_at=scheduler_started_at)
         if hanging:
             ev = self.emit(
                 "pipeline.request_hanging",

@@ -1225,6 +1225,137 @@ class HealthSidecarTests(unittest.TestCase):
                 {'req_priv_queued', 'req_priv_failed', 'req_priv_stale', 'req_priv_predated'},
             )
 
+    def test_find_scheduler_started_at_matches_runtime_root_and_falls_back_to_btime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_root = Path(tmp)
+            (proc_root / 'stat').write_text('cpu 0 0 0 0\nbtime 2000000\n', encoding='utf-8')
+
+            def add_proc(pid: int, comm: str, cmdline: bytes, start_ticks: int) -> None:
+                pdir = proc_root / str(pid)
+                pdir.mkdir()
+                (pdir / 'comm').write_text(comm + '\n', encoding='utf-8')
+                (pdir / 'cmdline').write_bytes(cmdline)
+                fields = ['S'] + ['0'] * 18 + [str(start_ticks), '0']
+                (pdir / 'stat').write_text(f"{pid} ({comm}) {' '.join(fields)}\n", encoding='utf-8')
+
+            # Matching production scheduler wrapped by python3
+            add_proc(
+                101,
+                'cointos-schedul',
+                b'/repo/.venv/bin/python3\x00/repo/.venv/bin/cointos-scheduler\x00serve\x00--root\x00/state/cointel\x00--port\x004212\x00',
+                5000,
+            )
+            # Trial scheduler on another root must NOT suppress cointel checks
+            add_proc(
+                202,
+                'cointos-schedul',
+                b'/repo/.venv/bin/python3\x00/repo/.venv/bin/cointos-scheduler\x00serve\x00--root=/state/trial\x00--port\x004299\x00',
+                9000,
+            )
+            # Shell command mentioning cointos-scheduler serve must NOT match
+            add_proc(303, 'bash', b'/bin/bash\x00-c\x00grep cointos-scheduler serve\x00', 9500)
+            # Non-serve subcommand must NOT match
+            add_proc(404, 'cointos-schedul', b'/repo/.venv/bin/cointos-scheduler\x00status\x00', 9800)
+
+            with patch.object(health_sidecar.os, 'sysconf', return_value=100):
+                self.assertEqual(
+                    health_sidecar.find_scheduler_started_at(
+                        Path('/state/cointel/state.sqlite3'), proc_root=proc_root,
+                    ),
+                    2000050.0,
+                )
+                self.assertEqual(
+                    health_sidecar.find_scheduler_started_at(
+                        Path('/state/trial/state.sqlite3'), proc_root=proc_root,
+                    ),
+                    2000090.0,
+                )
+                # Unknown/unstarted root falls back to host btime
+                self.assertEqual(
+                    health_sidecar.find_scheduler_started_at(
+                        Path('/state/other/state.sqlite3'), proc_root=proc_root,
+                    ),
+                    2000000.0,
+                )
+
+    def test_hanging_requests_respects_scheduler_restart_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))")
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            conn.execute('CREATE INDEX events_kind ON events(kind, seq)')
+            # Pre-reboot running request with last output right before reboot
+            conn.execute("INSERT INTO records VALUES('requests','req_pre_run',?)", (json.dumps({
+                'instance': 'inst_pre_run', 'state': 'running', 'admitted_at': 1000.0,
+            }),))
+            conn.execute("INSERT INTO events(owner, kind, body, at) VALUES('inst_pre_run', 'output', '{}', 1134.0)")
+            # Pre-reboot queued request
+            conn.execute("INSERT INTO records VALUES('requests','req_pre_q',?)", (json.dumps({
+                'instance': 'inst_pre_q', 'state': 'queued', 'created_at': 1050.0,
+            }),))
+            # Pre-reboot request that recovers and emits post-restart output
+            conn.execute("INSERT INTO records VALUES('requests','req_recovered',?)", (json.dumps({
+                'instance': 'inst_recovered', 'state': 'running', 'admitted_at': 1000.0,
+            }),))
+            conn.execute("INSERT INTO events(owner, kind, body, at) VALUES('inst_recovered', 'output', '{}', 1750.0)")
+            conn.commit()
+            conn.close()
+
+            sched_start = 1626.0
+            # 5s after boot/restart: persisted pre-reboot requests get a full post-restart window
+            self.assertEqual(
+                health_sidecar.check_hanging_requests(
+                    db, max_age_seconds=300.0, now=1631.0, scheduler_started_at=sched_start,
+                ),
+                [],
+            )
+            # 299s after restart: still within recovery window
+            self.assertEqual(
+                health_sidecar.check_hanging_requests(
+                    db, max_age_seconds=300.0, now=1925.0, scheduler_started_at=sched_start,
+                ),
+                [],
+            )
+            # 305s after restart: unprogressed pre-reboot requests alert; recovered one stays clear
+            hanging = health_sidecar.check_hanging_requests(
+                db, max_age_seconds=300.0, now=1931.0, scheduler_started_at=sched_start,
+            )
+            self.assertEqual({item['request_id'] for item in hanging}, {'req_pre_run', 'req_pre_q'})
+            # Once recovered request goes silent >= 300s after its post-restart output (1750 + 305), it alerts too
+            hanging_late = health_sidecar.check_hanging_requests(
+                db, max_age_seconds=300.0, now=2055.0, scheduler_started_at=sched_start,
+            )
+            self.assertEqual(
+                {item['request_id'] for item in hanging_late},
+                {'req_pre_run', 'req_pre_q', 'req_recovered'},
+            )
+
+    def test_run_probes_passes_scheduler_started_at_to_check_hanging_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=True)
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(health_sidecar, 'probe_http', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', return_value=[]), \
+                 patch.object(health_sidecar, 'find_scheduler_started_at', return_value=23456.0) as sched_mock, \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]) as hang_mock, \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}):
+                self.assertEqual(sidecar.run_probes(), [])
+            sched_mock.assert_called_once_with(sidecar.runtime_db)
+            self.assertEqual(hang_mock.call_count, 1)
+            self.assertEqual(hang_mock.call_args.kwargs.get('scheduler_started_at'), 23456.0)
+
     def test_check_stuck_deliveries_excludes_intentionally_held(self):
         with tempfile.TemporaryDirectory() as tmp:
             ev_db = Path(tmp) / 'events.sqlite3'
