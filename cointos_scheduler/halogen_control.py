@@ -166,6 +166,10 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
         op = body['op']
         if op == 'info':
             await engine._ensure()
+            if engine.info.get('ctx') is None:
+                # A failed capability probe can leave info partial. Say so instead of
+                # turning the probe itself into a 500 that reads as a control fault.
+                return {'error': 'engine info unavailable: the engine has not answered a capability probe'}
             return {'result': {'protocol': 1, 'epoch': epoch,
                 'version': engine.info.get('version'), 'token_stream': True, 'prompt_guard':True, 'context': engine.info['ctx'],
                 'resident_state_bytes': max(1, engine.info.get('cache_mb', 58)) * 1024**2,

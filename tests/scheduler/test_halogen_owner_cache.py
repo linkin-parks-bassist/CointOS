@@ -102,6 +102,16 @@ class HalogenOwnerCacheTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('error', r3)
         return r3['result']
 
+    async def test_info_reports_a_retryable_error_while_engine_context_is_unknown(self):
+        # A stalled engine can leave the cached info partial: the probe must fail
+        # cleanly rather than raising KeyError and surfacing a 500.
+        engine = FakeEngine()
+        engine.info = {'version': 'generated'}
+        call = install_fake(engine)
+        reply = await call('info')
+        self.assertNotIn('result', reply)
+        self.assertIn('engine info unavailable', reply['error'])
+
     async def test_lru_order_and_prompt_plus_tail_release(self):
         engine = FakeEngine()
         call = install_fake(engine, max_owners=2)
