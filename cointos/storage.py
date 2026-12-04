@@ -34,14 +34,19 @@ def initialize(root):
           status TEXT,request TEXT,error TEXT);
         CREATE TABLE IF NOT EXISTS delivery_acks(delivery TEXT PRIMARY KEY,ack_required INTEGER NOT NULL DEFAULT 0,
           acked_at REAL,ack_execution TEXT,replay INTEGER NOT NULL DEFAULT 0);
-        CREATE INDEX IF NOT EXISTS idx_ephemera_uninit ON objects(id)
-          WHERE kind='ephemera' AND COALESCE(json_extract(body, '$.lifecycle_initialized'), 0) != 1;
-        CREATE INDEX IF NOT EXISTS idx_ephemera_creating ON objects(id)
+        DROP INDEX IF EXISTS idx_ephemera_uninit;
+        DROP INDEX IF EXISTS idx_ephemera_creating;
+        DROP INDEX IF EXISTS idx_subs_interactive;
+        CREATE INDEX IF NOT EXISTS idx_ephemera_uninit_v2 ON objects(COALESCE(json_extract(body, '$.lifecycle_initialized'), 0), id)
+          WHERE kind='ephemera' AND COALESCE(json_extract(body, '$.lifecycle_initialized'), 0) = 0;
+        CREATE INDEX IF NOT EXISTS idx_ephemera_creating_v2 ON objects(json_extract(body, '$.admission'), id)
           WHERE kind='ephemera' AND json_extract(body, '$.admission')='creating';
         CREATE INDEX IF NOT EXISTS idx_ephemera_external_ppid ON objects(json_extract(body, '$.ppid'))
           WHERE kind='ephemera' AND json_extract(body, '$.driver')='external';
-        CREATE INDEX IF NOT EXISTS idx_subs_interactive ON objects(id)
+        CREATE INDEX IF NOT EXISTS idx_subs_interactive_v2 ON objects(json_extract(body, '$.target'), id)
           WHERE kind='subscriptions' AND json_extract(body, '$.target')='__interactive__';
+        CREATE INDEX IF NOT EXISTS idx_control_intents_pending ON objects(json_extract(body, '$.state'), id)
+          WHERE kind='control_intents' AND json_extract(body, '$.state')='pending';
         CREATE INDEX IF NOT EXISTS idx_events_stream_seq ON events(stream, seq);
         CREATE INDEX IF NOT EXISTS idx_deliveries_status ON deliveries(status);
         CREATE INDEX IF NOT EXISTS idx_deliveries_target_status ON deliveries(target, status);

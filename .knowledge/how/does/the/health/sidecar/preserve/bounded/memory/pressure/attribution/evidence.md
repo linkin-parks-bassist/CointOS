@@ -1,6 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-03T23:40:32+00:00"
+checked_at: '2026-12-04T00:28:26+00:00'
 ---
 
 `HealthSidecar.watch_memory_psi` captures `/proc/vmstat`, `/proc/zoneinfo`, `/proc/buddyinfo`, and process metadata before its bounded PSI poll, then attaches evidence when a real stall triggers. Capturing the single-file zone and buddy baselines before slower process scanning ensures an immediate wakeup still brackets the baseline window. Monitoring thresholds and diagnostic admission remain unchanged.

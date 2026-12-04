@@ -5,6 +5,7 @@ until converged rather than vetoed by stale caches or transient refusals.
 """
 import asyncio
 import contextlib
+import json
 import time
 from . import storage as dbs
 
@@ -21,14 +22,19 @@ def record_observation(service, ident, observed):
     if observed['instance'].get('id') != ident:
         raise ValueError('runtime status belongs to another execution')
     instance = observed['instance']
-    with dbs.transaction(service['root']) as db:
-        job = dbs.get(db, 'ephemera', ident)
-        if job and instance.get('backend') and job.get('backend') != instance['backend']:
-            job.update(backend=instance['backend'], backend_location=instance['backend_location'], provider=instance['provider'])
-            if job.get('options'):
-                job['options'].update(backend=instance['backend'], backend_location=instance['backend_location'],
-                                      backend_fallbacks=instance.get('backend_fallbacks', []))
-            dbs.put(db, 'ephemera', ident, job)
+    backend = instance.get('backend')
+    if backend:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            job = dbs.get(db, 'ephemera', ident)
+        if job and job.get('backend') != backend:
+            with dbs.transaction(service['root']) as db:
+                job = dbs.get(db, 'ephemera', ident)
+                if job and job.get('backend') != backend:
+                    job.update(backend=backend, backend_location=instance['backend_location'], provider=instance['provider'])
+                    if job.get('options'):
+                        job['options'].update(backend=backend, backend_location=instance['backend_location'],
+                                              backend_fallbacks=instance.get('backend_fallbacks', []))
+                    dbs.put(db, 'ephemera', ident, job)
     return observed
 
 
@@ -97,8 +103,22 @@ async def control(service, ident, action, operation, api, identity=None, result=
 async def _control(service, ident, action, operation, api, identity=None, result=None, after_requests=None):
     if action not in ('pause', 'resume', 'stop', 'delete', 'wait', 'complete'):
         raise ValueError('unsupported execution action')
-    with dbs.transaction(service['root']) as db:
-        old = stage_control(db, service, ident, action, operation, identity, result, after_requests)
+    if not isinstance(operation, str) or not operation:
+        raise ValueError('control needs a stable operation ID')
+    if action == 'complete' and not isinstance(result, str):
+        raise ValueError('job completion needs a result string')
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        old = dbs.get(db, 'control_intents', operation)
+    if old is not None:
+        if any(old[k] != v for k, v in {'execution': ident, 'action': action, 'identity': identity}.items()):
+            raise ValueError('control operation reused with different command')
+        if old.get('after_requests') != after_requests:
+            raise ValueError('control wait baseline changed on replay')
+        if old.get('result') != result:
+            raise ValueError('control operation reused with different result')
+    else:
+        with dbs.transaction(service['root']) as db:
+            old = stage_control(db, service, ident, action, operation, identity, result, after_requests)
     if old['state'] == 'applied':
         return await snapshot(service, ident, api)
     if old['state'] == 'superseded':
@@ -192,12 +212,25 @@ async def _control(service, ident, action, operation, api, identity=None, result
                 dbs.put(db, 'control_intents', operation, current)
             return observed
         else:
-            with dbs.transaction(service['root']) as db:
-                current = dbs.require(db, 'control_intents', operation)
-                current.update(error=str(error), last_error_at=time.time())
-                if 'instance is deleted' in message and action != 'delete':
-                    current['state'] = 'refused'
-                dbs.put(db, 'control_intents', operation, current)
+            err_text = str(error)
+            refuse = 'instance is deleted' in message and action != 'delete'
+            now = time.time()
+            needs_write = refuse
+            if not needs_write:
+                with contextlib.closing(dbs.connect(service['root'])) as db:
+                    existing = dbs.get(db, 'control_intents', operation)
+                needs_write = (
+                    existing is None
+                    or existing.get('error') != err_text
+                    or (now - float(existing.get('last_error_at') or 0)) >= 60.0
+                )
+            if needs_write:
+                with dbs.transaction(service['root']) as db:
+                    current = dbs.require(db, 'control_intents', operation)
+                    current.update(error=err_text, last_error_at=now)
+                    if refuse:
+                        current['state'] = 'refused'
+                    dbs.put(db, 'control_intents', operation, current)
             raise
     observed = record_observation(service, ident, result['status'])
     with dbs.transaction(service['root']) as db:
@@ -209,13 +242,37 @@ async def _control(service, ident, action, operation, api, identity=None, result
     return observed
 
 
-async def reconcile_controls(service, api):
+async def reconcile_controls(service, api, *, respect_backoff=False):
     with contextlib.closing(dbs.connect(service['root'])) as db:
         pending = sorted(
-            (r for r in dbs.objects(db, 'control_intents') if r['state'] == 'pending'),
+            (
+                json.loads(row['body'])
+                for row in db.execute(
+                    "SELECT body FROM objects WHERE kind='control_intents' "
+                    "AND json_extract(body, '$.state')='pending'"
+                )
+            ),
             key=lambda r: (r.get('sequence', 0), r['id']),
         )
+    backoff = service.setdefault('control_backoff', {})
+    now_mono = time.monotonic()
     for intent in pending:
+        if respect_backoff:
+            entry = backoff.get(intent['id'])
+            if entry is not None and now_mono < entry['next_at']:
+                continue
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            ephemeral = dbs.get(db, 'ephemera', intent['execution'])
+        if ephemeral and ephemeral.get('driver') == 'external':
+            with dbs.transaction(service['root']) as db:
+                current = dbs.require(db, 'control_intents', intent['id'])
+                if current['state'] == 'pending':
+                    current['state'] = 'refused'
+                    current['error'] = 'external interactive sessions have no runtime instance'
+                    current['last_error_at'] = time.time()
+                    dbs.put(db, 'control_intents', intent['id'], current)
+            backoff.pop(intent['id'], None)
+            continue
         if intent.get('identity') and intent['action'] == 'resume':
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 identity = dbs.get(db, 'identities', intent['identity'])
@@ -228,8 +285,12 @@ async def reconcile_controls(service, api):
                         current.pop('error', None)
                         current.pop('last_error_at', None)
                         dbs.put(db, 'control_intents', intent['id'], current)
+                backoff.pop(intent['id'], None)
                 continue
         try:
             await control(service, intent['execution'], intent['action'], intent['id'], api, intent.get('identity'), intent.get('result'), intent.get('after_requests'))
+            backoff.pop(intent['id'], None)
         except Exception:
-            pass  # retained intent stays pending with visible error and retries with the same command ID
+            count = backoff.get(intent['id'], {}).get('failures', 0) + 1
+            delay = min(1.0 * (2 ** min(count - 1, 6)), 60.0)
+            backoff[intent['id']] = {'failures': count, 'next_at': time.monotonic() + delay}

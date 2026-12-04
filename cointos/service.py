@@ -1748,11 +1748,17 @@ async def _tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 job = _resolve_ephemeral(db, body['id'])
                 current = lifecycle.current_job(db, job)
+            if current.get('driver') == 'external':
+                raise ValueError('external interactive sessions cannot be controlled via runtime')
             observed = await execution_state.control(
                 service, current['id'], action,
                 body.get('operation') or dbs.identifier('control'),
                 runtime, '__interactive__',
             )
+            if action == 'resume':
+                _clear_delivery_backoff(service)
+                if service.get('wake') is not None:
+                    service['wake'].set()
             new_state = (observed.get('phase') if isinstance(observed, dict) else None) or {
                 'pause': 'paused', 'resume': 'active', 'stop': 'stopped', 'delete': 'deleted',
             }[action]
@@ -2213,7 +2219,13 @@ async def _tool(service, actor, name, body):
         if name=='control_ephemeral':
             if body.get('action') not in ('pause','resume','stop','delete'):
                 raise ValueError('control_ephemeral action must be pause, resume, stop or delete')
+            if current.get('driver') == 'external':
+                raise ValueError('external interactive sessions cannot be controlled via runtime')
             observed=await execution_state.control(service,current['id'],body['action'],body.get('operation') or dbs.identifier('control'),runtime,actor['identity'])
+            if body['action'] == 'resume':
+                _clear_delivery_backoff(service)
+                if service.get('wake') is not None:
+                    service['wake'].set()
         else:observed=await execution_state.snapshot(service,current['id'],runtime)
         with contextlib.closing(dbs.connect(service['root'])) as db:
             controls=[r for r in dbs.objects(db,'control_intents') if r['execution']==current['id']]
@@ -2848,6 +2860,10 @@ async def control_identity(service, ident, action, operation=None):
             identity['state'] = {'pause': 'paused', 'resume': 'active', 'stop': 'stopped', 'delete': 'deleted'}[action]
             dbs.put(db, 'identities', identity['id'], identity)
     observed = await execution_state.control(service, intent['execution'], action, operation, runtime, identity['id'])
+    if action == 'resume':
+        _clear_delivery_backoff(service)
+        if service.get('wake') is not None:
+            service['wake'].set()
     with contextlib.closing(dbs.connect(service['root'])) as db:
         identity = dbs.require(db, 'identities', ident)
     return {**identity, 'desired_state': identity['state'], 'control': operation, 'execution_status': observed}
@@ -2869,11 +2885,12 @@ def _delivery_backoff_ready(service, delivery_id, now):
     return entry is None or now >= entry['next_at']
 
 
-def _record_delivery_failure(service, delivery_id, now):
+def _record_delivery_failure(service, delivery_id, now, *, held=False):
     backoff = service.setdefault('delivery_backoff', {})
     count = backoff.get(delivery_id, {}).get('failures', 0) + 1
     base = max(0.1, min(float(service.get('config', {}).get('poll_seconds', 0.25)), 1.0))
-    delay = min(base * (2 ** min(count - 1, 6)), 5.0)
+    cap = 60.0 if held else 5.0
+    delay = min(base * (2 ** min(count - 1, 8)), cap)
     backoff[delivery_id] = {'failures': count, 'next_at': now + delay}
 
 
@@ -2986,7 +3003,19 @@ def _pending_deliveries(db, exclude=None):
         "ORDER BY d.rowid")]
     if exclude:
         rows = [row for row in rows if row['id'] not in exclude]
-    subs = {item['id']: item for item in dbs.objects(db, 'subscriptions')}
+    if not rows:
+        return [], {}
+    sub_ids = sorted({row['subscription'] for row in rows if row.get('subscription')})
+    subs = {}
+    for start in range(0, len(sub_ids), 500):
+        chunk = sub_ids[start:start + 500]
+        placeholders = ','.join('?' for _ in chunk)
+        for row in db.execute(
+            f"SELECT body FROM objects WHERE kind='subscriptions' AND id IN ({placeholders})",
+            chunk,
+        ):
+            item = json.loads(row['body'])
+            subs[item['id']] = item
     sinks = {item['id']: item for item in dbs.objects(db, 'sinks')}
     def _eligible(row):
         sub = subs.get(row['subscription']) or {}
@@ -3043,15 +3072,20 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?", (str(error), row['id']))
         except Exception as error:
-            if isinstance(error, DeliveryHeld):
+            held = isinstance(error, DeliveryHeld)
+            if held:
                 # Held retries never reached admission. Keeping their slots would
                 # repeatedly starve later rows of this very subscription.
                 for entry in budget:
                     entry['count'] -= 1
             failed.add(row['id'])
-            _record_delivery_failure(service, row['id'], time.monotonic())
-            with dbs.transaction(service['root']) as db:
-                db.execute("UPDATE deliveries SET status=CASE WHEN status='admitting' THEN 'pending' ELSE status END,error=? WHERE id=?", (str(error), row['id']))
+            _record_delivery_failure(service, row['id'], now if held else time.monotonic(), held=held)
+            error_text = str(error)
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                current_row = db.execute('SELECT status, error FROM deliveries WHERE id=?', (row['id'],)).fetchone()
+            if current_row is None or current_row['status'] == 'admitting' or current_row['error'] != error_text:
+                with dbs.transaction(service['root']) as db:
+                    db.execute("UPDATE deliveries SET status=CASE WHEN status='admitting' THEN 'pending' ELSE status END,error=? WHERE id=?", (error_text, row['id']))
     return attempted, failed, respawn_succeeded
 
 
@@ -3068,7 +3102,7 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     if not service.get('identity_scheduling_synced') and time.monotonic() >= service.get('identity_scheduling_retry_at', 0):
         await reconcile_identity_scheduling(service)
     await reconcile_backend_changes(service)
-    await execution_state.reconcile_controls(service,runtime)
+    await execution_state.reconcile_controls(service, runtime, respect_backoff=respect_backoff)
     await reconcile_creating_ephemera(service)
     if reconcile_runtime:
         try:
@@ -3787,6 +3821,7 @@ def application(root, config, url):
             owner.close()
             raise RuntimeError('another controller owns this state root') from None
         service['owner_lock'] = owner
+        service['_wal_anchor'] = dbs.connect(root)
         service['ack_replay_pending'] = True
         with dbs.transaction(root) as db:
             db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
@@ -3801,6 +3836,10 @@ def application(root, config, url):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        anchor = service.pop('_wal_anchor', None)
+        if anchor is not None:
+            with contextlib.suppress(Exception):
+                anchor.close()
         service['owner_lock'].close()
     async def shutdown(app):
         service['closing'] = True

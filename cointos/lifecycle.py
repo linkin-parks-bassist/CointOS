@@ -66,11 +66,11 @@ def bind_job_successor(db, old, new, *, exhausted=False):
 def ensure_subscriptions(db):
     if dbs.get(db, 'streams', 'agent.lifecycle') is None:
         dbs.put(db, 'streams', 'agent.lifecycle', {'id': 'agent.lifecycle'})
-    for kind in ('identities', 'ephemera'):
-        rows = db.execute(
-            "SELECT body FROM objects WHERE kind=? AND COALESCE(json_extract(body, '$.lifecycle_initialized'), 0) != 1",
-            (kind,),
-        ).fetchall()
+    for kind, query in (
+        ('identities', "SELECT body FROM objects WHERE kind='identities' AND COALESCE(json_extract(body, '$.lifecycle_initialized'), 0) != 1"),
+        ('ephemera', "SELECT body FROM objects WHERE kind='ephemera' AND COALESCE(json_extract(body, '$.lifecycle_initialized'), 0) = 0"),
+    ):
+        rows = db.execute(query).fetchall()
         for row in rows:
             subject = json.loads(row['body'])
             ephemeral = kind == 'ephemera'
