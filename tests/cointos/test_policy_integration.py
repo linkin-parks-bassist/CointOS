@@ -326,8 +326,7 @@ class LocalOnlyIsolationIntegrationTests(PolicyHarness):
         self.assertEqual(status, 200)
         status, job_hosted = await self.api(
             url, self.actor_token(svc, alice['instance']), 'POST', '/tools/spawn_ephemeral',
-            {'id': 'alice-hosted-job', 'text': 'Run on cloud', 'backend': 'hosted', 'station': 'st_public',
-             'model_choice': 'The fixture needs hosted inference and its allowance is reported.'},
+            {'id': 'alice-hosted-job', 'text': 'Run on cloud', 'backend': 'hosted', 'station': 'st_public'},
         )
         self.assertEqual(status, 200)
         self.runtime_calls.clear()

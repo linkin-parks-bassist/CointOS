@@ -564,6 +564,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
     ident = execution(service, 'ephemeral:' + (parent_job or identity) + ':' + operation)
     intent = dbs.digest({
         'text': text, 'backend': backend, 'station': station_id, 'configuration': raw_configuration,
+        # Legacy callers may still supply this field when replaying an existing operation.
         **({'model_choice': model_choice} if model_choice is not None else {}),
         **({'title': title} if title else {}),
         **({'parent_job':parent_job} if parent_job else {}),
@@ -629,15 +630,12 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             if budget_actor is not None and (hosted or compare_local):
                 if backend != options['backend']:
                     raise ValueError('choose an exact hosted backend from list_backends(budget=true)')
-                if not isinstance(model_choice, str) or not model_choice.strip() or len(model_choice) > 1000:
-                    raise ValueError('model_choice must explain the task needs, model capability and provider budget')
                 key = (budget_actor, options['station_id'], options['backend'])
                 seen_at = service.get('spawn_budget_views', {}).get(key)
                 if seen_at is None or time.monotonic() - seen_at >= SPAWN_BUDGET_MAX_AGE:
                     raise ValueError(
                         'call list_backends(budget=true) for this station, including hosted choices, then retry'
                     )
-                options['model_choice'] = model_choice.strip()
             if evaluation is not None or condition is not None:
                 options['notify_parent'] = False
         selected_backend = options['backend']

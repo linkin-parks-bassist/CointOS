@@ -163,12 +163,10 @@ class ExternalSpawnContractTests(unittest.TestCase):
                         await service.tool(svc, ext_actor, 'spawn_ephemeral',
                                            {'text': 'Inspect the repo', 'backend': 'reserved-local'})
                     self.assertFalse(instances)
-                    local_options = {'text': 'Inspect the repo', 'backend': 'local-default',
-                                     'model_choice': 'Short lookup fits local despite available hosted options.'}
+                    local_options = {'text': 'Inspect the repo', 'backend': 'local-default'}
                     with self.assertRaisesRegex(ValueError, 'call list_backends'):
                         await service.tool(svc, ext_actor, 'spawn_ephemeral', local_options)
-                    options = {'text': 'Inspect the repo', 'backend': 'go',
-                               'model_choice': 'The long repo inspection needs tool use and Go has capacity.'}
+                    options = {'text': 'Inspect the repo', 'backend': 'go'}
                     with self.assertRaisesRegex(ValueError, 'call list_backends'):
                         await service.tool(svc, ext_actor, 'spawn_ephemeral', options)
                     view = await service.tool(svc, ext_actor, 'list_backends', {'budget': True})
@@ -176,9 +174,6 @@ class ExternalSpawnContractTests(unittest.TestCase):
                     self.assertEqual(local['backend'], 'local-default')
                     allowance, = view['providers']['opencode-go']['allowances']
                     self.assertEqual(allowance['status'], 'unknown')
-                    options['model_choice'] = 'The task needs hosted tool use and the Go allowance is unknown.'
-                    with self.assertRaisesRegex(ValueError, 'model_choice'):
-                        await service.tool(svc, ext_actor, 'spawn_ephemeral', {**options, 'model_choice': ''})
                     child = await service.tool(
                         svc,
                         ext_actor,
@@ -187,7 +182,6 @@ class ExternalSpawnContractTests(unittest.TestCase):
                             'id': 'worker1',
                             'text': 'Inspect the repo',
                             'backend': 'go',
-                            'model_choice': options['model_choice'],
                             'configuration': {
                                 'parent_knowledge': 'read',
                                 'notify_parent': True,
