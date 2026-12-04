@@ -54,14 +54,16 @@ class HealthSidecarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(health_sidecar, 'DEFAULT_STATE_DIR', Path(tmp)), \
              patch.object(health_sidecar, 'diagnostic_candidates', return_value=['opencode/gemini-4-neon']), \
-             patch.object(health_sidecar.subprocess, 'Popen', return_value=process):
+             patch.object(health_sidecar.subprocess, 'Popen', return_value=process) as launch:
             event = {'id': 'health_test', 'type': 'service.down', 'target': 'example', 'summary': 'Example down'}
             self.assertEqual(health_sidecar.run_diagnostic(event, 'diagnose'), 0)
+            self.assertIn('--auto', launch.call_args.args[0])
             records = health_sidecar.diagnostic_sessions(Path(tmp))
             self.assertEqual(records[0]['incident'], 'health_test')
             with patch.object(health_sidecar.subprocess, 'call', return_value=0) as resume:
                 self.assertEqual(health_sidecar.reply_diagnostic('explain the fix', 'health_test', Path(tmp)), 0)
                 self.assertIn('ses_health', resume.call_args.args[0])
+                self.assertIn('--auto', resume.call_args.args[0])
                 self.assertEqual(resume.call_args.args[0][-1], 'explain the fix')
                 self.assertEqual(resume.call_args.kwargs['cwd'], tmp)
                 self.assertEqual(resume.call_args.kwargs['env']['KT_ACTOR'], 'cointos-health')

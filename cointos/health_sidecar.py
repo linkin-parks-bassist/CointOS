@@ -2000,7 +2000,7 @@ def reply_diagnostic(text, incident=None, state_dir=DEFAULT_STATE_DIR):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("This diagnostic is still running. Reply after its current turn finishes.") from None
-        return subprocess.call([DEFAULT_OPENCODE_BIN, "run", "--session", record["session_id"],
+        return subprocess.call([DEFAULT_OPENCODE_BIN, "run", "--auto", "--session", record["session_id"],
                                 "--model", DEFAULT_DIAG_MODEL, text], cwd=str(state_dir), env=env,
                                pass_fds=(lock.fileno(),))
 
@@ -2039,7 +2039,7 @@ def _run_routed_diagnostic(event, prompt, preferred, env, lock_fd):
     for model in diagnostic_candidates(event, preferred):
         provider = model.split('/')[0]
         if provider in rejected_providers:continue
-        process = subprocess.Popen([DEFAULT_OPENCODE_BIN,'run','--format','json','--model',model,prompt],
+        process = subprocess.Popen([DEFAULT_OPENCODE_BIN,'run','--auto','--format','json','--model',model,prompt],
                                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env,
                                    pass_fds=(lock_fd,))
         usable = False
