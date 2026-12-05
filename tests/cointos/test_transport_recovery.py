@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cointos import service as svc, storage as dbs, transports
+from cointos import service as svc, storage as dbs, telegram, transports
 
 
 class GeneratedAdapter:
@@ -44,6 +44,37 @@ def _setup_root(root, receipt_stream=None):
 
 
 class TransportRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_telegram_receipt_reacts_once_to_bound_user_message(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = dbs.initialize(temporary)
+            source = 'coin.telegram'
+            sink = {'id': 'receipt', 'module': 'cointos.telegram',
+                    'acknowledge_source': source, 'chat_id': 1, 'user_id': 2}
+            sub = {'id': 'ack', 'stream': 'inbox', 'type': 'telegram.message', 'sink': sink['id']}
+            payload = {'route': 'bound', 'message': {'chat': {'id': 1}, 'from': {'id': 2},
+                                                      'message_id': 3, 'photo': []}}
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'streams', 'inbox', {'id': 'inbox'})
+                dbs.put(db, 'sinks', sink['id'], sink)
+                dbs.put(db, 'subscriptions', sub['id'], sub)
+                event = svc.publish_tx(db, 'inbox', 'telegram.message', payload, 'source:' + source, 'update-1')
+                delivery = dict(db.execute('SELECT * FROM deliveries').fetchone())
+
+            with patch.object(telegram, 'execute', return_value={'ok': True}) as execute:
+                await transports.deliver({'root': root}, delivery, sub, event, svc.publish_tx)
+                await transports.deliver({'root': root}, delivery, sub, event, svc.publish_tx)
+                execute.assert_called_once_with(sink, {'method': 'setMessageReaction', 'parameters': {
+                    'chat_id': 1, 'message_id': 3, 'reaction': [{'type': 'emoji', 'emoji': '👍'}],
+                }})
+            for ignored in (
+                {**event, 'publisher': 'agent'},
+                {**event, 'type': 'telegram.edited_message'},
+                {**event, 'payload': {**payload, 'route': 'health-sidecar'}},
+                {**event, 'payload': {**payload, 'message': {**payload['message'], 'from': {'id': 8}}}},
+                {**event, 'payload': {**payload, 'message': {**payload['message'], 'chat': {'id': 9}}}},
+            ):
+                self.assertEqual(telegram.plan(sink, ignored), [])
+
     async def test_completion_replay_skips_adapter_and_converges_delivery(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = dbs.initialize(temporary)
