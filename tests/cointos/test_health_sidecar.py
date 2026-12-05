@@ -106,6 +106,62 @@ class HealthSidecarTests(unittest.TestCase):
                     self.assertNotIn('maintenance', event)
                 self.assertEqual(launch.call_count, 4)
 
+    def test_approved_window_resets_unresponsive_clock_during_restore_ramp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                scheduler_config=Path(tmp) / 'missing-scheduler.json',
+                cointos_config=Path(tmp) / 'missing-cointos.json',
+                cooldown_seconds=0.0,
+                unresponsive_seconds=60.0,
+                dry_run=True,
+            )
+            self.window.return_value = {'targets': ['cointos'], 'reason': 'decode tests'}
+            sidecar._unresponsive_since['cointos'] = time.time() - 255
+
+            def _fake_probe(url, token=None, timeout=5.0):
+                if url.endswith('/identities'):
+                    return False, '<urlopen error [Errno 111] Connection refused>'
+                return True, 'HTTP 200'
+
+            with patch.object(sidecar, '_mirror_to_cointos'), \
+                 patch.object(sidecar, '_launch_neon') as launch, \
+                 patch.object(health_sidecar, 'probe_http', side_effect=_fake_probe), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', return_value=[]), \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])), \
+                 patch.object(health_sidecar.subprocess, 'run') as systemctl:
+                emitted = sidecar.run_probes()
+                # The active unit still fails the probe, but the window covers it:
+                # no critical alert from downtime accumulated inside the window.
+                self.assertEqual(emitted, [])
+                self.assertGreater(sidecar._unresponsive_since['cointos'], time.time() - 10)
+                launch.assert_not_called()
+                systemctl.assert_not_called()
+
+    def test_approved_window_suppresses_push_lag_and_restarts_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            self.window.return_value = {'targets': ['cointos'], 'reason': 'decode tests'}
+            state = {
+                'behind': 29,
+                'cursor_after': 4,
+                'latest_seq': 33,
+                'oldest_unprocessed_at': time.time() - 197,
+                'context_exhausted': None,
+            }
+            with patch.object(health_sidecar, 'check_push_lag', return_value=state):
+                self.assertIsNone(sidecar.check_push_lag_now())
+                self.assertIsNone(sidecar._push_lag_since)
+                self.assertIsNone(sidecar._push_exhausted_since)
+
     def setUp(self):
         windows = patch('cointos.health_guardian.read_window', return_value=None)
         self.window = windows.start()

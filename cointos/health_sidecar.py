@@ -2318,6 +2318,17 @@ Boundaries:
 """
 
 
+_MAINTENANCE_DEPENDENCIES = {
+    'service.unresponsive': {'local-inference': ['inference'], 'halogen': ['inference'],
+                             'cointos': ['cointos'], 'cointos-scheduler': ['scheduler']},
+    'pipeline.delivery_stuck': {'cointos': ['cointos']},
+    'pipeline.push_broken': {'cointos': ['cointos', 'scheduler']},
+    'pipeline.push_lag': {'cointos': ['cointos', 'scheduler']},
+    'pipeline.request_hanging': {'cointos-scheduler': ['scheduler']},
+    'pipeline.inference_stalled': {'cointos-scheduler': ['scheduler', 'inference']},
+}
+
+
 def ensure_knowledge_tree(state_dir: Path) -> Path:
     """Ensure the sidecar has its own persistent private .knowledge tree."""
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -2655,21 +2666,28 @@ class HealthSidecar:
         LOG.info("Launched diagnostic agent (pid=%d, log=%s) for %s.", proc.pid, log_path, key)
         return True
 
-    def approved_outage(self, event_type, target):
-        from cointos.health_guardian import GUARDIAN_UNIT, read_window, service_units
-        dependencies = {
-            'service.unresponsive': {'local-inference': ['inference'], 'halogen': ['inference'],
-                                     'cointos': ['cointos'], 'cointos-scheduler': ['scheduler']},
-            'pipeline.delivery_stuck': {'cointos': ['cointos']},
-            'pipeline.push_broken': {'cointos': ['cointos', 'scheduler']},
-            'pipeline.push_lag': {'cointos': ['cointos', 'scheduler']},
-            'pipeline.request_hanging': {'cointos-scheduler': ['scheduler']},
-            'pipeline.inference_stalled': {'cointos-scheduler': ['scheduler', 'inference']},
-        }
-        services = dependencies.get(event_type, {}).get(target)
+    def maintenance_window(self, event_type, target):
+        """Return the active operator-approved window covering this target.
+
+        This deliberately ignores the services' current systemd state. During an
+        approved restore ramp systemd reports the unit ``active`` while it is
+        still warming up and failing the sidecar's own probe.
+        """
+        from cointos.health_guardian import GUARDIAN_UNIT, read_window
+        services = _MAINTENANCE_DEPENDENCIES.get(event_type, {}).get(target)
         if not services:
             return None
         window = read_window(os.getuid(), DEFAULT_PROFILE, GUARDIAN_UNIT.exists())
+        if window and any(service in window['targets'] for service in services):
+            return window
+        return None
+
+    def approved_outage(self, event_type, target):
+        from cointos.health_guardian import service_units
+        services = _MAINTENANCE_DEPENDENCIES.get(event_type, {}).get(target)
+        if not services:
+            return None
+        window = self.maintenance_window(event_type, target)
         for service in services:
             if window and service in window['targets']:
                 try:
@@ -2735,6 +2753,12 @@ class HealthSidecar:
         ts = time.time() if now is None else now
         state = check_push_lag(self.events_db, self.runtime_db)
         if state is None:
+            self._push_lag_since = None
+            self._push_exhausted_since = None
+            return None
+        if self.maintenance_window(PUSH_LAG_EVENT_TYPE, "cointos"):
+            # A backlog accumulated during approved downtime is not an incident.
+            # Start a fresh observation clock once the window ends.
             self._push_lag_since = None
             self._push_exhausted_since = None
             return None
@@ -2825,6 +2849,13 @@ class HealthSidecar:
             if ok:
                 self._unresponsive_since.pop(name, None)
             else:
+                if self.maintenance_window("service.unresponsive", name):
+                    # Approved maintenance covers this service. systemd may already
+                    # report it active while it is still warming up after the stop, so
+                    # discard downtime accumulated inside the window instead of
+                    # alerting as soon as the unit leaves the inactive state.
+                    self._unresponsive_since[name] = now
+                    continue
                 since = self._unresponsive_since.setdefault(name, now)
                 elapsed = now - since
                 if elapsed >= self.unresponsive_seconds:
