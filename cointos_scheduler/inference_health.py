@@ -20,6 +20,11 @@ def category(error):
     # retained history. Do not classify arbitrary HTTP 400s or tool errors here.
     if any(term in text for term in ('provider.invalid-request', 'invalid_request_body')):
         return 'invalid_request'
+    # Text-only backends deterministically refuse replayed image content. The
+    # transport strips images and retries once; if the refusal survives that,
+    # replaying the same history cannot help and must not loop.
+    if any(term in text for term in ('does not support image input', 'does not accept image input')):
+        return 'invalid_request'
     return 'inference_error'
 
 

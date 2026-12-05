@@ -122,6 +122,16 @@ def test_explicit_provider_schema_rejection_is_terminal_but_transport_errors_ret
         assert health.category(error) == 'inference_error'
 
 
+def test_surviving_unsupported_image_refusal_is_terminal_not_replayed():
+    error = ('upstream refused request (HTTP 400): model does not support image input')
+    assert health.category(error) == 'invalid_request'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = store.initialize(tmp)
+        with store.transaction(root) as db:
+            assert health.failure(db, {'id': 'job', 'backend': 'local'}, {'id': 'input'}, error)
+            assert store.events(db, owner='job')[0]['data']['retrying'] is False
+
+
 def test_integrator_model_unavailability_overrides_invalid_request_wrapper():
     errors = [
         {
