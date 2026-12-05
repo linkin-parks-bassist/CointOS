@@ -88,6 +88,29 @@ def test_stream_receipts_are_content_free_and_scoped_to_session_and_request():
             assert health.stream_progress(db, {**instance, 'session': 'new-session'}, request) is None
 
 
+def test_item_level_reasoning_advances_receipt_without_storing_encrypted_content():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = store.initialize(tmp)
+        instance = {'id': 'job', 'session': 'session-1', 'active_request': 'input-1'}
+        request = {'id': 'input-1'}
+        with store.transaction(root) as db:
+            for index, kind in enumerate(('session.reasoning.started', 'session.reasoning.ended')):
+                event = {'id': f'item-{index}', 'type': kind,
+                         'data': {'sessionID': 'session-1', 'ordinal': index,
+                                  'native': {'itemId': 'rs_1',
+                                             'reasoningEncryptedContent': 'ENCRYPTED_CANARY'}}}
+                health.record_stream_progress(db, instance, event)
+                receipt = health.stream_progress(db, instance, request)
+                assert receipt == f'item-{index}'
+                assert 'ENCRYPTED_CANARY' not in str(store.get(db, 'native_progress', 'job'))
+            health.record_stream_progress(db, instance, {
+                'id': 'item-foreign', 'type': 'session.reasoning.started',
+                'data': {'sessionID': 'other', 'native': {'itemId': 'rs_2'}}})
+            health.record_stream_progress(db, instance, {
+                'id': 'item-missing-session', 'type': 'session.reasoning.ended', 'data': {}})
+            assert health.stream_progress(db, instance, request) == 'item-1'
+
+
 def test_expired_subscription_signin_is_terminal_access_refusal():
     errors = [
         'This ChatGPT sign-in has expired or was revoked. Connect again.',

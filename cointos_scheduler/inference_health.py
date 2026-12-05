@@ -71,13 +71,25 @@ def advertised(root, backends):
     return advertised
 
 
+# Native providers that deliver encrypted reasoning emit discrete reasoning
+# items instead of text deltas. Each item is still live generation.
+STREAM_PROGRESS_TYPES = frozenset({
+    'session.reasoning.delta', 'session.text.delta',
+    'session.reasoning.started', 'session.reasoning.ended',
+})
+DELTA_PROGRESS_TYPES = frozenset({'session.reasoning.delta', 'session.text.delta'})
+
+
 def record_stream_progress(db, instance, event):
-    """Retain a content-free receipt for actual streamed text, even without diagnostics."""
+    """Retain a content-free receipt for actual streamed generation, even without diagnostics."""
     data = event.get('data') or {}
-    if (event.get('type') not in ('session.reasoning.delta', 'session.text.delta')
-            or not isinstance(data, dict) or not isinstance(data.get('delta'), str)
-            or not data['delta'] or data.get('sessionID') != instance.get('session')):
+    kind = event.get('type')
+    if (kind not in STREAM_PROGRESS_TYPES
+            or not isinstance(data, dict) or data.get('sessionID') != instance.get('session')):
         return
+    if kind in DELTA_PROGRESS_TYPES:
+        if not isinstance(data.get('delta'), str) or not data['delta']:
+            return
     store.put(db, 'native_progress', instance['id'], {
         'session': instance['session'], 'request': instance.get('active_request'),
         'event': event.get('id') or store.digest(event)})
