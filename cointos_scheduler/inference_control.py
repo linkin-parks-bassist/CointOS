@@ -128,10 +128,13 @@ def snapshot(service):
             jobs.append(item)
             by_owner.setdefault(owner,[]).append(item)
     cached_perf=service.get('instance_performance') or {}
+    usage_cache=service.get('instance_usage') or {}
     instances={}
-    for owner in sorted(set(by_owner)|set(k for k in cached_perf if isinstance(k,str) and k)):
+    for owner in sorted(set(by_owner)|set(k for k in cached_perf if isinstance(k,str) and k)
+                        |set(k for k in usage_cache if isinstance(k,str) and k)):
         owner_jobs=by_owner.get(owner,[])
         perf=cached_perf.get(owner) if isinstance(cached_perf.get(owner),dict) else {}
+        usage=usage_cache.get(owner) if isinstance(usage_cache.get(owner),dict) else {}
         active=bool(owner_jobs)
         queued=sum(not j['prompt_tokens'] for j in owner_jobs)
         running=sum(bool(j['prompt_tokens']) for j in owner_jobs)
@@ -153,6 +156,9 @@ def snapshot(service):
                           'last_cache_tokens':_num(perf.get('cache_tokens')),
                           'last_kept_tokens':_num(perf.get('kept_tokens')),
                           'last_prefill_tokens':_num(perf.get('prefill_tokens')),
+                          'last_prompt_tokens':_num(usage.get('prompt_tokens')),
+                          'last_total_tokens':_num(usage.get('total_tokens')),
+                          'last_usage_at':_num(usage.get('at')),
                           'updated_at':_num(perf.get('updated_at'))}
     weights={b['model']:b.get('weights_bytes') for b in service['config']['backends'].values() if b['mode']=='step' and b['location']=='local'}
     reserved=max((b.get('reserve_bytes',0) for b in service['config']['backends'].values() if b['location']=='local'),default=0)

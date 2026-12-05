@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T06:56:56+00:00"
+revised_at: "2026-12-05T07:01:58+00:00"
 ---
 
 Qualify interactive-session model defaults independently of autonomous child spawning.
@@ -34,3 +34,5 @@ Investigate any recurrence of the independent engine outage using `control_opera
 Qualify representative long-context decode with matched prompts and chunk sizes. Measure speculative round duration, tokens committed per round, prefill and scheduler overhead. Qualify sustained hosted-provider reliability and semantic triggers. Desktop verification remains deferred under the no-computer-use instruction.
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
+
+Confirm on the next approved benchmark restore that no `service.unresponsive` or `pipeline.push_lag` alert is emitted during the warm-up ramp, now that commit `5277110d` discards clocks accumulated inside the maintenance window.

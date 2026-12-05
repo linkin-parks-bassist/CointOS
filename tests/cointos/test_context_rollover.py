@@ -59,10 +59,88 @@ class ContextRolloverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['action'], 'rolled_over')
         self.assertFalse(any(path.endswith('/inputs') for path, _ in calls))
 
-    async def test_native_activity_and_scheduler_requests_prevent_rollover(self):
-        for native, busy in (({'active': True, 'last_cache_tokens': 126976}, False), ({}, True)):
-            result, _ = await self.check_native_usage(native, busy=busy)
-            self.assertIsNone(result)
+    async def test_busy_agent_is_asked_to_yield_before_the_hard_ceiling(self):
+        result, calls = await self.check_native_usage(
+            {'active': True, 'last_cache_tokens': 90000}, busy=True)
+        self.assertEqual(result['action'], 'yield_requested')
+        notice = next(body for path, body in calls if path.endswith('/inputs'))
+        self.assertEqual(notice['mode'], 'inject')
+        self.assertIn('save durable facts', notice['text'])
+        self.assertIn('yield this turn', notice['text'])
+        # A second sweep in a busy scheduler without live native activity still
+        # asks for a yield rather than waiting forever for an idle turn.
+        result, _ = await self.check_native_usage({}, busy=True, scheduler_used=90000)
+        self.assertEqual(result['action'], 'yield_requested')
+
+    async def test_busy_agent_below_threshold_is_not_interrupted(self):
+        result, calls = await self.check_native_usage({}, busy=True, scheduler_used=80000)
+        self.assertIsNone(result)
+        self.assertFalse(any(path.endswith('/inputs') for path, _ in calls))
+
+    async def test_request_mode_last_usage_drives_the_yield(self):
+        result, _ = await self.check_native_usage({'last_total_tokens': 90000}, busy=True)
+        self.assertEqual(result['action'], 'yield_requested')
+
+    async def test_near_ceiling_busy_agent_is_told_to_stop_tools(self):
+        result, calls = await self.check_native_usage(
+            {'active': True, 'last_cache_tokens': 122880, 'last_prefill_tokens': 4096}, busy=True)
+        self.assertEqual(result['action'], 'yield_requested')
+        notice = next(body for path, body in calls if path.endswith('/inputs'))
+        self.assertIn('hard limit', notice['text'])
+        self.assertIn('Do not start another tool call', notice['text'])
+
+    async def test_pressure_notice_is_rate_limited_then_flushes_after_yield(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = dbs.initialize(Path(tmp))
+            work = Path(tmp) / 'work'
+            work.mkdir()
+            id_dir = root / 'identities' / 'coin'
+            id_dir.mkdir(parents=True)
+            (id_dir / '.knowledge' / 'where' / 'am').mkdir(parents=True)
+            (id_dir / '.knowledge' / 'where' / 'am' / 'i.md').write_text('You are coin.\n')
+            (id_dir / 'agent.json').write_text(json.dumps({
+                'compaction': False, 'context_reset_threshold': 0.65,
+                'startup_knowledge': ['where/am/i.md'],
+            }))
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'stations', 'st', {'id': 'st', 'directory': str(work), 'allowed_providers': ['local']})
+                dbs.put(db, 'identities', 'coin', {
+                    'id': 'coin', 'state': 'active', 'instance': 'inst_old', 'station': 'st',
+                    'backend': 'local', 'backend_location': 'local', 'compaction': False,
+                    'definition': {},
+                })
+                dbs.put(db, 'actors', 'inst_old', {'execution': 'inst_old', 'identity': 'coin', 'ephemeral': False})
+            service = {'root': root, 'config': {}, 'url': 'http://127.0.0.1:4222'}
+            calls = []
+            state = {'busy': True, 'used': 70000}
+            async def fake_api(_svc, path, body=None):
+                calls.append((path, body))
+                if path == 'instances/inst_old/status':
+                    return {'requests': [{'id': 'req', 'state': 'running'}] if state['busy'] else []}
+                if path == 'telemetry':
+                    return {'instances': {'inst_old': {'last_total_tokens': state['used']}}}
+                if path == 'metrics':
+                    return {'instances': {'inst_old': {'tokens': {'latest': {'total_tokens': state['used']}}}}}
+                if path == 'backends':
+                    return {'local': {'location': 'local', 'context': 100000, 'output': 8192}}
+                return {'ok': True}
+            binding = lambda _s, st, _i, _k, lineage=None: dict(st)
+            execute = lambda _s, _k: 'inst_new'
+            first = await lifecycle.maybe_rollover_context(service, 'inst_old', 'pressure_1', fake_api, binding, execute)
+            self.assertEqual(first['action'], 'yield_requested')
+            notices = [b for p, b in calls if p == 'instances/inst_old/inputs']
+            self.assertEqual(len(notices), 1)
+            # A sweep inside the repeat window must not queue another notice.
+            second = await lifecycle.maybe_rollover_context(service, 'inst_old', 'pressure_2', fake_api, binding, execute)
+            self.assertIsNone(second)
+            self.assertEqual(len([b for p, b in calls if p == 'instances/inst_old/inputs']), 1)
+            # The agent yielded; the same high usage now queues the flush turn.
+            state['busy'] = False
+            third = await lifecycle.maybe_rollover_context(service, 'inst_old', 'pressure_3', fake_api, binding, execute)
+            self.assertEqual(third['action'], 'flush_queued')
+            with dbs.transaction(root) as db:
+                reset = dbs.require(db, 'context_resets', 'coin')
+            self.assertEqual(reset['phase'], 'flushing')
 
     async def test_telemetry_is_scoped_to_owner_and_scheduler_remains_fallback(self):
         result, _ = await self.check_native_usage({}, scheduler_used=1000)

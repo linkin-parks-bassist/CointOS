@@ -2,6 +2,7 @@
 import contextlib
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -293,14 +294,15 @@ class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
-    def _seed(self, root, identity='worker', compaction=False):
+    def _seed(self, root, identity='worker', compaction=False, reset_threshold=None):
         folder = root / 'identities' / identity
         (folder / '.knowledge' / 'where' / 'am').mkdir(parents=True)
         (folder / '.knowledge' / 'where' / 'am' / 'i.md').write_text(
             '# Identity\n\nYou are ' + identity + '.\n')
-        (folder / 'agent.json').write_text(json.dumps({
-            'id': identity, 'context': identity + ' identity', 'compaction': compaction,
-        }))
+        definition = {'id': identity, 'context': identity + ' identity', 'compaction': compaction}
+        if reset_threshold is not None:
+            definition['context_reset_threshold'] = reset_threshold
+        (folder / 'agent.json').write_text(json.dumps(definition))
         instance = 'inst-' + identity
         with dbs.transaction(root) as db:
             dbs.put(db, 'streams', 'files', {'id': 'files'})
@@ -345,6 +347,21 @@ class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
     def _inputs(self, calls, instance):
         return [body for path, body in calls if path == 'instances/' + instance + '/inputs']
 
+    async def test_identity_reset_threshold_holds_before_generic_guard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state, instance, row = self._seed(root, compaction=False, reset_threshold=0.65)
+            calls, fake = self._runtime({'instance': instance, 'used': 700})
+            with patch.object(service, 'runtime', fake):
+                await service.deliver(state, row)
+            inputs = self._inputs(calls, instance)
+            self.assertEqual(len(inputs), 1)
+            self.assertIn('Context usage is at 70%', inputs[0]['text'])
+            self.assertNotIn('full event payload', inputs[0]['text'])
+            with contextlib.closing(dbs.connect(root)) as db:
+                self.assertEqual(dict(db.execute(
+                    "SELECT * FROM deliveries").fetchone())['status'], 'pending')
+
     async def test_near_limit_holds_payload_and_sends_one_notice_then_delivers_after_rollover(self):
         with tempfile.TemporaryDirectory() as directory:
             root = dbs.initialize(Path(directory))
@@ -388,6 +405,63 @@ class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(inputs), 1)
             self.assertIn('full event payload', inputs[0]['text'])
             self.assertNotIn('waiting after you yield', inputs[0]['text'])
+
+    async def test_large_held_backlog_stays_cheap_and_enters_bounded_backoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state, instance, _ = self._seed(root, compaction=False, reset_threshold=0.65)
+            state['config'].update({
+                'delivery_burst_limit': 1000, 'delivery_subscription_burst_limit': 1000,
+                'delivery_burst_window_seconds': 60.0})
+            # A held push backlog: many events queued for one non-compacting identity.
+            with dbs.transaction(root) as db:
+                db.execute("DELETE FROM deliveries")
+                for index in range(200):
+                    event_id = 'evt-backlog-' + str(index)
+                    db.execute(
+                        "INSERT INTO events(id,stream,type,payload,publisher,at) VALUES(?,?,?,?,?,?)",
+                        (event_id, 'files', 'changed', '{}', 'system', time.time()))
+                    db.execute(
+                        "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                        ('delivery-backlog-' + str(index), event_id, 'worker',
+                         'watch-worker', 'pending', None, None))
+            with contextlib.closing(dbs.connect(root)) as db:
+                rows, subscriptions = service._pending_deliveries(db)
+            self.assertEqual(len(rows), 200)
+            calls, fake = self._runtime({'instance': instance, 'used': 700})
+
+            with patch.object(service, 'runtime', fake):
+                attempted, failed, _ = await service._deliver_batch(
+                    state, rows, subscriptions, respect_backoff=True)
+
+            # One guard classification for the whole batch: cost is per recipient,
+            # not per held delivery.
+            paths = [path for path, _body in calls]
+            self.assertEqual(paths.count('telemetry'), 1)
+            self.assertLessEqual(paths.count('backends'), 1)
+            self.assertLessEqual(sum(path.endswith('/status') for path in paths), 1)
+            self.assertLessEqual(len(calls), 5)
+            self.assertEqual(len(attempted), 200)
+            self.assertEqual(len(failed), 200)
+            pending = _pending(root)
+            self.assertEqual(len(pending), 200)
+            self.assertTrue(all(row['error'] == 'context pressure; delivery retained'
+                                for row in pending))
+            self.assertEqual(len(state['delivery_backoff']), 200)
+
+            # With bounded backoff recorded, the next push wake skips the whole
+            # held backlog and spends no runtime round trips, so the cursor advances.
+            for entry in state['delivery_backoff'].values():
+                entry['next_at'] = time.monotonic() + 60.0
+            calls.clear()
+            with contextlib.closing(dbs.connect(root)) as db:
+                rows, subscriptions = service._pending_deliveries(db)
+            with patch.object(service, 'runtime', fake):
+                attempted, failed, _ = await service._deliver_batch(
+                    state, rows, subscriptions, respect_backoff=True)
+            self.assertEqual(attempted, set())
+            self.assertEqual(failed, set())
+            self.assertEqual(calls, [])
 
     async def test_compacting_agent_with_high_usage_still_receives_normal_injection(self):
         with tempfile.TemporaryDirectory() as directory:

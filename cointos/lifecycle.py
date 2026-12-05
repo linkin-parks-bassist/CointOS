@@ -408,27 +408,26 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
     if isinstance(reset_state, dict) and reset_state.get('instance') == owner and reset_state.get('phase') == 'flushing':
         return None
 
-    # Only trigger when the agent has yielded its turn (no queued/running requests).
     status = await api(service, 'instances/' + owner + '/status')
-    if any(r.get('state') in ('queued', 'running') for r in status.get('requests', [])):
-        return None
-
-    metrics_snap = await api(service, 'metrics')
-    backends = await api(service, 'backends')
-    latest = (metrics_snap.get('instances', {}).get(owner) or {}).get('tokens', {}).get('latest') or {}
-    used = latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
-    backend_cfg = backends.get(identity['backend']) or {}
-    # Scheduler receipts omit native steers and tool-loop turns. Engine telemetry
-    # is owner-scoped and remains available after the native request finishes.
-    telemetry = await api(service, 'telemetry')
-    native = (telemetry.get('instances', {}).get(owner) or {})
-    if native.get('active'):
-        return None
+    busy = any(r.get('state') in ('queued', 'running') for r in status.get('requests', []))
+    telemetry = await api(service, 'telemetry') or {}
+    native = ((telemetry.get('instances') or {}).get(owner) or {})
+    native_active = bool(native.get('active'))
+    # Request-mode local engines report completed usage through the scheduler's
+    # owner cache. Step engines also expose the last live prompt components.
     native_used = max(
+        native.get('last_total_tokens') or 0,
         native.get('prompt_tokens') or 0,
         (native.get('last_cache_tokens') or 0) + (native.get('last_prefill_tokens') or 0),
     )
-    used = max(used, native_used)
+    if native_used:
+        used = native_used
+    else:
+        metrics_snap = await api(service, 'metrics') or {}
+        latest = ((metrics_snap.get('instances') or {}).get(owner) or {}).get('tokens', {}).get('latest') or {}
+        used = latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
+    backends = await api(service, 'backends') or {}
+    backend_cfg = backends.get(identity['backend']) or {}
     ctx_limit = backend_cfg.get('context') or 131072
     # Keep usage percentages comparable with OpenCode; apply the engine's
     # output reservation as a separate safety ceiling.
@@ -437,9 +436,55 @@ async def maybe_rollover_context(service, owner, request_id, api, binding, execu
     if not used or limit <= 0:
         return None
     ratio = used / float(limit)
-    # A flush adds another native prompt. Skip it if there is no safe room,
-    # rather than requiring an impossible successful flush to unlock rollover.
-    if used + 4096 >= prompt_limit:
+    near_ceiling = used + 4096 >= prompt_limit
+
+    # A continuous native tool loop never becomes idle, so it can never reach
+    # the flush below. Ask it to save and yield while headroom remains; the
+    # scheduler injects this at the next non-tool output boundary. The full
+    # event payload stays held by the delivery guard, so no queued work is lost.
+    if busy or native_active:
+        if ratio < threshold and not near_ceiling:
+            return None
+        now = time.time()
+        repeat = float(service.get('config', {}).get(
+            'context_pressure_repeat_seconds', 30.0 if near_ceiling else 120.0))
+        if (isinstance(reset_state, dict) and reset_state.get('instance') == owner
+                and reset_state.get('phase') == 'yielding'
+                and now - float(reset_state.get('at') or 0) < repeat):
+            return None
+        pct = int(round(ratio * 100))
+        if near_ceiling:
+            text = (
+                f"Context usage is at {pct}% ({used}/{limit} tokens), close to the hard limit. "
+                "Do not start another tool call. Save durable facts, active work state and open threads "
+                "to your knowledge tree now, then yield this turn with a brief reply."
+            )
+        else:
+            thresh_pct = int(round(threshold * 100))
+            text = (
+                f"Context usage reached {pct}% ({used}/{limit} tokens, reset threshold {thresh_pct}%). "
+                "Stop starting new work. Finish the current step, save durable facts, active work state "
+                "and open threads to your knowledge tree, then yield this turn with a brief reply. "
+                "Queued events are held until your context resets cleanly."
+            )
+        notice_id = 'ctxpressure_' + dbs.digest([owner, int(now), used])[:24]
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db, 'context_resets', identity['id'], {
+                'id': identity['id'],
+                'instance': owner,
+                'phase': 'yielding',
+                'yield_request': notice_id,
+                'ratio': round(ratio, 4),
+                'used_tokens': used,
+                'context_limit': limit,
+                'at': now,
+            })
+        await api(service, 'instances/' + owner + '/inputs', {
+            'id': notice_id, 'mode': 'inject', 'text': text,
+        })
+        return {'action': 'yield_requested', 'ratio': ratio, 'yield_request': notice_id}
+
+    if near_ceiling:
         return await rollover()
     if ratio < threshold:
         return None

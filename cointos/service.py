@@ -899,18 +899,37 @@ def _usage_tokens(latest):
     return used if isinstance(used, (int, float)) and not isinstance(used, bool) and used > 0 else None
 
 
-async def _context_guard_state(service, subject, recipient):
+async def _context_guard_state(service, subject, recipient, threshold=None):
     """Return pressure info when a non-compacting execution is near its context limit."""
     config = service.get('config') or {}
     if config.get('context_guard_enabled', True) is False:
         return None
-    threshold = _context_guard_threshold(service)
+    guard = _context_guard_threshold(service)
+    if (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
+            or not (0 < threshold <= 1)):
+        threshold = guard
+    else:
+        # A non-compacting identity must stop admitting full payloads at its own
+        # reset threshold, not only at the generic guard, so it can yield first.
+        threshold = min(guard, float(threshold))
+    used = None
     try:
-        metrics = await runtime(service, 'metrics')
+        telemetry = await runtime(service, 'telemetry') or {}
+        native = ((telemetry.get('instances') or {}).get(recipient) or {})
+        used = max(
+            native.get('last_total_tokens') or 0,
+            native.get('prompt_tokens') or 0,
+            (native.get('last_cache_tokens') or 0) + (native.get('last_prefill_tokens') or 0),
+        ) or None
     except Exception:
-        return None
-    latest = (((metrics or {}).get('instances') or {}).get(recipient) or {}).get('tokens', {}).get('latest')
-    used = _usage_tokens(latest)
+        used = None
+    if used is None:
+        try:
+            metrics = await runtime(service, 'metrics')
+        except Exception:
+            return None
+        latest = (((metrics or {}).get('instances') or {}).get(recipient) or {}).get('tokens', {}).get('latest')
+        used = _usage_tokens(latest)
     if used is None:
         return None
     limit = None
@@ -944,8 +963,12 @@ async def _hold_injection_for_context(service, row, recipient, held):
         ).fetchone()[0]
     count = max(1, int(count or 0))
     noun = 'event' if count == 1 else 'events'
+    pct = int(round(held['ratio'] * 100))
     text = (f'You have {count} {noun} waiting after you yield this turn; '
-            'they will appear in your next context window.')
+            'they will appear in your next context window. '
+            f'Context usage is at {pct}% ({held["used"]}/{held["limit"]} tokens). '
+            'Finish the current step, save durable facts and open threads, '
+            'then yield this turn with a brief reply.')
     request_id = 'ctxguard_' + dbs.digest([recipient, row['target'], row['subscription'], count])[:24]
     try:
         await runtime(service, 'instances/' + recipient + '/inputs',
@@ -958,6 +981,20 @@ async def _hold_injection_for_context(service, row, recipient, held):
 
 class DeliveryHeld(ValueError):
     """An explicit hold prevented admission; no flood slot was consumed."""
+
+
+# A context-guard hold keeps the full payload queued instead of admitting it.
+# It is a successful deferral, not a delivery failure, but the caller still has
+# to record bounded backoff so a large held backlog is not re-evaluated on
+# every tick.
+CONTEXT_GUARD_HELD = object()
+
+
+def _context_guard_cache_seconds(service):
+    value = (service.get('config') or {}).get('context_guard_cache_seconds', 5.0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return 5.0
+    return float(value)
 
 
 async def deliver(service, row):
@@ -1096,22 +1133,41 @@ async def deliver(service, row):
     projection_folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if ephemeral else event_context.identity_directory(service['root'], identity)
     projection_config = None
     if not subscription.get('condition'):
-        projection_config, _ = await asyncio.to_thread(
-            event_context.configuration, projection_folder, service['config'].get('global_tree'))
-        guard_subject = ephemeral if subscription.get('execution') else identity
-        guard_compaction = projection_config.get('compaction', guard_subject.get('compaction', True))
-        if guard_compaction is False:
-            # Non-compacting agents cannot shed history: stop delivering full payloads
-            # near the limit so the current turn can yield instead of overflowing.
-            guard_observed = observed
-            if guard_observed is None or (ephemeral and guard_observed['instance'].get('id') != recipient):
-                guard_observed = await execution_state.snapshot(service, recipient, runtime)
-            held = await _context_guard_state(service, guard_subject, recipient)
-            if held is not None:
-                await _hold_injection_for_context(service, row, recipient, held)
-                return
+        # One guard classification per recipient per batch: a large held backlog
+        # must not issue telemetry/backend/status round trips or repeat the
+        # projection-config read for every queued row.
+        guard_cache = service.get('_batch_guard_cache')
+        cached_guard = guard_cache.get(recipient) if guard_cache is not None else None
+        if cached_guard is not None and time.monotonic() < cached_guard['until']:
+            projection_config = cached_guard['config']
+            held = cached_guard['held']
+            if cached_guard.get('observed') is not None:
+                observed = cached_guard['observed']
+        else:
+            projection_config, _ = await asyncio.to_thread(
+                event_context.configuration, projection_folder, service['config'].get('global_tree'))
+            guard_subject = ephemeral if subscription.get('execution') else identity
+            guard_compaction = projection_config.get('compaction', guard_subject.get('compaction', True))
+            held = None
+            guard_observed = None
+            if guard_compaction is False:
+                # Non-compacting agents cannot shed history: stop delivering full payloads
+                # near the limit so the current turn can yield instead of overflowing.
+                guard_observed = observed
+                if guard_observed is None or (ephemeral and guard_observed['instance'].get('id') != recipient):
+                    guard_observed = await execution_state.snapshot(service, recipient, runtime)
+                held = await _context_guard_state(service, guard_subject, recipient,
+                                                  threshold=projection_config.get('context_reset_threshold'))
+            if guard_cache is not None:
+                guard_cache[recipient] = {
+                    'until': time.monotonic() + _context_guard_cache_seconds(service),
+                    'config': projection_config, 'held': held, 'observed': guard_observed,
+                }
             if guard_observed is not None:
                 observed = guard_observed
+        if held is not None:
+            await _hold_injection_for_context(service, row, recipient, held)
+            return CONTEXT_GUARD_HELD
     if not prior_request and not subscription.get('condition'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             observations = [
@@ -3163,6 +3219,9 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
     held_snapshots = {}
     previous_held_snapshots = service.get('_batch_held_snapshots')
     service['_batch_held_snapshots'] = held_snapshots
+    previous_guard_cache = service.get('_batch_guard_cache')
+    service['_batch_guard_cache'] = {}
+    context_held_pairs = set()
     try:
         for row in _fair_delivery_order(rows, subs):
             if respect_backoff and not _delivery_backoff_ready(service, row['id'], now):
@@ -3185,7 +3244,21 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
                     entry['count'] += 1
             attempted.add(row['id'])
             try:
-                await deliver(service, row)
+                outcome = await deliver(service, row)
+                if outcome is CONTEXT_GUARD_HELD:
+                    # The full payload stays queued, but the row now waits out a
+                    # bounded held backoff instead of being re-evaluated every
+                    # tick behind hundreds of other held rows.
+                    for entry in budget:
+                        entry['count'] -= 1
+                    failed.add(row['id'])
+                    _record_delivery_failure(
+                        service, row['id'], time.monotonic(),
+                        held=True, target=backoff_target, execution=backoff_execution,
+                    )
+                    if row.get('error') != 'context pressure; delivery retained':
+                        context_held_pairs.add((row.get('target'), row.get('subscription')))
+                    continue
                 with contextlib.closing(dbs.connect(service['root'])) as db:
                     result=db.execute('SELECT status FROM deliveries WHERE id=?',(row['id'],)).fetchone()
                 if result and result['status']=='uncertain':
@@ -3198,7 +3271,9 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
                 _clear_delivery_backoff(service, row['id'])
                 if (subs.get(row['subscription']) or {}).get('action') == 'respawn':
                     respawn_succeeded = True
-                    _clear_delivery_backoff(service)
+                    # Wake only the replaced target's held deliveries. Clearing the
+                    # whole map replays every unrelated held backlog.
+                    _clear_delivery_backoff(service, target=backoff_target, execution=backoff_execution)
             except KeyError as error:
                 failed.add(row['id'])
                 _clear_delivery_backoff(service, row['id'])
@@ -3225,10 +3300,21 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
                     with dbs.transaction(service['root']) as db:
                         db.execute("UPDATE deliveries SET status=CASE WHEN status='admitting' THEN 'pending' ELSE status END,error=? WHERE id=?", (error_text, row['id']))
     finally:
+        for target, subscription in context_held_pairs:
+            # One write per held target/subscription replaces the stale error on
+            # every retained row, instead of one transaction per delivery.
+            with dbs.transaction(service['root']) as db:
+                db.execute(
+                    "UPDATE deliveries SET error=? WHERE target=? AND subscription=? AND status='pending'",
+                    ('context pressure; delivery retained', target, subscription))
         if previous_held_snapshots is None:
             service.pop('_batch_held_snapshots', None)
         else:
             service['_batch_held_snapshots'] = previous_held_snapshots
+        if previous_guard_cache is None:
+            service.pop('_batch_guard_cache', None)
+        else:
+            service['_batch_guard_cache'] = previous_guard_cache
     return attempted, failed, respawn_succeeded
 
 
@@ -3938,6 +4024,58 @@ def application(root, config, url):
                 delay = min(300.0, base_delay * (2 ** min(failures, 6)))
             await asyncio.sleep(delay)
 
+    async def context_pressure_sweep():
+        """Give continuously busy non-compacting agents a safe yield point."""
+        if service['config'].get('context_guard_enabled', True) is False:
+            return
+        with contextlib.closing(dbs.connect(root)) as db:
+            identities = [item for item in dbs.objects(db, 'identities')
+                          if item.get('state') == 'active' and item.get('instance')]
+        actions = []
+        for identity in identities:
+            owner = identity['instance']
+            folder = event_context.identity_directory(root, identity)
+            try:
+                configured, _ = await asyncio.to_thread(
+                    event_context.configuration, folder, service['config'].get('global_tree'))
+            except Exception:
+                continue
+            if (configured.get('compaction', identity.get('compaction', True))
+                    or configured.get('context_reset_threshold') is None):
+                continue
+            lock = service.setdefault('context_rollover_locks', {}).setdefault(owner, asyncio.Lock())
+            async with lock:
+                try:
+                    result = await lifecycle.maybe_rollover_context(
+                        service, owner, 'pressure_' + dbs.digest([owner, int(time.time())])[:24],
+                        runtime, station_binding, execution)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    with dbs.transaction(root) as db:
+                        dbs.put(db, 'service_status', 'context_pressure.' + owner, {
+                            'ok': False, 'error': type(error).__name__, 'at': time.time()})
+                    continue
+            if result:
+                actions.append({'identity': identity['id'], **result})
+        if actions:
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'service_status', 'context_pressure', {
+                    'ok': True, 'actions': actions, 'at': time.time()})
+
+    async def context_pressure_loop():
+        interval = max(5.0, float(service['config'].get('context_pressure_seconds', 15.0)))
+        while not service['closing']:
+            try:
+                await context_pressure_sweep()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                with dbs.transaction(root) as db:
+                    dbs.put(db, 'service_status', 'context_pressure', {
+                        'ok': False, 'error': type(error).__name__, 'at': time.time()})
+            await asyncio.sleep(interval)
+
     async def push_loop():
         while not service['closing']:
             try:
@@ -3954,11 +4092,14 @@ def application(root, config, url):
                         await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},respect_backoff=True,raise_on_observation_error=True)
                         lifecycle.consume(service,record,publish_tx)
                         if record.get('kind') in ('request.complete', 'native.turn.complete'):
-                            try:
-                                await lifecycle.maybe_rollover_context(service,record['owner'],(record.get('data') or {}).get('id',''),runtime,station_binding,execution)
-                            except Exception as rollover_err:
-                                with dbs.transaction(root) as db:
-                                    dbs.put(db,'service_status','context_rollover',{'ok':False,'owner':record['owner'],'error':str(rollover_err),'at':time.time()})
+                            lock = service.setdefault('context_rollover_locks', {}).setdefault(
+                                record['owner'], asyncio.Lock())
+                            async with lock:
+                                try:
+                                    await lifecycle.maybe_rollover_context(service,record['owner'],(record.get('data') or {}).get('id',''),runtime,station_binding,execution)
+                                except Exception as rollover_err:
+                                    with dbs.transaction(root) as db:
+                                        dbs.put(db,'service_status','context_rollover',{'ok':False,'owner':record['owner'],'error':str(rollover_err),'at':time.time()})
                         await tick(service,poll=False,reconcile_runtime=False,owners=set(),respect_backoff=True)
                         with dbs.transaction(root) as db:
                             dbs.put(db,'service_status','runtime_push',{'ok':True,'revision':record['seq'],'at':time.time()})
@@ -3984,10 +4125,11 @@ def application(root, config, url):
         await sync_runtime_metadata(service,start_push=start_push)
         service['work_tasks']=[asyncio.create_task(work_loop(config)) for config in service['config'].get('work_observers',[])]
         service['task'] = asyncio.create_task(background())
+        service['context_pressure_task'] = asyncio.create_task(context_pressure_loop())
         start_push()
     async def cleanup(app):
         service['closing'] = True
-        tasks = [service['task'], *service.get('viewer_tasks',{}).values(), *service.get('work_tasks',[]), *service['source_tasks'].values(), *([service['push_task']] if service.get('push_task') else [])]
+        tasks = [service['task'], *service.get('viewer_tasks',{}).values(), *service.get('work_tasks',[]), *service['source_tasks'].values(), *([service['push_task']] if service.get('push_task') else []), *([service['context_pressure_task']] if service.get('context_pressure_task') else [])]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

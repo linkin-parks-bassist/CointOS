@@ -106,6 +106,27 @@ class HealthSidecarTests(unittest.TestCase):
                     self.assertNotIn('maintenance', event)
                 self.assertEqual(launch.call_count, 4)
 
+    def test_approved_window_covers_retryable_transport_inference_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            self.window.return_value = {'targets': ['scheduler'], 'reason': 'kernel tests'}
+            with patch.object(sidecar, '_launch_neon') as launch:
+                event = sidecar.emit(
+                    'inference.failure', 'event_test', 'high',
+                    'Native execution needs recovery (native.error, inference_error)',
+                    {'kind': 'native.error', 'reason': 'inference_error', 'backend': 'go'})
+                self.assertEqual(event['maintenance']['reason'], 'kernel tests')
+                self.assertEqual(json.loads(sidecar.events_log.read_text()), event)
+                launch.assert_not_called()
+                for targets, reason in [(['cointos'], 'inference_error'),
+                                        (['scheduler'], 'context_limit')]:
+                    self.window.return_value = {'targets': targets, 'reason': 'unrelated'}
+                    event = sidecar.emit(
+                        'inference.failure', f'event_{reason}', 'high', 'unexpected',
+                        {'kind': 'native.error', 'reason': reason})
+                    self.assertNotIn('maintenance', event)
+                self.assertEqual(launch.call_count, 2)
+
     def test_approved_window_resets_unresponsive_clock_during_restore_ramp(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(

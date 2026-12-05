@@ -1045,11 +1045,16 @@ class _ChunkReceipts:
 def _persist_metrics(root, ident, telemetry, started_at):
     with store.transaction(root) as db:
         observed=store.get(db,'inference',ident)
+        state=observed['state'] if observed else 'unknown'
         if observed:
             if observed['state']=='running':
                 observed['state']='uncertain'
                 store.put(db,'inference',ident,observed)
-            store.put(db,'metrics',ident,metrics.finish(telemetry,time.time()-started_at,observed['state']))
+            state=observed['state']
+        summary=metrics.finish(telemetry,time.time()-started_at,state)
+        if observed:
+            store.put(db,'metrics',ident,summary)
+        return summary
 
 
 def _context_episode(root, instance, active, body, now):
@@ -1496,7 +1501,20 @@ async def inference(request, service):
         try:
             if receipts:await receipts.close()
         finally:
-            try:await asyncio.to_thread(_persist_metrics,service['root'],ident,telemetry,started_at)
+            try:
+                summary=await asyncio.to_thread(_persist_metrics,service['root'],ident,telemetry,started_at)
+                # Request-mode local engines have no step telemetry. Keep the last
+                # completed usage per owner so context guards avoid scanning all
+                # persisted metrics records on every check.
+                if isinstance(summary,dict):
+                    service.setdefault('instance_usage',{})[instance['id']]={
+                        'prompt_tokens':summary.get('prompt_tokens'),
+                        'completion_tokens':summary.get('completion_tokens'),
+                        'total_tokens':summary.get('total_tokens'),
+                        'cached_tokens':summary.get('cached_tokens'),
+                        'state':summary.get('state'),
+                        'at':summary.get('recorded_at') or time.time(),
+                    }
             finally:
                 if inflight.get(ident) is done_event:inflight.pop(ident,None)
                 done_event.set()

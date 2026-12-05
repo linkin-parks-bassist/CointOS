@@ -2682,6 +2682,22 @@ class HealthSidecar:
             return window
         return None
 
+    def runtime_failure_window(self, details):
+        """Return an approved window that explains a retryable transport failure.
+
+        Stopping the scheduler or inference severs in-flight native streams. The
+        worker records a retryable ``inference_error`` and resumes after restore, so
+        that transport failure is expected collateral of an operator-approved
+        window, not an incident. Other failure reasons still alert.
+        """
+        if not isinstance(details, dict) or details.get('reason') != 'inference_error':
+            return None
+        from cointos.health_guardian import GUARDIAN_UNIT, read_window
+        window = read_window(os.getuid(), DEFAULT_PROFILE, GUARDIAN_UNIT.exists())
+        if window and {'scheduler', 'inference'} & set(window['targets']):
+            return window
+        return None
+
     def approved_outage(self, event_type, target):
         from cointos.health_guardian import service_units
         services = _MAINTENANCE_DEPENDENCIES.get(event_type, {}).get(target)
@@ -2723,6 +2739,8 @@ class HealthSidecar:
                 "details": details,
             }
             window = self.approved_outage(event_type, target)
+            if not window and event_type == "inference.failure":
+                window = self.runtime_failure_window(details)
             if window:
                 event['maintenance'] = window
             self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

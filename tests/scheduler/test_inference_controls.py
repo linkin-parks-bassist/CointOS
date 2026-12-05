@@ -4,6 +4,17 @@ from unittest import mock
 from cointos_scheduler import service,inference_control
 
 class Controls(unittest.TestCase):
+    def test_snapshot_reports_last_request_mode_usage(self):
+        svc={'config':{'backends':{},'slice_seconds':5},'pools':{},
+             'instance_usage':{'generated':{'prompt_tokens':90000,'completion_tokens':100,
+                                            'total_tokens':90100,'at':123}}}
+        snap=inference_control.snapshot(svc)
+        entry=snap['instances']['generated']
+        self.assertEqual(entry['last_prompt_tokens'],90000)
+        self.assertEqual(entry['last_total_tokens'],90100)
+        self.assertEqual(entry['last_usage_at'],123)
+        self.assertFalse(entry['active'])
+
     def test_reprefill_reports_reading_without_resetting_decoder_or_hiding_stall(self):
         svc={'config':{'backends':{},'slice_seconds':5},'pools':{'local':{}}}
         job={'owner':'generated','native':{'prompt':[1,2],'generated':[3,4]}}
