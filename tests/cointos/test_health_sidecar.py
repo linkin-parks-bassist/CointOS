@@ -509,14 +509,45 @@ class HealthSidecarTests(unittest.TestCase):
             ('inference.engine_wedge', 'Dec 02 22:50:56 host1 agent-inference-halogen[216669]: halogen: the engine has not answered PING for 45s (engine state R, no compaction in progress)'),
         ]
         for expected_type, sample in lines:
-            matched = [ev_type for ev_type, _, _, pat in health_sidecar.JOURNAL_RULES if pat.search(sample)]
-            self.assertEqual(matched, [expected_type])
+            matched = health_sidecar.match_journal_line(sample)
+            self.assertIsNotNone(matched, sample)
+            self.assertEqual(matched[0], expected_type, sample)
+        # A real engine line still alerts after the message anchor.
+        real_engine = (
+            'Dec 05 06:12:47 halomit agent-inference-halogen[1923903]: '
+            'halogen: engine listening after 6s'
+        )
+        self.assertEqual(
+            health_sidecar.match_journal_line(real_engine)[0],
+            'inference.model_reloaded',
+        )
+        # Kernel OOM evidence still belongs to the compaction-storm rule.
+        kernel_oom = 'Dec 05 14:00:00 halomit kernel: Out of memory: Killed process 123 (flash_serve)'
+        self.assertEqual(
+            health_sidecar.match_journal_line(kernel_oom)[0],
+            'inference.compaction_storm',
+        )
         ephemeral_helper = (
             'Dec 04 15:46:06 halomit podman[77942]: 2026-12-04 15:46:06.55844452 +1100 AEDT '
             'm=+0.189401753 container died 9f23509b (image=ghcr.io/peonist-ai/halogen-flash-server@sha256:3041, '
             'name=thirsty_diffie, org.opencontainers.image.title=halogen-flash-server)'
         )
         self.assertIsNone(health_sidecar.match_journal_line(ephemeral_helper))
+        # `podman run --rm --entrypoint cat` helpers dump the image's shell
+        # entrypoint to the journal under a random container name. Its source
+        # text contains every engine phrase and must not raise alerts.
+        entrypoint_dump = [
+            'Dec 05 14:11:45 halomit intelligent_fermi[2690299]:       '
+            'echo "halogen: engine listening after ${t}s"',
+            'Dec 05 14:11:45 halomit intelligent_fermi[2690299]:     '
+            'echo "halogen: stop requested; engine exited (rc=$RC)" >&2',
+            'Dec 05 14:11:45 halomit intelligent_fermi[2690299]:         '
+            'echo "halogen: the engine has not answered PING for ${deferred}s: '
+            'the kernel is compacting host memory (compact_stall +$(( cs_now - cs_prev )) '
+            'since the last probe). Not counted as a wedge yet" >&2',
+        ]
+        for sample in entrypoint_dump:
+            self.assertIsNone(health_sidecar.match_journal_line(sample), sample)
 
     def test_host_swap_alert_requires_ram_pressure_or_near_exhaustion(self):
         with tempfile.TemporaryDirectory() as tmp:

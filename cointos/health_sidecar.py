@@ -230,7 +230,10 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
         "halogen",
         "critical",
         re.compile(
-            r"(container died .*\bname=[^,\s)]*halogen|halogen: stop requested|halogen: engine listening after|checkpoint: pinned )",
+            r"(container died .*\bname=[^,\s)]*halogen"
+            r"|^halogen: stop requested"
+            r"|^halogen: engine listening after"
+            r"|^checkpoint: pinned )",
             re.IGNORECASE,
         ),
     ),
@@ -238,7 +241,14 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
         "inference.compaction_storm",
         "halogen",
         "high",
-        re.compile(r"(compacting host memory|compact_stall \+[0-9]{2,}|Out of memory: Killed process|oom_kill|cointos watchdog: RSS)", re.IGNORECASE),
+        re.compile(
+            r"(^halogen: .*(?:compacting host memory|compact_stall \+[0-9]{2,})"
+            r"|^flash_serve: .*(?:compacting host memory|compact_stall \+[0-9]{2,})"
+            r"|^Out of memory: Killed process"
+            r"|^oom[-_]kill"
+            r"|^cointos watchdog: RSS)",
+            re.IGNORECASE,
+        ),
     ),
     (
         # PING silence with no compaction evidence is an engine wedge (for
@@ -249,7 +259,7 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
         "halogen",
         "high",
         re.compile(
-            r"halogen: the engine has not answered PING"
+            r"^halogen: the engine has not answered PING"
             r"(?!.*(?:compacting host memory|compact_stall))",
             re.IGNORECASE,
         ),
@@ -258,7 +268,7 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
         "inference.context_refusal",
         "halogen",
         "high",
-        re.compile(r"refused: prompt longer than the context", re.IGNORECASE),
+        re.compile(r"^(?:halogen: |serve_api: )?refused: prompt longer than the context", re.IGNORECASE),
     ),
 ]
 
@@ -268,12 +278,28 @@ _JOURNAL_SELF_IGNORE_RE = re.compile(
 )
 
 
+def _journal_message(line: str) -> str:
+    """Return the log message from a ``journalctl -o short`` line.
+
+    The prefix is the timestamp, host and syslog identifier (optionally with a
+    PID), and the message starts after the first ``": "``. Engine rules anchor
+    on the start of that message: a one-shot ``podman run --rm --entrypoint
+    cat`` helper (random container names such as ``intelligent_fermi``) dumps
+    the image's shell entrypoint into the journal, and its indented source
+    lines such as ``echo "halogen: engine listening after ${t}s"`` must not
+    look like a real engine lifecycle event.
+    """
+    _, separator, message = line.partition(": ")
+    return message if separator else line
+
+
 def match_journal_line(line: str) -> tuple[str, str, str] | None:
     """Return (event_type, target, severity) for a journal line, ignoring sidecar self-echoes."""
     if _JOURNAL_SELF_IGNORE_RE.search(line):
         return None
+    message = _journal_message(line)
     for ev_type, target, severity, pattern in JOURNAL_RULES:
-        if pattern.search(line):
+        if pattern.search(message):
             return (ev_type, target, severity)
     return None
 
