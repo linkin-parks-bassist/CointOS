@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T06:41:29+00:00"
+revised_at: "2026-12-05T09:03:10+00:00"
 ---
+
+**For TTS, pronounce CointOS “Coin toss.”**
 
 CointOS is the persistent agent environment: identities, stations, messaging, event streams and semantic triggers in the `cointos/` package. The CointOS Scheduler is a separate standalone module in `cointos_scheduler/`: a pre-emptive, priority-weighted, time-slice based inference scheduler and KV-cache manager that creates an impression of long-term parallelism by mimicking traditional CPU scheduling at much larger scales, including timescale. CointOS may run without the scheduler, for example with externally hosted agents; it reaches the scheduler only through the public `cointos_scheduler.client` contract. The standalone `cointos_router/` package selects a backend from provider privacy, resident-model pressure and task shape; it imports neither core package and selects a permitted local model for implicit spawns. The CointOS `list_backends` tool uses its provider policy. Legacy CointOS v1 is preserved on git branch `archive/v1` (tag `archive/v1-final`) as extraction evidence only.
 
