@@ -41,7 +41,7 @@ class NativeHarness(unittest.TestCase):
     if any(m.get('role')=='tool' for m in body['messages']):
      delta={'role':'assistant','content':'Generated fixture complete.'};reason='stop'
     else:
-     code='return await tools.generated.check({})'
+     code='const found = await search({query: "generated check"}); if (!found.items.some(x => x.path.includes("generated.check"))) throw new Error("generated tool was not discoverable"); return await tools.generated.check({})'
      delta={'role':'assistant','reasoning_content':'GENERATED_PRIOR_DECISION_MARKER','tool_calls':[{'index':0,'id':'generated_call','type':'function','function':{'name':'execute','arguments':json.dumps({'code':code})}}]};reason='tool_calls'
     chunk={'id':'generated','object':'chat.completion.chunk','created':1,'model':'default','choices':[{'index':0,'delta':delta,'finish_reason':None}]}
     end={**chunk,'choices':[{'index':0,'delta':{},'finish_reason':reason}]}
@@ -75,7 +75,8 @@ class NativeHarness(unittest.TestCase):
     system='\n'.join(str(m.get('content','')) for m in payloads[0]['messages'] if m['role'] in ('system','developer'))
     self.assertIn(worker.NATIVE_HARNESS.strip(),system)
     self.assertNotIn('You are an AI agent running in OpenCode,',system)
-    self.assertIn('Code Mode tools',system);self.assertIn('generated.check',system)
+    self.assertIn('Code Mode tools',system);self.assertIn('generated',system)
+    self.assertIn('search(',system)  # Releases may expose a partial namespace catalog; discovery is exercised above.
     self.assertIn('execute',[tool['function']['name'] for tool in payloads[0]['tools']])
     results=[m for m in payloads[1]['messages'] if m.get('role')=='tool']
     self.assertTrue(any('true' in json.dumps(m.get('content')) for m in results))
