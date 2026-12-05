@@ -276,6 +276,8 @@ def environment(directory, instance, config):
     for name in ('COINTOS_AGENT', 'COINTOS_TASK_ID', 'COINTOS_CONFIG', 'COINTOS_STATE', 'OPENCODE_SERVER'):
         env.pop(name, None)
     selected = config['backends'][instance['backend']]
+    env.pop('COINTOS_OPENAI_LEASE_DIR', None)
+    env.pop('COINTOS_OPENAI_LEASE_ID', None)
     env.update(OPENCODE_CONFIG=str(directory / 'opencode.json'), OPENCODE_PASSWORD=(directory / 'password').read_text(),
         PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(directory / 'tmp'),
         OPENCODE_DISABLE_CLAUDE_CODE_SKILLS='1', OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER='1',
@@ -322,6 +324,18 @@ def launch(directory, instance, config, url, credential):
     env = environment(directory, instance, config)
     executable = binary(config)
     station = instance['station']
+    from . import openai_lease
+    backend = config['backends'][instance['backend']]
+    row = openai_lease.account(backend)
+    server = None
+    if row:
+        prior = instance.get('credential_lease') or instance.get('credential_sync') or {}
+        if prior.get('provider') == 'openai' and prior.get('id') != row['id']:
+            raise ValueError('Selected OpenAI credential changed')
+        db_path = directory / 'data/opencode/opencode.db'
+        openai_lease.seed(db_path, row)
+        env.update(COINTOS_OPENAI_LEASE_ID=row['id'],
+                   COINTOS_OPENAI_LEASE_DIR='/state' if station.get('sandbox') else str(directory))
     base_command = [executable, 'serve', '--hostname', '127.0.0.1', '--port', '0']
     forbidden = station.get('forbidden_roots', [])
     sandbox_spec = station.get('sandbox')
@@ -354,7 +368,17 @@ def launch(directory, instance, config, url, credential):
     log_path = directory / 'server.log'
     log = log_path.open('ab') if not private_log else subprocess.PIPE
     offset = log_path.stat().st_size if not private_log else 0
-    process = subprocess.Popen(command, cwd=station['directory'], env=env, stdout=log, stderr=subprocess.STDOUT if private_log else log)
+    if row:
+        server = openai_lease.listener(directory, backend, row['id'], config, executable)
+    try:
+        process = subprocess.Popen(command, cwd=station['directory'], env=env, stdout=log, stderr=subprocess.STDOUT if private_log else log)
+    except BaseException:
+        if server:
+            server.server_close()
+        raise
+    if server:
+        process.lease_server = server
+        openai_lease.serve(server, process, backend, row['id'], db_path)
     if not private_log:
         log.close()
     buffer = []
@@ -658,25 +682,32 @@ def recover_with_input_admission(root, ident, url, password, session, active_inj
         raise outcome[0]
 
 
-def _setup_native_session(root, ident, instance, server_url, password, config=None):
+def _setup_native_session(root, ident, instance, server_url, password, config=None, lease_id=None):
     if config is not None:
         backend = config['backends'][instance['backend']]
         if backend.get('mode') == 'opencode' and backend.get('source_db'):
             from . import discovery
             worker_db = root / 'instances' / ident / 'data/opencode/opencode.db'
-            baseline = discovery.credential_baseline(backend['source_db'], backend['provider'])
-            credential_id = (baseline or {}).get('id')
-            discovery.sync_credential(
-                backend['source_db'], worker_db, backend['provider'], credential_id=credential_id
-            )
+            if lease_id:
+                from . import openai_lease
+                row = openai_lease.account(backend)
+                if not row or row['id'] != lease_id:
+                    raise ValueError('Selected OpenAI credential changed')
+                openai_lease.seed(worker_db, row)
+                sync = {'id': lease_id, 'source_db': backend['source_db'], 'provider': 'openai'}
+            else:
+                sync = discovery.credential_baseline(backend['source_db'], backend['provider'])
+                credential_id = (sync or {}).get('id')
+                discovery.sync_credential(
+                    backend['source_db'], worker_db, backend['provider'], credential_id=credential_id
+                )
             with store.transaction(root) as db:
                 current = store.require(db, 'instances', ident)
-                if baseline:
-                    current['credential_sync'] = {
-                        **baseline, 'worker_db': str(worker_db),
-                    }
-                else:
-                    current.pop('credential_sync', None)
+                current.pop('credential_lease', None)
+                current.pop('credential_sync', None)
+                if sync:
+                    key = 'credential_lease' if lease_id else 'credential_sync'
+                    current[key] = {**sync, 'worker_db': str(worker_db)}
                 store.put(db, 'instances', ident, current)
     try:
         native(server_url, password, 'session/' + instance['session'], timeout=DEFAULT_CONTROL_TIMEOUT)
@@ -729,8 +760,8 @@ def _reconcile_credentials(root, ident):
         pass
 
 
-def retry_native_credentials(root, ident, request_id, config):
-    """Reread canonical twice at most; only retry inference with a newer copy."""
+def retry_native_credentials(root, ident, request_id, config, rejected_access=None):
+    """Recover the retained input only after obtaining a different credential."""
     from . import discovery
     for _ in range(2):
         with store.transaction(root) as db:
@@ -739,7 +770,8 @@ def retry_native_credentials(root, ident, request_id, config):
             if instance['state'] in ('paused', 'stopped', 'deleted', 'complete', 'exhausted') or pending['state'] in ('cancelled', 'complete', 'exhausted'):
                 return False
             attempts = pending.get('credential_refresh_attempts', 0)
-            sync = instance.get('credential_sync') or {}
+            lease = instance.get('credential_lease')
+            sync = lease or instance.get('credential_sync') or {}
             backend_name = instance['backend']
             backend = config['backends'][backend_name]
             if (attempts >= 2 or not sync.get('id') or not sync.get('worker_db')
@@ -751,8 +783,12 @@ def retry_native_credentials(root, ident, request_id, config):
         if attempts:
             time.sleep(0.5)
         try:
-            changed = discovery.sync_credential(sync['source_db'], sync['worker_db'], 'openai', credential_id=sync['id'])
-        except discovery.CredentialAccountMismatch:
+            if lease:
+                from . import openai_lease
+                changed = openai_lease.renew_rejected(backend, sync['id'], rejected_access, config, binary(config))
+            else:
+                changed = discovery.sync_credential(sync['source_db'], sync['worker_db'], 'openai', credential_id=sync['id'])
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, sqlite3.Error):
             return False
         if not changed:
             continue
@@ -875,7 +911,7 @@ def work(root, ident):
                     store.put(db, 'instances', ident, current)
                     store.emit(db, ident, 'daemon.ready', {'pid': os.getpid(), 'session': instance['session']})
                 try:
-                    _setup_native_session(root, ident, instance, server_url, password, config)
+                    _setup_native_session(root, ident, instance, server_url, password, config, env.get('COINTOS_OPENAI_LEASE_ID'))
                     station = instance['station']
                     servers = station.get('mcp', {})
                     cointos = servers.get('cointos', {})
@@ -1131,7 +1167,8 @@ def work(root, ident):
                         and (failed_request.get('inference_failure') == 'access_refused'
                              or inference_health.category(last_error) == 'access_refused'))
                     if credential_refused:
-                        if retry_native_credentials(root, ident, request['id'], config):
+                        rejected_access = getattr(getattr(process, 'lease_server', None), 'last_issued', None)
+                        if retry_native_credentials(root, ident, request['id'], config, rejected_access):
                             relaunch = True
                             break
                     if state in ('interrupted', 'exhausted') and 'backend_fallbacks' in instance:
@@ -1228,7 +1265,7 @@ def work(root, ident):
                             if current['state'] != 'cancelled':
                                 inference_health.success(db, instance)
                                 current.update(state='complete', completed_at=time.time())
-                                for transient in ('recovery', 'retry_at', 'last_error', 'attempts'):
+                                for transient in ('recovery', 'retry_at', 'last_error', 'attempts', 'inference_failure'):
                                     current.pop(transient, None)
                                 store.put(db, 'requests', request['id'], current)
                             store.emit(db, ident, 'request.' + current['state'], {'id': request['id']})
@@ -1236,7 +1273,7 @@ def work(root, ident):
                                 inj_req = store.get(db, 'requests', inj_id)
                                 if inj_req and inj_req['state'] != 'cancelled':
                                     inj_req.update(state='complete', completed_at=time.time())
-                                    for transient in ('recovery', 'retry_at', 'last_error', 'attempts'):
+                                    for transient in ('recovery', 'retry_at', 'last_error', 'attempts', 'inference_failure'):
                                         inj_req.pop(transient, None)
                                     store.put(db, 'requests', inj_id, inj_req)
                                     store.emit(db, ident, 'request.' + inj_req['state'], {'id': inj_id})

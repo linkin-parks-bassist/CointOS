@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-03T02:57:34+00:00"
+revised_at: "2026-12-05T05:41:03+00:00"
 ---
 
-The independent health sidecar sends a Telegram notification directly through the existing messenger when it receives a final request.failed event with retrying:false. This happens after the worker’s bounded credential rereads and permitted fallback sequence; no diagnostic model is needed to deliver the notification.
+The independent health sidecar sends a Telegram notification directly through the existing messenger when it receives a final request.failed event with retrying:false. This happens after the worker’s bounded credential recovery and permitted fallback sequence; no diagnostic model is needed to deliver the notification.
 
 The message contains the execution ID, input ID, backend and bounded failure category. Raw provider errors, credentials, prompts and transcripts are excluded. Earlier native.error/inference.failed observations do not send this final-failure notification. Existing diagnostics and parent lifecycle delivery continue separately.
 

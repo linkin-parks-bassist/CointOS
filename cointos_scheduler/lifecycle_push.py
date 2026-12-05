@@ -38,11 +38,6 @@ LIFECYCLE_KINDS = frozenset({
     'context.exhausted',
 })
 
-_SQLITE_FILES = frozenset({
-    'state.sqlite3',
-    'state.sqlite3-wal',
-})
-
 # Linux inotify constants (<sys/inotify.h>)
 _IN_MODIFY = 0x00000002
 _IN_ATTRIB = 0x00000004
@@ -111,8 +106,10 @@ def format_sse(event):
 class LifecycleWatcher:
     """Watches the SQLite root directory via Linux inotify and coalesces dirty wakes."""
 
-    def __init__(self, root):
+    def __init__(self, root, database_name='state.sqlite3'):
         self.root = Path(root).expanduser().resolve()
+        self.path = self.root / database_name
+        self.files = {database_name, database_name + '-wal', database_name + '-journal'}
         self._fd = -1
         self._wd = -1
         self._loop = None
@@ -142,7 +139,7 @@ class LifecycleWatcher:
             raise OSError(err, os.strerror(err))
         self._fd = fd
         self._wd = wd
-        self._database=sqlite3.connect((self.root/'state.sqlite3').as_uri()+'?mode=ro',uri=True)
+        self._database=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True)
         self._version=self._database.execute('PRAGMA data_version').fetchone()[0]
         self._loop = loop or asyncio.get_running_loop()
         self._loop.add_reader(self._fd, self._on_readable)
@@ -189,7 +186,7 @@ class LifecycleWatcher:
                     dirty = True
                     continue
                 name = raw_name.split(b'\x00', 1)[0].decode('utf-8', 'surrogateescape')
-                if not name or name in _SQLITE_FILES:
+                if not name or name in self.files:
                     dirty = True
         if dirty:
             version=self._database.execute('PRAGMA data_version').fetchone()[0]

@@ -54,6 +54,18 @@ def failure(db, instance, error, *, request=None, native_type='native.error', me
     serialized = store.canonical(error)
     reason = 'context_limit' if model.is_context_error(error) or model.is_context_error(serialized) else inference_health.category(serialized)
     if terminal and reason == 'context_limit' and instance.get('exhausted'):return False
+    if (terminal and reason == 'access_refused' and instance.get('credential_lease')
+            and request and request == instance.get('active_request')
+            and instance['state'] not in ('paused', 'stopped', 'deleted', 'complete', 'exhausted')):
+        pending = store.get(db, 'requests', request)
+        if pending and pending['state'] == 'running' and pending.get('credential_refresh_attempts', 0) < 2:
+            # The worker owns the retry. Preserve the cause even if native wait
+            # returns a generic error, without declaring a failed backend yet.
+            if pending.get('inference_failure') != reason:
+                pending.update(last_error=serialized, inference_failure=reason)
+                store.put(db, 'requests', request, pending)
+                store.emit(db, instance['id'], 'credential.renewal_needed', {'id': request, 'backend': instance['backend']})
+            return True
     key = store.digest([instance['id'], instance.get('session'), request, message, reason, serialized])
     if store.get(db, 'native_failures', key):return False
     store.put(db, 'native_failures', key, {'instance': instance['id'], 'reason': reason})

@@ -365,6 +365,14 @@ def reconcile_credential(source_db, worker_db, provider, baseline, credential_id
     worker_row = _selected_row(_credential_rows(worker_path, provider, credential_id), credential_id)
     if not worker_row:
         return {'adopted': False, 'reason': 'worker-missing'}
+    if provider == 'openai':
+        from .openai_lease import PLACEHOLDER
+        try:
+            projected = json.loads(worker_row['value'])
+        except ValueError:
+            projected = None
+        if isinstance(projected, dict) and projected.get('refresh') == PLACEHOLDER:
+            return {'adopted': False, 'reason': 'access-only'}
     if int(worker_row['time_updated']) <= int(baseline.get('time_updated') or 0):
         return {'adopted': False, 'reason': 'worker-not-newer'}
 
