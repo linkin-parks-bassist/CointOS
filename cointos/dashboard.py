@@ -551,8 +551,6 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .spark-area{fill:var(--live-bg);}
 .spark-line{fill:none;stroke:var(--live);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
 .spark-base{stroke:var(--line-2);stroke-width:1;}
-.spark-top{stroke:var(--line);stroke-width:1;stroke-dasharray:3 4;}
-.spark-max{position:absolute;left:0;top:-2px;font-size:11px;line-height:12px;color:var(--ink-3);background:rgba(255,255,255,.85);padding-right:4px;}
 .spark-cap{height:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--ink-3);}
 .eng-side{border-left:1px solid var(--line);background:var(--sunk);padding:16px 20px;display:flex;flex-direction:column;gap:12px;min-width:0;}
 .gauge-top{height:18px;display:flex;align-items:center;justify-content:space-between;gap:10px;}
@@ -698,12 +696,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       <div class="spark-box">
         <div class="spark-wrap">
           <svg class="spark" viewBox="0 0 600 76" preserveAspectRatio="none" aria-hidden="true">
-            <line class="spark-top" x1="0" y1="6.5" x2="600" y2="6.5" vector-effect="non-scaling-stroke"></line>
             <line class="spark-base" x1="0" y1="75.5" x2="600" y2="75.5" vector-effect="non-scaling-stroke"></line>
             <path id="spark-area" class="spark-area" d=""></path>
             <path id="spark-line" class="spark-line" d="" vector-effect="non-scaling-stroke"></path>
           </svg>
-          <span id="spark-max" class="spark-max"></span>
         </div>
         <div class="spark-cap"><span id="spark-cap" class="t">Decode throughput, last 2 min</span><span>now</span></div>
       </div>
@@ -1102,7 +1098,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       line.setAttribute('d', dPath);
       area.setAttribute('d', dPath + ' L' + xs[xs.length - 1] + ',' + h + ' L' + xs[0] + ',' + h + ' Z');
     }
-    $('spark-max').textContent = scale + ' tok/s';
     $('spark-cap').textContent = 'Decode throughput, last 2 min · ' + (peak >= 0.05 ? 'peak ' + fmtRate(peak) : 'no decoding');
   }
   function frame() {

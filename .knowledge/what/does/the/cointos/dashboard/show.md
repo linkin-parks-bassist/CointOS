@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T11:49:13+00:00"
+revised_at: "2026-12-05T12:00:18+00:00"
 ---
 
 The loopback `/dashboard` reads top to bottom: what the GPU is doing, who is working and on what, the agent roster, and what happened recently. It shows only what someone would act on (what/information/does/david/reject/on/the/cointos/dashboard.md). Its skeleton is rigid: fixed-size panels and rows that scroll inside, with every text line cut by an ellipsis rather than wrapping (how/does/the/cointos/dashboard/keep/a/rigid/layout.md).
@@ -9,9 +9,9 @@ The loopback `/dashboard` reads top to bottom: what the GPU is doing, who is wor
 
 **Header.** Who is working and how many jobs are running, a connection pill, and Message, Spawn job and a More menu (pause all, resume all, rediscover models), or "Read-only".
 
-**Local inference.** The headline is live decode throughput in tok/s, which falls to 0.0 when nothing decodes. Below it are the stream's status, local requests in progress or the last local activity, and a two-minute chart. A side column shows GPU busy, temperature, power and clock, OS memory in use, GPU admission headroom, native model weights or explicitly labelled configured request-mode models. Scheduler health is independent of step controls: request mode shows online, while native scheduler settings offer Adjust. Request-mode prefill is shown only when observed progress supports it; decoding can be established from streamed output.
+**Local inference.** The headline is live decode throughput in tok/s, which falls to 0.0 when nothing decodes. Below it are the stream's status, local requests in progress or the last local activity, and a two-minute chart with no axis labels; its caption gives the window's peak. A side column shows GPU busy, temperature, power and clock, OS memory in use, GPU admission headroom, native model weights or explicitly labelled configured request-mode models. Scheduler health is independent of step controls: request mode shows online, while native scheduler settings offer Adjust. Request-mode prefill is shown only when observed progress supports it; decoding can be established from streamed output.
 
-**Working now.** Who is working, on what, and what they are doing now (what/does/the/dashboard's/working/now/panel/show.md).
+**Working now.** Who is working, on what, and what they are doing now (what/does/the/working/now/panel/show.md).
 
 **Agents.** Each row shows its state (with its live share while decoding), model, the latest completed request's tokens and cached share, and Console, Message, Pause or Resume, and Stop. Clicking a name opens details. Stop and the bulk actions ask for confirmation.
 
