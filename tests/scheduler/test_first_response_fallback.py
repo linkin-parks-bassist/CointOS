@@ -1,7 +1,7 @@
 """First-response errors can try router alternatives without replaying useful work."""
 from unittest.mock import patch
 import pytest
-from cointos_scheduler import service, store, worker
+from cointos_scheduler import native_events, service, store, worker
 from tests.scheduler.test_worker_recovery import _setup_instance, _add_request
 
 
@@ -27,6 +27,25 @@ def test_auth_refusal_skips_same_provider_keeps_job_and_input(tmp_path):
         assert current['session']==old['session']
         assert pending['text']=='Original task' and pending['state']=='interrupted'
         assert not service.first_response_fallback(root,'child',config,'input','authentication refused')
+
+
+def test_fallback_preserves_native_auth_failure_after_generic_wait_error(tmp_path):
+    root, instance, _, config = setup(tmp_path)
+    with store.transaction(root) as db:
+        native_events.failure(db, instance, {
+            'name': 'provider.auth',
+            'message': 'Your sign-in has expired or was revoked.',
+        }, request='input')
+
+    assert service.first_response_fallback(root, 'child', config, 'input', 'native execution wait failed')
+
+    with store.connect(root) as db:
+        fallback, = store.events(db, 'child', kind='backend.fallback')
+        assert fallback['data']['reason'] == 'access_refused'
+        assert store.require(db, 'backend_health', 'local')['reason'] == 'access_refused'
+        assert {event['data']['reason'] for event in store.events(db, 'child', kind='inference.failed')} == {
+            'access_refused',
+        }
 
 
 @pytest.mark.parametrize('state',['paused','stopped','deleted','complete'])

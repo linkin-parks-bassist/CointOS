@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-04T02:19:07+00:00"
+revised_at: "2026-12-05T05:29:08+00:00"
 ---
 
-Fresh CointOS spawns offer only permitted local first-response alternatives. The first hosted attempt comes from the parent's explicit backend or hosted selector. If it fails before useful output or a tool attempt, the worker can switch to a local alternative. Existing scheduler instances retain their recorded alternatives, and direct scheduler clients can supply their own permitted list. The worker removes the failed provider from the remaining choices and surfaces the actual error when choices run out.
+Fresh CointOS spawns offer only permitted local first-response alternatives. The first hosted attempt comes from the parent's explicit backend or hosted selector. If it fails before useful output or a tool attempt, the worker can switch to a local alternative. Existing scheduler instances retain their recorded alternatives, and direct scheduler clients can supply their own permitted list. The worker removes the failed provider from the remaining choices. When the native observer records `access_refused`, `model_unavailable`, or `invalid_request` with an error on the active input, fallback uses that error for `backend.fallback` and backend health. This preserves the native cause when the execution wait returns a generic error. `test_first_response_fallback.py` checks the event and backend health against a native authentication refusal followed by a generic wait failure.
 
-OpenAI authentication refusal first gets at most two central-credential rereads per input; only a newer copy triggers retained-session recovery before fallback. how/does/the/opencode/oauth/refresh/authority/work.md owns this mechanism. Copilot is restricted to the real ~/Work subtree by router filtering and scheduler admission, including explicit backends and retained fallback lists. The AoE stop requirement remains binding. A final request.failed event with retrying:false triggers a direct Telegram alert from the sidecar, independently of diagnostic models.
+OpenAI authentication refusal first gets at most two central-credential rereads per input. Only a newer copy triggers retained-session recovery before fallback. how/does/the/opencode/oauth/refresh/authority/work.md owns this mechanism. Copilot is restricted to the real ~/Work subtree by router filtering and scheduler admission, including explicit backends and retained fallback lists. The AoE stop requirement remains binding. A final request.failed event with retrying:false triggers a direct Telegram alert from the sidecar, independently of diagnostic models.
 
 This uses the normal worker relaunch and retained native recovery. The job ID, native session, accepted input and message ID stay unchanged. There is no extra credential service, native patch, credential plugin, probe request or replacement-session ledger.
 

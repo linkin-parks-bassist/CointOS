@@ -280,6 +280,8 @@ def first_response_fallback(root, ident, config, request_id, error):
         if len(requests) != 1 or requests[0]['id'] != request_id or requests[0]['state'] in ('complete', 'cancelled'):
             return False
         pending = requests[0]
+        if pending.get('inference_failure') in ('access_refused', 'model_unavailable', 'invalid_request'):
+            error = pending.get('last_error') or error
         reason = inference_health.category(error)
         old_backend = instance['backend']
         old_provider = backend_provider(old_backend, config['backends'][old_backend])
