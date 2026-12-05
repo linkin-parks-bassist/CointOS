@@ -102,24 +102,6 @@ class Windows(unittest.TestCase):
                     packet['text'],
                 )
 
-    def test_telegram_first_action_guidance_is_only_in_live_user_message(self):
-        first, second = self.events(2)
-        first.update(type='telegram.message', publisher='source:telegram',
-                     payload={'route': 'bound', 'message': {'from': {'id': 1}, 'text': 'Check the logs'}})
-        second.update(type='telegram.message', publisher='source:telegram',
-                      payload={'route': 'health-sidecar', 'message': first['payload']['message']})
-        definition = {'id': 'agent', 'event_history': {'max_events': 5, 'trim_events': 1,
-                                                       'include': [{'stream': 'chat'}]}}
-        with tempfile.TemporaryDirectory() as directory:
-            packet = context.packet(directory, definition, [first], first)
-            self.assertIn('Acknowledge the specific request', packet['text'])
-            self.assertIn('tools.cointos.send_message', packet['text'])
-            self.assertIn('reply_to="evt_1"', packet['text'])
-            packet = context.packet(directory, definition, [first, second], second)
-            self.assertNotIn('tools.cointos.send_message', packet['text'])
-            self.assertIn('Check the logs', packet['context']['history'][0]['content'])
-            self.assertNotIn('tools.cointos.send_message', packet['context']['history'][0]['content'])
-
     def test_brief_wraps_body_with_blank_lines(self):
         event = self.events(1)[0]
         rendered = context.brief(event, Path('/generated/event.json'))

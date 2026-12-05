@@ -292,21 +292,6 @@ def packet(directory, definition, events, current, global_tree=None):
     atomic(directory / 'context/window.json', json.dumps({'version': 1, 'policy': setting,
         'events': [event['id'] for event in retained]}, indent=2) + '\n')
     current_text = messages[-1]['content']
-    payload = current.get('payload') or {}
-    if (current.get('type') == 'telegram.message'
-            and str(current.get('publisher', '')).startswith('source:')
-            and isinstance(payload, dict) and payload.get('route') == 'bound'
-            and isinstance(payload.get('message'), dict)):
-        sender = payload['message'].get('from')
-        if isinstance(sender, dict) and sender.get('id') is not None and not sender.get('is_bot'):
-            current_text += (
-                '\n\nThis is a new Telegram message from the user. Acknowledge the specific request '
-                'in your own words as your first action. Call tools.cointos.send_message in Code Mode '
-                'with to="user", your brief acknowledgement as text, and reply_to='
-                + json.dumps(current['id']) + '. This must be your only tool call before reading '
-                'the full event, looking anything up, or continuing other work. Send the '
-                'acknowledgement even if you can answer the request straight away.'
-            )
     context = {'version': 1, 'instructions': instructions, 'history': messages[:-1],
         'wake': '', 'preserve_native_history': False, 'continuation_seconds': continuation}
     return {'text': current_text, 'context': context}
