@@ -1,9 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-05T13:01:36+00:00"
+revised_at: "2026-12-05T13:07:46+00:00"
 ---
-
-Coordinate deployment of respawn-only delivery pacing for `health_3781e3ab022d8cbe7ba36769`; qualify fresh push and inference progress while preserving inference and holds. Complete active edits before controller reload.
 
 Qualify live context refresh and automatic continuation with retained deliveries and operator holds.
 
