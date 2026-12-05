@@ -3485,9 +3485,6 @@ async def handle(request):
         dashboard_auth=parts[0]=='dashboard' and dashboard_session.authorized(service,request)
         if parts==['dashboard','data'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
             view=await dashboard.snapshot(service,runtime);view['can_control']=bool(admin or dashboard_auth)
-            if 'telemetry' in view:
-                view['telemetry']={**view['telemetry'],'scheduler':{**view['telemetry']['scheduler'],
-                    'can_control':bool(view['telemetry']['scheduler']['available'] and view['can_control'])}}
             return web.json_response(view,headers={'Cache-Control':'no-store'})
         if parts==['dashboard','stream'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
             return await dashboard.stream(service,request)
@@ -3505,7 +3502,7 @@ async def handle(request):
             from . import telemetry
             if request.method=='POST':return web.json_response(await telemetry.set_scheduler(service,body))
             scheduler=(await telemetry.snapshot(service))['scheduler']
-            return web.json_response({**scheduler,'can_control':scheduler['available']})
+            return web.json_response(scheduler)
         if len(parts)==4 and parts[:2]==['dashboard','control'] and request.method=='POST':
             if parts[3] not in ('pause','resume','stop'):raise ValueError('unsupported dashboard control')
             await control_identity(service,named(parts[2]),parts[3],body['id'])

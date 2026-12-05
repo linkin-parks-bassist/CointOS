@@ -5,7 +5,8 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import ClientSession, web
 from cointos import telemetry, service, storage
 
@@ -39,6 +40,21 @@ class HostTelemetry(unittest.TestCase):
 
 
 class SchedulerControls(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_authorization_preserves_request_mode_control_capability(self):
+        state={'token':'generated-admin','config':{},'dashboard_sessions':{}}
+        settings={'available':True,'can_control':False}
+        app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+        with patch('cointos.dashboard.snapshot',new=AsyncMock(return_value={'telemetry':{'scheduler':settings}})), \
+                patch.object(telemetry,'snapshot',new=AsyncMock(return_value={'scheduler':settings})):
+            async with TestClient(TestServer(app)) as http:
+                for path in ('/dashboard/data','/dashboard/scheduler'):
+                    response=await http.get(path,headers={'Authorization':'Bearer generated-admin'})
+                    self.assertEqual(response.status,200)
+                    value=await response.json()
+                    scheduler=value['telemetry']['scheduler'] if path.endswith('/data') else value
+                    self.assertTrue(scheduler['available'])
+                    self.assertFalse(scheduler['can_control'])
+
     async def test_authenticated_dashboard_controls_use_the_runtime_only(self):
         with tempfile.TemporaryDirectory() as temp:
             state={'root':storage.initialize(Path(temp)/'events'),'token':'generated-admin','config':{'scheduler_url':'http://runtime.invalid'},'runtime_token':'generated','dashboard_sessions':{}}
