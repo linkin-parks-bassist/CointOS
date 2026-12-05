@@ -566,6 +566,10 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
             except Exception:
                 pass
     if action in ('stop', 'delete', 'complete'):
+        # A worker killed by the scheduler never reaches its own finally block, so
+        # publish any rotated credential here before the process group dies.
+        from . import worker
+        await asyncio.to_thread(worker._reconcile_credentials, service['root'], ident)
         child = service['children'].get(ident)
         registered = process_alive(instance.get('pid'), instance.get('process_started'))
         pid = instance.get('pid') if registered else child.pid if child and child.poll() is None else None
@@ -1918,6 +1922,8 @@ async def reconcile_backend(service, instance):
     if prepared is None:return
     instance,fault,backend,changed=prepared
     # Gate new inference before retiring a runner configured for the old backend.
+    from . import worker
+    await asyncio.to_thread(worker._reconcile_credentials, service['root'], ident)
     child = service['children'].get(ident)
     registered = process_alive(instance.get('pid'), instance.get('process_started'))
     pid = instance.get('pid') if registered else child.pid if child and child.poll() is None else None

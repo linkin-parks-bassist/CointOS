@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T08:09:01+00:00"
+revised_at: "2026-12-05T05:31:15+00:00"
 ---
 
 Setting `"opencode_discovery": true` (or a dict with XDG/binary/provider overrides) in a profile's scheduler config discovers models available in the user's OpenCode installation via `opencode --standalone models` at controller startup, and `POST /backends/discover` refreshes them live without restarting `cointos-scheduler`.
@@ -13,6 +13,6 @@ When `github-copilot/*` models are discovered and a Copilot credential is presen
 
 Workers keep an isolated `data/opencode/opencode.db`; sessions, message history, and other providers are never copied. At native session setup, `discovery.credential_baseline` records the selected provider credential's ID, revision, and digest (never the secret text), then `discovery.sync_credential` writes that single row only when the isolated row is absent or older. The target is re-read and updated in one `BEGIN IMMEDIATE` transaction conditional on the observed `time_updated`, so a racing native refresh is preserved while a different account ID fails closed with `CredentialAccountMismatch`.
 
-When the native server stops, `worker._reconcile_credentials` calls `discovery.reconcile_credential`. It adopts the worker's refreshed row back into canonical via `BEGIN IMMEDIATE` compare-and-swap when canonical matches the baseline digest or when the worker row is strictly newer than an advanced canonical revision, returning `canonical-advanced` untouched for older or equal copies. This CAS guard still leaves concurrent refreshes across live workers unserialized; fresh jobs rely on router-approved alternatives under how/does/the/model/router/recover/from/an/unusable/first/response.md.
+When the native server stops, and before the scheduler stops a worker for `complete`, `stop`, `delete` or a backend change, `worker._reconcile_credentials` calls `discovery.reconcile_credential`. It adopts the worker's refreshed row back into canonical via `BEGIN IMMEDIATE` compare-and-swap when canonical matches the baseline digest or when the worker row is strictly newer than an advanced canonical revision, returning `canonical-advanced` untouched for older or equal copies. This CAS guard still leaves concurrent refreshes across live workers unserialized; fresh jobs rely on router-approved alternatives under how/does/the/model/router/recover/from/an/unusable/first/response.md.
 
-Evidence: `cointos_scheduler/discovery.py`, `cointos_scheduler/model.py`, `cointos_scheduler/worker.py`, `cointos_scheduler/service.py`, and `tests/scheduler/test_opencode_discovery.py` (covering Copilot integrator filtering, fail-open behavior, opt-out, stale-target no-clobber, racing-native-refresh no-clobber, account-mismatch fail-closed, CAS adoption, and worker settings).
+Evidence: `cointos_scheduler/discovery.py`, `cointos_scheduler/model.py`, `cointos_scheduler/worker.py`, `cointos_scheduler/service.py`, and `tests/scheduler/test_opencode_discovery.py` (covering Copilot integrator filtering, fail-open behavior, opt-out, stale-target no-clobber, racing-native-refresh no-clobber, account-mismatch fail-closed, CAS adoption, and worker settings), plus `tests/scheduler/test_completion_credential_reconcile.py` (terminal `complete` adopts a live worker's strictly newer row).
