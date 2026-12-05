@@ -29,7 +29,7 @@ class Defaults(unittest.TestCase):
             },
         )
         self.assertIn('Generated job behavior.', v['instructions'])
-        self.assertIn('complete_job', v['instructions'])
+        self.assertEqual(v['instructions'], 'Generated job behavior.')
         self.assertFalse(v['notify_parent'])
         self.assertFalse(v['compaction'])
         with self.assertRaisesRegex(ValueError, 'parent knowledge'):

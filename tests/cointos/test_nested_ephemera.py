@@ -22,9 +22,12 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         second=await self.spawn(first,'second')
         third=await self.spawn(second,'third')
         self.assertEqual(second['parent_job'],first['id'])
-        self.assertEqual(third['ancestors'],['librarian',first['id'],second['id']])
+        self.assertNotIn('ancestors',third)
+        self.assertEqual(third['parent'],second['id'])
         prompt=self.requests[third['id']][third['request']]['context']['instructions']
-        for ancestor in third['ancestors']:self.assertIn(ancestor,prompt)
+        self.assertIn('Your parent is '+second['id'],prompt)
+        self.assertNotIn('Chain of command',prompt)
+        self.assertNotIn('spawned by parent `librarian`',prompt)
         with storage.transaction(self.app['service']['root']) as db:
             record=storage.require(db,'ephemera',third['id'])
             subscription=storage.require(db,'subscriptions',job_lifecycle.subscription_name(record))
@@ -38,7 +41,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests[first['id']]),1)
         root=service.execution(self.app['service'],'identity:librarian')
         self.assertTrue(root not in self.requests)
-        for ancestor in third['ancestors']:
+        for ancestor in ('librarian',first['id'],second['id']):
             await self.post('/tools/send_message',{'to':ancestor,'text':'Generated direct ancestor message'},self.child_headers(third))
         await self.post('/tick',{})
         # All three ancestor addresses receive the actual message through normal events.
@@ -92,7 +95,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         revived=await self.post('/tools/revive_ephemeral',{'id':second['id'],'operation':'second-round','text':'Generated follow-up'},self.child_headers(first))
         self.assertNotEqual(revived['id'],second['id'])
         self.assertEqual(revived['parent_job'],first['id'])
-        self.assertEqual(revived['ancestors'],['librarian',first['id']])
+        self.assertEqual(revived['parent'],first['id'])
         self.assertEqual(self.instances[revived['id']]['history'],self.transcripts[second['id']])
         # A revived parent keeps its children's lifecycle subscription and stable address.
         self.transcripts[first['id']]={'format':'opencode.projected.v1','data':{'info':{'id':'parent-generated'},'messages':[{'text':'Retained parent seed'}]}}
@@ -103,7 +106,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(subscription['execution'],parent_again['id'])
         third=await self.spawn(parent_again,'third')
         self.assertEqual(third['parent_job'],first['id'])
-        self.assertEqual(third['ancestors'],['librarian',first['id']])
+        self.assertEqual(third['parent'],first['id'])
 
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()

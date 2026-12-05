@@ -16,9 +16,7 @@ def job(record, observed=None, *, requested=None, subscriptions=None, controls=N
         if key in record and (record[key] is None or type(record[key]) in (str,int,float,bool)):
             view[key]=record[key]
     if record.get('parent_job'):
-        view['owner_identity']=record['parent']
         view['parent']=record['parent_job']
-    if 'ancestors' in record:view['ancestors']=record['ancestors']
     for key in ('last_error','configuration_error'):
         if isinstance(instance.get(key),str):view[key]=instance[key]
     result=instance.get('result') if isinstance(instance.get('result'),str) else record.get('result')

@@ -199,7 +199,7 @@ class ExternalSpawnContractTests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(child['parent'], sender)
-                    self.assertEqual(child['owner_identity'], '__interactive__')
+                    self.assertNotIn('owner_identity', child)
                     self.assertEqual(child['parent_knowledge'], 'read')
                     self.assertTrue(child['notify_parent'])
 

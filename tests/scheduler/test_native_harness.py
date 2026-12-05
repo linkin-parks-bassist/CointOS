@@ -42,7 +42,7 @@ class NativeHarness(unittest.TestCase):
      delta={'role':'assistant','content':'Generated fixture complete.'};reason='stop'
     else:
      code='return await tools.generated.check({})'
-     delta={'role':'assistant','tool_calls':[{'index':0,'id':'generated_call','type':'function','function':{'name':'execute','arguments':json.dumps({'code':code})}}]};reason='tool_calls'
+     delta={'role':'assistant','reasoning_content':'GENERATED_PRIOR_DECISION_MARKER','tool_calls':[{'index':0,'id':'generated_call','type':'function','function':{'name':'execute','arguments':json.dumps({'code':code})}}]};reason='tool_calls'
     chunk={'id':'generated','object':'chat.completion.chunk','created':1,'model':'default','choices':[{'index':0,'delta':delta,'finish_reason':None}]}
     end={**chunk,'choices':[{'index':0,'delta':{},'finish_reason':reason}]}
     raw=('data: '+json.dumps(chunk)+'\n\ndata: '+json.dumps(end)+'\n\ndata: [DONE]\n\n').encode()
@@ -79,6 +79,7 @@ class NativeHarness(unittest.TestCase):
     self.assertIn('execute',[tool['function']['name'] for tool in payloads[0]['tools']])
     results=[m for m in payloads[1]['messages'] if m.get('role')=='tool']
     self.assertTrue(any('true' in json.dumps(m.get('content')) for m in results))
+    self.assertTrue(any(m.get('reasoning_content')=='GENERATED_PRIOR_DECISION_MARKER' for m in payloads[1]['messages'] if m.get('role')=='assistant'))
     episode_root=store.initialize(root/'episode-runtime');instance={'id':'generated-episode'}
     first={'id':'first','instance':instance['id'],'text':'Use the generated check tool, then finish.',
            'context':{'version':1,'instructions':'Frozen episode startup','history':[],'wake':'','continuation_seconds':900}}

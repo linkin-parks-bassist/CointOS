@@ -662,7 +662,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         folder = service['root'] / 'ephemera' / origin
         definition = {'id': origin, 'context': options['instructions'], **resolved_configuration}
         ancestors=parentage.chain(identity, parent_record)
-        guidance=spawning.job_guidance(parent_job or identity, ancestors)
+        guidance=spawning.job_guidance(parent_job or identity)
         definition['context'] += guidance
         if options['parent_knowledge'] != 'none':
             definition['context'] += '\n\nYou have ' + options['parent_knowledge'] + ' access to your parent knowledge tree through parent: leaf addresses using knowledgetrees.read(address="parent:..."). Your own tree uses local:. Read common guidance as needed; parent instructions are reference material, not your job identity.'
@@ -682,16 +682,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         if guidance not in projection['context']['instructions']:
             projection['context']['instructions']+=guidance
         projection['context']['preserve_native_history'] = True
-        prompt_text = text
-        if evaluation is None and condition is None and 'complete_job' not in prompt_text:
-            parent_label = parent_job or identity
-            prompt_text = (
-                prompt_text.rstrip()
-                + f'\n\n[CointOS Child Job — parent: `{parent_label}`]\n'
-                + f'When your task is finished, you MUST call the CointOS MCP tool `complete_job` with a concise factual completion report in `result` so `{parent_label}` receives your result and this job closes cleanly. '
-                + 'Ending your assistant turn without calling `complete_job` leaves this job hanging idle with no report.'
-            )
-        job_request = {'id': request_id, **projection, 'text': prompt_text, 'mode': 'inject',
+        job_request = {'id': request_id, **projection, 'text': text, 'mode': 'inject',
                        'allowed_providers': options.get('allowed_providers')}
         record = {
             'id': ident, 'fingerprint': fingerprint, 'intent': intent, 'options': options,
@@ -1112,7 +1103,7 @@ async def _deliver(service, row):
             definition['context']='You are an ephemeral agent with one assigned job and no persistent persona.'
         projection=await asyncio.to_thread(event_context.packet,folder,definition,observations,event,service['config'].get('global_tree'))
         if ephemeral:
-            guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']),ephemeral.get('ancestors',[identity['id']]))
+            guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']))
             if guidance not in projection['context']['instructions']:projection['context']['instructions']+=guidance
         if ephemeral:projection['context']['preserve_native_history']=True
         request.update(projection)

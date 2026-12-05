@@ -451,7 +451,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         subscribed=await self.post('/tools/subscribe_events',{'streams':['agent.messages']},headers)
         self.assertEqual(subscribed['subscriptions'][0]['id'],'messages.'+child)
         startup=self.requests[child][job['request']]['context']['instructions']
-        self.assertIn('Your direct parent is librarian',startup)
+        self.assertIn('Your parent is librarian',startup)
         self.assertIn('wait_for_events',startup)
         self.assertIn('complete_job',startup)
         self.assertIn('parent-tree and job-private information must not be sent to unrelated identities',startup)
