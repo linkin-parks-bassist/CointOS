@@ -549,6 +549,31 @@ class HealthSidecarTests(unittest.TestCase):
         for sample in entrypoint_dump:
             self.assertIsNone(health_sidecar.match_journal_line(sample), sample)
 
+    def test_resolve_local_inference_probe_tracks_gufo_backend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scheduler = root / 'cointel.json'
+            cointos = root / 'cointos.json'
+            scheduler.write_text(json.dumps({
+                'default_backend': 'local',
+                'backends': {
+                    'local': {
+                        'location': 'local',
+                        'mode': 'request',
+                        'model': 'Qwen3.8-Flash-Next-Gufo-Custom',
+                        'url': 'http://127.0.0.1:8731/v1',
+                    },
+                },
+            }), encoding='utf-8')
+            cointos.write_text('{}', encoding='utf-8')
+            target, url, procs, is_halogen = health_sidecar.resolve_local_inference_probe(
+                scheduler, cointos,
+            )
+        self.assertEqual(target, 'local-inference')
+        self.assertTrue(url.endswith('/health'), url)
+        self.assertIn('gufo', procs)
+        self.assertFalse(is_halogen)
+
     def test_host_swap_alert_requires_ram_pressure_or_near_exhaustion(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=True)

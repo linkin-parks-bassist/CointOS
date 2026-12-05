@@ -138,7 +138,7 @@ def resolve_local_inference_probe(
     """
     env_inf_url = os.environ.get("COINTOS_INFERENCE_URL", "").strip()
     if env_inf_url:
-        return ("local-inference", env_inf_url, ("llama-server", "flash_serve"), False)
+        return ("local-inference", env_inf_url, ("llama-server", "flash_serve", "gufo"), False)
     env_hal_url = os.environ.get("COINTOS_HALOGEN_URL", "").strip()
     if env_hal_url:
         return ("halogen", env_hal_url, ("flash_serve", "llama-server"), True)
@@ -168,7 +168,7 @@ def resolve_local_inference_probe(
                 )
                 if is_halogen:
                     return ("halogen", health_url, ("flash_serve",), True)
-                return ("local-inference", health_url, ("llama-server", "flash_serve"), False)
+                return ("local-inference", health_url, ("llama-server", "flash_serve", "gufo"), False)
 
     url = fallback_url if fallback_url is not None else DEFAULT_HALOGEN_URL
     return ("halogen", url, ("flash_serve", "llama-server"), True)
@@ -813,7 +813,7 @@ def read_halogen_kfd_snapshot(
                 except (OSError, ValueError, IndexError):
                     skipped += 1
                     continue
-                if comm in ("flash_serve", "llama-server") and len(engine_pids) < max_engines:
+                if comm in ("flash_serve", "llama-server", "gufo") and len(engine_pids) < max_engines:
                     engine_pids.append(pid)
                 if comm and rss_pages > 0:
                     bucket = comm_totals.get(comm)
@@ -980,19 +980,33 @@ def find_process_rss_mb(match_substr: str) -> list[tuple[int, float, str]]:
 
 
 def find_process_state(match_substr: str) -> list[tuple[int, str, str]]:
-    """Return [(pid, state_char, comm)] for matching processes (e.g. 'D' = uninterruptible sleep)."""
+    """Return [(pid, state_char, comm)] for matching processes (e.g. 'D' = uninterruptible sleep).
+
+    A target containing a space is matched as a command-line substring (for
+    example ``cointos-service serve``). A single binary name is matched against
+    argv[0]'s basename or ``comm`` exactly, so an engine name such as ``gufo``
+    cannot also match an unrelated ``gufo-mtp-trainer`` command line.
+    """
+    exact_name = " " not in match_substr
     results: list[tuple[int, str, str]] = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
         try:
-            cmd = (entry / "cmdline").read_text(encoding="utf-8", errors="replace").replace("\0", " ")
-            if match_substr not in cmd:
-                continue
+            raw_cmd = (entry / "cmdline").read_bytes()
+            comm = (entry / "comm").read_text(encoding="utf-8").strip()
+            if exact_name:
+                argv0 = raw_cmd.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+                basename = Path(argv0).name if argv0 else ""
+                if basename != match_substr and comm != match_substr:
+                    continue
+            else:
+                cmd = raw_cmd.decode("utf-8", errors="replace").replace("\0", " ")
+                if match_substr not in cmd:
+                    continue
             stat_txt = (entry / "stat").read_text(encoding="utf-8")
             rparen = stat_txt.rfind(")")
             state_char = stat_txt[rparen + 2:rparen + 3] if rparen != -1 else "?"
-            comm = (entry / "comm").read_text(encoding="utf-8").strip()
             results.append((int(entry.name), state_char, comm))
         except (OSError, IndexError, ValueError):
             continue
