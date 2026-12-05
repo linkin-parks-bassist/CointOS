@@ -95,6 +95,62 @@ class InferenceRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(received),1)
         self.assertEqual(received[0]['messages'][received[0]['cache_prefix_messages']]['content'],'current event')
 
+    async def test_unsupported_image_becomes_error_text_and_continues(self):
+        received = []
+        async def upstream(request):
+            body = await request.json()
+            received.append(body)
+            if len(received) == 1:
+                return web.json_response({'error': {'message':
+                    'model does not support image input'}}, status=400)
+            return web.Response(body=_sse_chunk('continued') + _sse_chunk(finish='stop') +
+                b'data: [DONE]\n\n', content_type='text/event-stream')
+        provider = web.Application()
+        provider.router.add_post('/v1/chat/completions', upstream)
+        runner, provider_url = await start(provider)
+        self.addAsyncCleanup(runner.cleanup)
+        app, _, url = await self.start_runtime(provider_url)
+        self._create_instance(app)
+        messages = [
+            {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'read1',
+                'type': 'function', 'function': {'name': 'read', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'read1', 'content': [
+                {'type': 'text', 'text': 'tool receipt'},
+                {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,fixture'}}]},
+            {'role': 'user', 'content': 'Please continue'}]
+        async with self.http.post(url + '/v1/chat/completions',
+                json={'stream': True, 'messages': messages}, headers=self._auth(app)) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn('continued', await response.text())
+        self.assertEqual(len(received), 2)
+        self.assertEqual(received[1]['messages'][0], messages[0])
+        tool = received[1]['messages'][1]
+        self.assertEqual(tool['tool_call_id'], 'read1')
+        self.assertEqual(tool['content'][0]['text'], 'tool receipt')
+        self.assertIn('Image input error', tool['content'][1]['text'])
+        self.assertEqual(tool['content'][1]['type'], 'text')
+        self.assertEqual(received[1]['messages'][2], messages[2])
+        self.assertEqual(received[0]['messages'][1], messages[1])
+
+    async def test_image_fallback_is_bounded_when_sanitized_request_fails(self):
+        calls = []
+        async def upstream(request):
+            calls.append(await request.json())
+            return web.json_response({'error': 'model does not support image input'}, status=400)
+        provider = web.Application()
+        provider.router.add_post('/v1/chat/completions', upstream)
+        runner, provider_url = await start(provider)
+        self.addAsyncCleanup(runner.cleanup)
+        app, _, url = await self.start_runtime(provider_url)
+        self._create_instance(app)
+        async with self.http.post(url + '/v1/chat/completions', json={'stream': False,
+                'messages': [{'role': 'user', 'content': [{'type': 'image_url',
+                'image_url': {'url': 'data:image/png;base64,fixture'}}]}]},
+                headers=self._auth(app)) as response:
+            self.assertEqual(response.status, 502)
+            self.assertFalse((await response.json())['error']['retryable'])
+        self.assertEqual(len(calls), 2)
+
     async def test_upstream_rejection_preserves_its_reason_for_diagnosis(self):
         async def upstream(request):
             return web.json_response({'error': 'generated invalid cache prefix'}, status=400)

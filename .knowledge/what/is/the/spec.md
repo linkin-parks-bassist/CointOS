@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T13:15:45+00:00"
+revised_at: "2026-12-05T10:27:03+00:00"
 ---
 
 ![[what/are/the/requirements/for/the/standalone/scheduler.md]]
@@ -46,3 +46,5 @@ revised_at: "2026-12-02T13:15:45+00:00"
 ![[how/do/agents/access/installed/system/knowledge.md]]
 
 ![[when/should/persistent/agents/reuse/working/context.md]]
+
+![[how/does/the/scheduler/recover/unsupported/image/input.md]]

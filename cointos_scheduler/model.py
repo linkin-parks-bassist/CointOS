@@ -1,5 +1,6 @@
 """Upstream OpenAI-compatible transport and optional safe-step backend plugins."""
 import asyncio
+import copy
 import importlib
 import json
 import math
@@ -124,8 +125,26 @@ def headers(backend):
     return value
 
 
-async def forward(backend, body, emit):
-    """Preserve upstream framing, refuse broken streams and never replay requests automatically."""
+def without_images(body):
+    """Replace rejected image parts with visible errors, preserving tool pairing."""
+    result = copy.deepcopy(body)
+    removed = 0
+    for message in result.get('messages', []):
+        content = message.get('content')
+        if not isinstance(content, list):
+            continue
+        for index, part in enumerate(content):
+            if isinstance(part, dict) and part.get('type') in ('image_url', 'input_image'):
+                content[index] = {'type': 'text', 'text':
+                    '[Image input error: the inference backend rejected this image because '
+                    'image input is unavailable. The image was omitted so you can continue. '
+                    'Do not claim to have inspected it.]'}
+                removed += 1
+    return result if removed else None
+
+
+async def forward(backend, body, emit, *, image_fallback=True):
+    """Preserve framing; recover explicit unsupported-image rejection once with text errors."""
     target = backend['url'].rstrip('/') + '/chat/completions'
     payload = {key: value for key, value in body.items() if not key.startswith('runtime_')}
     payload.update(backend.get('body_defaults', {}))
@@ -146,6 +165,13 @@ async def forward(backend, body, emit):
                     err_json = json.loads(raw)
                 except Exception:
                     err_json = raw.decode(errors='replace')
+                reason = extract_error_message(err_json).lower()
+                if image_fallback and response.status == 400 and any(term in reason for term in (
+                        'model does not support image input',
+                        'image input requires a matching --mmproj')):
+                    sanitized = without_images(body)
+                    if sanitized is not None:
+                        return await forward(backend, sanitized, emit, image_fallback=False)
                 if is_context_error(err_json, response.status):
                     msg = extract_error_message(err_json)
                     raise ContextLengthExceededError(msg, err_json)
