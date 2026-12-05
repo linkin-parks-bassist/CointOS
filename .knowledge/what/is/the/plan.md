@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T07:31:35+00:00"
+revised_at: "2026-12-05T06:56:56+00:00"
 ---
 
 Qualify interactive-session model defaults independently of autonomous child spawning.
@@ -23,7 +23,7 @@ Design granular priority configuration beyond the `identities`/`interactive`/`ep
 
 Obtain hosted backends' context and output sizes from the provider instead of the 131072/32768 discovery guess, once David picks the source (why/must/cointos/and/opencode/report/the/same/token/and/context/numbers.md). Then unify the default output limit used by `local_client.py`, `control_socket.py` and `discovery.py`, and check whether OpenCode `small_model` requests can become the instance's latest usage read by rollover.
 
-Complete privileged installation and live verification of the root-owned health guardian; installation is blocked because the remote operator cannot complete desktop sudo authentication. Add authenticated bounded maintenance policy only if explicitly requested; clean systemd stops do not authorize suppressed monitoring.
+Complete privileged installation and live verification of the root-owned health guardian when desktop sudo authorization is available. Exercise the system-manager maintenance window with that installed guardian.
 
 Verify the remaining clean-break rename paths on the next live session: confirm Codex spawns `cointos.codex_mcp` and a fresh ephemeral runs under `cointos_scheduler.worker`.
 
