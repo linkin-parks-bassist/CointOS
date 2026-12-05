@@ -22,7 +22,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry
-from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
+from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
 
 
 def _clean_title(value):
@@ -885,98 +885,15 @@ def _context_guard_threshold(service):
     return float(value)
 
 
-def _usage_tokens(latest):
-    if not isinstance(latest, dict):
-        return None
-    used = latest.get('total_tokens')
-    if isinstance(used, bool) or not isinstance(used, (int, float)):
-        used = None
-    if used is None or used <= 0:
-        prompt, completion = latest.get('prompt_tokens'), latest.get('completion_tokens')
-        if (isinstance(prompt, (int, float)) and not isinstance(prompt, bool)
-                and isinstance(completion, (int, float)) and not isinstance(completion, bool)):
-            used = prompt + completion
-    return used if isinstance(used, (int, float)) and not isinstance(used, bool) and used > 0 else None
-
-
 async def _context_guard_state(service, subject, recipient, threshold=None):
-    """Return pressure info when a non-compacting execution is near its context limit."""
-    config = service.get('config') or {}
-    if config.get('context_guard_enabled', True) is False:
-        return None
     guard = _context_guard_threshold(service)
-    if (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
-            or not (0 < threshold <= 1)):
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold <= 1:
         threshold = guard
-    else:
-        # A non-compacting identity must stop admitting full payloads at its own
-        # reset threshold, not only at the generic guard, so it can yield first.
-        threshold = min(guard, float(threshold))
-    used = None
-    try:
-        telemetry = await runtime(service, 'telemetry') or {}
-        native = ((telemetry.get('instances') or {}).get(recipient) or {})
-        used = max(
-            native.get('last_total_tokens') or 0,
-            native.get('prompt_tokens') or 0,
-            (native.get('last_cache_tokens') or 0) + (native.get('last_prefill_tokens') or 0),
-        ) or None
-    except Exception:
-        used = None
-    if used is None:
-        try:
-            metrics = await runtime(service, 'metrics')
-        except Exception:
-            return None
-        latest = (((metrics or {}).get('instances') or {}).get(recipient) or {}).get('tokens', {}).get('latest')
-        used = _usage_tokens(latest)
-    if used is None:
-        return None
-    limit = None
-    try:
-        backends = await runtime(service, 'backends')
-        backend = ((backends or {}).get((subject or {}).get('backend')) or {})
-        limit = backend.get('context')
-    except Exception:
-        limit = None
-    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
-        limit = 131072
-    ratio = used / float(limit)
-    notices = service.setdefault('context_guard_notices', {})
-    if ratio < threshold:
-        # A fresh context window clears the one-notice-per-window marker.
-        notices.pop(recipient, None)
-        return None
-    return {'ratio': ratio, 'used': used, 'limit': limit, 'threshold': threshold}
+    return await context_control.assess(service, subject, recipient, min(guard, threshold), runtime)
 
 
 async def _hold_injection_for_context(service, row, recipient, held):
-    """Keep the full event queued and send at most one lightweight waiting notice."""
-    notices = service.setdefault('context_guard_notices', {})
-    prior = notices.get(recipient)
-    if isinstance(prior, dict) and prior.get('ratio', 0) >= held['threshold']:
-        return
-    with contextlib.closing(dbs.connect(service['root'])) as db:
-        count = db.execute(
-            "SELECT COUNT(*) FROM deliveries WHERE target=? AND status IN ('pending','uncertain')",
-            (row['target'],),
-        ).fetchone()[0]
-    count = max(1, int(count or 0))
-    noun = 'event' if count == 1 else 'events'
-    pct = int(round(held['ratio'] * 100))
-    text = (f'You have {count} {noun} waiting after you yield this turn; '
-            'they will appear in your next context window. '
-            f'Context usage is at {pct}% ({held["used"]}/{held["limit"]} tokens). '
-            'Finish the current step, save durable facts and open threads, '
-            'then yield this turn with a brief reply.')
-    request_id = 'ctxguard_' + dbs.digest([recipient, row['target'], row['subscription'], count])[:24]
-    try:
-        await runtime(service, 'instances/' + recipient + '/inputs',
-                      {'id': request_id, 'mode': 'inject', 'text': text})
-    except Exception:
-        return
-    notices[recipient] = {'ratio': held['ratio'], 'used': held['used'], 'limit': held['limit'],
-                          'waiting': count, 'at': time.time()}
+    await context_control.notify(service, held, runtime)
 
 
 class DeliveryHeld(ValueError):
@@ -998,6 +915,12 @@ def _context_guard_cache_seconds(service):
 
 
 async def deliver(service, row):
+    lock = service.setdefault('context_rollover_locks', {}).setdefault(row['target'], asyncio.Lock())
+    async with lock:
+        return await _deliver(service, row)
+
+
+async def _deliver(service, row):
     with contextlib.closing(dbs.connect(service['root'])) as db:
         configured = dbs.get(db, 'subscriptions', row['subscription'])
         if configured is not None and configured.get('sink'):
@@ -1133,6 +1056,14 @@ async def deliver(service, row):
     projection_folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if ephemeral else event_context.identity_directory(service['root'], identity)
     projection_config = None
     if not subscription.get('condition'):
+        # A committed context transition outranks cached low-usage observations,
+        # compaction settings and delivery modes until its continuation is admitted.
+        guard_subject = ephemeral if ephemeral else identity
+        with dbs.transaction(service['root']) as db:
+            control = context_control.current(db, guard_subject, recipient)
+        if control['state'] in context_control.HELD:
+            await _hold_injection_for_context(service, row, recipient, control)
+            return CONTEXT_GUARD_HELD
         # One guard classification per recipient per batch: a large held backlog
         # must not issue telemetry/backend/status round trips or repeat the
         # projection-config read for every queued row.
@@ -1600,15 +1531,6 @@ async def wait_for_admission(service, actor, body, observed):
     return None
 
 
-def _check_child_result_access(db, actor, job):
-    station = dbs.get(db, 'stations', job.get('station'))
-    options = job.get('options') or {}
-    limits = spawning.effective_allowed_providers(job, station, options, options.get('station'))
-    if not spawning.provider_permitted(actor.get('locality', 'hosted'), actor.get('provider'), limits):
-        raise ValueError('job result is restricted by provider policy')
-
-
-
 async def tool(service, actor, name, body):
     from . import tool_results
     if name in ('read_transcript', 'read_previous_transcript'):
@@ -1862,7 +1784,6 @@ async def _tool(service, actor, name, body):
                 if body.get('include_result') is True:
                     if current.get('parent') != '__interactive__' or current.get('parent_job') != sender:
                         raise ValueError('ephemeral job belongs to another identity')
-                    _check_child_result_access(db, actor, current)
             observed = await execution_state.snapshot(service, current['id'], runtime)
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
@@ -1872,13 +1793,12 @@ async def _tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 job = _resolve_ephemeral(db, body['id'])
                 current = lifecycle.current_job(db, job)
+                if current.get('parent') != '__interactive__' or current.get('parent_job') != sender:
+                    raise ValueError('ephemeral job belongs to another identity')
                 jid = current['id']
                 st = dbs.get(db, 'stations', current.get('station')) if current.get('station') else {}
                 if st and st.get('sandbox'):
                     raise ValueError('transcript is unavailable')
-                if actor.get('locality', 'hosted') != 'local':
-                    if not spawning.provider_permitted(actor.get('locality', 'hosted'), actor.get('provider'), spawning.effective_allowed_providers(st)):
-                        raise ValueError('restricted transcript cannot be read from an unauthorized hosted session')
             data = await runtime(service, f'instances/{jid}/transcript')
             messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
             return {'id': jid, **transcript_cli.agent_selection(messages, body)}
@@ -1969,10 +1889,15 @@ async def _tool(service, actor, name, body):
             identity = dbs.require(db, 'identities', actor['identity'])
     # Native MCP discovery runs during creation/rebinding and must not depend on
     # the worker whose startup it is enabling. Calls still honor runtime holds.
-    if identity['state']=='deleted' or (not catalog_request and identity['state']!='active'):
+    settling_job = actor['ephemeral'] and name == 'complete_job'
+    if identity['state']=='deleted' or (not catalog_request and identity['state']!='active' and not settling_job):
         raise ValueError('identity is inactive')
     if not actor['ephemeral'] and identity['instance'] != actor['execution']:
-        raise ValueError('execution has been retired')
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            transition = dbs.get(db, 'context_controls', identity['id']) or {}
+        if not (catalog_request and transition.get('state') == 'creating'
+                and transition.get('execution') == actor['execution']):
+            raise ValueError('execution has been retired')
     if actor['ephemeral']:
         with contextlib.closing(dbs.connect(service['root'])) as db:
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
@@ -2033,17 +1958,25 @@ async def _tool(service, actor, name, body):
     )
 
     def allowed(tool_name):
+        if tool_name == 'refresh_context':
+            return not actor['ephemeral']
         if tool_name == 'complete_job':
             return can_complete
         return '*' in granted or tool_name in granted
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
-        persistent_only={'schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule'}
+        persistent_only={'refresh_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule'}
         return [item for item in TOOLS if allowed(item['name']) and
                 not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
     if not allowed(name):raise ValueError('agent tool is not granted')
+    if name == 'refresh_context':
+        if actor['ephemeral']:
+            raise ValueError('refresh_context requires a persistent identity')
+        lock = service.setdefault('context_rollover_locks', {}).setdefault(actor['identity'], asyncio.Lock())
+        async with lock:
+            return context_control.request(service, actor['identity'], actor['execution'], body.get('handoff'), body.get('id'))
     if name=='complete_job':
         result=body.get('result')
         if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')
@@ -2354,8 +2287,6 @@ async def _tool(service, actor, name, body):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             child = _resolve_ephemeral(db, body['id'], actor=actor)
             current=lifecycle.current_job(db,child)
-            if name == 'ephemeral_status' and body.get('include_result') is True:
-                _check_child_result_access(db, actor, current)
         if name=='control_ephemeral':
             if body.get('action') not in ('pause','resume','stop','delete'):
                 raise ValueError('control_ephemeral action must be pause, resume, stop or delete')
@@ -4023,8 +3954,6 @@ def application(root, config, url):
 
     async def context_pressure_sweep():
         """Give continuously busy non-compacting agents a safe yield point."""
-        if service['config'].get('context_guard_enabled', True) is False:
-            return
         with contextlib.closing(dbs.connect(root)) as db:
             identities = [item for item in dbs.objects(db, 'identities')
                           if item.get('state') == 'active' and item.get('instance')]
@@ -4037,13 +3966,16 @@ def application(root, config, url):
                     event_context.configuration, folder, service['config'].get('global_tree'))
             except Exception:
                 continue
-            if (configured.get('compaction', identity.get('compaction', True))
+            with contextlib.closing(dbs.connect(root)) as db:
+                pending = dbs.get(db, 'context_controls', identity['id']) or {}
+            if pending.get('state') not in context_control.HELD and (
+                    configured.get('compaction', identity.get('compaction', True))
                     or configured.get('context_reset_threshold') is None):
                 continue
-            lock = service.setdefault('context_rollover_locks', {}).setdefault(owner, asyncio.Lock())
+            lock = service.setdefault('context_rollover_locks', {}).setdefault(identity['id'], asyncio.Lock())
             async with lock:
                 try:
-                    result = await lifecycle.maybe_rollover_context(
+                    result = await context_control.advance(
                         service, owner, 'pressure_' + dbs.digest([owner, int(time.time())])[:24],
                         runtime, station_binding, execution)
                 except asyncio.CancelledError:
@@ -4089,11 +4021,13 @@ def application(root, config, url):
                         await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},respect_backoff=True,raise_on_observation_error=True)
                         lifecycle.consume(service,record,publish_tx)
                         if record.get('kind') in ('request.complete', 'native.turn.complete'):
+                            with contextlib.closing(dbs.connect(root)) as db:
+                                actor_identity = (dbs.get(db, 'actors', record['owner']) or {}).get('identity', record['owner'])
                             lock = service.setdefault('context_rollover_locks', {}).setdefault(
-                                record['owner'], asyncio.Lock())
+                                actor_identity, asyncio.Lock())
                             async with lock:
                                 try:
-                                    await lifecycle.maybe_rollover_context(service,record['owner'],(record.get('data') or {}).get('id',''),runtime,station_binding,execution)
+                                    await context_control.advance(service,record['owner'],(record.get('data') or {}).get('id',''),runtime,station_binding,execution)
                                 except Exception as rollover_err:
                                     with dbs.transaction(root) as db:
                                         dbs.put(db,'service_status','context_rollover',{'ok':False,'owner':record['owner'],'error':str(rollover_err),'at':time.time()})

@@ -67,6 +67,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.runtime_calls = []
         self.sse_requests = []
         self.revision = 0
+        self.input_committed = asyncio.Event()
 
         async def handle_runtime(request):
             self.assertEqual(request.headers.get('Authorization'), 'Bearer ' + self.rt_token)
@@ -118,7 +119,11 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
                     return web.json_response(list(self.requests.get(ident, {}).values()))
                 records = self.requests.setdefault(ident, {})
                 records.setdefault(body['id'], {**body, 'state': 'queued'})
+                self.input_committed.set()
                 return web.json_response(records[body['id']])
+            if len(path) == 3 and path[0] == 'instances' and path[2] == 'stop':
+                self.instances[path[1]]['state'] = 'stopped'
+                return web.json_response({'ok': True})
             if len(path) == 3 and path[0] == 'instances' and path[2] == 'events':
                 return web.json_response(self.outputs.get(path[1], []))
             return web.json_response({'ok': True})
@@ -249,6 +254,25 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(parent_inputs), 1)
         self.assertIn('ephemeral.complete', json.dumps(parent_inputs[0]))
+
+    async def test_self_refresh_completion_push_admits_continuation_without_new_event(self):
+        await self._wait_sse_connected(1)
+        actor = {'identity': 'parent', 'execution': self.parent_exec, 'ephemeral': False}
+        accepted = await service.tool(self.state, actor, 'refresh_context',
+                                      {'id': 'generated-handoff', 'handoff': 'Resume generated step 2.'})
+        self.assertTrue(accepted['accepted'])
+        self.input_committed.clear()
+        await asyncio.to_thread(_commit_independent, self.rt_root, self.parent_exec,
+                                'native.turn.complete', {'id': 'generated-turn'})
+        await asyncio.wait_for(self.input_committed.wait(), 2)
+        with contextlib.closing(dbs.connect(self.state['root'])) as db:
+            identity = dbs.require(db, 'identities', 'parent')
+        successor = identity['instance']
+        self.assertNotEqual(successor, self.parent_exec)
+        continuation = list(self.requests[successor].values())
+        self.assertEqual(len(continuation), 1)
+        self.assertIn('Resume generated step 2.', continuation[0]['text'])
+        self.assertEqual(self.instances[self.parent_exec]['state'], 'stopped')
 
     async def test_no_duplicate_notifications_after_feed_reconnect(self):
         self.assertTrue(self.state.get('push_enabled'))

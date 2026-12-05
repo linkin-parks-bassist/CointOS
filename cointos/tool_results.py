@@ -1,5 +1,5 @@
 """Purpose-specific agent receipts without echoed instructions or snapshots."""
-MUTATIONS = frozenset({'complete_job','finish_obligation','emit_event','ack_event','send_message',
+MUTATIONS = frozenset({'complete_job','refresh_context','finish_obligation','emit_event','ack_event','send_message',
     'subscribe_events','unsubscribe_events','schedule_event','pause_schedule','resume_schedule',
     'cancel_schedule','report_result','report_evaluation','create_stream','configure_source',
     'remove_source','attachment_route','attachment_route_stop','attachment_retry'})

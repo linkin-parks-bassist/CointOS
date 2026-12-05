@@ -333,11 +333,11 @@ class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
             calls.append((path, body))
             if path == 'metrics':
                 return {'instances': {usage['instance']: {
-                    'tokens': {'latest': {'total_tokens': usage['used']}}}}}
+                    'tokens': {'latest': {'total_tokens': usage['used'] * 100}}}}}
             if path == 'backends':
-                return {'local': {'location': 'local', 'context': limit}}
-            if path == 'instances/' + usage['instance'] + '/status':
-                return {'instance': {'id': usage['instance'], 'state': 'idle'},
+                return {'local': {'location': 'local', 'context': limit * 100}}
+            if path.startswith('instances/') and path.endswith('/status'):
+                return {'instance': {'id': path.split('/')[1], 'state': 'idle'},
                         'requests': [], 'revision': 1, 'phase': 'idle'}
             if path == 'instances/' + usage['instance'] + '/inputs':
                 return body
@@ -356,7 +356,7 @@ class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
                 await service.deliver(state, row)
             inputs = self._inputs(calls, instance)
             self.assertEqual(len(inputs), 1)
-            self.assertIn('Context usage is at 70%', inputs[0]['text'])
+            self.assertIn('Context usage reached 70%', inputs[0]['text'])
             self.assertNotIn('full event payload', inputs[0]['text'])
             with contextlib.closing(dbs.connect(root)) as db:
                 self.assertEqual(dict(db.execute(
@@ -373,8 +373,8 @@ class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
                 await service.deliver(state, row)
                 held_inputs = self._inputs(calls, instance)
                 self.assertEqual(len(held_inputs), 1)
-                self.assertIn('waiting after you yield this turn', held_inputs[0]['text'])
-                self.assertIn('1 event', held_inputs[0]['text'])
+                self.assertIn('held until your context refresh completes', held_inputs[0]['text'])
+                self.assertIn('refresh_context', held_inputs[0]['text'])
                 self.assertNotIn('full event payload', held_inputs[0]['text'])
                 with contextlib.closing(dbs.connect(root)) as db:
                     self.assertEqual(dict(db.execute(
@@ -384,11 +384,23 @@ class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
                 await service.deliver(state, row)
                 self.assertEqual(len(self._inputs(calls, instance)), 1)
 
-                # A fresh context window (usage reset) receives the retained event normally.
+                # A short auxiliary request cannot reopen a latched execution.
                 usage['used'] = 100
                 await service.deliver(state, row)
+                self.assertEqual(len(self._inputs(calls, instance)), 1)
+                # A genuine replacement receives the retained event normally.
+                with dbs.transaction(root) as db:
+                    ident = dbs.require(db, 'identities', 'worker')
+                    ident['instance'] = 'fresh-worker'
+                    dbs.put(db, 'identities', 'worker', ident)
+                    control = dbs.require(db, 'context_controls', 'worker')
+                    control['state'] = 'complete'
+                    dbs.put(db, 'context_controls', 'worker', control)
+                instance = 'fresh-worker'
+                usage['instance'] = instance
+                await service.deliver(state, row)
                 delivered = self._inputs(calls, instance)
-                self.assertEqual(len(delivered), 2)
+                self.assertEqual(len(delivered), 1)
                 self.assertIn('full event payload', delivered[-1]['text'])
                 with contextlib.closing(dbs.connect(root)) as db:
                     self.assertEqual(dict(db.execute(
