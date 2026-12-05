@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Qualify an OpenCode executable against a generated oversized provider event."""
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import tempfile
+import threading
+
+from cointos_scheduler import worker
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary', type=Path)
+    args = parser.parse_args()
+    accepted = 'Generated oversized SSE frame accepted.'
+    served = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            chunk = {'id': 'generated', 'object': 'chat.completion.chunk', 'created': 1,
+                     'model': 'default', 'opaque': 'A' * (11 * 1024 * 1024),
+                     'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': accepted},
+                                  'finish_reason': None}]}
+            end = {'id': 'generated', 'object': 'chat.completion.chunk', 'created': 1,
+                   'model': 'default', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]}
+            raw = ('data: ' + json.dumps(chunk) + '\n\ndata: ' + json.dumps(end) +
+                   '\n\ndata: [DONE]\n\n').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            for start in range(0, len(raw), 16384):
+                self.wfile.write(raw[start:start + 16384])
+            served.append(len(raw))
+
+    provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+    threading.Thread(target=provider.serve_forever, kwargs={'poll_interval': .01}, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory(prefix='verify-native-sse-') as temp:
+            root = Path(temp)
+            instance = {'id': 'fixture', 'backend': 'fixture',
+                        'station': {'directory': temp, 'tools': []}}
+            config = {'opencode_binary': str(args.binary.resolve()), 'backends': {'fixture': {
+                'mode': 'opencode', 'provider': 'generated', 'model': 'default', 'provider_config': {
+                    'package': '@opencode/ai/providers/openai-compatible',
+                    'settings': {'baseURL': f'http://127.0.0.1:{provider.server_port}/v1', 'apiKey': 'generated'},
+                    'models': {'default': {'limit': {'context': 32768, 'output': 1024}}}}}}}
+            worker.prepare_native_context(root, {'context': {'version': 1,
+                'instructions': 'Return the generated fixture response.'}}, config['backends']['fixture'])
+            process, url, _ = worker.launch(root, instance, config, 'http://127.0.0.1:1', 'generated')
+            try:
+                password = (root / 'password').read_text()
+                session = worker.native(url, password, 'session', {'title': 'Generated large SSE fixture',
+                    'location': {'directory': temp}, 'agent': 'build'})['data']['id']
+                worker.native(url, password, f'session/{session}/prompt', {'text': 'Generated test.', 'resume': True})
+                worker.native(url, password, f'experimental/session/{session}/wait', {}, timeout=30)
+                exported = worker.native(url, password, f'experimental/session/{session}/export')['data']
+                assistant = [m for m in exported['messages'] if m.get('type') == 'assistant']
+                errors = [str(m['error'].get('message', 'native error'))[:180] for m in assistant if m.get('error')]
+                assert assistant and not errors, 'native provider stream failed: ' + '; '.join(errors)
+                assert accepted in json.dumps(assistant), 'generated response was lost'
+                assert served and max(served) > 10 * 1024 * 1024
+                print(json.dumps({'ok': True, 'provider_bytes': max(served), 'binary': str(args.binary.resolve())}))
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.wait(timeout=10)
+    finally:
+        provider.shutdown()
+        provider.server_close()
+
+
+if __name__ == '__main__':
+    main()

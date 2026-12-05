@@ -1,0 +1,79 @@
+diff --git a/packages/ai/src/route/framing.ts b/packages/ai/src/route/framing.ts
+index ea2889e5..e2e031e1 100644
+--- a/packages/ai/src/route/framing.ts
++++ b/packages/ai/src/route/framing.ts
+@@ -47,22 +47,28 @@ export const sseFraming = (
+         const output: string[] = []
+         return {
+           output,
+-          parser: makeParser((event) => {
+-            if (
+-              event._tag === "Event" &&
+-              (events === undefined || events.has(event.event)) &&
+-              event.data.length > 0 &&
+-              // Some OpenAI-compatible proxies serialize an empty flush as a bare
+-              // `data: null`, between events or after `[DONE]`. No protocol has a
+-              // null event, so it carries nothing and must not abort the stream.
+-              event.data !== "null" &&
+-              // Vertex AI partner models (e.g. `xai/grok-4.6`) send their SSE
+-              // keepalive comment as `data: : keepalive` while reasoning.
+-              event.data !== ": keepalive" &&
+-              (event.data !== "[DONE]" || includeDone || (events !== undefined && event.event !== "message"))
+-            )
+-              output.push(event.data)
+-          }),
++          parser: makeParser(
++            (event) => {
++              if (
++                event._tag === "Event" &&
++                (events === undefined || events.has(event.event)) &&
++                event.data.length > 0 &&
++                // Some OpenAI-compatible proxies serialize an empty flush as a bare
++                // `data: null`, between events or after `[DONE]`. No protocol has a
++                // null event, so it carries nothing and must not abort the stream.
++                event.data !== "null" &&
++                // Vertex AI partner models (e.g. `xai/grok-4.6`) send their SSE
++                // keepalive comment as `data: : keepalive` while reasoning.
++                event.data !== ": keepalive" &&
++                (event.data !== "[DONE]" || includeDone || (events !== undefined && event.event !== "message"))
++              )
++                output.push(event.data)
++            },
++            {
++              // Provider reasoning snapshots can exceed Effect's default ten MiB.
++              maxEventSize: Infinity,
++            },
++          ),
+         }
+       },
+       (state, chunk) => {
+diff --git a/packages/ai/test/schema.test.ts b/packages/ai/test/schema.test.ts
+index 6be793a4..c375e848 100644
+--- a/packages/ai/test/schema.test.ts
++++ b/packages/ai/test/schema.test.ts
+@@ -127,14 +127,18 @@ describe("AI.Usage", () => {
+     expect(ProviderShared.sumTokens()).toBeUndefined()
+   })
+ 
+-  it.effect("sseFraming maps decoder failures to AI errors", () =>
++  it.effect("preserves provider reasoning snapshots larger than ten MiB across transport chunks", () =>
+     Effect.gen(function* () {
+-      const error = yield* Framing.sseFraming(
+-        Stream.make(new TextEncoder().encode(`data: ${"x".repeat(10 * 1024 * 1024)}`)),
+-      ).pipe(Stream.runCollect, Effect.flip)
+-
+-      expect(error).toBeInstanceOf(AIError)
+-      expect(error.reason._tag).toBe("InvalidProviderOutput")
++      const payload = JSON.stringify({
++        type: "response.completed",
++        response: { output: [{ type: "reasoning", encrypted_content: "A".repeat(11 * 1024 * 1024) }] },
++      })
++      const wire = new TextEncoder().encode(`data: ${payload}\n\ndata: [DONE]\n\n`)
++      const chunks = Array.from({ length: Math.ceil(wire.length / 16384) }, (_, i) =>
++        wire.subarray(i * 16384, (i + 1) * 16384),
++      )
++      const frames = yield* Framing.sseFraming(Stream.fromIterable(chunks)).pipe(Stream.runCollect)
++      expect(frames).toEqual([payload])
+     }),
+   )
+ 
