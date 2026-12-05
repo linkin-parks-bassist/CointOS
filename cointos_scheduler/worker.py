@@ -28,7 +28,6 @@ from .client import native_message_id as request_message_id, opencode as native
 
 NATIVE_HARNESS = """Carry out the assigned task within granted scope and preserve existing work.
 Your identity, goals and event-handling policy come from the supplied startup context.
-Use tools when they help; a tool call is optional, and ordinary replies are allowed.
 Do not block on interactive user questions or prompts; if clarification or external input
 is genuinely needed, send an event message using the messaging tools instead.
 Inside execute, tools and search are already available as globals; do not import them.
@@ -36,6 +35,14 @@ Discover tools with search({query: "what you need"}) inside execute. Read the re
 signature and call its exact tool path with its declared fields. Do not guess names
 or argument shapes. Inspect each result: a completed execute may contain a refused
 operation, which is neither success nor permission to bypass a restriction.
+"""
+
+
+COINTOS_NATIVE_HARNESS = """Use tools to carry out the assigned job. Preserve existing work and stay within granted scope. Prefer direct evidence to speculation.
+
+Discover native tool signatures with search({query: "what you need"}) inside execute; search takes an object, not a string. Call tools.cointos functions with only their declared fields. Read each result: execute can complete while an enclosed operation is refused. A refusal is not success or permission to bypass the owning control.
+
+Use knowledge-tree tools to retrieve relevant maintained answers. Respect access refusals. Reconcile falsified answers before relying on them; preserve current requirements and keep maintained answers current when your work changes them. Detailed procedures are available through lookup when needed.
 """
 
 
@@ -229,6 +236,9 @@ def settings(instance, url, credential, config, *, display_model=None):
         from . import sandbox
         grant = set(sandbox.narrow_tools(list(grant), sandbox_spec))
         servers = sandbox.narrow_mcp(servers, sandbox_spec)
+    harness = NATIVE_HARNESS
+    if all(name in servers and not servers[name].get('disabled') for name in ('cointos', 'knowledgetrees')):
+        harness = COINTOS_NATIVE_HARNESS
     backend = config['backends'][instance['backend']]
     if backend.get('mode') == 'opencode':
         model_ref = f"{backend['provider']}/{backend['model']}"
@@ -238,7 +248,7 @@ def settings(instance, url, credential, config, *, display_model=None):
             'mcp': {'servers': servers}, 'permission': permissions,
             'tools': {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins},
             'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled',
-            'agents': {'build': {'system': NATIVE_HARNESS}, 'compaction': {'model': model_ref}},
+            'agents': {'build': {'system': harness}, 'compaction': {'model': model_ref}},
         }
         if isinstance(backend.get('provider_config'), dict):
             value['providers'] = {backend['provider']: backend['provider_config']}
@@ -256,7 +266,7 @@ def settings(instance, url, credential, config, *, display_model=None):
     models = value['providers']['runtime']['models']
     models['compaction'] = {**models['default'], 'name': 'Runtime compaction',
                             'body': {'runtime_purpose': 'compaction'}}
-    value['agents'] = {'build': {'system': NATIVE_HARNESS},
+    value['agents'] = {'build': {'system': harness},
                        'compaction': {'model': 'runtime/compaction'}}
     return value
 
