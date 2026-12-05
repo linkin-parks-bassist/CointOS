@@ -3,12 +3,79 @@
 Install a snapshot outside the checkout. All user service commands drop privileges.
 """
 import argparse
+import json
 import logging
+import os
+from pathlib import Path
+import re
 import pwd
 import subprocess
 import time
 
 LOG = logging.getLogger('cointos-health-guardian')
+
+
+# The system guardian only trusts approvals issued by the system manager.
+GUARDIAN_UNIT = Path('/etc/systemd/system/cointos-health-guardian.service')
+MAINTENANCE_TARGETS = {'inference', 'scheduler', 'cointos'}
+
+
+def service_units(profile):
+    return {'inference': 'cointos-inference.service',
+            'scheduler': f'cointos-scheduler@{profile}.service',
+            'cointos': f'cointos@{profile}.service'}
+
+
+def window_unit(uid, profile):
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', profile):
+        raise ValueError('invalid profile')
+    return f'cointos-maintenance-{uid}-{profile}.service'
+
+
+def read_window(uid, profile, system):
+    manager = '--system' if system else '--user'
+    try:
+        result = subprocess.run(
+            ['/usr/bin/systemctl', manager, 'show', window_unit(uid, profile),
+             '-p', 'ActiveState', '-p', 'Description', '-p', 'Transient'],
+            capture_output=True, text=True, timeout=3)
+        props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+        if result.returncode or props.get('ActiveState') != 'active' or props.get('Transient') != 'yes':
+            return None
+        data = json.loads(props['Description'])
+        if (not isinstance(data, dict) or not isinstance(data.get('targets'), list)
+                or not data['targets'] or not set(data['targets']) <= MAINTENANCE_TARGETS
+                or not isinstance(data.get('reason'), str) or not data['reason'].strip()
+                or not 0 < data['expires_at'] - time.time() <= 86400):
+            return None
+        return data
+    except (KeyError, OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def maintenance(action, profile, targets, seconds, reason):
+    uid = os.getuid()
+    system = GUARDIAN_UNIT.exists()
+    manager = '--system' if system else '--user'
+    unit = window_unit(uid, profile)
+    if action == 'begin':
+        if not targets or not set(targets) <= MAINTENANCE_TARGETS:
+            raise ValueError('select targets from cointos, scheduler, inference')
+        if seconds is None or not 1 <= seconds <= 86400 or not reason or not reason.strip():
+            raise ValueError('begin requires --seconds (1..86400) and --reason')
+        record = {'targets': sorted(set(targets)), 'reason': reason.strip(),
+                  'expires_at': time.time() + seconds}
+        subprocess.run(['/usr/bin/systemd-run', manager, '--collect', '--unit', unit,
+                        '--description', json.dumps(record), '--property', 'Type=exec',
+                        '/usr/bin/sleep', str(seconds)], check=True)
+        return record
+    if targets or seconds is not None or reason is not None:
+        raise ValueError('only begin accepts targets, duration and reason')
+    if action == 'end':
+        subprocess.run(['/usr/bin/systemctl', manager, 'stop', unit], check=True)
+    elif action != 'status':
+        raise ValueError('choose begin, status or end')
+    return read_window(uid, profile, system)
 
 
 def service_command(user, uid, *args):
@@ -18,12 +85,13 @@ def service_command(user, uid, *args):
             '/usr/bin/systemctl', '--user', *args]
 
 
-def reconcile(user, uid, units, run=subprocess.run):
+def reconcile(user, uid, units, run=subprocess.run, held=()):
     for unit in units:
         try:
             result = run(service_command(user, uid, 'is-active', unit),
                          capture_output=True, text=True, timeout=10)
-            if result.stdout.strip() in ('active', 'activating', 'reloading'):
+            state = result.stdout.strip()
+            if state in ('active', 'activating', 'reloading') or (unit in held and state in ('inactive', 'deactivating')):
                 continue
             LOG.error('Restoring unavailable user service %s (%s)', unit, result.stdout.strip())
             run(service_command(user, uid, 'start', '--no-block', unit),
@@ -49,7 +117,9 @@ def main():
     logging.basicConfig(level=logging.INFO)
     while True:
         try:
-            reconcile(args.user, uid, units)
+            window = read_window(uid, args.profile, system=True) or {}
+            held = {service_units(args.profile)[t] for t in window.get('targets', [])}
+            reconcile(args.user, uid, units, held=held)
         except (OSError, subprocess.SubprocessError):
             LOG.exception('Availability reconciliation failed; retrying')
         time.sleep(15)

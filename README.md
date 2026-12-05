@@ -111,6 +111,17 @@ An identity or station with `allowed_providers: ["local"]` rejects hosted infere
 
 ## Day-to-Day Operation
 
+For an operator-approved service outage, open a time-limited window before stopping the named services. The sidecar records expected downtime locally and continues to diagnose crashes and unrelated failures.
+
+```sh
+cointos maintenance begin cointos scheduler inference --seconds 600 --reason "Gufo decode benchmark"
+cointos maintenance status
+# Stop the named units, run the benchmark, then restore and verify the services.
+cointos maintenance end
+```
+
+The window belongs to the selected `--profile`. It expires independently of the benchmark process. The command uses the user systemd manager on standalone installations. With the protected guardian installed, it requests authorization from the system manager. Update the installed guardian snapshot when upgrading from a version predating maintenance support.
+
 The `cointos` CLI (also installed as `cointos-console` and `cointos-trial`) manages services, identities, and live views for a profile:
 
 ```bash

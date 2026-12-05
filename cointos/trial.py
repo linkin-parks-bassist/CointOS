@@ -138,7 +138,7 @@ def main():
     parser.add_argument('action', choices=[
         'start', 'restart', 'enable', 'health', 'notify', 'dashboard', 'logs',
         'status', 'replies', 'pause', 'resume', 'stop', 'tui', 'monitor',
-        'handoff', 'rollback', 'transcript', 'log', 'checks',
+        'handoff', 'rollback', 'transcript', 'log', 'checks', 'maintenance',
     ])
     parser.add_argument('targets', nargs='*', help='optional service targets (cointos|scheduler|inference|messenger|sidecar|all|<unit>.service) or notify text')
     parser.add_argument('--after', type=int, default=0)
@@ -157,7 +157,19 @@ def main():
     parser.add_argument('--viewer-ticket',help=argparse.SUPPRESS)
     parser.add_argument('--profile', default='cointel', help='installed profile name; default cointel')
     parser.add_argument('--once', action='store_true', help='print one monitor snapshot without a terminal UI')
+    parser.add_argument('--seconds', type=int, help='approved maintenance duration in seconds')
+    parser.add_argument('--reason', help='operator justification for approved maintenance')
     args = parser.parse_args()
+    if args.action == 'maintenance':
+        from .health_guardian import maintenance
+        try:
+            if not args.targets:
+                raise ValueError('choose begin, status or end')
+            record = maintenance(args.targets[0], args.profile, args.targets[1:], args.seconds, args.reason)
+        except (ValueError, subprocess.CalledProcessError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(record))
+        return
     if args.profile != 'trial':
         import re
         if not re.fullmatch('[A-Za-z0-9_-]+', args.profile):

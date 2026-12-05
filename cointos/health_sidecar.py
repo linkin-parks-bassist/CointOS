@@ -2617,7 +2617,7 @@ class HealthSidecar:
             f"2. Diagnose the root cause using journalctl, /proc, free -h, live scheduler telemetry (GET {DEFAULT_RUNTIME_URL}/telemetry), and bounded read-only SQLite inspection of CointOS state (prefer kind='metrics' or ORDER BY rowid DESC LIMIT N; never fetchall() on kind='inference', which is multi-GiB and trips cgroup MemoryHigh). CointOS repo path: {REPO_DIR}.\n"
             "   Never declare a stalled agent healthy or recovered based on state=idle or active=True alone: verify real forward progress by observing generated_tokens/prefill_tokens advancing across two samples or a new completed turn in its transcript.\n"
             "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
-            "A clean systemd stop is not authorization for maintenance. Never suppress an outage because another agent or benchmark stopped a service. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
+            "A clean systemd stop is not authorization for maintenance. Check cointos maintenance status before restoring units; respect its named targets until expiry. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
             "5. Escalation policy: the first responder may launch one escalation; the escalation responder must continue repair without launching further diagnostics. Same-incident concurrent launches are coalesced by the runner. If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — the first responder must IMMEDIATELY escalate through the model router by running:\n"
             f"   {escalation_cmd} \"<concise handoff: alert, findings, evidence, and what needs fixing>\"\n"
@@ -2655,6 +2655,33 @@ class HealthSidecar:
         LOG.info("Launched diagnostic agent (pid=%d, log=%s) for %s.", proc.pid, log_path, key)
         return True
 
+    def approved_outage(self, event_type, target):
+        from cointos.health_guardian import GUARDIAN_UNIT, read_window, service_units
+        dependencies = {
+            'service.unresponsive': {'local-inference': ['inference'], 'halogen': ['inference'],
+                                     'cointos': ['cointos'], 'cointos-scheduler': ['scheduler']},
+            'pipeline.delivery_stuck': {'cointos': ['cointos']},
+            'pipeline.push_broken': {'cointos': ['cointos', 'scheduler']},
+            'pipeline.push_lag': {'cointos': ['cointos', 'scheduler']},
+            'pipeline.request_hanging': {'cointos-scheduler': ['scheduler']},
+            'pipeline.inference_stalled': {'cointos-scheduler': ['scheduler', 'inference']},
+        }
+        services = dependencies.get(event_type, {}).get(target)
+        if not services:
+            return None
+        window = read_window(os.getuid(), DEFAULT_PROFILE, GUARDIAN_UNIT.exists())
+        for service in services:
+            if window and service in window['targets']:
+                try:
+                    state = subprocess.run(
+                        ['/usr/bin/systemctl', '--user', 'is-active', service_units(DEFAULT_PROFILE)[service]],
+                        capture_output=True, text=True, timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
+                    continue
+                if state.stdout.strip() in ('deactivating', 'inactive', 'activating'):
+                    return window
+        return None
+
     def emit(self, event_type: str, target: str, severity: str, summary: str, details: dict) -> dict | None:
         key = f"{event_type}:{target}"
         now = time.time()
@@ -2677,9 +2704,15 @@ class HealthSidecar:
                 "summary": summary,
                 "details": details,
             }
+            window = self.approved_outage(event_type, target)
+            if window:
+                event['maintenance'] = window
             self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             with self.events_log.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event, sort_keys=True) + "\n")
+            if window:
+                LOG.info("Approved maintenance %s for %s: %s", ev_id, target, window['reason'])
+                return event
             LOG.warning("EMIT %s [%s/%s]: %s", ev_id, event_type, target, summary)
             self._mirror_to_cointos(event)
             launched = self._launch_neon(key, event)

@@ -84,7 +84,32 @@ class HealthSidecarTests(unittest.TestCase):
                 models = health_sidecar.diagnostic_candidates({}, 'opencode/gemini-4-neon', root / 'state.sqlite3')
                 self.assertEqual(models, ['opencode-go/deepseek-v4.1-flash'])
 
+    def test_approved_inactive_service_records_without_diagnostic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            self.window.return_value = {'targets': ['inference'], 'reason': 'decode tests'}
+            with patch.object(health_sidecar.subprocess, 'run') as state, \
+                 patch.object(sidecar, '_launch_neon') as launch:
+                state.return_value.stdout = 'inactive'
+                event = sidecar.emit('service.unresponsive', 'local-inference', 'critical', 'down', {})
+                self.assertEqual(event['maintenance']['reason'], 'decode tests')
+                self.assertEqual(json.loads(sidecar.events_log.read_text()), event)
+                launch.assert_not_called()
+                for event_type, target, unit_state in [
+                    ('service.unresponsive', 'cointos', 'inactive'),
+                    ('service.unresponsive', 'local-inference', 'active'),
+                    ('service.unresponsive', 'local-inference', 'failed'),
+                    ('service.wedged', 'local-inference', 'inactive'),
+                ]:
+                    state.return_value.stdout = unit_state
+                    event = sidecar.emit(event_type, target, 'critical', 'unexpected', {})
+                    self.assertNotIn('maintenance', event)
+                self.assertEqual(launch.call_count, 4)
+
     def setUp(self):
+        windows = patch('cointos.health_guardian.read_window', return_value=None)
+        self.window = windows.start()
+        self.addCleanup(windows.stop)
         # Unit tests must never consult the operator's live responders.
         self.real_scope_listing = health_sidecar._list_diag_scopes
         patcher = patch.object(health_sidecar, '_list_diag_scopes', return_value=set())
