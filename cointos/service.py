@@ -3040,15 +3040,8 @@ def _burst_window(service):
 
 
 def _delivery_is_critical(subscription):
-    """System/lifecycle/respawn deliveries must never wait behind a flood budget."""
-    if not isinstance(subscription, dict):
-        return False
-    if subscription.get('action') == 'respawn' or subscription.get('system_default'):
-        return True
-    stream = str(subscription.get('stream') or '')
-    subscription_id = str(subscription.get('id') or '')
-    return (stream.startswith('agent.lifecycle') or stream == 'system.tools'
-            or subscription_id.startswith(('exhaustion.', 'lifecycle.')))
+    """Runtime replacement bypasses pacing; model-facing observations do not."""
+    return isinstance(subscription, dict) and subscription.get('action') == 'respawn'
 
 
 def _delivery_pacing_target(row, subscription):

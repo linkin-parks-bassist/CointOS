@@ -129,7 +129,7 @@ class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = dbs.initialize(Path(directory))
             state = {'root': root, 'config': {}}
-            subscriptions = {'critical': {'id': 'critical', 'system_default': True}}
+            subscriptions = {'critical': {'id': 'critical', 'action': 'respawn'}}
             with dbs.transaction(root) as db:
                 db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
                            ('held', 'evt', 'worker', 'critical', 'pending', None, None))
@@ -144,6 +144,11 @@ class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failed, {'held'})
             self.assertNotIn('delivery_pacing', state)
             self.assertIn('held', state['delivery_backoff'])
+
+    def test_job_lifecycle_observations_do_not_bypass_flood_pacing(self):
+        self.assertFalse(service._delivery_is_critical({'stream': 'agent.lifecycle.child', 'id': 'job.lifecycle.child'}))
+        self.assertFalse(service._delivery_is_critical({'stream': 'system.tools', 'system_default': True}))
+        self.assertTrue(service._delivery_is_critical({'action': 'respawn'}))
 
     def test_delivery_idle_timeout_honors_budget_expiry_and_failure_backoff(self):
         state = {'delivery_retry_at': 110.0,
