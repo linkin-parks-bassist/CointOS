@@ -9,6 +9,8 @@ import subprocess
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from cointos_router.policy import REMOVED_PROVIDERS
+
 DEFAULT_EXCLUDE_PROVIDERS = ('cointos', 'runtime', 'runtime-local')
 COPILOT_MODELS_URL = 'https://api.githubcopilot.com/models'
 
@@ -129,7 +131,7 @@ def discover_opencode(config):
         return {}
 
     include = set(opts['include_providers']) if opts.get('include_providers') else None
-    exclude = set(opts.get('exclude_providers', DEFAULT_EXCLUDE_PROVIDERS))
+    exclude = REMOVED_PROVIDERS.union(opts.get('exclude_providers', DEFAULT_EXCLUDE_PROVIDERS))
 
     env = {**os.environ, **xdg}
     try:

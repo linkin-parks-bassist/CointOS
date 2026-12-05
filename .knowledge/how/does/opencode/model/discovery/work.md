@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-05T05:41:03+00:00"
+revised_at: "2026-12-05T05:52:02+00:00"
 ---
 
 Setting `"opencode_discovery": true` (or a dict with XDG/binary/provider overrides) in a profile's scheduler config discovers models available in the user's OpenCode installation via `opencode --standalone models` at controller startup, and `POST /backends/discover` refreshes them live without restarting `cointos-scheduler`.
 
-OpenCode discovery registers `provider/model` entries without replacing explicit backend definitions. Because the model list can describe downloadable local recipes, it does not establish that weights are installed. Cointel discovers hosted choices with `include_local: false` and filters providers using the profile’s `exclude_providers` setting. Discovery excludes self-referential runtime providers and treats known local or loopback providers as local.
+OpenCode discovery registers `provider/model` entries without replacing explicit backend definitions. Because the model list can describe downloadable local recipes, it does not establish that weights are installed. Cointel discovers hosted choices with `include_local: false` and filters providers using the profile’s `exclude_providers` setting. Discovery and explicit scheduler bindings enforce the router’s retired-provider list. Discovery excludes self-referential runtime providers and treats known local or loopback providers as local.
 
 On 4 December 2026 the old catalog admitted `Lemonade/gpt-oss-120b-GGUF` for Cointelprofessional’s child Fotrol at 17:19:36 AEDT. Its chat request triggered Lemonade’s automatic download three seconds later, while Halogen remained selected. The first shard finished and the sidecar stopped the second download at 19:05 before any load. Catalog exclusion affects new choices; the already-open request continued after the catalog fix. Evidence: the child’s stored backend and cancellation receipt, `lemond.service` journal, and the live Cointel `include_local: false` config and empty `list_backends(provider="Lemonade")` result.
 

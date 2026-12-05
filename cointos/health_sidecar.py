@@ -2117,6 +2117,9 @@ def reply_diagnostic(text, incident=None, state_dir=DEFAULT_STATE_DIR):
         records = [item for item in records if item["incident"] == incident]
     if not records:
         raise ValueError("No recorded diagnostic conversation. Use health-reply --list to see available incidents.")
+    from cointos_router.policy import REMOVED_PROVIDERS
+    if DEFAULT_DIAG_MODEL.split('/', 1)[0] in REMOVED_PROVIDERS:
+        raise ValueError("Configure a supported provider for diagnostic replies.")
     record = records[0]
     # Resume the retained conversation with the currently configured model.
     # No fallback replay is safe once a conversation has performed work.

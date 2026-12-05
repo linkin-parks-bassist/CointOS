@@ -1573,9 +1573,10 @@ async def _manage_event_resource(service, actor, identity, binding, name, body):
     return result
 
 
-async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity):
-    if set(body) - {'station', 'compaction', 'budget', 'provider'}:
-        raise ValueError('list_backends accepts station, compaction, provider and budget')
+async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity, usage_only=False):
+    fields = {'station', 'provider'} if usage_only else {'station', 'compaction', 'budget', 'provider'}
+    if set(body) - fields:
+        raise ValueError('unexpected backend lookup argument')
     station_id = body.get('station')
     if station_id is not None and (not isinstance(station_id, str) or not station_id):
         raise ValueError('station must be a nonempty station ID')
@@ -1594,24 +1595,31 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, binding, id
     )
     if provider is not None:
         rows = [row for row in rows if row['provider'] == provider]
-    if not body.get('budget'):
+    if not usage_only and not body.get('budget'):
         return rows
     try:
         providers = await asyncio.wait_for(
-            runtime(service, 'backends/budget', {'backend_ids': [row['id'] for row in rows]}),
+            runtime(service, 'backends/budget', {'backend_ids': [row['id'] for row in rows],
+                                                 **({'include_prices': False} if usage_only else {})}),
             timeout=12,
         )
     except (OSError, ValueError):
         providers = {}
     station_id = station_id or parent['station']
+    for provider_id in {row['provider'] for row in rows if row.get('location') == 'hosted'}:
+        entry = providers.setdefault(provider_id, {'allowances': [], 'models': {}})
+        known = {name for item in entry['allowances'] for name in item.get('backend_ids', [])}
+        missing = [row['id'] for row in rows if row['provider'] == provider_id and row['id'] not in known]
+        if missing:
+            entry['allowances'].append({'backend_ids': missing, 'status': 'unknown', 'reason': 'budget_lookup_unavailable'})
+    from . import backend_usage
+    usage, by_backend = backend_usage.summarize(rows, providers)
+    result = {'usage': usage, 'station': station_id}
+    if usage_only:
+        return result
     for row in rows:
-        if row.get('location') != 'hosted':
-            continue
-        entry = providers.setdefault(row['provider'], {'allowances': [], 'models': {}})
-        if not any(row['id'] in allowance.get('backend_ids', []) for allowance in entry['allowances']):
-            entry['allowances'].append({'backend_ids': [row['id']], 'status': 'unknown',
-                                        'reason': 'budget_lookup_unavailable'})
-    return {'station': station_id, 'backends': rows, 'providers': providers}
+        row['usage'] = by_backend[row['id']]
+    return {**result, 'backends': rows, 'providers': providers}
 
 
 async def _tool(service, actor, name, body):
@@ -1638,7 +1646,7 @@ async def _tool(service, actor, name, body):
         if name == 'catalog':
             from . import mcp as mcp_module
             allowed = {
-                'session_info', 'list_identities', 'list_backends', 'list_streams',
+                'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_streams',
                 'create_stream', 'configure_source', 'remove_source', 'list_sources',
                 'send_message', 'inbox', 'emit_event', 'ack_event',
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
@@ -1678,11 +1686,11 @@ async def _tool(service, actor, name, body):
                     and not (stations_map.get(item.get('station')) or {}).get('sandbox')
                 ]
             return {'identities': idents, 'ephemera': exts}
-        if name == 'list_backends':
+        if name in ('list_backends', 'get_provider_usage'):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
             stations.setdefault(parent['station'], binding)
-            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
+            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, usage_only=name == 'get_provider_usage')
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
@@ -2274,10 +2282,10 @@ async def _tool(service, actor, name, body):
                 and not (stations_map.get(item.get('station')) or {}).get('sandbox')
             ]
         return {'identities': idents, 'ephemera': exts}
-    if name == 'list_backends':
+    if name in ('list_backends', 'get_provider_usage'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
-        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity)
+        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, usage_only=name == 'get_provider_usage')
     if name == 'list_ephemera':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             return _list_ephemera(db, actor, body)

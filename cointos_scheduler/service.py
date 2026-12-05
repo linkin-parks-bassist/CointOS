@@ -1544,8 +1544,12 @@ async def handle(request):
             ids = body.get('backend_ids')
             if not isinstance(ids, list) or any(not isinstance(key, str) for key in ids):
                 raise ValueError('backend_ids must be a list of backend IDs')
+            include_prices = body.get('include_prices', True)
+            if type(include_prices) is not bool:
+                raise ValueError('include_prices must be a boolean')
             providers = await asyncio.to_thread(
-                provider_budget.describe, service['config'], dict.fromkeys(ids))
+                provider_budget.describe, service['config'], dict.fromkeys(ids),
+                include_prices=include_prices)
             if 'local' in providers:
                 telemetry = inference_control.snapshot(service)
                 providers['local']['capacity'] = {
@@ -1957,6 +1961,9 @@ def application(root, config, url):
     config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, 'max_concurrent_local': 4, **config}
     if 'external_client_weight' in config:
         scheduler.validate(0, config['external_client_weight'])
+    from cointos_router.policy import REMOVED_PROVIDERS, backend_provider
+    config['backends'] = {name: info for name, info in config['backends'].items()
+                          if backend_provider(name, info) not in REMOVED_PROVIDERS}
     if config.get('opencode_discovery'):
         from . import discovery
         discovery.merge_discovered(config)

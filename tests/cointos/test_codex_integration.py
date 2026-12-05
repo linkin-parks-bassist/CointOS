@@ -44,7 +44,7 @@ class CodexIntegrationTests(unittest.TestCase):
                 cx_catalog = await service.tool(svc, actors[1], 'catalog', {})
                 self.assertEqual(cx_catalog, oc_catalog)
                 self.assertEqual({t['name'] for t in cx_catalog}, {
-                    'session_info', 'list_identities', 'list_backends', 'list_streams',
+                    'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_streams',
                     'create_stream', 'configure_source', 'remove_source', 'list_sources',
                     'send_message', 'inbox', 'emit_event', 'ack_event', 'spawn_ephemeral',
                     'subscribe_events', 'unsubscribe_events', 'list_subscriptions',

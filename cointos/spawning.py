@@ -91,6 +91,8 @@ def provider_permitted(location, provider, allowed_providers):
 
 
 def backend_permitted(name, info, *, local_only=False, allowed_providers=None):
+    if backend_provider(name, info) in router_policy.REMOVED_PROVIDERS:
+        return False
     if info.get('location') == 'local':
         return True
     if allowed_providers is not None:

@@ -254,9 +254,19 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         ids = ['local-minimal', 'local-step']
         self.assertEqual([item['id'] for item in result['backends']], ids)
         self.assertEqual(result['providers']['local']['allowances'][0]['backend_ids'], ids)
+        self.assertEqual(result['usage'], [{'provider': 'local', 'status': 'local'}])
+        self.assertTrue(all(row['usage'] == [{'status': 'local'}] for row in result['backends']))
         await self.post('/tools/list_backends', {'station': 'not-granted', 'budget': True}, headers, status=400)
         result = await self.post('/tools/list_backends', {'provider': 'local', 'compaction': False}, headers)
         self.assertEqual([item['id'] for item in result], ids)
+
+    async def test_usage_only_returns_station_scoped_meter_without_prices(self):
+        headers = self.actor_headers('open-agent')
+        result = await self.post('/tools/get_provider_usage', {'provider': 'local'}, headers)
+        self.assertEqual(result, {'usage': [{'provider': 'local', 'status': 'local'}], 'station': 'open-desk'})
+        call = next(body for _, path, body in reversed(self.runtime_calls) if path == ['backends', 'budget'])
+        self.assertEqual(call, {'backend_ids': ['local-minimal', 'local-step'], 'include_prices': False})
+        await self.post('/tools/get_provider_usage', {'station': 'not-granted'}, headers, status=400)
 
     async def test_visibility_sanitization_local_only_and_ceilings(self):
         # 1. Unrestricted persistent identity sees all sanitized backends, no URL/headers/secrets.

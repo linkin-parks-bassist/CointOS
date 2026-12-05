@@ -98,3 +98,11 @@ def test_local_serving_identity_comes_from_the_endpoint():
     assert result['status'] == 'reported'
     assert result['models'] == [{'id': 'active-model', 'display_name': 'Active Model'}]
     assert provider_budget.observe_local_models({'url': 'https://example.invalid'}) == {'status': 'unknown'}
+
+
+def test_usage_lookup_skips_prices():
+    config = {'backends': {'openai/test': {'location': 'hosted', 'model': 'test'}}}
+    with patch.object(provider_budget, 'model_catalog') as prices:
+        usage = provider_budget.describe(config, config['backends'], include_prices=False)
+    prices.assert_not_called()
+    assert usage['openai']['allowances'][0]['status'] == 'unknown'

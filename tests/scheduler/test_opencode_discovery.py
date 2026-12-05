@@ -40,6 +40,8 @@ class OpencodeDiscoveryTests(unittest.TestCase):
             }))
             fake_out = '\n'.join([
                 'cointos/default',
+                'deepseek/direct-model',
+                'inco/direct-model',
                 'github-copilot/gemini-4-neon',
                 'opencode-go/deepseek-v4.1-flash',
                 'Lemonade/Qwen3.8-27B-GGUF',
@@ -60,6 +62,8 @@ class OpencodeDiscoveryTests(unittest.TestCase):
 
             self.assertEqual(summary['discovered'], 3)
             self.assertNotIn('cointos/default', config['backends'])
+            self.assertNotIn('deepseek/direct-model', config['backends'])
+            self.assertNotIn('inco/direct-model', config['backends'])
             self.assertIn('local', config['backends'])
             self.assertEqual(config['backends']['github-copilot/gemini-4-neon']['location'], 'hosted')
             self.assertEqual(config['backends']['github-copilot/gemini-4-neon']['mode'], 'opencode')
@@ -85,7 +89,7 @@ class OpencodeDiscoveryTests(unittest.TestCase):
             c1 = sqlite3.connect(str(src))
             c1.execute(schema)
             c1.execute("INSERT INTO credential VALUES ('c1','github-copilot','OAuth','tok1',NULL,NULL,1,1,1)")
-            c1.execute("INSERT INTO credential VALUES ('c2','deepseek','API key','tok2',NULL,NULL,1,1,1)")
+            c1.execute("INSERT INTO credential VALUES ('c2','unrelated','API key','tok2',NULL,NULL,1,1,1)")
             c1.commit(); c1.close()
 
             c2 = sqlite3.connect(str(dst))

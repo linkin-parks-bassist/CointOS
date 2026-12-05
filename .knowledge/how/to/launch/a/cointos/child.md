@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T07:17:44+00:00"
+revised_at: "2026-12-05T05:51:58+00:00"
 ---
 
 On a station with hosted options, call `list_backends` with the first argument object, then `spawn_ephemeral` with the second after choosing a backend. Omit `station` from both to use your current station. `cointel` is the profile name. Use a granted station ID such as `cointelprofessional` only when specifying a station.
@@ -12,6 +12,8 @@ On a station with hosted options, call `list_backends` with the first argument o
 ```json
 {"station":"cointelprofessional","backend":"<chosen-backend-id>","title":"Index verified findings","text":"Index the supplied verified findings and report the updated leaves."}
 ```
+
+Read the top-level `usage` summary to compare provider allowances. Each model row also includes its applicable usage. For a quota question alone, call `get_provider_usage` with an optional provider and station.
 
 Pick an exact backend ID from the returned `backends` array. On a mixed station, compare local and hosted options before choosing. At a local-only station, send `text`, `backend` and a useful `title`. The tool has no `routing` argument. Use `id` to retry an identical request. `list_backends` also accepts `provider` and `compaction`.
 

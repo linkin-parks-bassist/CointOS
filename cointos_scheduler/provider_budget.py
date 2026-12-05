@@ -164,24 +164,11 @@ def openai_allowance(credential):
     return usage
 
 
-def deepseek_allowance(credential):
-    response = read_json('https://api.deepseek.com/user/balance', credential['key'])
-    balances = []
-    for entry in response['balance_infos']:
-        if entry.get('currency') not in ('USD', 'CNY'):
-            continue
-        values = {key: float(entry[key]) for key in ('total_balance', 'granted_balance', 'topped_up_balance')}
-        if all(math.isfinite(value) for value in values.values()):
-            balances.append({'currency': entry['currency'], **values})
-    return {'available': response.get('is_available') is True, 'balances': balances}
-
-
 ADAPTERS = {
     'github-copilot': copilot_allowance,
     'opencode-go': go_allowance,
     'opencode': console_allowance,
     'openai': openai_allowance,
-    'deepseek': deepseek_allowance,
 }
 
 
@@ -295,29 +282,27 @@ def usage_provider(backend_id, backend):
     return provider
 
 
-def describe(config, backend_ids):
+def describe(config, backend_ids, *, include_prices=True):
     if not backend_ids:
         return {}
     hosted = any(config['backends'].get(key, {}).get('location') == 'hosted' for key in backend_ids)
-    catalog, catalog_at, catalog_source = model_catalog(config) if hosted else ({}, None, None)
+    catalog, catalog_at, catalog_source = model_catalog(config) if hosted and include_prices else ({}, None, None)
     providers = {}
+    accounts = {}
     for backend_id in backend_ids:
         backend = config['backends'].get(backend_id)
         if not backend:
             continue
         provider = backend_provider(backend_id, backend)
         entry = providers.setdefault(provider, {'models': {}, 'allowances': []})
-        model = catalog.get(usage_provider(backend_id, backend), {}).get('models', {}).get(backend.get('model'), {})
-        entry['models'][backend_id] = (
-            {'status': 'local'} if provider == 'local' else pricing(model, catalog_at, catalog_source)
-        )
-    accounts = {}
-    for provider, entry in providers.items():
-        for backend_id in entry['models']:
-            backend = config['backends'][backend_id]
-            account = (provider, usage_provider(backend_id, backend),
-                       backend.get('source_db'), backend.get('api_key_env'))
-            accounts.setdefault(account, []).append(backend_id)
+        meter = usage_provider(backend_id, backend)
+        account = (provider, meter, backend.get('source_db'), backend.get('api_key_env'))
+        accounts.setdefault(account, []).append(backend_id)
+        if include_prices:
+            model = catalog.get(meter, {}).get('models', {}).get(backend.get('model'), {})
+            entry['models'][backend_id] = (
+                {'status': 'local'} if provider == 'local' else pricing(model, catalog_at, catalog_source)
+            )
     with ThreadPoolExecutor(max_workers=4) as pool:
         pending = {account: pool.submit(read_allowance, *account[1:], config.get('openai_codex_usage')) for account in accounts}
         for account, ids in accounts.items():

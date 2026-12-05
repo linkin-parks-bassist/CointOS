@@ -1,6 +1,8 @@
 """Privacy and compaction policy over plain backend data."""
 import os
 
+REMOVED_PROVIDERS = frozenset({'deepseek', 'inco'})
+
 # Longest/most specific prefixes are evaluated independently; a directory that
 # falls under several rules is restricted to the intersection of their providers.
 DEFAULT_DIRECTORY_RULES = {
@@ -18,6 +20,8 @@ def backend_provider(name, info):
 
 def provider_directory_error(provider, directory):
     """Copilot is reserved for work, including explicit choices and fallback."""
+    if provider in REMOVED_PROVIDERS:
+        return 'provider is disabled in CointOS'
     if provider == 'github-copilot':
         work = os.path.realpath(os.path.expanduser('~/Work'))
         path = os.path.realpath(os.path.expanduser(directory)) if directory else ''
