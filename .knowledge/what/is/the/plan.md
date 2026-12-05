@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-05T13:07:46+00:00"
+revised_at: "2026-12-05T13:21:05+00:00"
 ---
 
-Qualify live context refresh and automatic continuation with retained deliveries and operator holds.
+Qualify child completion with coherent briefs at the next authorized job episode; see [[why/did/the/luna/children/end/turns/without/completing/their/jobs.md]] for the observed misses and evidence limits.
+
+Diagnose the oversized native SSE payload and repair the pinned parser; [[global:why/does/opencode/reject/an/sse/event/larger/than/ten/mib.md]] owns the unresolved field and next check.
 
 Qualify interactive-session model defaults independently of autonomous child spawning.
 

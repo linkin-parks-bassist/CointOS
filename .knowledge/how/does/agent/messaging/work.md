@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T13:15:45+00:00"
+revised_at: "2026-12-05T13:20:56+00:00"
 ---
 
-Messages are durable events with authenticated sender, recipient, original text, operation identity and optional reply_to/causation. send_message targets an existing nondeleted identity, a retained job handle, user or mailbox:NAME. Paused/stopped identity recipients accept a durable event while their hold prevents execution; publication does not resume them. Retried operation IDs replay identical content and reject conflicts.
+Messages are durable events with authenticated sender, recipient, original text, operation identity and optional reply_to/causation. send_message targets an existing nondeleted identity, a retained job handle, user or mailbox:NAME. Paused/stopped identity recipients accept a durable event while their hold prevents execution; publication does not resume them. Retried operation IDs replay identical content and reject conflicts. [[how/does/the/cointos/mcp/client/recover/a/dropped/message/connection.md]] owns the MCP bridge's stable message IDs and connection-loss replay. A child's optional `wait_for_events(parent_message=...)` sends an ordinary message to its immediate parent after arming the wait; [[how/do/ephemeral/jobs/wait/for/events/and/complete.md]] owns wait admission and replay.
 
 Managed identity/job recipients use agent.messages/message.sent with filtered subscriptions. Matching and delivery use the same pipeline as file, timer and transport events: one deterministic POST /instances/ID/inputs, carrying the event context and resolved inject/queue policy. Runtime sees generic inputs rather than message-specific delivery semantics. Defaults and immediacy are owned by how/do/agents/handle/live/events/and/context/exhaustion.md.
 
