@@ -112,22 +112,6 @@ def call(config, name, arguments):
 
 def plan(config, event):
     payload = event['payload']
-    if config.get('acknowledge_source'):
-        message = payload.get('message', {})
-        sender = message.get('from') or {}
-        message_id = message.get('message_id')
-        if (event['type'] != 'telegram.message'
-                or event['publisher'] != 'source:' + config['acknowledge_source']
-                or payload.get('route') != 'bound'
-                or message.get('chat', {}).get('id') != config['chat_id']
-                or sender.get('id') != config['user_id']
-                or sender.get('is_bot')
-                or type(message_id) is not int or message_id <= 0):
-            return []
-        return [{'method': 'setMessageReaction', 'parameters': {
-            'chat_id': config['chat_id'], 'message_id': message_id,
-            'reaction': [{'type': 'emoji', 'emoji': '👍'}],
-        }}]
     text = payload['text']
     if not isinstance(text, str) or not text.strip():
         raise ValueError('Telegram text delivery needs nonempty text')
