@@ -16,7 +16,6 @@ import aiohttp
 
 from . import lifecycle_push, store
 
-RECENT_TOOLS = 5
 # Commits arrive with every streamed delta; reconcile at most this often.
 RECONCILE_MIN_SECONDS = 1.0
 RETRY_MIN_SECONDS = 0.5
@@ -37,7 +36,7 @@ _DOING = {
 
 
 def idle():
-    return {'busy': False, 'doing': 'idle', 'tool': None, 'since': None, 'turn_since': None, 'tools': []}
+    return {'busy': False, 'doing': 'idle', 'tool': None, 'since': None, 'turn_since': None}
 
 
 def step(state, event, now):
@@ -50,25 +49,23 @@ def step(state, event, now):
     if not isinstance(data, dict):
         return None
     base = {key: value for key, value in (state or idle()).items() if key != 'session'}
-    cur = dict(base, tools=list(base.get('tools') or []))
+    cur = dict(base)
 
     def start_turn():
         if not cur['busy']:
-            cur.update(busy=True, turn_since=now, tools=[])
+            cur.update(busy=True, turn_since=now)
 
     if kind in _TURN_END or (kind == 'session.status' and (data.get('status') or {}).get('type') == 'idle'):
         if not cur['busy'] and cur['doing'] == 'idle':
             return None
         cur.update(busy=False, doing='idle', tool=None, since=now, turn_since=None)
     elif kind == 'session.execution.started':
-        cur.update(busy=True, doing='model', tool=None, since=now, turn_since=now, tools=[])
+        cur.update(busy=True, doing='model', tool=None, since=now, turn_since=now)
     elif kind == 'session.tool.input.started':
         start_turn()
         name = data.get('name')
         name = name if isinstance(name, str) and _TOOL_NAME.match(name) else None
         cur.update(doing='tool', tool=name, since=now)
-        if name:
-            cur['tools'] = (cur['tools'] + [name])[-RECENT_TOOLS:]
     elif kind in _DOING:
         start_turn()
         if cur['doing'] != _DOING[kind] or cur['tool'] is not None:

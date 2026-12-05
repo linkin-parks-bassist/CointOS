@@ -162,10 +162,8 @@ def _activity_view(raw):
         return telemetry.number(value)
     def tool(value):
         return value if isinstance(value, str) and _TOOL_NAME.match(value) else None
-    tools = raw.get('tools') if isinstance(raw.get('tools'), list) else []
     return {'busy': raw.get('busy') is True, 'doing': raw['doing'], 'tool': tool(raw.get('tool')),
-            'since': when(raw.get('since')), 'turn_since': when(raw.get('turn_since')),
-            'tools': [name for name in map(tool, tools[-5:]) if name]}
+            'since': when(raw.get('since')), 'turn_since': when(raw.get('turn_since'))}
 
 
 def _text(value, limit=200):
@@ -1418,10 +1416,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
      Every agent, job or session doing something, found by its phase, its live GPU telemetry, or the
      scheduler's content-free account of its native turn: the tool it is running, thinking, writing,
      or waiting on the model. */
-  const TOOL_WORDS = { bash: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file',
-    multiedit: 'Editing files', patch: 'Editing files', apply_patch: 'Editing files', grep: 'Searching files', glob: 'Finding files',
-    list: 'Listing files', webfetch: 'Fetching a web page', websearch: 'Searching the web', task: 'Running a subagent',
-    todowrite: 'Updating its plan', todoread: 'Reading its plan' };
+  /* OpenCode's built-in tools. `execute` is its Code Mode: a script that calls the agent's MCP tools. */
+  const TOOL_WORDS = { shell: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file',
+    grep: 'Searching files', glob: 'Finding files', webfetch: 'Fetching a web page', websearch: 'Searching the web',
+    subagent: 'Running a subagent', skill: 'Loading a skill', todowrite: 'Updating its plan', execute: 'Running tool code' };
   const isWait = (name) => /wait_for_events$/.test(name || '');
   function toolWords(name) {
     if (!name) return 'Using a tool';
@@ -1483,10 +1481,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       if (w.live && livePhase(w.live) === 'decode') {
         doSub = rateEl(w.inst, 'l2', '');
       } else {
-        doSub = t('div', 'l2', '');
-        if (a && isNum(a.since)) doSub.append(ago(a.since, '', '', '', 'span'));
-        const earlier = a ? (a.doing === 'tool' ? a.tools.slice(0, -1) : a.tools).slice(-3) : [];
-        if (earlier.length) doSub.append(t('span', '', (doSub.childNodes.length ? ' · ' : '') + 'after ' + earlier.map((n) => n.replace(/_+/g, ' ')).join(', ')));
+        doSub = a && isNum(a.since) ? ago(a.since, 'l2', 'for ', '') : t('div', 'l2', '');
       }
       const cells = [cell(t('div', 'l1 who', w.kind === 'agent' ? (r.name || r.id) : (r.name || shortId(r.id))), kind), cell(task, taskSub),
         cell(stateEl(doingNow(w)), doSub), modelCell(r.backend, r.locality)];

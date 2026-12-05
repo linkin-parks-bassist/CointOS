@@ -1,15 +1,14 @@
 ---
 status: green
-revised_at: "2026-12-04T07:55:38+00:00"
+revised_at: "2026-12-05T12:21:46+00:00"
 ---
 
 `cointos_scheduler/activity.py` follows the event stream (`GET <server_url>/api/event`, Basic auth `opencode:<password>`) of every running native OpenCode server. It keeps, in memory only, a content-free record per instance of its current session:
 
 - `busy`: whether a turn is in progress.
 - `doing`: `model` (waiting on the model), `thinking`, `writing`, `tool` or `retrying`, or `idle` between turns.
-- `tool`: the running tool's name, kept only when it matches `[A-Za-z0-9_.:-]{1,64}`.
+- `tool`: the running tool's name, kept only when it matches `[A-Za-z0-9_.:-]{1,64}`. For OpenCode's Code Mode this is `execute`; the MCP tools its script calls are not extracted.
 - `since` (current step) and `turn_since` (current turn), as epoch seconds.
-- `tools`: the last five tool names of the turn.
 
 Only state names, tool names and times are kept, never text, reasoning, tool inputs, outputs or errors, and nothing is written to the store. The native events that drive it are `session.execution.started/succeeded/failed/interrupted`, `session.idle`, idle `session.status`, `session.step.started`, `session.reasoning.started/ended`, `session.text.started/ended`, `session.tool.input.started` (which carries the tool name), `session.tool.success/failed` and `session.retry.scheduled`. Events for other sessions on the same server are ignored. Lines are split from raw chunks with no size limit, because tool outputs can be megabytes.
 

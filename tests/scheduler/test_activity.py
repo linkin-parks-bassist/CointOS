@@ -27,13 +27,13 @@ class StepTests(unittest.TestCase):
         s = activity.step(None, ev('session.execution.started'), 1.0)
         self.assertEqual((s['busy'], s['doing'], s['turn_since']), (True, 'model', 1.0))
         s = activity.step(s, ev('session.tool.input.started', id='t1', name='bash'), 2.0)
-        self.assertEqual((s['doing'], s['tool'], s['since'], s['tools']), ('tool', 'bash', 2.0, ['bash']))
+        self.assertEqual((s['doing'], s['tool'], s['since']), ('tool', 'bash', 2.0))
         s = activity.step(s, ev('session.tool.success', id='t1', content='private output'), 3.0)
         self.assertEqual((s['doing'], s['tool']), ('model', None))
         s = activity.step(s, ev('session.reasoning.started'), 4.0)
         self.assertEqual(s['doing'], 'thinking')
         s = activity.step(s, ev('session.text.started'), 5.0)
-        self.assertEqual((s['doing'], s['turn_since'], s['tools']), ('writing', 1.0, ['bash']))
+        self.assertEqual((s['doing'], s['turn_since']), ('writing', 1.0))
         s = activity.step(s, ev('session.execution.succeeded'), 6.0)
         self.assertEqual((s['busy'], s['doing'], s['turn_since']), (False, 'idle', None))
 
@@ -42,18 +42,16 @@ class StepTests(unittest.TestCase):
                             ev('session.tool.input.started', name='rm -rf /home/someone'),
                             ev('session.tool.called', input={'command': 'secret'}),
                             ev('session.text.delta', delta='private words'))
-        self.assertEqual(set(s), {'busy', 'doing', 'tool', 'since', 'turn_since', 'tools'})
-        self.assertEqual((s['doing'], s['tool'], s['tools']), ('tool', None, []))
+        self.assertEqual(set(s), {'busy', 'doing', 'tool', 'since', 'turn_since'})
+        self.assertEqual((s['doing'], s['tool']), ('tool', None))
         self.assertNotIn('secret', json.dumps(s))
         self.assertNotIn('private', json.dumps(s))
 
-    def test_recent_tools_keep_the_last_five_and_a_new_turn_starts_fresh(self):
-        events = [ev('session.execution.started')] + [ev('session.tool.input.started', name=f'tool{i}') for i in range(7)]
-        s = self.run_events(*events)
-        self.assertEqual(s['tools'], ['tool2', 'tool3', 'tool4', 'tool5', 'tool6'])
+    def test_a_new_turn_restarts_the_turn_clock(self):
+        s = self.run_events(ev('session.execution.started'), ev('session.tool.input.started', name='shell'))
         s = activity.step(s, ev('session.execution.succeeded'), 200.0)
         s = activity.step(s, ev('session.step.started'), 201.0)
-        self.assertEqual((s['busy'], s['turn_since'], s['tools']), (True, 201.0, []))
+        self.assertEqual((s['busy'], s['turn_since'], s['doing']), (True, 201.0, 'model'))
 
     def test_repeated_or_unrelated_events_change_nothing(self):
         s = activity.step(None, ev('session.reasoning.started'), 1.0)
@@ -97,7 +95,7 @@ class TrackerTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     await self.changed_until(tracker, lambda: (tracker.get('inst-a', 'ses-1') or {}).get('doing') == 'thinking')
                     now = tracker.get('inst-a', 'ses-1')
-                    self.assertEqual((now['busy'], now['tools']), (True, ['bash']))
+                    self.assertEqual((now['busy'], now['turn_since'] is not None), (True, True))
                     self.assertIsNone(tracker.get('inst-a', 'ses-other'))
                     self.assertEqual(seen_auth[0], 'Basic ' + base64.b64encode(b'opencode:pw').decode())
                     release.set()

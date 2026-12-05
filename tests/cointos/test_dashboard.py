@@ -259,7 +259,7 @@ class DashboardTests(unittest.TestCase):
         snap = asyncio.run(dashboard.snapshot(self.service, runtime))
         by_id = {item['id']: item for item in snap['identities']}
         self.assertEqual(by_id['alpha']['activity'], {'busy': True, 'doing': 'tool', 'tool': 'bash', 'since': 10.0,
-                                                      'turn_since': 5.0, 'tools': ['read', 'bash']})
+                                                      'turn_since': 5.0})
         self.assertEqual(by_id['alpha']['trigger'], {'type': 'message.sent', 'from': 'beta', 'stream': 'agent', 'job': 'job-1'})
         self.assertIsNone(by_id['beta']['activity'])
         self.assertIsNone(by_id['beta']['trigger'])
