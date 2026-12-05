@@ -621,7 +621,7 @@ def observe(root, ident, url, password, session=None):
 
 def prepare_native_context(directory, request, backend):
     """Publish prepared instructions before admitting a direct-provider prompt."""
-    if backend.get('mode') != 'opencode':
+    if backend.get('mode') != 'opencode' or request.get('context') is None:
         return
     from . import context
     packet = context.validate(request['context'])

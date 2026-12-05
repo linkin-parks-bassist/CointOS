@@ -53,6 +53,7 @@ class DirectContextTest(unittest.TestCase):
                 session = worker.native(url, password, 'session', {'title': 'Generated direct fixture',
                     'location': {'directory': temp}, 'agent': 'build'})['data']['id']
                 for text in ['First fixture turn.', 'Followup fixture turn.']:
+                    worker.prepare_native_context(root, {'text': text}, backend)
                     worker.native(url, password, f'session/{session}/prompt', {'text': text, 'resume': True})
                     worker.native(url, password, f'experimental/session/{session}/wait', {})
                 self.assertEqual(len(payloads), 2)
