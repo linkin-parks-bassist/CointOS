@@ -1,5 +1,6 @@
 """Station tool server: caller identity is bound by its configured bearer credential."""
 import errno
+import http.client
 import json
 import os
 from pathlib import Path
@@ -38,7 +39,7 @@ TOOLS = [
          {'streams':{'type':'array','items':{'type':'string'},'minItems':1},'type':{'type':'string'},'equals':{'type':'object'},
           'delivery_mode':{'type':'string','enum':['inject','queue']},'require_ack':{'type':'boolean'},'condition':{'type':'string'},'result_stream':{'type':'string'},'result_type':{'type':'string'},'evaluator_backend':{'type':'string'},'evaluator_station':{'type':'string'}},('streams',)),
     tool('unsubscribe_events','Disable your matching stream subscriptions. A job keeps its addressed parent-message inbox until completion.',{'streams':{'type':'array','items':{'type':'string'},'minItems':1},'type':{'type':'string'},'equals':{'type':'object'}},('streams',)),
-    tool('wait_for_events','Suspend this agent tool call until a matching event or addressed message is admitted to the same conversation. Optionally subscribe to multiple streams. Returns no content; no inference runs while waiting. Do not end a turn to simulate waiting. This does not complete an ephemeral job.',{'streams':{'type':'array','items':{'type':'string'}},'type':{'type':'string'},'equals':{'type':'object'},'id':{'type':'string'}}),
+    tool('wait_for_events','Suspend this agent tool call until a matching event or addressed message is admitted to the same conversation. Optionally subscribe to multiple streams and send parent_message to your immediate parent explaining the wait. Returns no content; no inference runs while waiting. Do not end a turn to simulate waiting. This does not complete an ephemeral job.',{'streams':{'type':'array','items':{'type':'string'}},'type':{'type':'string'},'equals':{'type':'object'},'id':{'type':'string'},'parent_message':{'type':'string'}}),
     tool('refresh_context','Save durable knowledge and the remaining plan first. Request a fresh context for your own persistent identity with a handoff describing the next step and tree addresses. Call this last, then end your turn. CointOS waits for the turn to settle, refreshes the session and automatically continues from the handoff. Reuse id and handoff on retry.',{'handoff':{'type':'string'},'id':{'type':'string'}},('handoff','id')),
     tool('complete_job','Finish your own assigned CointOS job and deliver the verified result through its lifecycle stream. This ends the job and revokes its tools.',{'result':{'type':'string'},'id':{'type':'string'}},('result',)),
     tool('list_streams', 'List existing streams within this identity’s publication grants.', {}),
@@ -116,14 +117,18 @@ def _token():
 
 
 def _call_with_connect_retry(url, token, action, arguments, *, timeout):
-    """Retry a refused connection, before a request could reach the server."""
+    """Reconnect before admission, or replay a durable message operation."""
     deadline = time.monotonic() + min(timeout, 10)
     delay = 0.25
     while True:
         try:
             return call(url, token, action, arguments, timeout=timeout)
-        except urllib.error.URLError as error:
-            if getattr(error.reason, 'errno', None) != errno.ECONNREFUSED or time.monotonic() + delay > deadline:
+        except (OSError, http.client.RemoteDisconnected) as error:
+            refused = isinstance(error, urllib.error.URLError) and getattr(error.reason, 'errno', None) == errno.ECONNREFUSED
+            replayable = action == 'tools/send_message' and bool(arguments.get('id')) and (
+                isinstance(error, (ConnectionError, http.client.RemoteDisconnected)) or
+                isinstance(error, urllib.error.URLError) and isinstance(error.reason, (ConnectionError, http.client.RemoteDisconnected)))
+            if not (refused or replayable) or time.monotonic() + delay > deadline:
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 1)
@@ -153,7 +158,7 @@ def respond(request, token=None):
         else:
             return {'isError': True, 'content': [{'type': 'text', 'text': 'tool arguments must be an object'}]}
         waiting=parameters['name']=='wait_for_events'
-        if waiting:
+        if waiting or parameters['name']=='send_message':
             arguments.setdefault('id',uuid.uuid4().hex)
         try:
             call_timeout = None if waiting else float(os.environ.get('COINTOS_TIMEOUT', '120'))

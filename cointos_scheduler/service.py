@@ -16,7 +16,7 @@ import time
 from aiohttp import web
 from . import admission, context, history, model, scheduler, snapshot_manager, store, injection
 
-from . import privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity
+from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity
 
 RETIRE_TIMEOUT_SECONDS = 3.0
 
@@ -109,17 +109,20 @@ def ensure_worker(service, instance):
         return
     if instance.get('configuration_error') or backend_error(service, instance) or instance.get('backend_signature') != backend_signature(service['config']['backends'][instance['backend']]):
         return
-    backoff = service.setdefault('worker_backoff', {})
+    recovery = instance.get('worker_recovery') or {}
+    if recovery.get('blocked'):
+        return
     child = service.setdefault('children', {}).get(instance['id'])
     child_alive = child is not None and child.poll() is None
     if child_alive or process_alive(instance.get('pid'), instance.get('process_started')):
-        entry = backoff.get(instance['id'])
-        if entry and time.monotonic() >= entry.get('stable_at', 0):
-            backoff.pop(instance['id'], None)
+        if recovery and time.time() >= recovery.get('stable_at', float('inf')):
+            with store.transaction(service['root']) as db:
+                current = store.require(db, 'instances', instance['id'])
+                if current.get('worker_recovery') == recovery:
+                    worker_recovery.healthy(db, current)
         watch_worker(service,instance['id'],child.pid if child_alive else instance['pid'])
         return
-    pending_backoff = backoff.get(instance['id'])
-    if pending_backoff and time.monotonic() < pending_backoff['retry_at']:
+    if time.time() < recovery.get('retry_at', 0):
         return
     if instance.get('inference_blocked'):
         return
@@ -141,6 +144,11 @@ def ensure_worker(service, instance):
     with log_path.open('ab') as log:
         service['children'][instance['id']] = subprocess.Popen([sys.executable, '-m', 'cointos_scheduler.worker', '--root', str(service['root']), '--id', instance['id']],
                          env=env, stdout=log, stderr=log, start_new_session=True)
+        if recovery:
+            with store.transaction(service['root']) as db:
+                current = store.require(db, 'instances', instance['id'])
+                if current.get('worker_recovery') == recovery:
+                    worker_recovery.started(db, current, service['config'])
         watch_worker(service,instance['id'],service['children'][instance['id']].pid)
 
 
@@ -506,6 +514,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                 instance['state'] = 'paused'
             elif action == 'resume':
                 instance.pop('inference_blocked', None)
+                instance.pop('worker_recovery', None)
                 release_exhaustion_hold=previous_state=='paused' and instance.get('exhausted')
                 if not release_exhaustion_hold and (instance['state'] in ('exhausted','complete') or instance.get('exhausted')):
                     raise ValueError('instance is exhausted; respawn a new instance')
@@ -1837,19 +1846,9 @@ async def reconcile_death(service,ident,pid):
                 if request['instance']==ident and request['state']=='running':
                     request.update(state='interrupted',recovery=True);store.put(db,'requests',request['id'],request)
                     store.emit(db,ident,'request.interrupted',{'id':request['id'],'reason':'worker-exit'})
-            backoff=service.setdefault('worker_backoff',{})
-            failures=backoff.get(ident,{}).get('failures',0)+1
-            stable_window=max(1.0, float(service['config'].get('poll_seconds', 0.1)) * 5)
-            if current.get('pid')!=pid:
-                delay=_retry_delay(service['config'],failures)
-                backoff[ident]={'failures':failures,'retry_at':time.monotonic()+delay,'stable_at':time.monotonic()+delay+stable_window}
-                store.emit(db,ident,'daemon.failed',{'reason':'worker-exited-before-registration','retry_after':delay})
-            elif failures>=2:
-                delay=_retry_delay(service['config'],failures-1)
-                backoff[ident]={'failures':failures,'retry_at':time.monotonic()+delay,'stable_at':time.monotonic()+delay+stable_window}
-                store.emit(db,ident,'daemon.failed',{'reason':'worker-crash-loop','retry_after':delay})
-            else:
-                backoff[ident]={'failures':failures,'retry_at':0.0,'stable_at':time.monotonic()+stable_window}
+            failures=(current.get('worker_recovery') or {}).get('failures',0)+1
+            delay=_retry_delay(service['config'],failures-1) if failures>1 else 0.0
+            worker_recovery.failed(db,current,service['config'],component='worker',delay=delay)
             store.put(db,'instances',ident,current)
             store.emit(db,ident,'daemon.died',{'pid':pid,'session':current['session']})
     ensure_worker(service,current)
@@ -1991,6 +1990,12 @@ def application(root, config, url):
     root = store.initialize(root)
     migrate_local_only(root)
     config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, 'max_concurrent_local': 4, **config}
+    limit = config.get('worker_crash_limit', 3)
+    if type(limit) is not int or limit < 1:
+        raise ValueError('worker_crash_limit must be a positive integer')
+    stable = config.get('worker_stable_seconds', 60.0)
+    if type(stable) not in (int, float) or not math.isfinite(stable) or stable <= 0:
+        raise ValueError('worker_stable_seconds must be finite and positive')
     if 'external_client_weight' in config:
         scheduler.validate(0, config['external_client_weight'])
     from cointos_router.policy import REMOVED_PROVIDERS, backend_provider
@@ -2009,7 +2014,7 @@ def application(root, config, url):
         root / 'snapshots' / 'disk',
         budget_bytes=int(config.get('snapshot_ram_budget_bytes', 256 * 1024 * 1024)),
     )
-    service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'worker_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set(),
+    service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set(),
                'throughput': throughput.Meter(config.get('throughput_tau_seconds', throughput.DEFAULT_TAU_SECONDS))}
     with contextlib.closing(store.connect(root)) as db:
         settings=store.get(db,'settings','scheduler')

@@ -32,7 +32,7 @@ LIFECYCLE_KINDS = frozenset({
     'instance.backend',
     'backend.fallback',
     'session.rotated',
-    'daemon.failed',
+    'daemon.failed', 'daemon.crash_loop',
     'daemon.died',
     'daemon.ready',
     'context.exhausted',

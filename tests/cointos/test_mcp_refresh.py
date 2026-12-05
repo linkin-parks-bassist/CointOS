@@ -31,7 +31,7 @@ class ToolRefresh(unittest.TestCase):
             self.assertEqual(len(mcp.respond({'method':'tools/list'})['tools']),1)
             self.assertEqual(len(mcp.respond({'method':'tools/list'})['tools']),2)
 
-    def test_tool_call_retries_refused_connection_but_not_ambiguous_disconnect(self):
+    def test_tool_call_retries_refused_connection_and_replays_durable_message(self):
         request = {'method': 'tools/call', 'params': {
             'name': 'send_message', 'arguments': {'to': 'generated', 'text': 'fixture'},
         }}
@@ -45,9 +45,15 @@ class ToolRefresh(unittest.TestCase):
             self.assertEqual(call.call_args_list[0], call.call_args_list[1])
         with (
             patch.dict(os.environ, {'COINTOS_URL': 'http://generated'}),
-            patch.object(mcp, 'call', side_effect=ConnectionResetError('connection reset')) as call,
+            patch.object(mcp, 'call', side_effect=[ConnectionResetError('connection reset'), {'accepted': True}]) as call,
+            patch.object(mcp.time, 'sleep'),
         ):
-            self.assertTrue(mcp.respond(request, 'token')['isError'])
+            self.assertFalse(mcp.respond(request, 'token').get('isError', False))
+            self.assertEqual(call.call_args_list[0],call.call_args_list[1])
+            self.assertTrue(call.call_args.args[3]['id'])
+        request['params']['name']='spawn_ephemeral'
+        with patch.dict(os.environ, {'COINTOS_URL':'http://generated'}),patch.object(mcp,'call',side_effect=ConnectionResetError('ambiguous')) as call:
+            self.assertTrue(mcp.respond(request,'token')['isError'])
             call.assert_called_once()
 
     def test_stdio_stops_watcher_on_eof_and_writes_atomic_lines(self):

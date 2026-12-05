@@ -213,7 +213,7 @@ LIFECYCLE_KINDS = frozenset({
     "instance.configuration",
     "instance.backend",
     "session.rotated",
-    "daemon.failed",
+    "daemon.failed", "daemon.crash_loop",
     "daemon.died",
     "daemon.ready",
     "context.exhausted",
@@ -3247,11 +3247,11 @@ class HealthSidecar:
         kind = payload.get("kind")
         if kind == "request.complete":
             self.check_kv_misses_now()
-        if kind in {"native.error", "inference.failed", "inference.stalled", "request.failed", "daemon.failed", "context.exhausted"}:
+        if kind in {"native.error", "inference.failed", "inference.stalled", "request.failed", "daemon.failed", "daemon.crash_loop", "context.exhausted"}:
             data = payload.get("data") or {}
             if not isinstance(data, dict):data = {}
             reason = data.get("reason")
-            if reason not in {"context_limit", "model_unavailable", "access_refused", "invalid_request", "inference_error", "no_native_progress"}:
+            if reason not in {"context_limit", "model_unavailable", "access_refused", "invalid_request", "inference_error", "no_native_progress", "worker_crash_loop"}:
                 reason = "native_failure"
             owner = str(payload.get("owner", "unknown"))
             # The worker watchdog cannot see that a long declared tool call is
@@ -3292,7 +3292,8 @@ class HealthSidecar:
                 self.emit("inference.failure", owner, SEVERITY_HIGH,
                           f"Native execution needs recovery ({kind}, {reason})",
                           {"runtime_revision": seq, "kind": kind, "reason": reason,
-                           **({'backend':data['backend']} if data.get('backend') else {})})
+                           **({'backend':data['backend']} if data.get('backend') else {}),
+                           **({k:data[k] for k in ('failures','limit') if type(data.get(k)) is int} if kind=='daemon.crash_loop' else {})})
         # Persist only after handling: a failed dispatch is replayed on reconnect.
         with self._lock:
             self._state["runtime_cursor"] = seq

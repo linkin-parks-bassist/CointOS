@@ -1493,16 +1493,29 @@ async def suspended_tool(request, service, actor, name, body):
 
 async def wait_for_admission(service, actor, body, observed):
     """Suspend the tool until an event is actually in the native session."""
+    message = body.get('parent_message')
+    if message is not None and not isinstance(message, str):
+        raise ValueError('parent_message must be a string')
     operation='wait:'+actor['execution']+':'+str(body.get('id') or secrets.token_hex(16))
     with dbs.transaction(service['root']) as db:
         waiting=dbs.get(db,'tool_waits',operation)
+        if waiting is not None and waiting.get('parent_message') != message:
+            raise ValueError('wait ID reused with a different parent_message')
         if waiting is None:
-            waiting={'id':operation,'after':observed['revision'],
+            job = dbs.get(db, 'ephemera', actor['execution']) if actor.get('ephemeral') else None
+            parent = (job.get('parent_job') or job.get('parent')) if job else None
+            if parent in ('__interactive__', '__standalone__'):
+                parent = None
+            waiting={'parent_message':message, 'parent':parent, 'id':operation,'after':observed['revision'],
                      'admitted':[r['id'] for r in observed['requests'] if r['state']!='queued']}
             dbs.put(db,'tool_waits',operation,waiting)
     if waiting.get('complete'):return None
     await execution_state.control(service,actor['execution'],'wait',operation,runtime,
                                   after_requests=waiting['admitted'])
+    if waiting.get('parent') and message is not None:
+        publish(service, {'id':operation+':parent-message', 'stream':'agent.messages',
+            'type':'message.sent', 'payload':{'to':waiting['parent'], 'text':message,
+                'waiting':True}}, actor['execution'])
     async def ready():
         status=await execution_state.snapshot(service,actor['execution'],runtime)
         if status['phase'] in ('stopped','deleted','complete','cancelled','exhausted','failed'):

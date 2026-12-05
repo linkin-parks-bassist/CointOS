@@ -69,6 +69,35 @@ class WaitTransport(unittest.TestCase):
             self.assertIsNone(call.call_args.kwargs['timeout'])
             self.assertTrue(call.call_args.args[3]['id'])
 
+class WaitParentMessage(unittest.IsolatedAsyncioTestCase):
+    async def test_message_goes_once_to_immediate_parent_after_wait_is_armed(self):
+        for parent_job in (None,'direct-parent'):
+            with tempfile.TemporaryDirectory() as directory:
+                state={'root':storage.initialize(directory),'config':{}}
+                actor={'execution':'child','ephemeral':True}
+                with storage.transaction(state['root']) as db:
+                    storage.put(db,'streams','agent.messages',{'id':'agent.messages'})
+                    storage.put(db,'ephemera','child',{'id':'child','parent':'root',
+                        **({'parent_job':parent_job} if parent_job else {})})
+                body={'id':'same-call','parent_message':'Waiting for the build result.'}
+                observed={'revision':4,'requests':[]}
+                async def arm(*args,**kwargs):
+                    with storage.connect(state['root']) as db:
+                        self.assertEqual(len(storage.events(db,'agent.messages')),0)
+                with patch.object(service.execution_state,'control',new=AsyncMock(side_effect=arm)), patch.object(
+                    service.execution_state,'snapshot',new=AsyncMock(return_value={
+                        'phase':'running','requests':[{'id':'new','state':'running','admitted_at':1}]})):
+                    await service.wait_for_admission(state,actor,body,observed)
+                    await service.wait_for_admission(state,actor,body,observed)
+                with storage.connect(state['root']) as db:
+                    events=storage.events(db,'agent.messages')
+                self.assertEqual(len(events),1)
+                self.assertEqual(events[0]['payload']['to'],parent_job or 'root')
+                self.assertEqual(events[0]['publisher'],'child')
+                self.assertEqual(events[0]['payload']['text'],body['parent_message'])
+                with self.assertRaisesRegex(ValueError,'different parent_message'):
+                    await service.wait_for_admission(state,actor,{**body,'parent_message':'changed'},observed)
+
 class WaitShutdown(unittest.IsolatedAsyncioTestCase):
     async def test_http_shutdown_releases_reader_without_erasing_durable_wait(self):
         import time

@@ -96,3 +96,22 @@ def test_failed_notification_keeps_event_eligible_for_replay(tmp_path):
   agent.handle_runtime_event(final)
   assert notify.call_count==2
  assert agent._state['runtime_cursor']==2
+
+
+def test_crash_loop_reaches_sidecar_once_with_retry_counts(tmp_path):
+ agent=sidecar(tmp_path)
+ event={'seq':31,'kind':'daemon.crash_loop','owner':'child','data':{
+  'reason':'worker_crash_loop','failures':3,'limit':3,'retrying':False,'error':'PRIVATE-CANARY'}}
+ with patch.object(agent,'emit') as emit,patch.object(health,'send_telegram') as notify:
+  agent.handle_runtime_event(event)
+  agent.handle_runtime_event(event)
+  emit.assert_called_once()
+  details=emit.call_args.args[4]
+  assert details['kind']=='daemon.crash_loop'
+  assert details['failures']==details['limit']==3
+  assert 'PRIVATE-CANARY' not in repr(emit.call_args)
+  notify.assert_not_called()
+ restarted=sidecar(tmp_path)
+ with patch.object(restarted,'emit') as emit:
+  restarted.handle_runtime_event(event)
+  emit.assert_not_called()

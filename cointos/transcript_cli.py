@@ -43,7 +43,8 @@ def _normalize_part(part) -> dict | None:
             'status': str(state.get('status') or part.get('status') or ''),
             'title': state.get('title') or part.get('title'),
             'input': state.get('input') if 'input' in state else part.get('input', part.get('args')),
-            'output': state.get('output') if 'output' in state else part.get('output', part.get('result')),
+            'output': (state['output'] if 'output' in state else state['content'] if 'content' in state
+                       else part.get('output', part.get('result'))),
             'error': state.get('error') if 'error' in state else part.get('error'),
         }
     if kind in ('tool-result', 'tool_result'):

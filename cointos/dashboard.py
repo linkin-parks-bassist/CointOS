@@ -1191,7 +1191,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, rate: inst };
     if (lp === 'prefill') return { label: 'Prefilling', tone: 'live', pulse: true, detail: isNum(x.prompt_tokens) ? fmtCompact(x.prompt_tokens) + ' token prompt' : '' };
     if (lp === 'queued') return { label: 'Waiting for GPU', tone: 'live' };
-    if (p === 'running' || lp === 'active') return { label: 'Running', tone: 'live', pulse: true };
+    if (p === 'running' || lp === 'active' || (s.activity && s.activity.busy)) return { label: 'Running', tone: 'live', pulse: true };
     if (p === 'queued') return { label: 'Queued', tone: 'live' };
     if (p === 'idle') return { label: 'Idle', tone: 'idle', hollow: true };
     if (p === 'active') return { label: 'Open', tone: 'idle' };
@@ -1214,7 +1214,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return cell(stateEl(st), st.detail || fallback || '');
   }
   function isWorking(data, c) {
-    return c.actual_phase === 'running' || c.actual_phase === 'queued' || Boolean(liveOf(data, c.id));
+    return c.actual_phase === 'running' || c.actual_phase === 'queued' || Boolean(c.activity && c.activity.busy) || Boolean(liveOf(data, c.instance || c.id));
   }
   function isSession(c) { return c.actual_phase === 'active'; }
   function nameIndex(data) {
@@ -1246,9 +1246,14 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function renderSummary(data) {
     const parts = [];
     const ids = data.identities || [];
-    const busy = ids.filter((a) => a.actual_phase === 'running' || liveOf(data, a.instance));
+    const busy = ids.filter((a) => isWorking(data, a));
     if (busy.length) parts.push(busy.map((a) => (a.name || a.id) + ' ' + stateOf(data, a, a.instance).label.toLowerCase()).join(', '));
-    else if (ids.length) parts.push(ids.length === 1 ? 'Agent idle' : 'All ' + ids.length + ' agents idle');
+    else if (ids.length) {
+      const unknown = ids.filter((a) => a.actual_phase === 'unknown').length;
+      if (unknown) parts.push(plural(unknown, 'agent') + ' state unknown');
+      else if (ids.every((a) => a.actual_phase === 'idle')) parts.push(ids.length === 1 ? 'Agent idle' : 'All ' + ids.length + ' agents idle');
+      else parts.push('No agents working');
+    }
     const items = (data.children && data.children.items) || [];
     const working = items.filter((c) => isWorking(data, c)).length;
     if (working) parts.push(plural(working, 'job') + ' running');
@@ -1432,7 +1437,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const add = (kind, ref, inst) => {
       const live = liveOf(data, inst);
       const a = ref.activity && ref.activity.busy ? ref.activity : null;
-      if (live || a || ref.actual_phase === 'running' || ref.actual_phase === 'queued') items.push({ kind: kind, ref: ref, inst: inst, live: live, a: a });
+      if (isWorking(data, ref)) items.push({ kind: kind, ref: ref, inst: inst, live: live, a: a });
     };
     for (const a of data.identities || []) add('agent', a, a.instance);
     for (const c of (data.children && data.children.items) || []) add(isSession(c) ? 'session' : 'job', c, c.id);

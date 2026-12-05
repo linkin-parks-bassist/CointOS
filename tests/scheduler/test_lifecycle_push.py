@@ -143,7 +143,7 @@ class LifecyclePushTest(unittest.IsolatedAsyncioTestCase):
             'instance.complete',
             'instance.wait',
             'instance.configuration',
-            'daemon.failed',
+            'daemon.failed', 'daemon.crash_loop',
             'daemon.died',
             'daemon.ready',
             'context.exhausted',

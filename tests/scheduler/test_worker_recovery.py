@@ -139,7 +139,7 @@ class WorkerRecoveryTests(unittest.TestCase):
         else:
             os.environ['COINTOS_SCHEDULER_INSTANCE_TOKEN'] = self._old_tok
 
-    def test_daemon_boot_failure_retries_with_backoff_and_never_marks_failed(self):
+    def test_daemon_boot_failures_stop_at_the_crash_limit(self):
         root, inst = _setup_instance(self.root, 'boot-retry')
         _add_request(root, 'boot-retry', 'req-1', 'Do durable work')
 
@@ -171,17 +171,18 @@ class WorkerRecoveryTests(unittest.TestCase):
         with patch('cointos_scheduler.worker.launch', side_effect=fake_launch),              patch('cointos_scheduler.worker.native', side_effect=fake_native),              patch('cointos_scheduler.worker.observe', return_value=None):
             worker.work(root, 'boot-retry')
 
-        self.assertEqual(launch_calls, 4)
+        self.assertEqual(launch_calls, 3)
         with contextlib.closing(store.connect(root)) as db:
             final_inst = store.require(db, 'instances', 'boot-retry')
             final_req = store.require(db, 'requests', 'req-1')
             events = store.events(db, 'boot-retry')
-        self.assertEqual(final_inst['state'], 'idle')
-        self.assertNotIn('last_error', final_inst)
-        self.assertEqual(final_req['state'], 'complete')
+        self.assertEqual(final_inst['state'], 'failed')
+        self.assertTrue(final_inst['worker_recovery']['blocked'])
+        self.assertEqual(final_req['state'], 'queued')
+        self.assertEqual(len([e for e in events if e['kind']=='daemon.crash_loop']),1)
         failed_events = [e for e in events if e['kind'] == 'daemon.failed']
         self.assertEqual(len(failed_events), 3)
-        self.assertTrue(all(e['data'].get('retrying') is True for e in failed_events))
+        self.assertEqual([e['data']['retrying'] for e in failed_events],[True,True,False])
         # Paced exponential backoff: retry_in increases across failures.
         retries = [e['data']['retry_in'] for e in failed_events]
         self.assertLess(retries[0], retries[1])

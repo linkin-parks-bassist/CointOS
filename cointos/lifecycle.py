@@ -119,7 +119,7 @@ def materialize(db, record, publish):
         job_lifecycle.publish(db, job, 'inference.failed', publish,
                               {'runtime_revision': record['seq'], 'id': data.get('id'),
                                'reason': 'native_interruption', 'retrying': data.get('retrying', True)})
-    if job and kind in ('inference.failed', 'inference.stalled', 'request.failed', 'daemon.failed', 'native.error', 'backend.fallback'):
+    if job and kind in ('inference.failed', 'inference.stalled', 'request.failed', 'daemon.failed', 'daemon.crash_loop', 'native.error', 'backend.fallback'):
         job_lifecycle.publish(db, job, kind, publish, {'runtime_revision': record['seq'], **data})
     if job and kind in ('context.exhausted', 'daemon.died'):
         job_lifecycle.publish(db, job, 'exhausted' if kind == 'context.exhausted' else 'died', publish,
@@ -129,7 +129,7 @@ def materialize(db, record, publish):
 async def poll(service, api, publish):
     with dbs.transaction(service['root']) as db:
         ensure_subscriptions(db)
-    for kind in ('context.exhausted', 'daemon.died', 'request.complete', 'inference.failed', 'inference.stalled', 'request.failed', 'request.interrupted', 'daemon.failed', 'native.error', 'backend.fallback'):
+    for kind in ('context.exhausted', 'daemon.died', 'request.complete', 'inference.failed', 'inference.stalled', 'request.failed', 'request.interrupted', 'daemon.failed', 'daemon.crash_loop', 'native.error', 'backend.fallback'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             cursor = dbs.get(db, 'runtime_cursors', kind) or (
                 dbs.get(db, 'runtime_cursors', 'exhaustion') if kind == 'context.exhausted' else None) or {'after': 0}

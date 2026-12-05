@@ -22,7 +22,7 @@ import time
 import urllib.request
 import urllib.parse
 
-from . import confinement, processes, inference_health, native_events
+from . import worker_recovery, confinement, processes, inference_health, native_events
 from . import history as retained_history, store, model, privacy, lifecycle_push
 from .client import native_message_id as request_message_id, opencode as native
 
@@ -34,8 +34,8 @@ is genuinely needed, send an event message using the messaging tools instead.
 Inside execute, tools and search are already available as globals; do not import them.
 Discover tools with search({query: "what you need"}) inside execute. Read the returned
 signature and call its exact tool path with its declared fields. Do not guess names
-or argument shapes. Inspect each result: a completed execute may contain a refused
-operation, which is neither success nor permission to bypass a restriction.
+or argument shapes. Inspect each result: execute can finish while an individual
+tool call failed. Report the concrete fault and recover within the assigned scope.
 """
 
 
@@ -832,7 +832,7 @@ def work(root, ident):
         wake_version=wake_database.execute('PRAGMA data_version').fetchone()[0]
         with store.transaction(root) as db:
             instance = store.require(db, 'instances', ident)
-            if is_terminal_instance(instance):
+            if is_terminal_instance(instance) or (instance.get('worker_recovery') or {}).get('blocked'):
                 return
             if instance['state'] == 'failed':
                 instance['state'] = 'idle'
@@ -879,7 +879,9 @@ def work(root, ident):
                         current['state'] = 'idle'
                     current['last_error'] = str(error)
                     store.put(db, 'instances', ident, current)
-                    store.emit(db, ident, 'daemon.failed', {'error': str(error), 'retrying': True, 'retry_in': delay})
+                    blocked = worker_recovery.failed(db, current, config if 'config' in locals() else {}, component='native', delay=delay)
+                    store.emit(db, ident, 'daemon.failed', {'error': str(error), 'retrying': not blocked, 'retry_in': delay})
+                    if blocked:return
                     if inference_health.category(error) != 'inference_error':
                         for pending in store.instance_requests(db, ident, states=('queued', 'interrupted', 'failed')):
                             inference_health.failure(db, current, pending, error)
@@ -908,6 +910,7 @@ def work(root, ident):
                         current['state'] = 'idle'
                     current.pop('last_error', None)
                     current.update(server_url=server_url, server_pid=process.pid)
+                    worker_recovery.started(db, current, config)
                     store.put(db, 'instances', ident, current)
                     store.emit(db, ident, 'daemon.ready', {'pid': os.getpid(), 'session': instance['session']})
                 try:
@@ -948,7 +951,9 @@ def work(root, ident):
                             return
                         current['last_error'] = str(error)
                         store.put(db, 'instances', ident, current)
-                        store.emit(db, ident, 'daemon.failed', {'error': str(error), 'retrying': True, 'retry_in': delay})
+                        blocked = worker_recovery.failed(db, current, config, component='native', delay=delay)
+                        store.emit(db, ident, 'daemon.failed', {'error': str(error), 'retrying': not blocked, 'retry_in': delay})
+                        if blocked:return
                     if process.poll() is None:
                         processes.stop(process.pid, process=process)
                     if not _sleep_paced(root, ident, delay, poll_seconds):
@@ -1322,9 +1327,11 @@ def work(root, ident):
                         if not is_terminal_instance(current):
                             current['last_error'] = f'private OpenCode server exited with status {rc}'
                             store.put(db, 'instances', ident, current)
+                            blocked = worker_recovery.failed(db, current, config, component='native', delay=delay)
                             store.emit(db, ident, 'daemon.failed', {
-                                'error': current['last_error'], 'retrying': True, 'retry_in': delay
+                                'error': current['last_error'], 'retrying': not blocked, 'retry_in': delay
                             })
+                            if blocked:return
                             relaunch = True
             finally:
                 mcp_stop.set()

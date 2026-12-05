@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T00:01:24+00:00"
+revised_at: "2026-12-05T13:13:13+00:00"
 ---
 
 Event-layer ephemera use runtime lifetime:job and completion:explicit. A job spans conversations and native turns. Ordinary final assistant text neither sends a message nor completes the job. Legacy runtime jobs without explicit completion retain turn-completion behavior.
@@ -9,7 +9,9 @@ Use send_message(to=PARENT_ID,text=...) to converse with the actual parent named
 
 subscribe_events(streams=[...],type?,equals?) selects existing streams within the caller's grants. unsubscribe_events disables owned subscriptions and cancels pending deliveries, preserving admitted work. Recipient, lineage and locality restrictions still apply.
 
-wait_for_events(streams=[...],type?,equals?,id?) optionally subscribes and then BLOCKS the tool call without further model generation. Omitted streams retain existing subscriptions. A matching event or addressed parent message is admitted into the same native conversation before the call returns empty MCP content. The arriving event is ordinary context input, not returned controller state. Do not end a turn, poll, or send a waiting acknowledgement to simulate suspension. Both persistent identities and ephemera can suspend an active conversation this way. Ordinary persistent quiescence also remains event-wakeable.
+wait_for_events(streams=[...],type?,equals?,id?,parent_message?) optionally subscribes and then BLOCKS the tool call without further model generation. Omitted streams retain existing subscriptions. A matching event or addressed parent message is admitted into the same native conversation before the call returns empty MCP content. The arriving event is ordinary context input, not returned controller state. Do not end a turn, poll, or send a waiting acknowledgement to simulate suspension. Both persistent identities and ephemera can suspend an active conversation this way. Ordinary persistent quiescence also remains event-wakeable.
+
+`parent_message` optionally explains the wait to the immediate parent. After the scheduler arms the wait, CointOS publishes one ordinary addressed message under a stable per-wait operation ID, then suspends. Reattachment returns the same publication without duplicate delivery. A persistent identity without a parent simply waits. This message neither completes the job nor supplies a wake event to itself. Reusing a wait ID with different message text is an invalid replay.
 
 Each wait retains its per-call ID, admitted-input baseline and lifecycle cursor. Reattachment after disconnect/controller replacement follows that same wait. Shutdown cancels suspended HTTP operations before draining connections, preserving durable waits; the bridge reconnects with the same ID. Maintenance never fabricates an admission or wait completion. Merely queued input does not satisfy the barrier; queued delivery wakes a genuinely waiting native tool without interrupting ordinary work. Explicit holds remain authoritative and termination ends the wait. The HTTP bridge has no wait deadline. Pinned native MCP imposes a technical execution timer configured at its maximum; the scheduler's waiting gate prevents transport retries from consuming inference before a new native input, without requiring human resume.
 
