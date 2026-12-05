@@ -27,7 +27,7 @@ def _sse_chunk(content=None, finish=None, chunk_id='chatcmpl-scripted'):
     return ('data: ' + json.dumps(payload) + '\n\n').encode()
 
 
-class InferenceRecoveryTest(unittest.IsolatedAsyncioTestCase):
+class InferenceHTTPFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='inference-recovery-')
         self.addCleanup(self.directory.cleanup)
@@ -72,6 +72,7 @@ class InferenceRecoveryTest(unittest.IsolatedAsyncioTestCase):
             **extra,
         })
 
+class InferenceRecoveryTest(InferenceHTTPFixture):
     async def test_first_event_request_has_a_proper_prefix_without_recovery(self):
         received=[]
         async def upstream(request):

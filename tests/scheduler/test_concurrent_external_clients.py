@@ -168,6 +168,8 @@ class ConcurrentExternalClients(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(row["snapshots"])
 
         # Canonical pause hold gates both simultaneous clients and blocks reconfiguration.
+        # HTTP output can finish before the handler persists its final metrics.
+        await asyncio.gather(*tuple(self.app['service']['inference_tasks']))
         with store.transaction(self.state_dir) as db:
             telemetry = store.all_records(db, 'metrics')
         self.assertEqual(len(telemetry), 4)

@@ -26,7 +26,7 @@ def settings(service):
                 max(config.get('read_chunk_tokens',first.get('read_chunk_tokens',1024))*4,4096)),
             'slice_seconds':config['slice_seconds'],
             'max_concurrent_local':config.get('max_concurrent_local',4),
-            'available':bool(backends),'can_control':bool(backends)}
+            'available':True,'can_control':bool(backends)}
 
 
 def apply(service,body,*,persist=True):
@@ -105,6 +105,8 @@ def snapshot(service):
     by_owner={}
     for pool in service.get('pools',{}).values():
         for job in pool.values():
+            if job.get('request_metrics') is not None:
+                continue  # Request observations also cover direct upstream-scheduler forwarding.
             owner=job.get('owner')
             if not isinstance(owner,str) or not owner:continue
             state=job.get('native') if isinstance(job.get('native'),dict) else {}
@@ -127,6 +129,17 @@ def snapshot(service):
                   'active_decode_tps':active_decode_tps,'native_chunk_tps':chunk_tps}
             jobs.append(item)
             by_owner.setdefault(owner,[]).append(item)
+    for metric in service.get('request_metrics', {}).values():
+        live = metric['live']
+        phase = live['phase']
+        item = {'instance': metric['instance'], 'prompt_tokens': live['prompt_tokens'],
+                'generated_tokens': live['generated_tokens'], 'reading': phase == 'prefill',
+                'executing': phase != 'queued', 'decoding': phase == 'decode',
+                'prefill_tokens': live['prefill_tokens'], 'cache_tokens': live['cache_tokens'],
+                'kept_tokens': None, 'decode_seconds': None, 'active_decode_tps': None,
+                'native_chunk_tps': None, 'updated_at':live.get('updated_at')}
+        jobs.append(item)
+        by_owner.setdefault(metric['instance'], []).append(item)
     cached_perf=service.get('instance_performance') or {}
     usage_cache=service.get('instance_usage') or {}
     instances={}
@@ -136,18 +149,20 @@ def snapshot(service):
         perf=cached_perf.get(owner) if isinstance(cached_perf.get(owner),dict) else {}
         usage=usage_cache.get(owner) if isinstance(usage_cache.get(owner),dict) else {}
         active=bool(owner_jobs)
-        queued=sum(not j['prompt_tokens'] for j in owner_jobs)
-        running=sum(bool(j['prompt_tokens']) for j in owner_jobs)
+        queued=sum(not j.get('executing', bool(j['prompt_tokens'])) for j in owner_jobs)
+        running=len(owner_jobs)-queued
         reading=sum(bool(j['reading']) for j in owner_jobs)
-        prompt_tokens=sum(j['prompt_tokens'] for j in owner_jobs if j['prompt_tokens']) if running else None
-        generated_tokens=sum(j['generated_tokens'] for j in owner_jobs) if running else None
-        prefill_tokens=_sum_opt(j['prefill_tokens'] for j in owner_jobs if j['prefill_tokens']>0) if active else None
+        prompt_tokens=_sum_opt(j['prompt_tokens'] for j in owner_jobs) if running else None
+        generated_tokens=_sum_opt(j['generated_tokens'] for j in owner_jobs) if running else None
+        prefill_tokens=_sum_opt(j['prefill_tokens'] for j in owner_jobs if (j['prefill_tokens'] or 0)>0) if active else None
         cache_tokens=_sum_opt(j['cache_tokens'] for j in owner_jobs)
         kept_tokens=_sum_opt(j['kept_tokens'] for j in owner_jobs)
-        decode_seconds=_sum_opt(j['decode_seconds'] for j in owner_jobs if j['decode_seconds']>0)
+        decode_seconds=_sum_opt(j['decode_seconds'] for j in owner_jobs if (j['decode_seconds'] or 0)>0)
         active_decode_tps=(generated_tokens/decode_seconds) if (generated_tokens and decode_seconds and decode_seconds>0) else None
         chunk_rates=[j['native_chunk_tps'] for j in owner_jobs if j['native_chunk_tps'] is not None]
         instances[owner]={'active':active,'queued':queued,'running':running,'reading':reading,
+                          'executing':running,
+                          'decoding':sum(j.get('decoding',bool(j['generated_tokens']) and not j['reading']) for j in owner_jobs),
                           'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,
                           'prefill_tokens':prefill_tokens,'cache_tokens':cache_tokens,'kept_tokens':kept_tokens,
                           'decode_seconds':decode_seconds,'active_decode_tps':active_decode_tps,
@@ -159,8 +174,10 @@ def snapshot(service):
                           'last_prompt_tokens':_num(usage.get('prompt_tokens')),
                           'last_total_tokens':_num(usage.get('total_tokens')),
                           'last_usage_at':_num(usage.get('at')),
-                          'updated_at':_num(perf.get('updated_at'))}
-    weights={b['model']:b.get('weights_bytes') for b in service['config']['backends'].values() if b['mode']=='step' and b['location']=='local'}
+                          'updated_at':max((j['updated_at'] for j in owner_jobs if j.get('updated_at') is not None),
+                                           default=_num(perf.get('updated_at')))}
+    local_backends = {b['model']:b for b in service['config']['backends'].values() if b['location']=='local'}
+    weights={name:b.get('weights_bytes') for name,b in local_backends.items() if b['mode']=='step'}
     reserved=max((b.get('reserve_bytes',0) for b in service['config']['backends'].values() if b['location']=='local'),default=0)
     available=None
     try:
@@ -180,11 +197,14 @@ def snapshot(service):
             'uncached_prefill_tps':tracker_snap.get('uncached_prefill_tps'),
             'mtp_acceptance_pct':tracker_snap.get('mtp_acceptance_pct'),
             'last_switch':tracker_snap.get('last_switch'),
-            'queued':sum(not j['prompt_tokens'] for j in jobs),
-            'running':sum(bool(j['prompt_tokens']) for j in jobs),'prompt_tokens':sum(j['prompt_tokens'] for j in jobs),
-            'generated_tokens':sum(j['generated_tokens'] for j in jobs)},
+            'queued':sum(not j.get('executing',bool(j['prompt_tokens'])) for j in jobs),
+            'running':sum(j.get('executing',bool(j['prompt_tokens'])) for j in jobs),
+            'prompt_tokens':_sum_opt(j['prompt_tokens'] for j in jobs),
+            'generated_tokens':_sum_opt(j['generated_tokens'] for j in jobs)},
         'memory':{'available':available is not None,'headroom_bytes':None if available is None else available-sum(v or 0 for v in weights.values())-reserved,
             'server_used_bytes':None,'server_limit_bytes':None,
-            'models':[{'id':name,'weights_bytes':value,'memory_bytes':None,'weights_reclaimable':True} for name,value in weights.items()],
+            'models':[{'id':name,'weights_bytes':weights.get(name),'memory_bytes':None,
+                       'weights_reclaimable':True if b['mode']=='step' else None,
+                       'source':'native' if b['mode']=='step' else 'configured'} for name,b in local_backends.items()],
             'accounting':'OS MemAvailable minus configured file-backed model weights and host reserve; VRAM counters exclude shared/SVM memory.'},
         'requests':jobs}

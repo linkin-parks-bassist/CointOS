@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-04T07:34:40+00:00"
+revised_at: "2026-12-05T11:49:13+00:00"
 ---
 
-Live decode throughput is generated tokens per wall-clock second, smoothed as a continuous-time exponential moving average. It covers local native inference only, and one figure describes the whole GPU.
+Live decode throughput is generated tokens per wall-clock second, smoothed as a continuous-time exponential moving average. It covers measured local inference, and one figure describes the whole GPU.
 
-**Measurement.** `cointos_scheduler/throughput.py` keeps one accumulator per scheduler instance, keyed by job owner, the same key `/telemetry` instances use. The step loop in `cointos_scheduler/service.py` binds the running job's owner around `model.step`. Both native transports, `control_socket.call` and `native_http._request`, call `throughput.observe` with each streamed token frame's token count. Each frame decays the accumulator by exp(-Δt/τ) and adds its tokens, and the rate is accumulator/τ, so a steady r tok/s settles at r. τ is 3 s; the scheduler config key `throughput_tau_seconds` overrides it. Instances that share the GPU in time slices therefore sum to the GPU's real throughput. Summing each active agent's in-slice `active_decode_tps` instead reads about twice the real rate for two time-sliced agents. Hosted requests are not counted, and no native operation outside the step loop streams tokens.
+**Measurement.** `cointos_scheduler/throughput.py` keeps one accumulator per scheduler instance, keyed by job owner, the same key `/telemetry` instances use. The step loop in `cointos_scheduler/service.py` binds the running job's owner around `model.step`. Both native transports, `control_socket.call` and `native_http._request`, call `throughput.observe` with each streamed token frame's token count. Each frame decays the accumulator by exp(-Δt/τ) and adds its tokens, and the rate is accumulator/τ, so a steady r tok/s settles at r. τ is 3 s; the scheduler config key `throughput_tau_seconds` overrides it. Instances that share the GPU in time slices therefore sum to the GPU's real throughput. Summing each active agent's in-slice `active_decode_tps` instead reads about twice the real rate for two time-sliced agents. Hosted requests are not counted. Local request-mode forwarding also records the number of entries in each streamed choice's `logprobs.content` array. `metrics.py` parses numeric progress from SSE, and `service.py` feeds only newly observed token counts into the same meter. Text chunks are never treated as tokens; terminal usage totals do not produce a delayed rate spike. Configure an endpoint supporting this protocol with `body_defaults.logprobs:true` and `top_logprobs:0`. Gufo additionally supports `return_progress:true` for `prompt_progress` prefill counters. Request lifecycle observations cover both scheduler pools and direct `upstream_scheduler` forwarding and are removed in the handler's `finally` block.
 
 **Delivery.** Nothing polls for it. Authenticated `GET /telemetry/stream` on the scheduler is a server-sent event stream. It sends one frame on connect, then one whenever tokens arrive, coalesced to at most one per 100 ms, and comment keepalives every 15 s while idle. Each frame carries `tau_seconds`, the scheduler's `now`, and each instance's accumulated `tokens` and `at`. Readers decay that state to their own clock, so idle periods need no messages. `/telemetry` also reports the instantaneous `throughput` rates. `cointos/telemetry.py` projects them as `throughput` and `local_generation`, which is the total plus the count of instances above 0.05 tok/s.
 
@@ -14,7 +14,7 @@ Live decode throughput is generated tokens per wall-clock second, smoothed as a 
 Proof:
 
 ```bash
-COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest -q -p no:warnings tests/scheduler/test_throughput.py tests/cointos/test_dashboard_stream.py tests/cointos/test_dashboard_telemetry.py
+COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest -q -p no:warnings tests/scheduler/test_throughput.py tests/scheduler/test_request_telemetry.py tests/cointos/test_dashboard_stream.py tests/cointos/test_dashboard_telemetry.py
 ```
 
 These tests cover a steady rate, time-sliced sharing, decay without updates, token attribution across worker threads, stream push and authentication, the relay's whitelist and offline retry, and the telemetry projection.

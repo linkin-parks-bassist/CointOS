@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 from cointos_scheduler import client as runtime_client
 
-_INSTANCE_NUMS=('queued','running','reading','prompt_tokens','generated_tokens','prefill_tokens',
+_INSTANCE_NUMS=('queued','running','reading','executing','decoding','prompt_tokens','generated_tokens','prefill_tokens',
                 'cache_tokens','kept_tokens','decode_seconds','active_decode_tps','native_chunk_tps',
                 'live_ewma_tps','last_cache_tokens','last_kept_tokens','last_prefill_tokens','updated_at')
 
@@ -94,7 +94,7 @@ def memory(raw):
     raw=raw if isinstance(raw,dict) else {}
     return {'available':raw.get('available') is True,
         **{key:number(raw.get(key),signed=key=='headroom_bytes') for key in ('headroom_bytes','server_used_bytes','server_limit_bytes')},
-        'models':[{key:item.get(key) for key in ('id','weights_bytes','memory_bytes','weights_reclaimable')}
+        'models':[{key:item.get(key) for key in ('id','weights_bytes','memory_bytes','weights_reclaimable','source')}
                   for item in raw.get('models',[]) if isinstance(item,dict)],
         'accounting':'Runtime admission headroom; model weights and shared/SVM allocations differ from OS VRAM counters.'}
 

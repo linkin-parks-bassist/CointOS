@@ -965,6 +965,8 @@ async def dispatch_pool(service, name):
                     store.put(db, 'inference', job['id'], record)
                 done = result['done']
             else:
+                if job.get('request_metrics') is not None:
+                    job['request_metrics']['live']['phase'] = 'active'
                 await model.forward(job['backend'], job['body'], job['emit'])
                 done = True
             if done:
@@ -1276,6 +1278,9 @@ async def inference(request, service):
     started_at = time.time()
     telemetry = metrics.new(ident, instance['id'], instance['backend'], backend['location'],
                             cache_identity=store.digest(scheduling_client))
+    request_metrics = backend['mode'] == 'request' and backend['location'] == 'local'
+    if request_metrics:
+        service.setdefault('request_metrics', {})[ident] = telemetry
     receipts=_ChunkReceipts(service['root'],ident) if privacy.diagnostics(instance) else None
     max_in_call_attempts = max(1, int(service['config'].get('inference_retry_attempts', 3)))
     local_attempt = 0
@@ -1297,7 +1302,12 @@ async def inference(request, service):
                     return []
                 return injection.pending(service, instance, started_at)
             async def emit(data):
+                before = telemetry['live']['stream_tokens']
                 metrics.observe(telemetry, data, time.time() - started_at)
+                if request_metrics:
+                    count = telemetry['live']['stream_tokens'] - before
+                    if count and service.get('throughput') is not None:
+                        service['throughput'].record(instance['id'], count)
                 terminal = phase['terminal']
                 for line in data.splitlines():
                     if line.startswith(b'data:'):
@@ -1326,6 +1336,7 @@ async def inference(request, service):
                         raise injection.ContextInjected(pending)
             try:
                 if backend['mode'] == 'request' and (backend.get('upstream_scheduler') or (backend['location'] == 'hosted' and not backend.get('pool'))):
+                    telemetry['live']['phase'] = 'active'
                     await model.forward(backend, body, emit)
                 else:
                     pool = pool_name(backend, instance['backend'])
@@ -1342,6 +1353,7 @@ async def inference(request, service):
                                             'anchor': bool(selected and selected.get('text') and selected['text'] in str(m.get('content','')))}
                                            for m in body.get('messages', [])],
                         'client':scheduling_client,
+                        'request_metrics': telemetry if request_metrics else None,
                         **scheduling_tier(service, instance),
                         'future': future, 'emit': emit, 'yield_check': yield_check, 'native': None}
                     await _await_generation(future, request)
@@ -1492,6 +1504,8 @@ async def inference(request, service):
                         await response.write_eof()
                 break
     finally:
+        if request_metrics:
+            service.get('request_metrics', {}).pop(ident, None)
         if active_pool is not None:
             _dequeue_job(service, active_pool, ident)
         if active_future is not None and not active_future.done():

@@ -56,7 +56,9 @@ def _summary(raw):
 def new(inference_id=None, instance=None, backend=None, location=None, *, cache_identity=None):
     return {'id': inference_id, 'instance': instance, 'backend': backend, 'location': location,
             'cache_identity': cache_identity,
-            'first_output_seconds': None, 'usage': dict.fromkeys(TOKENS), '_buffer': bytearray()}
+            'first_output_seconds': None, 'usage': dict.fromkeys(TOKENS), '_buffer': bytearray(),
+            'live': {'phase': 'queued', 'stream_tokens': 0, 'generated_tokens': None,
+                     'prompt_tokens': None, 'prefill_tokens': None, 'cache_tokens': None}}
 
 
 def _payload(metric, raw, elapsed):
@@ -66,6 +68,34 @@ def _payload(metric, raw, elapsed):
         return False
     if not isinstance(message, dict):
         return True
+
+    live = metric['live']
+    progress = message.get('prompt_progress')
+    if isinstance(progress, dict):
+        live['phase'] = 'prefill'
+        for target, source in (('prompt_tokens', 'total'), ('cache_tokens', 'cache'),
+                               ('prefill_tokens', 'processed')):
+            value = _integer(progress.get(source))
+            if value is not None:
+                live[target] = value
+        if live['prefill_tokens'] is not None and live['cache_tokens'] is not None:
+            live['prefill_tokens'] = max(0, live['prefill_tokens'] - live['cache_tokens'])
+    choices = message.get('choices')
+    for choice in choices if isinstance(choices, list) else []:
+        if not isinstance(choice, dict):
+            continue
+        part = choice.get('delta') or choice.get('message') or {}
+        if isinstance(part, dict) and any(part.get(key) for key in
+                ('content', 'reasoning', 'reasoning_content', 'tool_calls')):
+            live['phase'] = 'decode'
+        logprobs = choice.get('logprobs')
+        content = logprobs.get('content') if isinstance(logprobs, dict) else None
+        if isinstance(content, list) and content:
+            live['stream_tokens'] += len(content)
+            live['generated_tokens'] = live['stream_tokens']
+            live['phase'] = 'decode'
+    if isinstance(progress, dict) or live['phase'] == 'decode':
+        live['updated_at'] = time.time()
 
     if metric['first_output_seconds'] is None:
         choices = message.get('choices') or []
@@ -87,12 +117,16 @@ def _payload(metric, raw, elapsed):
         for target,source in [('native_decode_seconds','predicted_ms'),('native_prefill_seconds','prompt_ms')]:
             value=_number(timings.get(source))
             if value is not None:metric[target]=value/1000
+        value = _integer(timings.get('predicted_n'))
+        if value is not None:live['generated_tokens'] = value
     if not isinstance(usage, dict):
         return True
     for key in TOKENS[:-1]:
         value = _integer(usage.get(key))
         if value is not None:
             metric['usage'][key] = value
+            if key == 'prompt_tokens':live['prompt_tokens'] = value
+            if key == 'completion_tokens':live['generated_tokens'] = value
     details = usage.get('prompt_tokens_details') or {}
     cached = details.get('cached_tokens') if isinstance(details, dict) else None
     for value in (cached, usage.get('cached_prompt_tokens'), usage.get('cache_read_tokens')):

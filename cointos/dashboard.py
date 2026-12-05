@@ -1183,7 +1183,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function livePhase(x) {
     if (!x) return null;
     if (isNum(x.reading) && x.reading > 0) return 'prefill';
+    if (isNum(x.decoding) && x.decoding > 0) return 'decode';
     if (isNum(x.generated_tokens) && x.generated_tokens > 0) return 'decode';
+    if (isNum(x.executing)) return x.executing > 0 ? 'active' : 'queued';
     if (isNum(x.running) && x.running > 0) return 'prefill';
     if (isNum(x.queued) && x.queued > 0) return 'queued';
     return 'active';
@@ -1278,7 +1280,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     } else if (lanes.length) {
       const queued = phases.filter((p) => p === 'queued').length;
       const prefilling = phases.filter((p) => p === 'prefill').length;
-      sub = t('div', '', plural(lanes.length - queued, 'request') + ' on the GPU' + (prefilling ? ' · ' + prefilling + ' prefilling' : '') + (queued ? ' · ' + queued + ' waiting' : ''));
+      sub = t('div', '', plural(lanes.length - queued, 'local request') + ' in progress' + (prefilling ? ' · ' + prefilling + ' prefilling' : '') + (queued ? ' · ' + queued + ' waiting' : ''));
     } else {
       let latest = null;
       for (const s of Object.values(subj)) {
@@ -1316,13 +1318,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 
     const models = (mem.models || []).map((m) => {
       const r = el('div', 'kv');
-      r.append(el('span', '', 'Model'), t('b', '', (m.id || 'unknown') + ' · ' + fmtBytes(m.weights_bytes) +
+      r.append(el('span', '', m.source === 'configured' ? 'Configured model' : 'Model'), t('b', '', (m.id || 'unknown') + (isNum(m.weights_bytes) ? ' · ' + fmtBytes(m.weights_bytes) : '') +
         (m.weights_reclaimable === true ? ' reclaimable' : m.weights_reclaimable === false ? ' pinned' : '')));
       return r;
     });
     swap($('models'), models.length ? models : [t('div', 'kv muted', 'No resident model reported')]);
 
-    $('sched-v').textContent = sched.available
+    $('sched-v').textContent = sched.available && !sched.can_control ? 'Online · request mode' : sched.available
       ? 'decode chunk ' + fmtInt(sched.chunk_tokens) + ' · prefill batch ' + fmtInt(sched.read_chunk_tokens) + ' · slice ' + (isNum(sched.slice_seconds) ? sched.slice_seconds + ' s' : 'unavailable')
       : 'unavailable';
     $('sched-edit').style.visibility = canControl && sched.available && sched.can_control === true ? 'visible' : 'hidden';
