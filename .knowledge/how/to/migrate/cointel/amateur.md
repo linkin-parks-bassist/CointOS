@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T07:51:52+00:00"
+revised_at: "2026-12-05T03:09:42+00:00"
 ---
 
-Cointelamateur, Cointelprofessional and Cointelpersonal share profile cointel, with scheduler/CointOS on loopback4212/4222 and local QFN through Halogen. Amateur retains native session ses_6ee2597fef31a5297773c4dafe468bac, titled Cointelamateur. All live managed executions use the standard OpenCode 2.4.1 installation without version gates or retained old binaries, preserving execution/session IDs; native agents.build.system is verified to use the neutral runtime tool harness.
+Cointelamateur, Cointelprofessional and Cointelpersonal share profile cointel, with scheduler/CointOS on loopback 4212/4222. Their local bindings serve QFN through custom Gufo on loopback 8731. Amateur retains native session ses_6ee2597fef31a5297773c4dafe468bac, titled Cointelamateur. All live managed executions use the standard OpenCode 2.4.1 installation without version gates or retained old binaries, preserving execution/session IDs; native agents.build.system is verified to use the neutral runtime tool harness.
 
 Configuration, controller state, ownership records, migration targets and viewer_profile use cointel. Its scheduler and controller units and standalone inference start at boot with lingering. Workspace, knowledge-root and previous-transcript paths use the canonical shared store. Reverse transfer requires identity-scoped reconciliation. Tokens, ports, holds, inputs and native stores are retained. how/were/reminders/and/task/records/migrated.md owns reminder/task reconciliation; archives are preserved.
 
