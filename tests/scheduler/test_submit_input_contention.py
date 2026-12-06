@@ -87,6 +87,29 @@ class SubmitInputContention(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(store.get(db, 'requests', 'input'))
             self.assertEqual(svc['input_notices'], set())
 
+    async def test_existing_control_lock_preserves_a_stop_before_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(Path(tmp))
+            lock = asyncio.Lock()
+            svc = {'root': root, 'input_notices': set(), 'control_locks': {'actor': lock}}
+            with store.transaction(root) as db:
+                store.put(db, 'instances', 'actor',
+                          {'id': 'actor', 'state': 'idle', 'backend': 'local'})
+            await lock.acquire()
+            task = asyncio.create_task(service.submit_input_async(
+                svc, 'actor', {'id': 'input', 'text': 'test'}))
+            try:
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                with store.transaction(root) as db:
+                    store.put(db, 'instances', 'actor',
+                              {'id': 'actor', 'state': 'stopped', 'backend': 'local'})
+            finally:
+                lock.release()
+            with self.assertRaisesRegex(ValueError, 'stopped'):
+                await task
+            self.assertEqual(svc['input_notices'], set())
+
 
 if __name__ == '__main__':
     unittest.main()
