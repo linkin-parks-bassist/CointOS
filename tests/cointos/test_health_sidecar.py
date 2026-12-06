@@ -1233,6 +1233,40 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(len(emitted), 1)
             self.assertEqual(emitted[0][0][0], 'inference.failure')
 
+    def test_inference_stalled_without_declared_tool_timeout_remains_alertable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            now = time.time()
+            for event_type, at in (
+                ('session.tool.called', now - 306),
+                ('session.tool.progress', now - 83),
+            ):
+                conn.execute(
+                    'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                    ('inst_tool', 'output', json.dumps({'output': {
+                        'type': event_type, 'data': {'id': 'call_unbounded', 'input': {}},
+                    }}), at),
+                )
+            conn.commit()
+            conn.close()
+
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True, runtime_db=rt_db)
+            emitted = []
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))):
+                sidecar.handle_runtime_event({
+                    'seq': 3, 'kind': 'inference.stalled', 'owner': 'inst_tool',
+                    'data': {'id': 'job', 'backend': 'github-copilot/test',
+                             'reason': 'no_native_progress', 'seconds': 300},
+                })
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0][0][0], 'inference.failure')
+
     def test_psi_stall_delta_filters_spurious_initial_wakeup(self):
         baseline_txt = (
             'some avg10=0.00 avg60=0.00 avg300=0.00 total=575890505\n'
