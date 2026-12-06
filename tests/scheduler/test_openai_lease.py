@@ -15,7 +15,7 @@ from tests.scheduler.test_native_credential_retry import setup
 
 def credential(access='old-access', expires=1):
     return {'type': 'oauth', 'methodID': openai_lease.METHOD, 'access': access,
-            'refresh': 'single-use-grant', 'expires': expires, 'metadata': {'clientID': 'fixture'}}
+            'refresh': 'single-use-grant', 'expires': int(expires), 'metadata': {'clientID': 'fixture'}}
 
 
 def set_value(path, value):
@@ -54,7 +54,7 @@ def test_stale_refusal_uses_rotated_canonical_and_rejects_account_switch(tmp_pat
 
 
 @pytest.mark.slow
-def test_stock_opencode_concurrent_expiry_redeems_one_grant(tmp_path):
+def test_stock_opencode_concurrent_expiry_redeems_one_grant(tmp_path, monkeypatch):
     native = Path.home() / '.opencode/bin/opencode'
     if not native.is_file():
         pytest.skip('stock OpenCode unavailable')
@@ -78,7 +78,7 @@ def test_stock_opencode_concurrent_expiry_redeems_one_grant(tmp_path):
 import {writeFileSync} from 'node:fs';
 export default {id:'fixture-exchange',async setup(ctx) {
   await ctx.integration.transform(editor => {
-    const method=editor.method.list('openai').find(m=>m.id==='chatgpt-token-sharing');
+    const method={id:'chatgpt-token-sharing',type:'oauth',label:'Generated token sharing'};
     editor.method.update({integrationID:'openai',method,authorize:async()=>{throw Error('fixture')},
       refresh:async value=>{
         writeFileSync(process.env.EXCHANGE_RECEIPT,'redeemed',{flag:'wx'});
@@ -92,7 +92,7 @@ export default {id:'fixture-exchange',async setup(ctx) {
     wrapper.write_text("""#!/usr/bin/env python3
 import json, os, sys
 cfg=json.loads(os.environ['OPENCODE_CONFIG_CONTENT'])
-cfg['plugins'].insert(0, %r)
+cfg['plugins'][:0]=['-opencode.provider.chatgpt', %r]
 os.environ['OPENCODE_CONFIG_CONTENT']=json.dumps(cfg)
 os.environ['EXCHANGE_RECEIPT']=%r
 os.execv(%r,[%r,*sys.argv[1:]])
@@ -100,6 +100,14 @@ os.execv(%r,[%r,*sys.argv[1:]])
     wrapper.chmod(0o700)
     backend = {'mode': 'opencode', 'provider': 'openai', 'source_db': str(source)}
     config = {'opencode_discovery': {k.lower(): v for k, v in xdg.items()}}
+    resolve = openai_lease.resolve
+    def diagnose(executable, directory, env):
+        try:
+            return resolve(executable, directory, env)
+        except Exception as error:
+            logs = '\n'.join(p.read_text(errors='replace') for p in Path(xdg['XDG_DATA_HOME']).rglob('*.log'))
+            pytest.fail(str(error) + '\n'.join(line for line in logs.splitlines() if 'WARN' in line or 'ERROR' in line))
+    monkeypatch.setattr(openai_lease, 'resolve', diagnose)
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(openai_lease.access, backend, ident, config, str(wrapper)) for _ in range(2)]
         issued = [future.result() for future in futures]
@@ -146,6 +154,7 @@ def test_canonical_commit_updates_idle_worker_without_a_request(tmp_path):
         set_value(canonical, credential())
         with openai_lease.listener(tmp_path, backend, 'c1', config, '') as server, \
                 subprocess.Popen(['sleep', '30']) as process:
+            server.ready = True
             watcher = lifecycle_push.LifecycleWatcher(worker_db.parent, worker_db.name).start()
             dirty = watcher.subscribe()
             subscription = asyncio.create_task(openai_lease.propagate(backend, 'c1', worker_db, process, server))
@@ -170,3 +179,92 @@ def test_canonical_commit_updates_idle_worker_without_a_request(tmp_path):
                 await asyncio.wait_for(subscription, timeout=5)
                 watcher.close()
     asyncio.run(verify())
+
+
+def test_bootstrap_seed_preserves_usable_access_until_plugin_ready(tmp_path):
+    _, canonical, worker_db, config = setup(tmp_path)
+    value = credential('bootstrap-access', time.time() * 1000 + 3_600_000)
+    set_value(canonical, value)
+    row = openai_lease.account(config['backends']['openai/fixture'])
+    openai_lease.seed(worker_db, row, ready=False)
+    saved = json.loads(discovery._credential_rows(worker_db, 'openai')[0]['value'])
+    assert saved['expires'] == value['expires']
+    assert saved['refresh'] == openai_lease.PLACEHOLDER
+    openai_lease.seed(worker_db, row)
+    assert json.loads(discovery._credential_rows(worker_db, 'openai')[0]['value'])['expires'] == 1
+
+
+@pytest.mark.slow
+def test_real_native_startup_resolves_before_and_after_access_hook(tmp_path, monkeypatch):
+    """Provider startup may resolve credentials before configured plugins load."""
+    from cointos_scheduler import store, worker, processes
+
+    native = Path.home() / '.opencode/bin/opencode'
+    if not native.is_file():
+        pytest.skip('stock OpenCode unavailable')
+    root, canonical, worker_db, config = setup(tmp_path)
+    worker_db.unlink()  # Exercise first launch and stock schema initialization.
+    set_value(canonical, credential('bootstrap-access', time.time() * 1000 + 3_600_000))
+    config['opencode_binary'] = str(native)
+    config['backends']['openai/fixture'].update(model='gpt-6.1-sol', provider_config={
+        'settings': {'baseURL': 'http://127.0.0.1:1', 'retry': 0}})
+    with store.connect(root) as db:
+        instance = store.require(db, 'instances', 'child')
+    instance.pop('session')
+    directory = worker_db.parents[2]
+    worker.prepare_native_context(directory, {'context': {'version': 1, 'instructions': ''}}, config['backends']['openai/fixture'])
+    receipt = tmp_path / 'hook-result'
+    before, after = tmp_path / 'before', tmp_path / 'after'
+    for package in (before, after):
+        package.mkdir()
+        (package / 'package.json').write_text('{"type":"module"}')
+    before_receipt = tmp_path / 'bootstrap-result'
+    (before / 'index.mjs').write_text("""
+import {writeFileSync} from 'node:fs';
+export default {id:'fixture-before-access-hook',async setup(ctx) {
+  await ctx.integration.transform(editor=>{
+    const method=editor.method.list('openai').find(m=>m.id==='chatgpt-token-sharing');
+    editor.method.update({integrationID:'openai',method,
+      authorize:async()=>{throw Error('fixture')},
+      refresh:async()=>{throw Error('Placeholder reached native refresh before access hook')}});
+  });
+  const connection=await ctx.integration.connection.active('openai');
+  const value=await ctx.integration.connection.resolve(connection);
+  if(value.access!=='bootstrap-access' || value.expires<=Date.now()) throw Error('Unusable startup access');
+  writeFileSync(%s,'ok');
+}};
+""" % json.dumps(str(before_receipt)))
+    (after / 'index.mjs').write_text("""
+import {writeFileSync} from 'node:fs';
+export default {id:'fixture-after-access-hook',async setup(ctx) {
+  await ctx.session.hook('context', async()=>{
+  const connection=await ctx.integration.connection.active('openai');
+  const value=await ctx.integration.connection.resolve(connection);
+  if(value.access!=='bootstrap-access' || value.expires!==1 || value.refresh!=='cointos-managed-access-only')
+    throw Error('Access hook did not resolve through parent');
+  writeFileSync(%s,'ok');
+  throw Error('Generated fixture finished before inference');
+  });
+}};
+""" % json.dumps(str(receipt)))
+    settings = worker.settings
+    def ordered(*args, **kwargs):
+        result = settings(*args, **kwargs)
+        result['plugins'] = [str(before), *result['plugins'], str(after)]
+        return result
+    monkeypatch.setattr(worker, 'settings', ordered)
+    process, url, _ = worker.launch(directory, instance, config, 'http://fixture', 'fixture')
+    try:
+        session = worker.native(url, 'fixture', 'session', {'title': 'Generated access-hook fixture'}, timeout=20)['data']['id']
+        worker.native(url, 'fixture', f'session/{session}/prompt', {'text': 'Generated fixture.', 'resume': True}, timeout=20)
+        worker.native(url, 'fixture', f'experimental/session/{session}/wait', {}, timeout=25)
+        if not receipt.exists():
+            pytest.fail(json.dumps(([p for p in worker.native(url, 'fixture', 'plugin')['data']
+                                    if not p['id'].startswith('opencode.')], worker.history(url, 'fixture', session))))
+        assert receipt.read_text() == 'ok'
+        assert before_receipt.read_text() == 'ok'
+        assert process.lease_server.ready
+        assert process.lease_server.last_issued == 'bootstrap-access'
+        assert json.loads(openai_lease.account(config['backends']['openai/fixture'])['value'])['refresh'] == 'single-use-grant'
+    finally:
+        processes.stop(process.pid, process=process)

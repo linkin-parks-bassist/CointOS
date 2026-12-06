@@ -18,6 +18,7 @@ import select
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import urllib.parse
@@ -333,7 +334,18 @@ def launch(directory, instance, config, url, credential):
         if prior.get('provider') == 'openai' and prior.get('id') != row['id']:
             raise ValueError('Selected OpenAI credential changed')
         db_path = directory / 'data/opencode/opencode.db'
-        openai_lease.seed(db_path, row)
+        # Built-in provider startup runs before configured plugins. Give it
+        # usable access until our plugin replaces the native refresh method.
+        bootstrap = openai_lease.access(backend, row['id'], config, executable)
+        if not db_path.exists():
+            with tempfile.TemporaryDirectory(prefix='cointos-native-bootstrap-') as tmp:
+                clean_env = {**env, 'OPENCODE_CONFIG': str(Path(tmp) / 'opencode.json'),
+                             'OPENCODE_CONFIG_CONTENT': '{}', 'XDG_CONFIG_HOME': tmp}
+                Path(clean_env['OPENCODE_CONFIG']).write_text('{}')
+                subprocess.run([executable, '--standalone', 'models'], cwd=tmp, env=clean_env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45, check=True)
+        row = {**row, 'value': json.dumps(bootstrap)}
+        openai_lease.seed(db_path, row, ready=False)
         env.update(COINTOS_OPENAI_LEASE_ID=row['id'],
                    COINTOS_OPENAI_LEASE_DIR='/state' if station.get('sandbox') else str(directory))
     base_command = [executable, 'serve', '--hostname', '127.0.0.1', '--port', '0']
@@ -693,7 +705,6 @@ def _setup_native_session(root, ident, instance, server_url, password, config=No
                 row = openai_lease.account(backend)
                 if not row or row['id'] != lease_id:
                     raise ValueError('Selected OpenAI credential changed')
-                openai_lease.seed(worker_db, row)
                 sync = {'id': lease_id, 'source_db': backend['source_db'], 'provider': 'openai'}
             else:
                 sync = discovery.credential_baseline(backend['source_db'], backend['provider'])

@@ -5,6 +5,8 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import socketserver
 import sqlite3
 import subprocess
@@ -12,10 +14,40 @@ import tempfile
 import threading
 import time
 
-from . import discovery, lifecycle_push
+from . import discovery, lifecycle_push, processes
+from .client import opencode as native
 
 METHOD = 'chatgpt-token-sharing'
 PLACEHOLDER = 'cointos-managed-access-only'
+
+
+def resolve(executable, directory, env):
+    """Dispatch a native command after provider/plugin activation, without inference."""
+    password = secrets.token_urlsafe(32)
+    log_path = Path(directory) / 'server.log'
+    with log_path.open('wb') as log:
+        process = subprocess.Popen([executable, 'serve', '--hostname', '127.0.0.1', '--port', '0'],
+                                   cwd=directory, env={**env, 'OPENCODE_PASSWORD': password},
+                                   stdout=log, stderr=log)
+    session = None
+    url = None
+    try:
+        deadline = time.monotonic() + 10
+        while process.poll() is None and time.monotonic() < deadline:
+            matches = re.findall(r'server listening on (http://127\.0\.0\.1:\d+)', log_path.read_text(errors='replace'))
+            if matches:
+                url = matches[-1]
+                break
+            time.sleep(.05)
+        if not url:
+            raise RuntimeError('Canonical credential resolver did not start')
+        session = native(url, password, 'session', {'title': 'Credential resolution'}, timeout=5)['data']['id']
+        native(url, password, f'session/{session}/command', {'name': 'cointos-resolve', 'text': ''}, timeout=35)
+    finally:
+        if session:
+            with contextlib.suppress(OSError, ValueError):
+                native(url, password, f'session/{session}', method='DELETE', timeout=3)
+        processes.stop(process.pid, process=process)
 
 
 def account(backend):
@@ -53,8 +85,7 @@ def access(backend, ident, config, executable):
                    'OPENCODE_CONFIG_PROJECT_DISABLE': '1', 'OPENCODE_CONFIG_CONTENT': json.dumps({
                        'plugins': [str(Path(__file__).with_name('credential_resolver'))]})}
             env.pop('OPENCODE_CONFIG', None)
-            subprocess.run([executable, '--standalone', 'models'], cwd=tmp, env=env, timeout=45,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            resolve(executable, tmp, env)
             if not receipt.exists():
                 raise RuntimeError('OpenCode could not resolve its selected login')
         value = selected()
@@ -77,7 +108,7 @@ def renew_rejected(backend, ident, previous_access, config, executable):
     return access(backend, ident, config, executable)['access'] != previous_access
 
 
-def seed(path, row):
+def seed(path, row, *, ready=True):
     """Replace even a newer local copy before native code can redeem its grant."""
     if not path.exists():
         return
@@ -91,7 +122,9 @@ def seed(path, row):
         value = json.loads(row['value'])
         # Native resolves through the parent at every use. A commit can race
         # delivery of the notification, so a worker row is never a cache hit.
-        value.update(refresh=PLACEHOLDER, expires=1)
+        value['refresh'] = PLACEHOLDER
+        if ready:
+            value['expires'] = 1
         fields = {**row, 'value': json.dumps(value)}
         columns = discovery._CREDENTIAL_COLUMNS
         db.execute('INSERT INTO credential (' + ','.join(columns) + ') VALUES (' +
@@ -108,10 +141,20 @@ def listener(directory, backend, ident, config, executable):
             pass
 
         def do_POST(self):
-            if self.path != '/':
+            if self.path not in ('/', '/ready'):
                 self.send_error(404)
                 return
             try:
+                if self.path == '/ready':
+                    with self.server.seed_lock:
+                        row = account(backend)
+                        if not row or row['id'] != ident:
+                            raise ValueError('Selected OpenAI credential changed')
+                        seed(directory / 'data/opencode/opencode.db', row)
+                        self.server.ready = True
+                    self.send_response(204)
+                    self.end_headers()
+                    return
                 value = access(backend, ident, config, executable)
                 self.server.last_issued = value['access']
                 value['expires'] = 1
@@ -137,6 +180,8 @@ def listener(directory, backend, ident, config, executable):
     try:
         server = Server(f'/proc/self/fd/{fd}/{path.name}', Handler)
         server.last_issued = None
+        server.ready = False
+        server.seed_lock = threading.Lock()
         path.chmod(0o600)
     finally:
         os.close(fd)
@@ -161,7 +206,8 @@ async def propagate(backend, ident, worker_db, process, server):
             try:
                 row = account(backend)
                 if row and row['id'] == ident and row['value'] != last_value:
-                    seed(worker_db, row)
+                    with server.seed_lock:
+                        seed(worker_db, row, ready=server.ready)
                     last_value = row['value']
             except (OSError, sqlite3.Error, ValueError, discovery.CredentialAccountMismatch):
                 last_value = None
