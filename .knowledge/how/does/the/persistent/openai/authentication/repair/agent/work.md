@@ -1,0 +1,16 @@
+---
+status: green
+revised_at: "2026-12-06T02:26:53+00:00"
+---
+
+The dedicated `openai-auth-keeper` identity owns recurring investigation of the exact native error `This ChatGPT sign-in has expired or was revoked. Connect again.` Its unsandboxed station uses the CointOS repository with all native and CointOS tools, ordinary OS-user access and the existing protected-directory boundaries. Local inference keeps the repair owner independent of the failed OpenAI login. Its personal knowledge tree survives idle periods and execution replacement.
+
+`scripts/install-auth-keeper` registers the station, identity, incident/status streams, acknowledged queued subscription and trusted plugin source through the existing administration APIs. It reads `templates/openai-auth-keeper.md` as the identity's initial standing instructions. It preserves an existing identity and source cursor on rerun; later persona changes require explicit reconciliation of the owning personal knowledge. No scheduler/controller restart or new background daemon is required in an editable installation.
+
+`cointos.openai_auth_source.poll` observes the ordinary OpenCode database and managed native databases. It reads only native message IDs, session IDs and update times for matching error fields. Prompt text, other message content and credentials are never emitted. Protected stores are skipped before opening them. A deployment timestamp excludes historical failures; newly discovered stores remain eligible for errors after that timestamp. Database/WAL signatures avoid unchanged queries. Per-database watermarks and boundary IDs drain batches without losing equal timestamps. Stable occurrence keys coalesce identical native records copied between stores. Cursor and event acceptance commit through the existing source authority.
+
+Each real occurrence is published on `system.openai-auth-errors` as `openai.sign_in_expired`, waking the same identity through ordinary retained execution and queue delivery. Acknowledged deliveries survive replacement. Further incidents queue for that owner; the watcher does not spawn competing repair agents. Source read failures publish `openai.auth_watch_failed` without hiding healthy databases.
+
+The standing brief treats recurrence as evidence against the sufficiency of earlier fixes. The agent must preserve evidence, trace every credential reader/writer and authority, maintain current hypotheses and deployment facts in knowledge, implement/test/commit/deploy repairs, preserve user holds and active sessions, then end its turn while remaining subscribed. Short probes and forced rotation are distinguished from natural long-interval acceptance. [[how/does/the/opencode/oauth/refresh/authority/work.md]] owns the underlying authentication implementation.
+
+The separate configured probe database labels generated incidents `verification:true`. Such a wake checks shell/KT access, records readiness on `system.openai-auth-repair.status` with type `auth_keeper.ready`, acknowledges delivery and returns idle without changing authentication. `tests/cointos/test_openai_auth_source.py` covers exact-error selection, privacy, cursor replay, new stores, native copies, WAL changes, protected roots, equal-timestamp pagination and partial database failure. Live installation and wake acceptance must be checked separately.

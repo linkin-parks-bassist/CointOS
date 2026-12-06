@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Install the persistent OpenAI repair identity and its native-error source."""
+import argparse
+from pathlib import Path
+import time
+
+from cointos_scheduler.client import call
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', default='cointel')
+    parser.add_argument('--url', default='http://127.0.0.1:4222')
+    parser.add_argument('--scheduler-url', default='http://127.0.0.1:4212')
+    args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[1]
+    home = Path.home()
+    token = (home / '.local/state/cointos' / args.profile / 'token').read_text().strip()
+    scheduler_token = (home / '.local/state/cointos-scheduler' / args.profile / 'token').read_text().strip()
+    def api(action, body=None):
+        return call(args.url, token, action, body, timeout=60)
+    ident = 'openai-auth-keeper'
+    stream = 'system.openai-auth-errors'
+    status = 'system.openai-auth-repair.status'
+    source_id = ident + '.native-errors'
+    api('stations', {'id': ident, 'directory': str(repo), 'knowledge_project': str(repo),
+                     'tools': ['*'], 'agent_tools': ['*']})
+    for name in (stream, status):
+        api('streams', {'id': name, 'delivery_mode': 'queue'})
+    existing = next((row for row in api('identities') if row['id'] == ident), None)
+    if existing is None:
+        existing = api('identities', {'id': ident, 'station': ident, 'backend': 'local',
+            'agent_tools': ['*'], 'publish': ['*'], 'subscribe': ['*'], 'compaction': True,
+            'event_delivery': 'queue', 'context': (repo / 'templates/openai-auth-keeper.md').read_text()})
+    api('subscriptions', {'id': ident + '.incidents', 'stream': stream,
+                          'target': ident, 'delivery_mode': 'queue', 'require_ack': True})
+    previous = next((row for row in api('sources') if row['id'] == source_id), None)
+    if previous is None:
+        execution = existing.get('instance')
+        if not execution:
+            raise RuntimeError('Identity creation did not return its execution')
+        observed = call(args.scheduler_url, scheduler_token, f'instances/{execution}/status')
+        station = observed['instance']['station']
+        source = {'id': source_id, 'owner': ident, 'kind': 'plugin', 'module': 'cointos.openai_auth_source',
+            'stream': stream, 'enabled': True, 'poll_seconds': 5,
+            'since_ms': int(time.time() * 1000),
+            'databases': [str(home / '.local/share/opencode2/opencode/opencode.db')],
+            'instance_roots': [str(home / '.local/state/cointos-scheduler' / args.profile / 'instances')],
+            'probe_database': str(home / '.local/state/cointos-auth-keeper' / args.profile / 'probe.sqlite3'),
+            'forbidden_roots': station.get('forbidden_roots', [])}
+        if 'filesystem_roots' in station:
+            source['read_roots'] = station['filesystem_roots']
+        api('sources', source)
+    print(f'Installed persistent identity {ident}; native-error source {source_id}; status stream {status}')
+
+
+if __name__ == '__main__':
+    main()
