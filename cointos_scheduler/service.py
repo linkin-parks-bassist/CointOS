@@ -318,7 +318,7 @@ def first_response_fallback(root, ident, config, request_id, error):
         return True
 
 
-def submit_input(service, instance_id, body):
+def _persist_input(service, instance_id, body):
     with contextlib.closing(store.connect(service['root'])) as db:
         if store.require(db,'instances',instance_id).get('driver')=='external':
             raise ValueError('external clients submit chat/completions directly')
@@ -340,7 +340,7 @@ def submit_input(service, instance_id, body):
         instance = store.require(db, 'instances', instance_id)
         old = store.replay(db, 'requests', ident, request)
         if old:
-            return old
+            return old, None
         expected_backend = body.get('expected_backend')
         if expected_backend is not None and instance['backend'] != expected_backend:
             raise ValueError('execution backend changed; retry admission against current status')
@@ -359,10 +359,29 @@ def submit_input(service, instance_id, body):
                 store.put(db,'instances',instance_id,instance)
         store.put(db, 'requests', ident, value)
         store.emit(db, instance_id, 'request.accepted', {'id': ident, 'mode': mode})
-    if mode == 'inject' or value.get('wakes_wait'):
-        service['input_notices'].add(instance_id)
-    ensure_worker(service, instance)
+    return value, instance
+
+
+def _finish_input(service, value, instance):
+    # Watch registration and worker spawning stay on the controller loop.
+    if instance is not None:
+        if value['mode'] == 'inject' or value.get('wakes_wait'):
+            service['input_notices'].add(instance['id'])
+        ensure_worker(service, instance)
     return value
+
+
+def submit_input(service, instance_id, body):
+    return _finish_input(service, *_persist_input(service, instance_id, body))
+
+
+async def submit_input_async(service, instance_id, body):
+    # Use the existing control authority's lock rather than racing a stop/rebind
+    # while SQLite waits for a worker's writer transaction.
+    lock = service.setdefault('control_locks', {}).setdefault(instance_id, asyncio.Lock())
+    async with lock:
+        value, instance = await asyncio.to_thread(_persist_input, service, instance_id, body)
+        return _finish_input(service, value, instance)
 
 
 # Python callers use the same admission function as HTTP.
@@ -1667,7 +1686,7 @@ async def handle(request):
             if parts[2] == 'configuration' and request.method == 'POST':
                 return web.json_response(configure(service, ident, body))
             if parts[2] == 'inputs' and request.method == 'POST':
-                return web.json_response(submit_input(service, ident, body))
+                return web.json_response(await submit_input_async(service, ident, body))
             if parts[2] == 'context' and request.method == 'GET':
                 with contextlib.closing(store.connect(service['root'])) as db:
                     return web.json_response(store.get(db, 'contexts', ident))

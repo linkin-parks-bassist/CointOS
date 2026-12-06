@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-11-30T08:35:42+11:00"
+revised_at: "2026-12-06T23:38:49+00:00"
 ---
 
 Runtime execution state remains authoritative in SQLite; responsiveness does not justify stale answers or invented success. GET /instances/ID/status reads an atomic durable snapshot independently of native export. It returns input lifecycle metadata rather than retained text/context/history, and omits imported native history from the instance projection. Explicit /requests and transcript/session-export reads retain content access. Native transcript/tool outcomes remain OpenCode's authority.
@@ -9,8 +9,10 @@ store.request_metadata projects retained JSON in SQLite before Python parsing or
 
 Active-turn admission uses store.queued_injections: an indexed, read-only query selecting only that instance's queued inject/wakes_wait requests in admission order. Quiet checks never acquire a writer or materialize completed history. Only native acceptance commits the running/admitted_at receipt under a write transaction. The requests_admission SQLite expression index covers instance/state. Active native-wait loops still check this query on poll_seconds; replacing that remaining polling with notifications is a separate architectural task. test_injection_read_contention verifies a quiet check completes while another writer is held, and that ordinary queued work, other identities and completed inputs are excluded while wakes_wait remains injectable.
 
+HTTP input admission moves its durable writer wait off-loop while retaining loop-affine worker/watch finalization: [[how/does/input/admission/remain/responsive/during/sqlite/contention.md]]. Other synchronous commands and finalization can still encounter contention.
+
 Unchanged backend maintenance is read-only, and backend-refresh preparation/finalization runs off the controller event loop. SQLite WAL handles can emit CLOSE_WRITE even for reads; treating every close as a commit creates self-wake loops. Idle-worker and lifecycle watchers retain read-only connections and compare PRAGMA data_version, so only actual commits trigger work. Subscribe-before-query and replay cursors preserve ordering.
 
-Diagnostic chunks use bounded ordered per-request batches: 25 ms, 8 KiB or 32 frames. Threshold enqueue does not await commit; backpressure applies at 64 KiB or 256 pending frames plus one inflight batch. Streaming does not commit every token/blank separator. Buffers drain before terminal/replay receipts and through error/cancellation. Transient storage failures retain order; permanent diagnostic failure cannot create a complete replay receipt. Cleanup releases inflight waiters even if diagnostics/metrics fail. Terminal state stays latched across separators; numeric metrics persist off-loop. Other synchronous commands remain vulnerable to contention.
+Diagnostic chunks use bounded ordered per-request batches: 25 ms, 8 KiB or 32 frames. Threshold enqueue does not await commit; backpressure applies at 64 KiB or 256 pending frames plus one inflight batch. Streaming does not commit every token/blank separator. Buffers drain before terminal/replay receipts and through error/cancellation. Transient storage failures retain order; permanent diagnostic failure cannot create a complete replay receipt. Cleanup releases inflight waiters even if diagnostics/metrics fail. Terminal state stays latched across separators; numeric metrics persist off-loop.
 
 Evidence: store.py, execution_status.py, worker.py, lifecycle_push.py and service.py; generated status, worker-recovery, lifecycle-push, batching, inference-recovery, admission-contention and metrics tests. Mechanism tests establish neither GPU throughput nor native cache-hit performance.
