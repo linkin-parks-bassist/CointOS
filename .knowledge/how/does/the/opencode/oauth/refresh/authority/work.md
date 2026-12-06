@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-06T02:19:35+00:00"
+revised_at: "2026-12-06T02:29:34+00:00"
 ---
 
 Managed OpenAI `chatgpt-token-sharing` workers obtain access-only credentials for the selected canonical OpenCode account. Stock OpenCode owns the rotating refresh grant and its native credential lock. Worker transcripts and sessions remain isolated. Other credential methods follow [[how/does/opencode/model/discovery/work.md]].
@@ -11,6 +11,6 @@ The native context plugin replaces the token-sharing refresh method. Its context
 
 When canonical access needs renewal, the parent launches a short-lived stock native server against the canonical data and lock locations, with an isolated configuration containing the credential resolver. An explicit `cointos-resolve` native command activates plugins and invokes `integration.connection.resolve` for the pinned account. It makes no model request. The temporary native session is deleted and the helper server is reaped. Running `models` with a resolver in plugin setup does not establish activation on official 2.4.5 and can exit without a renewal receipt.
 
-An active input can record renewal-needed before terminal provider failure. A refused access generation is invalidated only if canonical still contains that exact token; a newer generation is preserved. Changed access permits bounded retained-session recovery under existing holds and account constraints. Actual provider revocation requires account-holder authorization. Subscription allowance is separate.
+An active input can record renewal-needed before terminal provider failure. A refused access generation is invalidated only if canonical still contains that exact token; a newer generation is preserved. Changed access permits bounded retained-session recovery under existing holds and account constraints. Actual provider revocation requires account-holder authorization. Subscription allowance is separate. The dedicated [[how/does/the/persistent/openai/authentication/repair/agent/work.md|persistent repair owner]] observes exact native sign-in errors and retains investigation knowledge across recurrences.
 
 Evidence: `openai_lease.py`, the native context and credential resolver plugins, `worker.py`, and `tests/scheduler/test_openai_lease.py`. The real-native startup fixture checks usable bootstrap access before the hook and parent resolution afterward, then aborts before inference. Two concurrent native helpers redeem one generated grant using the stock lock; the exchange fixture disables the real ChatGPT plugin to prevent startup network exchanges. Idle commit propagation and refusal recovery are covered separately. Live acceptance renewed the real canonical grant, confirmed changed access and refresh tokens, received HTTP 200 from the account model catalog, and completed two generated GPT-6.1 Sol turns through the repaired worker. The follow-up used the parent resolver. Sustained hosted reliability remains separately qualified.

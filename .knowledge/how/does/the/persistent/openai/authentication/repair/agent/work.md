@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-06T02:26:53+00:00"
+revised_at: "2026-12-06T02:32:06+00:00"
 ---
 
 The dedicated `openai-auth-keeper` identity owns recurring investigation of the exact native error `This ChatGPT sign-in has expired or was revoked. Connect again.` Its unsandboxed station uses the CointOS repository with all native and CointOS tools, ordinary OS-user access and the existing protected-directory boundaries. Local inference keeps the repair owner independent of the failed OpenAI login. Its personal knowledge tree survives idle periods and execution replacement.
@@ -13,4 +13,4 @@ Each real occurrence is published on `system.openai-auth-errors` as `openai.sign
 
 The standing brief treats recurrence as evidence against the sufficiency of earlier fixes. The agent must preserve evidence, trace every credential reader/writer and authority, maintain current hypotheses and deployment facts in knowledge, implement/test/commit/deploy repairs, preserve user holds and active sessions, then end its turn while remaining subscribed. Short probes and forced rotation are distinguished from natural long-interval acceptance. [[how/does/the/opencode/oauth/refresh/authority/work.md]] owns the underlying authentication implementation.
 
-The separate configured probe database labels generated incidents `verification:true`. Such a wake checks shell/KT access, records readiness on `system.openai-auth-repair.status` with type `auth_keeper.ready`, acknowledges delivery and returns idle without changing authentication. `tests/cointos/test_openai_auth_source.py` covers exact-error selection, privacy, cursor replay, new stores, native copies, WAL changes, protected roots, equal-timestamp pagination and partial database failure. Live installation and wake acceptance must be checked separately.
+The separate configured probe database labels generated incidents `verification:true`. Such a wake checks shell/KT access, records readiness on `system.openai-auth-repair.status` with type `auth_keeper.ready`, acknowledges delivery and returns idle without changing authentication. `tests/cointos/test_openai_auth_source.py` covers exact-error selection, privacy, cursor replay, new stores, native copies, WAL changes, protected roots, equal-timestamp pagination and partial database failure. On the live profile, the source accepted one generated native error, delivered it once to the persistent identity, and received one `auth_keeper.ready` report confirming shell and KT access. The delivery was acknowledged and its request completed; the identity returned idle while remaining active/subscribed. Installer replay preserved the same resources and cursor. The next genuine recurrence is the agent's natural falsification check.
