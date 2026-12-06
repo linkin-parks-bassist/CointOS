@@ -381,6 +381,33 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(len(misses2), 1)
             self.assertEqual(misses2[0]['uncached_tokens'], 46800)
 
+    def test_kv_cache_miss_distinguishes_prompt_growth_from_prefix_loss(self):
+        for cached, expected in ((18915, False), (18908, False),
+                                 (10724, False), (10723, True), (0, True)):
+            with self.subTest(cached=cached), tempfile.TemporaryDirectory() as tmp:
+                db_path = Path(tmp) / 'state.sqlite3'
+                with sqlite3.connect(db_path) as conn:
+                    conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+                    base = {'location': 'local', 'backend': 'local', 'instance': 'inst1',
+                            'cache_identity': 'same-client'}
+                    conn.execute('INSERT INTO records VALUES (?, ?, ?)',
+                                 ('metrics', 'previous', json.dumps({
+                                     **base, 'prompt_tokens': 18915, 'cached_tokens': 18000,
+                                     'cache_reuse_ratio': 18000 / 18915, 'recorded_at': 1000.0,
+                                 })))
+                wm, _ = health_sidecar.check_kv_cache_misses(db_path, 0)
+                with sqlite3.connect(db_path) as conn:
+                    conn.execute('INSERT INTO records VALUES (?, ?, ?)',
+                                 ('metrics', 'growth', json.dumps({
+                                     **base, 'prompt_tokens': 44336, 'cached_tokens': cached,
+                                     'cache_reuse_ratio': cached / 44336,
+                                     'recorded_at': 1060.0, 'wall_seconds': 59.9,
+                                 })))
+                new_wm, misses = health_sidecar.check_kv_cache_misses(db_path, wm)
+                self.assertEqual(new_wm, 2)
+                self.assertEqual([m['metric_id'] for m in misses],
+                                 ['growth'] if expected else [])
+
     def test_kv_cache_miss_skips_expected_cold_starts_and_compaction(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / 'state.sqlite3'

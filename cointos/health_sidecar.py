@@ -2042,6 +2042,12 @@ def check_kv_cache_misses(
                 if isinstance(prev_prompt, (int, float)) and prev_prompt > 0 and prompt < (prev_prompt * min_shrink_ratio):
                     # Significant prompt shrink indicates compaction or episode reset.
                     continue
+                if isinstance(prev_prompt, (int, float)) and prev_prompt > 0:
+                    # New input needs prefill even with a fully retained cache. Measure
+                    # missing prior-prefix tokens so a large append alone cannot alert.
+                    missing_prefix = max(0, min(prompt, prev_prompt) - (cached or 0))
+                    if missing_prefix < min_uncached_tokens:
+                        continue
                 misses.append({
                     "metric_id": rec_id,
                     "instance": instance,
