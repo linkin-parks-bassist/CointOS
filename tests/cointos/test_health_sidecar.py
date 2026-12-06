@@ -1672,6 +1672,31 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertEqual(by_id['event_tool']['stale_seconds'], 180.0)
         self.assertNotIn('event_new_fresh', by_id)
 
+    def test_stalled_inference_consumes_real_request_queue_timestamp(self):
+        import io
+        from cointos_scheduler import inference_control, metrics
+
+        with patch('cointos_scheduler.metrics.time.time', return_value=100.0):
+            oldest = metrics.new(instance='queued')
+        with patch('cointos_scheduler.metrics.time.time', return_value=270.0):
+            newest = metrics.new(instance='queued')
+        service = {'config': {'backends': {}, 'slice_seconds': 5},
+                   'request_metrics': {'old': oldest, 'new': newest}}
+        for now, expected in ((279.0, []), (280.0, ['queued']), (300.0, ['queued'])):
+            payload = inference_control.snapshot(service)
+            with patch.object(health_sidecar.urllib.request, 'urlopen',
+                              return_value=io.BytesIO(json.dumps(payload).encode())):
+                stalled = health_sidecar.check_stalled_inference(
+                    'http://runtime', 'tok', stall_seconds=180.0, now=now)
+            self.assertEqual([item['instance'] for item in stalled], expected)
+            self.assertIsNone(payload['instances']['queued']['updated_at'])
+        del service['request_metrics']['old']
+        payload = inference_control.snapshot(service)
+        with patch.object(health_sidecar.urllib.request, 'urlopen',
+                          return_value=io.BytesIO(json.dumps(payload).encode())):
+            self.assertEqual(health_sidecar.check_stalled_inference(
+                'http://runtime', 'tok', stall_seconds=180.0, now=300.0), [])
+
     def test_hanging_requests_skip_parked_instances(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'state.sqlite3'

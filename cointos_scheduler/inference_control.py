@@ -122,6 +122,7 @@ def snapshot(service):
             active_decode_tps=generated_tokens/decode_seconds if generated_tokens>0 and decode_seconds and decode_seconds>0 else None
             chunk_tps=_num(native.get('native_chunk_tps'))
             item={'instance':owner,'purpose':job.get('purpose','generation'),'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,'reading':reading,
+                  'queued_at':_num(job.get('queued_at')),
                   'last_step_phase':native.get('phase'),
                   'message_shapes':job.get('message_shapes',[]),
                   'prefill_tokens':prefill_tokens if prefill_tokens is not None else 0,'cache_tokens':cache_tokens,
@@ -133,6 +134,7 @@ def snapshot(service):
         live = metric['live']
         phase = live['phase']
         item = {'instance': metric['instance'], 'prompt_tokens': live['prompt_tokens'],
+                'queued_at': _num(live.get('queued_at')),
                 'generated_tokens': live['generated_tokens'], 'reading': phase == 'prefill',
                 'executing': phase != 'queued', 'decoding': phase == 'decode',
                 'prefill_tokens': live['prefill_tokens'], 'cache_tokens': live['cache_tokens'],
@@ -174,6 +176,10 @@ def snapshot(service):
                           'last_prompt_tokens':_num(usage.get('prompt_tokens')),
                           'last_total_tokens':_num(usage.get('total_tokens')),
                           'last_usage_at':_num(usage.get('at')),
+                          # Retain the oldest live request's enqueue time so a
+                          # later arrival or a telemetry poll cannot hide its wait.
+                          'queued_at':min((j['queued_at'] for j in owner_jobs if j.get('queued_at') is not None),
+                                          default=None),
                           'updated_at':max((j['updated_at'] for j in owner_jobs if j.get('updated_at') is not None),
                                            default=_num(perf.get('updated_at')))}
     local_backends = {b['model']:b for b in service['config']['backends'].values() if b['location']=='local'}

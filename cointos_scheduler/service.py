@@ -1355,6 +1355,7 @@ async def inference(request, service):
                     future = asyncio.get_running_loop().create_future()
                     active_pool, active_future = pool, future
                     service['pools'][pool][ident] = {'id': ident, 'owner': instance['id'], 'backend': backend, 'body': body,
+                        'queued_at': time.time(),
                         'purpose': 'compaction' if compacting else 'generation',
                         'message_shapes': [{'role': m.get('role') if m.get('role') in ('system','developer','user','assistant','tool','function') else 'unknown',
                                             'kind': type(m.get('content')).__name__,

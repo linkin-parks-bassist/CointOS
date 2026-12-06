@@ -57,7 +57,7 @@ def new(inference_id=None, instance=None, backend=None, location=None, *, cache_
     return {'id': inference_id, 'instance': instance, 'backend': backend, 'location': location,
             'cache_identity': cache_identity,
             'first_output_seconds': None, 'usage': dict.fromkeys(TOKENS), '_buffer': bytearray(),
-            'live': {'phase': 'queued', 'stream_tokens': 0, 'generated_tokens': None,
+            'live': {'phase': 'queued', 'queued_at': time.time(), 'stream_tokens': 0, 'generated_tokens': None,
                      'prompt_tokens': None, 'prefill_tokens': None, 'cache_tokens': None}}
 
 

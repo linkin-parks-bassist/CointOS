@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-06T02:19:46+00:00"
+revised_at: "2026-12-06T06:54:36+00:00"
 ---
+
+Qualify [queue-age telemetry](how/does/scheduler/telemetry/preserve/queue/age/without/inventing/token/progress.md) at the next authorized scheduler replacement, preserving live sessions and holds. Do not restart services for diagnostics.
 
 Qualify child completion with coherent briefs at the next authorized job episode; see [[why/did/the/luna/children/end/turns/without/completing/their/jobs.md]] for the observed misses and evidence limits.
 

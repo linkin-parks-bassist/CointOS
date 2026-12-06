@@ -1,6 +1,7 @@
 """Request forwarding exposes measured progress without retaining output in telemetry."""
 import asyncio
 import json
+from unittest.mock import patch
 
 from aiohttp import web
 
@@ -71,6 +72,8 @@ class RequestTelemetry(InferenceHTTPFixture):
             self.assertEqual((entry['running'],entry['queued'],entry['decoding']),(1,0,1))
             self.assertEqual(entry['prompt_tokens'],40)
             self.assertEqual(entry['generated_tokens'],2)
+            self.assertIsInstance(entry['queued_at'],float)
+            self.assertLessEqual(entry['queued_at'],entry['updated_at'])
             self.assertGreater(snap['throughput']['instances']['agent1'],0)
             self.assertEqual(len(snap['requests']),1)
             self.assertNotIn('PRIVATE_CANARY',json.dumps(snap))
@@ -111,3 +114,41 @@ def test_request_execution_without_token_counts_does_not_invent_prefill_or_token
     assert entry['decoding']==1
     assert entry['generated_tokens'] is None
     assert metric['live']['stream_tokens']==0
+
+
+def test_request_queue_age_survives_polls_and_new_arrivals_without_inventing_progress():
+    with patch('cointos_scheduler.metrics.time.time',return_value=100.0):
+        oldest=metrics.new(instance='a')
+    with patch('cointos_scheduler.metrics.time.time',return_value=200.0):
+        newest=metrics.new(instance='a')
+    svc={'config':{'backends':{},'slice_seconds':5},
+         'request_metrics':{'old':oldest,'new':newest}}
+    for _ in range(2):
+        snap=inference_control.snapshot(svc)
+        entry=snap['instances']['a']
+        assert entry['queued_at']==100.0
+        assert (entry['queued'],entry['running'])==(2,0)
+        assert entry['updated_at'] is None
+        assert entry['generated_tokens'] is None
+        assert [r['queued_at'] for r in snap['requests']]==[100.0,200.0]
+    oldest['live']['phase']='active'
+    entry=inference_control.snapshot(svc)['instances']['a']
+    assert entry['queued_at']==100.0
+    assert entry['updated_at'] is None
+    assert (entry['queued'],entry['running'])==(1,1)
+    del svc['request_metrics']['old']
+    assert inference_control.snapshot(svc)['instances']['a']['queued_at']==200.0
+
+
+def test_step_queue_age_and_legacy_missing_timestamps_remain_truthful():
+    svc={'config':{'backends':{},'slice_seconds':5},'pools':{'local':{
+        'old':{'owner':'a','queued_at':100.0},
+        'legacy':{'owner':'b'},
+        'invalid':{'owner':'c','queued_at':float('nan')},
+    }}}
+    snap=inference_control.snapshot(svc)
+    assert snap['instances']['a']['queued_at']==100.0
+    assert snap['instances']['a']['updated_at'] is None
+    assert snap['instances']['a']['queued']==1
+    assert snap['instances']['b']['queued_at'] is None
+    assert snap['instances']['c']['queued_at'] is None
