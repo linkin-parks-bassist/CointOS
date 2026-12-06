@@ -54,7 +54,9 @@ From the repository root, run the installer:
 ./scripts/install
 ```
 
-This creates `.venv`, installs `cointos` in editable mode, links CLI commands (`cointos`, `cointos-console`, `cointos-trial`, `cointos-service`, `cointos-scheduler`, `cointos-dashboard`, `cointos-private`) into `~/.local/bin`, and copies user systemd units into `~/.config/systemd/user/`.
+This creates `.venv`, installs `cointos` in editable mode, links CLI commands (`cointos`, `cointos-console`, `cointos-trial`, `cointos-service`, `cointos-scheduler`, `cointos-dashboard`, `cointos-private`, `cointos-sudo`) into `~/.local/bin`, and copies user systemd units into `~/.config/systemd/user/`.
+
+For explicitly authorized privileged work from a confined native shell, `cointos-sudo COMMAND [ARG ...]` requests host sudo through the desktop user manager and `~/.local/bin/sudo-askpass`. It requires a reachable user manager and a logged-in desktop. Announce the action before invoking it. The privileged command runs outside native filesystem masks; the normal worker retains its confinement. The helper passes command I/O and exit status through without reading the password.
 
 Before restarting, coordinate with active editors so imported modules contain complete, tested, committed changes. Editable installs import the working tree, and restarting the scheduler also restarts its dependent CointOS controller. Afterward, verify new lifecycle facts advance the push cursor and affected requests make actual progress.
 

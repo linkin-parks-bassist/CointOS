@@ -21,6 +21,7 @@ cointos-service = "cointos.cli:main"
 cointos-scheduler = "cointos_scheduler.cli:main"
 cointos-private = "cointos_scheduler.private_session:main"
 cointos-dashboard = "cointos.dashboard_session:main"
+cointos-sudo = "cointos.sudo:main"
 
 [tool.setuptools.packages.find]
 include = ["cointos_scheduler*", "cointos_router*", "cointos*"]

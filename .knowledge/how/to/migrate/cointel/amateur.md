@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T03:09:42+00:00"
+revised_at: "2026-12-06T03:49:05+00:00"
 ---
 
 Cointelamateur, Cointelprofessional and Cointelpersonal share profile cointel, with scheduler/CointOS on loopback 4212/4222. Their local bindings serve QFN through custom Gufo on loopback 8731. Amateur retains native session ses_6ee2597fef31a5297773c4dafe468bac, titled Cointelamateur. All live managed executions use the standard OpenCode 2.4.1 installation without version gates or retained old binaries, preserving execution/session IDs; native agents.build.system is verified to use the neutral runtime tool harness.
@@ -10,6 +10,8 @@ Configuration, controller state, ownership records, migration targets and viewer
 Amateur handles non-sensitive work, but a reported Professional disclosure makes retained history potentially sensitive until local review. Professional and Personal remain sensitive. Amateur's hosted delegation follows [its deployment permissions](how/is/cointelamateur/hosted/spawning/configured.md). Development-session hosted helpers receive public source and generated fixtures.
 
 Amateur's native cwd is ~/. Amateur and Professional now use permissive ordinary-user filesystem access and all native tools, with explicit directory masks instead of cwd sandboxes. Amateur also masks Work. Their workers/native servers were rebound on the same backend while retaining the original execution/session IDs. Personal's session and worker were not replaced. Its personal folder ~/.local/share/agents/cointelamateur owns agent.json, .knowledge and event/context artifacts and is writable. Professional remains ~/Work and Personal ~/Personal; personal-folder placement remains independent of cwd. Compiled Amateur startup uses its current personal folder. Both native MCP servers report connected for Amateur and Professional after permissions rollout. Amateur's list_backends now exposes configured hosted bindings; Professional keeps its separate provider policy. Configuration-file presence alone does not prove registration. Native MCP state is directory-scoped: restore and verify with explicit location[directory] matching the retained session. A generated native test proves location isolation and that disconnect retains registration; the historical disappearance cause remains unresolved. kt info --no-prove runs in each personal folder.
+
+Amateur's sudo: [[how/does/cointelamateur/request/sudo/via/askpass.md]].
 
 Startup and user-only Telegram acknowledgement guidance follow how/does/agent/startup/load/personal/knowledge/tree/instructions.md.
 

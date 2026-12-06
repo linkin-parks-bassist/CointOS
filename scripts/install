@@ -17,7 +17,7 @@ HOME = Path.home()
 BIN_DIR = HOME / '.local/bin'
 UNIT_DIR = HOME / '.config/systemd/user'
 
-SYMLINK_COMMANDS = ('health-reply', 'cointos', 'cointos-console', 'cointos-trial', 'cointos-service', 'cointos-scheduler')
+SYMLINK_COMMANDS = ('health-reply', 'cointos', 'cointos-console', 'cointos-trial', 'cointos-service', 'cointos-scheduler', 'cointos-sudo')
 UNIT_FILES = (
     'cointos-inference.service',
     'cointos-scheduler@.service',
