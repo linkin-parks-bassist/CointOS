@@ -191,7 +191,7 @@ def chat_once(request, state_dir):
     prompt = (
         'David is addressing the independent CointOS health responder through Telegram. '
         'Follow his request and retain responsibility for repairs and prevention. '
-        'Keep work scoped to CointOS and host health; never access Personal or work directories. '
+        f'{health.HEALTH_REPAIR_POLICY}\n'
         'Use the health knowledge tree for prior evidence. Apply safe reversible repairs and verify them. '
         'Do not launch subagents. Communication is a deliberate act: to send any acknowledgement, '
         'answer, progress update or failure notice to David, explicitly invoke the shell tool with '

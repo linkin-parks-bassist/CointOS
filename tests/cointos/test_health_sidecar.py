@@ -657,6 +657,38 @@ class HealthSidecarTests(unittest.TestCase):
             started_mock.assert_called_once_with(('flash_serve',))
             check_mock.assert_called_once_with(sidecar.runtime_db, 0, engine_started_at=12345.0)
 
+    def test_kv_miss_wake_requires_more_than_300_seconds_to_first_output(self):
+        for seconds in (20.0, 31.0, 299.9, 300.0, None, 'slow', float('nan'), float('inf')):
+            with self.subTest(seconds=seconds), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                sidecar = health_sidecar.HealthSidecar(state_dir=root)
+                miss = {'first_output_seconds': seconds, 'uncached_tokens': 80000}
+                with patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(7, [miss])), \
+                     patch.object(sidecar, '_mirror_to_cointos') as mirror, \
+                     patch.object(sidecar, '_launch_neon') as launch:
+                    self.assertEqual(sidecar.check_kv_misses_now(), [])
+                    mirror.assert_not_called()
+                    launch.assert_not_called()
+                self.assertEqual(sidecar._state['metrics_rowid'], 7)
+                restarted = health_sidecar.HealthSidecar(state_dir=root)
+                self.assertEqual(restarted._state['metrics_rowid'], 7)
+
+    def test_kv_miss_wake_selects_only_slow_misses_from_mixed_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp))
+            brief = {'first_output_seconds': 20.0, 'uncached_tokens': 90000}
+            slow = {'first_output_seconds': 300.1, 'uncached_tokens': 40000,
+                    'prompt_tokens': 50000, 'cache_reuse_ratio': 0.2, 'backend': 'local'}
+            with patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(8, [brief, slow])), \
+                 patch.object(sidecar, '_mirror_to_cointos') as mirror, \
+                 patch.object(sidecar, '_launch_neon', return_value=True) as launch:
+                events = sidecar.check_kv_misses_now()
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]['details'], {'worst': slow, 'count': 1})
+            self.assertIn('300.1s to first output', events[0]['summary'])
+            mirror.assert_called_once_with(events[0])
+            launch.assert_called_once_with('inference.kv_cache_miss:local', events[0])
+
     def test_emit_writes_durable_jsonl_and_enforces_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=600.0, dry_run=True)

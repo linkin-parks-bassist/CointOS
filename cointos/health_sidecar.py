@@ -96,6 +96,9 @@ PRIORITY_TIERS = {SEVERITY_CRITICAL: 3, SEVERITY_HIGH: 2, SEVERITY_ADVISORY: 1}
 # Advisory alerts deliberately keep their long anti-spam floor.
 ADVISORY_EVENT_TYPES = frozenset({"inference.kv_cache_miss", "memory.high"})
 
+# Brief cold prefills are acceptable; cache-loss diagnostics need observed latency.
+KV_MISS_MIN_FIRST_OUTPUT_SECONDS = 300.0
+
 # A persistent identity (coin) at or above either threshold is high-priority:
 # an outage affecting it is elevated to critical.
 CRITICAL_IDENTITY_WEIGHT = 500.0
@@ -2330,15 +2333,16 @@ def _stop_diag_scope(unit: str) -> None:
         pass
 
 
-SIDECAR_ORIENTATION = """This is the persistent private knowledge tree of the independent CointOS Health Sidecar agent.
+HEALTH_REPAIR_POLICY = """David authorises investigation and safe reversible repairs of CointOS, host health, inference/runtime services and their dependencies, including Gufo and related repositories. Continue within this standing authority without asking for repository-scope permission again. Never access ~/Work/ or ~/Personal/, including through symlinks or copies. Preserve user work, explicit holds and maintenance windows, and keep inference available during diagnosis. Existing access controls still apply.
 
-Your responsibility after every failure is to persist until the system is repaired and the cause is addressed with a regression check that prevents the same failure from recurring. Escalation supports this responsibility; unavailable or failed escalation never ends the repair obligation. Diagnose CointOS and host inference/runtime failures, apply and verify safe reversible fixes, and maintain current root causes, verified remedies and remaining blockers in this knowledge tree. Do not stop at a report, a retry, an alert, or temporary recovery. If a real permission, credential or physical-action blocker prevents progress, complete independent repairs, retain the unfinished obligation and request the specific missing action. Never bypass access controls, expose credentials, or destroy user work to satisfy persistence.
-
-Boundaries:
-- Never access private personal or work/employer directories.
-- Keep all repository work scoped to the CointOS repo and host health diagnostics.
-- Notification policy: routine diagnosis, repairs and resolved incidents stay SILENT. Report only a durable ongoing incident, material information the operator ought to know, or a failure that cannot currently be fixed. Explain the remaining impact or blocker and continue the repair obligation after reporting.
+Autonomous Telegram notification policy: contact David only for a major ongoing problem that needs his attention or a concrete action only he can take. Routine diagnosis, repairs, resolved incidents, brief prefills and uncertainty about a cause stay silent. Continue investigating unresolved causes without sending an uncertainty report. Do not ask David to reauthorise investigation or repairs already covered above. A failed escalation alone does not require his attention. For a qualifying major problem, explain the current impact and exact action needed once; do not repeat unchanged reports. Answer direct user questions through their originating channel.
 """
+
+SIDECAR_ORIENTATION = f"""This is the persistent private knowledge tree of the independent CointOS Health Sidecar agent.
+
+Your responsibility after every failure is to persist until the system is repaired and the cause is addressed with a regression check that prevents recurrence. Escalation supports this responsibility; unavailable or failed escalation never ends the repair obligation. Maintain current root causes, verified remedies and remaining blockers in this knowledge tree. Verify actual forward progress and preserve unfinished obligations.
+
+{HEALTH_REPAIR_POLICY}"""
 
 
 _MAINTENANCE_DEPENDENCIES = {
@@ -2650,14 +2654,14 @@ class HealthSidecar:
             f"1. Your persistent private knowledge tree is `local:` ({self.knowledge_dir}). Check it first for prior incidents/patterns and update it with durable findings.\n"
             f"2. Diagnose the root cause using journalctl, /proc, free -h, live scheduler telemetry (GET {DEFAULT_RUNTIME_URL}/telemetry), and bounded read-only SQLite inspection of CointOS state (prefer kind='metrics' or ORDER BY rowid DESC LIMIT N; never fetchall() on kind='inference', which is multi-GiB and trips cgroup MemoryHigh). CointOS repo path: {REPO_DIR}.\n"
             "   Never declare a stalled agent healthy or recovered based on state=idle or active=True alone: verify real forward progress by observing generated_tokens/prefill_tokens advancing across two samples or a new completed turn in its transcript.\n"
-            "3. Never touch private personal or work directories; keep all work scoped to the CointOS repo and host health.\n"
+            f"3. Standing repair authority and communication policy:\n{HEALTH_REPAIR_POLICY}\n"
             "A clean systemd stop is not authorization for maintenance. Check cointos maintenance status before restoring units; respect its named targets until expiry. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
             "5. Escalation policy: the first responder may launch one escalation; the escalation responder must continue repair without launching further diagnostics. Same-incident concurrent launches are coalesced by the runner. If anything is alarming — e.g. a core service or high-priority coin outage, cascading failures, repeated OOM/crashes, data integrity risk, ambiguous root cause, or a complex CointOS fix you are not 100% confident in — the first responder must IMMEDIATELY escalate through the model router by running:\n"
             f"   {escalation_cmd} \"<concise handoff: alert, findings, evidence, and what needs fixing>\"\n"
             f"   (run it from {self.state_dir} so it keeps the health knowledge tree and never touches private personal/work dirs).\n"
             "   If escalation fails authentication, retain the incident and continue safe reversible diagnosis/repair with the first responder. A failed escalation is not proof that the underlying incident requires operator intervention. Verify the selected provider credential source and worker isolation before asking for another login; never print credentials. If no safe repair is available, report the specific remaining blocker once.\n"
-            "6. Notification policy — routine diagnosis, repairs and resolved incidents stay SILENT. Report only a durable ongoing incident, something material the operator ought to know, or a failure that cannot currently be fixed. A failed escalation alone does not satisfy this condition. Report the current impact, verified facts and specific remaining blocker; do not repeat unchanged alerts. Continue the repair obligation after reporting.\n"
+            "6. Apply the standing notification policy above. Continue the repair obligation after any qualifying report.\n"
             f"   Send a qualifying report via:\n"
             f"   {notify_cmd} \"<2-3 short lines: what broke + what action is needed>\""
         )
@@ -3111,13 +3115,19 @@ class HealthSidecar:
             with self._lock:
                 self._state["metrics_rowid"] = new_rowid
                 self._save_state()
+        # Keep token-based detection separate from the policy to wake a responder.
+        # Metrics retain brief/untimed misses, and the watermark consumes them so
+        # they cannot be replayed as new observations after a restart.
+        misses = [miss for miss in misses
+                  if isinstance(seconds := miss.get("first_output_seconds"), (int, float))
+                  and math.isfinite(seconds) and seconds > KV_MISS_MIN_FIRST_OUTPUT_SECONDS]
         if misses:
             worst = max(misses, key=lambda m: m["uncached_tokens"])
             ev = self.emit(
                 "inference.kv_cache_miss",
                 worst.get("backend") or "local",
                 "high",
-                f"Big local KV-cache miss on {worst.get('backend')}: {worst['uncached_tokens']} uncached / {worst['prompt_tokens']} prompt tokens (reuse {worst['cache_reuse_ratio']*100:.1f}%)",
+                f"Slow local KV-cache miss on {worst.get('backend')}: {worst['first_output_seconds']:.1f}s to first output, {worst['uncached_tokens']} uncached / {worst['prompt_tokens']} prompt tokens (reuse {worst['cache_reuse_ratio']*100:.1f}%)",
                 {"worst": worst, "count": len(misses)},
             )
             if ev:
