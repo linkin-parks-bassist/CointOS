@@ -421,12 +421,22 @@ def process_start_time():
         return '0'
 
 
+def native_turn_error(messages):
+    """Read the latest execution outcome, including native idle error records."""
+    for item in reversed(messages):
+        if item.get('error'):
+            return item['error']
+        if item.get('type') in ('assistant', 'user'):
+            return None
+    return None
+
+
 def interrupted(history):
     users = [index for index, item in enumerate(history) if item.get('type') == 'user']
     if not users:
         return False
     assistants = [item for item in history[users[-1] + 1:] if item.get('type') == 'assistant']
-    return not assistants or assistants[-1].get('finish') in INCOMPLETE_FINISH_REASONS or bool(assistants[-1].get('error'))
+    return not assistants or assistants[-1].get('finish') in INCOMPLETE_FINISH_REASONS or bool(native_turn_error(history[users[-1] + 1:]))
 
 
 def unusable_first_response(messages, request):
@@ -1165,7 +1175,7 @@ def work(root, ident):
                                 state = 'exhausted'
                             elif scoped == 'interrupted' or interrupted(final):
                                 state = 'interrupted'
-                                last_error = str(last_assistant.get('error')) if last_assistant and last_assistant.get('error') else 'turn interrupted before completion'
+                                last_error = str(native_turn_error(final[last_user + 1:]) or 'turn interrupted before completion')
                             else:
                                 state = 'complete'
                     except Exception as error:

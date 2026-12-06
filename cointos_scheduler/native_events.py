@@ -58,7 +58,7 @@ def failure(db, instance, error, *, request=None, native_type='native.error', me
             and request and request == instance.get('active_request')
             and instance['state'] not in ('paused', 'stopped', 'deleted', 'complete', 'exhausted')):
         pending = store.get(db, 'requests', request)
-        if pending and pending['state'] == 'running' and pending.get('credential_refresh_attempts', 0) < 2:
+        if pending and pending['state'] in ('running', 'interrupted') and pending.get('credential_refresh_attempts', 0) < 2:
             # The worker owns the retry. Preserve the cause even if native wait
             # returns a generic error, without declaring a failed backend yet.
             if pending.get('inference_failure') != reason:

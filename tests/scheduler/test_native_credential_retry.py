@@ -115,8 +115,11 @@ def test_pause_during_credential_read_is_preserved(tmp_path):
         assert store.require(db, 'instances', 'child')['state'] == 'paused'
 
 
-@pytest.mark.parametrize('outcome', ['new-key', 'fallback', 'exhausted'])
-def test_worker_recovers_then_falls_back_only_when_needed(tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize('outcome,error_record', [
+    ('new-key', 'assistant'), ('fallback', 'assistant'), ('exhausted', 'assistant'),
+    ('new-key', 'idle'),
+])
+def test_worker_recovers_then_falls_back_only_when_needed(tmp_path, monkeypatch, outcome, error_record):
     root, canonical, _, config = setup(tmp_path)
     with store.transaction(root) as db:
         instance = store.require(db, 'instances', 'child')
@@ -132,8 +135,12 @@ def test_worker_recovers_then_falls_back_only_when_needed(tmp_path, monkeypatch,
     def native(url, password, action, body=None, **kwargs):
         if action.endswith('/prompt'):
             prompts.append(body['id'])
-            messages.extend([{'id': body['id'], 'type': 'user'},
-                             {'type': 'assistant', 'finish': 'error', 'error': 'Authentication refused: fixture'}])
+            messages.append({'id': body['id'], 'type': 'user'})
+            if error_record == 'idle':
+                messages.append({'type': 'assistant', 'finish': 'tool-calls'})
+            messages.append({'type': error_record, 'finish': 'error', 'error': 'Authentication refused: fixture'})
+            if error_record == 'idle':
+                messages.append({'type': 'idle'})  # Native can report success immediately after failure.
             if outcome == 'new-key': rotate(canonical)
         if action.endswith('/synthetic'):
             resumes.append(body)

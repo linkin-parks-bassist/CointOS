@@ -24,6 +24,41 @@ def test_native_error_without_active_request_exhausts_and_is_replay_safe(tmp_pat
   assert 'engine refused' not in json.dumps(events)
 
 
+@pytest.mark.parametrize('state', ['running', 'interrupted'])
+def test_leased_refusal_observation_leaves_retry_to_worker(tmp_path, state):
+ root,inst=setup(tmp_path,active_request='input',credential_lease={'id':'fixture'})
+ with store.transaction(root) as db:
+  store.put(db,'requests','input',{'id':'input','instance':'coin','state':state})
+  native_events.failure(db,inst,{'type':'provider.auth','message':'Authentication refused: fixture'},request='input')
+  current=store.require(db,'instances','coin')
+  pending=store.require(db,'requests','input')
+  assert not current.get('inference_blocked')
+  assert pending['state']==state
+  assert pending['inference_failure']=='access_refused'
+  assert [e['kind'] for e in store.events(db,'coin')]==['credential.renewal_needed']
+
+
+def test_idle_error_survives_following_success_receipt_but_not_new_assistant():
+ error={'type':'provider.auth','message':'Authentication refused: fixture'}
+ messages=[{'type':'user'},{'type':'assistant','finish':'stop'},
+           {'type':'idle','error':error},{'type':'idle'}]
+ assert worker.native_turn_error(messages)==error
+ assert worker.interrupted(messages)
+ messages.append({'type':'assistant','finish':'stop'})
+ assert worker.native_turn_error(messages) is None
+ assert not worker.interrupted(messages)
+
+
+def test_leased_refusal_at_retry_limit_is_still_gated(tmp_path):
+ root,inst=setup(tmp_path,active_request='input',credential_lease={'id':'fixture'})
+ with store.transaction(root) as db:
+  store.put(db,'requests','input',{'id':'input','instance':'coin','state':'interrupted',
+                                  'credential_refresh_attempts':2})
+  native_events.failure(db,inst,{'type':'provider.auth','message':'Authentication refused: fixture'},request='input')
+  assert store.require(db,'instances','coin')['inference_blocked']
+  assert store.require(db,'requests','input')['state']=='failed'
+
+
 def test_observer_promotes_session_error_without_running_input(tmp_path):
  root,inst=setup(tmp_path)
  event={'id':'native-1','type':'session.error','data':{'sessionID':'ses_1','error':{'message':'prompt longer than the context'}}}
