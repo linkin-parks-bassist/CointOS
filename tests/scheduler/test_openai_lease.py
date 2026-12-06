@@ -114,6 +114,9 @@ os.execv(%r,[%r,*sys.argv[1:]])
     assert receipt.read_text() == 'redeemed'
     assert all(v['access'] == 'new-access' and v['refresh'] == openai_lease.PLACEHOLDER for v in issued)
     assert json.loads(openai_lease.account(backend)['value'])['refresh'] == 'new-grant'
+    with sqlite3.connect(source) as db:
+        assert db.execute('SELECT count(*) FROM session_v2').fetchone()[0] == 0
+        assert db.execute('SELECT count(*) FROM session_message').fetchone()[0] == 0
 
 
 def test_native_refusal_renews_same_input_before_publishing_a_failure(tmp_path):

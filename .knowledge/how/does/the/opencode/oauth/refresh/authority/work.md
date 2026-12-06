@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-06T02:16:07+00:00"
+revised_at: "2026-12-06T02:19:35+00:00"
 ---
 
 Managed OpenAI `chatgpt-token-sharing` workers obtain access-only credentials for the selected canonical OpenCode account. Stock OpenCode owns the rotating refresh grant and its native credential lock. Worker transcripts and sessions remain isolated. Other credential methods follow [[how/does/opencode/model/discovery/work.md]].
@@ -13,4 +13,4 @@ When canonical access needs renewal, the parent launches a short-lived stock nat
 
 An active input can record renewal-needed before terminal provider failure. A refused access generation is invalidated only if canonical still contains that exact token; a newer generation is preserved. Changed access permits bounded retained-session recovery under existing holds and account constraints. Actual provider revocation requires account-holder authorization. Subscription allowance is separate.
 
-Evidence: `openai_lease.py`, the native context and credential resolver plugins, `worker.py`, and `tests/scheduler/test_openai_lease.py`. The real-native startup fixture checks usable bootstrap access before the hook and parent resolution afterward, then aborts before inference. Two concurrent native helpers redeem one generated grant using the stock lock; the exchange fixture disables the real ChatGPT plugin to prevent startup network exchanges. Idle commit propagation and refusal recovery are covered separately. These tests qualify the mechanism; live token rotation and sustained hosted requests require operational evidence.
+Evidence: `openai_lease.py`, the native context and credential resolver plugins, `worker.py`, and `tests/scheduler/test_openai_lease.py`. The real-native startup fixture checks usable bootstrap access before the hook and parent resolution afterward, then aborts before inference. Two concurrent native helpers redeem one generated grant using the stock lock; the exchange fixture disables the real ChatGPT plugin to prevent startup network exchanges. Idle commit propagation and refusal recovery are covered separately. Live acceptance renewed the real canonical grant, confirmed changed access and refresh tokens, received HTTP 200 from the account model catalog, and completed two generated GPT-6.1 Sol turns through the repaired worker. The follow-up used the parent resolver. Sustained hosted reliability remains separately qualified.

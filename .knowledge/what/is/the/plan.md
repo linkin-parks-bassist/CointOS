@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-05T13:44:40+00:00"
+revised_at: "2026-12-06T02:19:46+00:00"
 ---
 
 Qualify child completion with coherent briefs at the next authorized job episode; see [[why/did/the/luna/children/end/turns/without/completing/their/jobs.md]] for the observed misses and evidence limits.
 
-Recheck oversized-provider-event support during the next requested official OpenCode update, following [[global:how/to/update/opencode/through/official/releases.md]].
+During the next requested official OpenCode update, qualify oversized provider events, native OAuth startup and concurrent renewal; follow [[global:how/to/update/opencode/through/official/releases.md]].
 
 Qualify interactive-session model defaults independently of autonomous child spawning.
 
