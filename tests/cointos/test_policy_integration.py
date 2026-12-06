@@ -613,10 +613,10 @@ class PrivacyLifecycleIntegrationTests(PolicyHarness):
         runtime_privacy.scrub_completed(rt_root, 'priv1')
         raw = b''.join(
             p.read_bytes()
-            for p in (rt_root / 'runtime.db', rt_root / 'runtime.db-wal')
+            for p in (rt_root / 'state.sqlite3', rt_root / 'state.sqlite3-wal')
             if p.exists()
         )
-        self.assertNotIn(b'RUNTIME_PRIVATE_SECRET_D8', raw, 'scrubbed private bytes remain in runtime.db/WAL')
+        self.assertNotIn(b'RUNTIME_PRIVATE_SECRET_D8', raw, 'scrubbed private bytes remain in state.sqlite3/WAL')
 
 
 if __name__ == '__main__':

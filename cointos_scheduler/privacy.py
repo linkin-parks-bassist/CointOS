@@ -60,8 +60,9 @@ def scrub_completed(root,ident):
     (Path(root)/'instances'/ident/'transcript.json').unlink(missing_ok=True)
     if changed:
         with store.connect(root) as db:
-            db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-            db.execute('VACUUM')
+            # secure_delete above overwrites removed cells, including overflow
+            # pages. Retire their old WAL frames without rewriting every other
+            # instance's retained database after each private turn.
             db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
 
 
