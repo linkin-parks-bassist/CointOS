@@ -168,8 +168,13 @@ def save_object(service, kind, body):
             existing = spawning.normalize_providers(existing)
         if existing and existing != body:
             raise ValueError('existing object has different settings')
+        if kind == 'streams' and existing is not None:
+            return existing
         saved=dbs.put(db, kind, ident, body)
-        if kind=='streams':ensure_system_subscriptions(db)
+        # Only a new public system stream can add automatic subscriptions.
+        # Repeated health-probe setup must not scan every job on the event loop.
+        if kind == 'streams' and body.get('system') and body.get('public_metadata') and ident != 'system.tools':
+            ensure_system_subscriptions(db)
         return saved
 
 

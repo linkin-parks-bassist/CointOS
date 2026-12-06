@@ -1510,6 +1510,29 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertIn('evt_missing999', info2)
 
+    def test_flex_events_pipeline_identifies_each_timeout_stage(self):
+        class Response:
+            def __init__(self, value):
+                self.raw = json.dumps(value).encode()
+            def read(self):
+                return self.raw
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        for index, stage in enumerate(('POST /streams', 'POST /events', 'GET /events')):
+            replies = [
+                Response({'id': health_sidecar.PROBE_STREAM}),
+                Response({'id': 'evt_probe', 'seq': 42}),
+            ][:index] + [TimeoutError('timed out')]
+            with self.subTest(stage=stage), patch.object(
+                    health_sidecar.urllib.request, 'urlopen', side_effect=replies) as opened:
+                ok, info = health_sidecar.flex_events_pipeline('http://localhost', 'tok')
+                self.assertFalse(ok)
+                self.assertEqual(info, stage + ': timed out')
+                self.assertEqual(opened.call_count, index + 1)
+
     def test_check_stalled_inference_skips_explicitly_parked_instances(self):
         class _Resp:
             def read(self):

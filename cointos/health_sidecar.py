@@ -1143,15 +1143,18 @@ def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.
         return True, "no token"
     base = events_url.rstrip("/")
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    stage = "POST /streams"
     try:
         try:
-            urllib.request.urlopen(
+            with urllib.request.urlopen(
                 urllib.request.Request(f"{base}/streams", data=json.dumps({"id": PROBE_STREAM}).encode("utf-8"), method="POST", headers=headers),
                 timeout=timeout,
-            ).read()
+            ) as resp:
+                resp.read()
         except urllib.error.HTTPError as exc:
             if exc.code not in (400, 409):
                 return False, f"POST /streams HTTP {exc.code}"
+        stage = "POST /events"
         probe_id = f"probe_{int(time.time() * 1000)}"
         pub_req = urllib.request.Request(
             f"{base}/events",
@@ -1165,6 +1168,7 @@ def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.
         if not isinstance(event_id, str) or not event_id:
             return False, f"POST /events missing event id for {probe_id}"
         seq = int(posted.get("seq") or 0)
+        stage = "GET /events"
         get_req = urllib.request.Request(f"{base}/events?stream={PROBE_STREAM}&after={max(0, seq - 1)}", headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(get_req, timeout=timeout) as resp:
             items = json.loads(resp.read().decode("utf-8"))
@@ -1177,7 +1181,7 @@ def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.
             return True, f"seq={seq}"
         return False, f"published {event_id} ({probe_id}) not returned by GET /events"
     except Exception as exc:
-        return False, str(exc)[:200]
+        return False, f"{stage}: {exc}"[:200]
 
 
 INTENTIONALLY_HELD_DELIVERY_ERRORS: tuple[str, ...] = (
