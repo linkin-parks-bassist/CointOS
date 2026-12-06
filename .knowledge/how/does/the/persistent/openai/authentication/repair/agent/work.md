@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-06T02:42:56+00:00"
+revised_at: "2026-12-06T02:46:56+00:00"
 ---
 
 The dedicated `openai-auth-keeper` identity owns recurring investigation of the exact native error `This ChatGPT sign-in has expired or was revoked. Connect again.` Its unsandboxed station uses the CointOS repository with all native and CointOS tools, ordinary OS-user access and the existing protected-directory boundaries. Local inference keeps the repair owner independent of the failed OpenAI login. Its personal knowledge tree survives idle periods and execution replacement.
 
-`scripts/install-auth-keeper` registers the station, identity, incident/status streams, acknowledged queued subscription and trusted plugin source through the existing administration APIs. It reads `templates/openai-auth-keeper.md` as the identity's initial standing instructions. It preserves an existing identity and source cursor on rerun; later persona changes require explicit reconciliation of the owning personal knowledge. No scheduler/controller restart or new background daemon is required in an editable installation.
+`scripts/install-auth-keeper` registers the station, identity, incident/status streams, acknowledged queued subscription and trusted plugin source through the existing administration APIs. It reads `templates/openai-auth-keeper.md` as the identity's initial standing instructions. Installer replay preserves the identity and source cursor. The active instruction authority is the identity's personal tree; template edits require explicit reconciliation there. Its persisted spawner-notification owner is `how/do/i/notify/the/spawner/when/i/take/a/failed/job/s/authentication/incident.md`, inlined by the personal orientation, as confirmed by `auth_keeper.instructions_updated`. No scheduler/controller restart or new background daemon is required in an editable installation.
 
 `cointos.openai_auth_source.poll` observes the ordinary OpenCode database and managed native databases. It reads only native message IDs, session IDs and update times for matching error fields. Prompt text, other message content and credentials are never emitted. Protected stores are skipped before opening them. A deployment timestamp excludes historical failures; newly discovered stores remain eligible for errors after that timestamp. Database/WAL signatures avoid unchanged queries. Per-database watermarks and boundary IDs drain batches without losing equal timestamps. Stable occurrence keys coalesce identical native records copied between stores. Cursor and event acceptance commit through the existing source authority.
 
