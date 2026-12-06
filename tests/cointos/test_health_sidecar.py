@@ -408,6 +408,46 @@ class HealthSidecarTests(unittest.TestCase):
                 self.assertEqual([m['metric_id'] for m in misses],
                                  ['growth'] if expected else [])
 
+    def test_kv_cache_miss_classifies_small_shrink_without_suppressing_alert(self):
+        for prompt, classification, shrink in (
+            (85626, 'prompt_shrink_prefix_change_possible', 6589),
+            (92215, 'cause_unknown', 0),
+            (93000, 'cause_unknown', 0),
+        ):
+            with self.subTest(prompt=prompt), tempfile.TemporaryDirectory() as tmp:
+                db_path = Path(tmp) / 'state.sqlite3'
+                base = {'location': 'local', 'backend': 'local', 'instance': 'inst1',
+                        'cache_identity': 'same-client'}
+                with sqlite3.connect(db_path) as conn:
+                    conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+                    conn.execute('INSERT INTO records VALUES (?, ?, ?)',
+                                 ('metrics', 'previous-exact', json.dumps({
+                                     **base, 'prompt_tokens': 92215, 'cached_tokens': 91640,
+                                     'cache_reuse_ratio': 91640 / 92215,
+                                     'recorded_at': 1796544900.1500378,
+                                 })))
+                wm, _ = health_sidecar.check_kv_cache_misses(db_path, 0)
+                with sqlite3.connect(db_path) as conn:
+                    conn.execute('INSERT INTO records VALUES (?, ?, ?)',
+                                 ('metrics', 'affected-exact', json.dumps({
+                                     **base, 'prompt_tokens': prompt, 'cached_tokens': 24576,
+                                     'cache_reuse_ratio': 24576 / prompt,
+                                     'recorded_at': 1796544986.7208767,
+                                     'wall_seconds': 86.51421117782593,
+                                 })))
+                new_wm, misses = health_sidecar.check_kv_cache_misses(db_path, wm)
+                self.assertEqual(new_wm, 2)
+                self.assertEqual(len(misses), 1)
+                miss = misses[0]
+                self.assertEqual(miss['metric_id'], 'affected-exact')
+                self.assertEqual(miss['previous_metric_id'], 'previous-exact')
+                self.assertEqual(miss['idle_seconds'], 0.1)
+                self.assertEqual(miss['prompt_shrink_tokens'], shrink)
+                self.assertEqual(miss['missing_prefix_tokens'], min(prompt, 92215) - 24576)
+                self.assertEqual(miss['prefix_loss_classification'], classification)
+                self.assertEqual(health_sidecar.check_kv_cache_misses(db_path, new_wm),
+                                 (new_wm, []))
+
     def test_kv_cache_miss_skips_expected_cold_starts_and_compaction(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / 'state.sqlite3'

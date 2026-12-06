@@ -2008,7 +2008,7 @@ def check_kv_cache_misses(
                         # Legacy shared bindings cannot establish a preceding cache client.
                         continue
                 prev_row = conn.execute(
-                    "SELECT body FROM records "
+                    "SELECT id, body FROM records "
                     "WHERE kind='metrics' AND rowid < ? "
                     "AND json_extract(body, '$.instance') = ? "
                     "AND json_extract(body, '$.location') = 'local' "
@@ -2022,7 +2022,7 @@ def check_kv_cache_misses(
                     # Brand-new instance's first local turn: expected cold prefill.
                     continue
                 try:
-                    prev_item = json.loads(prev_row[0])
+                    prev_item = json.loads(prev_row[1])
                 except ValueError:
                     continue
                 idle_seconds: float | None = None
@@ -2046,14 +2046,18 @@ def check_kv_cache_misses(
                 if isinstance(prev_prompt, (int, float)) and prev_prompt > 0 and prompt < (prev_prompt * min_shrink_ratio):
                     # Significant prompt shrink indicates compaction or episode reset.
                     continue
+                missing_prefix = None
+                prompt_shrink = None
                 if isinstance(prev_prompt, (int, float)) and prev_prompt > 0:
                     # New input needs prefill even with a fully retained cache. Measure
                     # missing prior-prefix tokens so a large append alone cannot alert.
                     missing_prefix = max(0, min(prompt, prev_prompt) - (cached or 0))
                     if missing_prefix < min_uncached_tokens:
                         continue
+                    prompt_shrink = max(0, int(prev_prompt - prompt))
                 misses.append({
                     "metric_id": rec_id,
+                    "previous_metric_id": prev_row[0],
                     "instance": instance,
                     "cache_identity": cache_identity,
                     "backend": item.get("backend"),
@@ -2064,6 +2068,15 @@ def check_kv_cache_misses(
                     "first_output_seconds": item.get("first_output_seconds"),
                     "prev_prompt_tokens": int(prev_prompt) if isinstance(prev_prompt, (int, float)) else None,
                     "idle_seconds": round(idle_seconds, 1) if idle_seconds is not None else None,
+                    "missing_prefix_tokens": int(missing_prefix) if missing_prefix is not None else None,
+                    "prompt_shrink_tokens": prompt_shrink,
+                    # Token counts cannot prove prefix equality or compaction. Even a
+                    # small shrink can change an early prefix; keep the alert rather
+                    # than silently treating all shrinking prompts as expected work.
+                    "prefix_loss_classification": (
+                        "prompt_shrink_prefix_change_possible" if prompt_shrink
+                        else "cause_unknown"
+                    ),
                 })
         finally:
             conn.close()
