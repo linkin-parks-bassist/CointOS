@@ -1,4 +1,6 @@
 """Station tool server: caller identity is bound by its configured bearer credential."""
+import base64
+import binascii
 import errno
 import http.client
 import json
@@ -135,6 +137,28 @@ def _call_with_connect_retry(url, token, action, arguments, *, timeout):
 
 
 
+def _provider_content(result):
+    """Recognize the adapter text/image envelope; other JSON remains tool data."""
+    if (not isinstance(result, dict) or set(result) - {'content', 'isError'}
+            or not isinstance(result.get('content'), list)
+            or not isinstance(result.get('isError', False), bool)):
+        return False
+    for block in result['content']:
+        if not isinstance(block, dict):
+            return False
+        if block.get('type') == 'text' and isinstance(block.get('text'), str):
+            continue
+        if (block.get('type') != 'image' or not isinstance(block.get('data'), str)
+                or not isinstance(block.get('mimeType'), str)
+                or not block['mimeType'].startswith('image/') or not block['mimeType'][6:]):
+            return False
+        try:
+            base64.b64decode(block['data'], validate=True)
+        except (ValueError, binascii.Error):
+            return False
+    return True
+
+
 def respond(request, token=None):
     method = request['method']
     if method == 'initialize':
@@ -174,6 +198,8 @@ def respond(request, token=None):
                     time.sleep(retry_delay)  # Reattach the same durable wait after controller replacement.
                     retry_delay = min(retry_delay * 2, 5.0)
             if waiting or parameters['name']=='complete_job':return {'content': []}
+            if not any(tool['name'] == parameters['name'] for tool in TOOLS) and _provider_content(result):
+                return result
             response = {'content': [{'type': 'text', 'text': json.dumps(result)}]}
             if parameters['name'].startswith('telegram_') and isinstance(result, dict) and result.get('ok') is False:
                 response['isError'] = True
