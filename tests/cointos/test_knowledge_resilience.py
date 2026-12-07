@@ -54,6 +54,8 @@ def open_leaf(addr, seen=None):
 
     def repl(match):
         target = match.group(1).strip()
+        if ':' not in target:
+            target = f'{{scope}}:{{target}}'
         tscope, trel, tpath = parse_addr(target)
         taddr = f'{{tscope}}:{{trel}}'
         if taddr in seen:

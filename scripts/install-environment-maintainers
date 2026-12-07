@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Register the persistent CointOS and knowledge-tree improvement owners."""
 import argparse
+import json
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 from cointos_scheduler.client import call
 
@@ -43,6 +45,17 @@ def main():
                 'compaction': True, 'event_delivery': 'queue',
                 'context': template.format(identity=ident, project=project, peer=peer)})
         print(f'{ident}: active, openai/gpt-6.2-astra, unsandboxed at {directory}')
+    # This is an operator grant for authored reports from every agent, including
+    # local-only and provider-restricted identities. It does not widen their data.
+    stream = next(row for row in api('streams') if row['id'] == 'agent.messages')
+    contacts = sorted(set(stream.get('public_contacts', [])) |
+                      {'cointos-maintainer', 'knowledgetrees-maintainer'})
+    request = Request(args.url.rstrip('/') + '/streams/agent.messages',
+        data=json.dumps({'public_contacts': contacts}).encode(), method='PATCH',
+        headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+    with urlopen(request, timeout=30) as response:
+        json.load(response)
+    print('Both maintainers accept addressed reports from every agent')
 
 
 if __name__ == '__main__':

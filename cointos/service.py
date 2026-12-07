@@ -211,6 +211,8 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     publishing_job=dbs.get(db,'ephemera',publisher) if publisher_actor and publisher_actor.get('ephemeral') else None
     publishing_station=dbs.get(db,'stations',publishing_job['station']) if (publishing_job and publishing_job.get('station')) else {}
     allowed_provs = spawning.intersect_allowed_providers(publishing_station, stream_config, owner, subject, inherited)
+    if disclosure.public_contact_message(db, stream, kind, payload):
+        allowed_provs = None
     ident = dbs.identifier('evt')
     db.execute('INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)',
                (ident, stream, kind, dbs.canonical(payload), publisher, at if at is not None else time.time(), causation, operation, fingerprint))
@@ -1971,6 +1973,10 @@ async def _tool(service, actor, name, body):
             return not actor['ephemeral']
         if tool_name == 'complete_job':
             return can_complete
+        if tool_name in ('send_message', 'inbox', 'list_identities'):
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                if disclosure.public_contacts(db):
+                    return True
         return '*' in granted or tool_name in granted
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
@@ -2175,7 +2181,11 @@ async def _tool(service, actor, name, body):
             raise ValueError('recipient is required')
         if not isinstance(body.get('text'), str):
             raise ValueError('message text must be a string')
-        if binding.get('sandbox'):
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            is_public_contact = body['to'] in disclosure.public_contacts(db)
+        if '*' not in granted and 'send_message' not in granted and not is_public_contact:
+            raise ValueError('agent tool is not granted for this recipient')
+        if binding.get('sandbox') and not is_public_contact:
             from cointos_scheduler import sandbox
             if not sandbox.peer_allowed(binding['sandbox'], body['to']):
                 raise ValueError('recipient is unavailable')
@@ -2208,7 +2218,7 @@ async def _tool(service, actor, name, body):
                 target_station = dbs.get(db, 'stations', target_station_id)
                 if target_station and target_station.get('sandbox'):
                     from cointos_scheduler import sandbox
-                    if not sandbox.peer_allowed(target_station['sandbox'], sender):
+                    if not sandbox.peer_allowed(target_station['sandbox'], sender) and not disclosure.public_contact_reply(db, sender, resolved_to, body.get('reply_to')):
                         raise ValueError('recipient is unavailable')
             if resolved_to == 'user':
                 stream = 'user.messages'
@@ -2258,9 +2268,13 @@ async def _tool(service, actor, name, body):
             'station': binding.get('directory'),
         }
     if name == 'list_identities':
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            public_contacts = disclosure.public_contacts(db)
+        if '*' not in granted and 'list_identities' not in granted:
+            return {'identities': [{'id': p, 'kind': 'peer'} for p in sorted(public_contacts)], 'ephemera': []}
         if binding.get('sandbox'):
             from cointos_scheduler import sandbox
-            allowed_peers = set(sandbox.validate(binding['sandbox'])['allowed_peers'])
+            allowed_peers = set(sandbox.validate(binding['sandbox'])['allowed_peers']) | public_contacts
             return {'identities': [{'id': p, 'kind': 'peer'} for p in sorted(allowed_peers)], 'ephemera': []}
         with contextlib.closing(dbs.connect(service['root'])) as db:
             stations_map = {s['id']: s for s in dbs.objects(db, 'stations')}
@@ -3612,11 +3626,18 @@ async def handle(request):
                     else:db.execute('DELETE FROM objects WHERE kind=? AND id=?', (kind,ident))
                     db.execute("UPDATE deliveries SET status='cancelled',error='subscription removed' WHERE subscription=? AND status='pending'", (ident,))
                     return web.json_response({'deleted':ident})
-                allowed = {'enabled','delivery_mode'} if kind == 'subscriptions' else {'delivery_mode'}
+                allowed = {'enabled','delivery_mode'} if kind == 'subscriptions' else {'delivery_mode','public_contacts'}
                 if not set(body) <= allowed:
                     raise ValueError('patch may change only delivery policy')
                 if 'delivery_mode' in body:
                     event_context.validate_delivery_mode(body['delivery_mode'])
+                if 'public_contacts' in body:
+                    if ident != 'agent.messages' or not isinstance(body['public_contacts'], list):
+                        raise ValueError('public contacts require the agent.messages stream and a list of identity IDs')
+                    for contact in body['public_contacts']:
+                        if not isinstance(contact, str):
+                            raise ValueError('public contacts must be identity IDs')
+                        dbs.require(db, 'identities', contact)
                 current = dbs.require(db,kind,ident)
                 current.update(body)
                 dbs.put(db,kind,ident,current)

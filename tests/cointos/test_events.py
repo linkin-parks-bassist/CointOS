@@ -200,6 +200,111 @@ class Events(unittest.IsolatedAsyncioTestCase):
         instance = service.execution(self.app['service'], 'identity:' + identity)
         return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], instance)}
 
+    async def test_public_contacts_roundtrip_restricted_senders_and_preserve_other_data(self):
+        from cointos import disclosure, external_sessions
+        self.backends['hosted'] = {'location': 'hosted', 'provider': 'openai'}
+        for target in ('cointos-maintainer', 'knowledgetrees-maintainer', 'ordinary-hosted'):
+            await self.post('/identities', {'id': target, 'station': 'desk', 'backend': 'hosted', 'context': target})
+        contacts = ['cointos-maintainer', 'knowledgetrees-maintainer']
+        async with self.http.patch(self.url + '/streams/agent.messages',
+                json={'public_contacts': contacts}, headers=self.headers) as response:
+            self.assertEqual(response.status, 200, await response.text())
+        with dbs.transaction(self.app['service']['root']) as db:
+            sender = dbs.require(db, 'identities', 'planner')
+            sender['allowed_providers'] = ['local']
+            dbs.put(db, 'identities', 'planner', sender)
+            private = service.publish_tx(db, 'files', 'private', {'secret': 'generated-private-marker'},
+                                         'planner', 'private-before-report')
+        for policy in (['local'], ['local', 'github-copilot']):
+            with dbs.transaction(self.app['service']['root']) as db:
+                sender['allowed_providers'] = policy
+                dbs.put(db, 'identities', 'planner', sender)
+            for target in contacts:
+                text = 'Generated environment pain point: report tool is awkward'
+                report = await self.post('/tools/send_message', {'to': target, 'text': text,
+                    'reply_to': private['id'], 'id': target + '-report-' + str(len(policy))}, self.actor_headers('planner'))
+                replay = await self.post('/tools/send_message', {'to': target, 'text': text,
+                    'reply_to': private['id'], 'id': target + '-report-' + str(len(policy))}, self.actor_headers('planner'))
+                self.assertEqual(report['id'], replay['id'])
+                await self.post('/tick', {})
+                inbox = await self.post('/tools/inbox', {}, self.actor_headers(target))
+                self.assertIn(report['id'], [e['id'] for e in inbox])
+                instance = service.execution(self.app['service'], 'identity:' + target)
+                packet = next(r for r in self.requests[instance].values() if text in r['text'])
+                self.assertNotIn('generated-private-marker', json.dumps(packet))
+                reply = await self.post('/tools/send_message', {'to': 'planner', 'text': 'Report received',
+                    'reply_to': report['id']}, self.actor_headers(target))
+                returned = await self.post('/tools/inbox', {}, self.actor_headers('planner'))
+                self.assertIn(reply['id'], [e['id'] for e in returned])
+        await self.post('/tools/send_message', {'to': 'ordinary-hosted', 'text': 'still restricted'},
+                        self.actor_headers('planner'), status=400)
+        with dbs.connect(self.app['service']['root']) as db:
+            self.assertFalse(disclosure.readable(db, private, 'hosted', 'openai'))
+            self.assertEqual(dbs.require(db, 'identities', 'planner')['allowed_providers'], ['local', 'github-copilot'])
+            for target in contacts:
+                self.assertIsNone(dbs.require(db, 'identities', target).get('allowed_providers'))
+        # External local sessions share the same publication and label authority.
+        reg = external_sessions.register(self.app['service'], {'id': 'local-contact-check',
+            'directory': str(self.work), 'locality': 'local', 'provider': 'local'}, service.tool_token)
+        with dbs.transaction(self.app['service']['root']) as db:
+            job = dbs.require(db, 'ephemera', reg['id'])
+            dbs.put(db, 'stations', 'external-local', {'id': 'external-local', 'directory': str(self.work),
+                                                    'allowed_providers': ['local']})
+            job['station'] = 'external-local'
+            dbs.put(db, 'ephemera', reg['id'], job)
+        ext_headers = {'Authorization': 'Bearer ' + reg['token']}
+        for target in contacts:
+            report = await self.post('/tools/send_message', {'to': target, 'text': 'external local report'}, ext_headers)
+            await self.post('/tools/send_message', {'to': reg['id'], 'text': 'external reply',
+                                                  'reply_to': report['id']}, self.actor_headers(target))
+        self.assertEqual(len(await self.post('/tools/inbox', {}, ext_headers)), 2)
+        child = await self.post('/tools/spawn_ephemeral', {'text': 'generated contact verification',
+            'backend': 'fixture', 'id': 'public-contact-child'}, self.actor_headers('planner'))
+        child_headers = {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], child['id'])}
+        for target in contacts:
+            report = await self.post('/tools/send_message', {'to': target, 'text': 'local child report'}, child_headers)
+            await self.post('/tools/send_message', {'to': child['id'], 'text': 'local child reply',
+                                                  'reply_to': report['id']}, self.actor_headers(target))
+        self.assertEqual(len(await self.post('/tools/inbox', {}, child_headers)), 2)
+        await self.post('/tools/emit_event', {'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': contacts[0], 'text': 'report', 'context': 'generated-private-marker'}},
+            self.actor_headers('planner'), status=400)
+
+    async def test_public_contacts_available_to_narrow_and_sandboxed_agents(self):
+        self.backends['hosted'] = {'location': 'hosted', 'provider': 'openai'}
+        await self.post('/identities', {'id': 'maintainer', 'station': 'desk', 'backend': 'hosted', 'context': 'maintainer'})
+        async with self.http.patch(self.url + '/streams/agent.messages',
+                json={'public_contacts': ['maintainer']}, headers=self.headers) as response:
+            self.assertEqual(response.status, 200, await response.text())
+        with dbs.transaction(self.app['service']['root']) as db:
+            sender = dbs.require(db, 'identities', 'planner')
+            sender['definition']['agent_tools'] = []
+            sender['allowed_providers'] = ['local']
+            dbs.put(db, 'identities', 'planner', sender)
+            station = dbs.require(db, 'stations', 'desk')
+            station['sandbox'] = {'mode': 'bwrap-airgap', 'allowed_peers': [], 'allow_mcp': ['cointos']}
+            dbs.put(db, 'stations', 'desk', station)
+        # Runtime's station binding is the authoritative live confinement view.
+        self.instances[sender['instance']]['station']['sandbox'] = station['sandbox']
+        # The maintainer itself is unsandboxed.
+        with dbs.transaction(self.app['service']['root']) as db:
+            host = {**station, 'id': 'host'}
+            host.pop('sandbox')
+            dbs.put(db, 'stations', 'host', host)
+            target = dbs.require(db, 'identities', 'maintainer')
+            target['station'] = 'host'
+            dbs.put(db, 'identities', 'maintainer', target)
+        catalog = await self.post('/tools/catalog', {}, self.actor_headers('planner'))
+        self.assertTrue({'send_message', 'inbox', 'list_identities'} <= {t['name'] for t in catalog})
+        visible = await self.post('/tools/list_identities', {}, self.actor_headers('planner'))
+        self.assertEqual([x['id'] for x in visible['identities']], ['maintainer'])
+        report = await self.post('/tools/send_message', {'to': 'maintainer', 'text': 'sandbox report'}, self.actor_headers('planner'))
+        await self.post('/tools/send_message', {'to': 'planner', 'text': 'uncorrelated reply'},
+                        self.actor_headers('maintainer'), status=400)
+        await self.post('/tools/send_message', {'to': 'planner', 'text': 'sandbox reply', 'reply_to': report['id']}, self.actor_headers('maintainer'))
+        self.assertEqual(len(await self.post('/tools/inbox', {}, self.actor_headers('planner'))), 1)
+        await self.post('/tools/send_message', {'to': 'librarian', 'text': 'not a public contact'}, self.actor_headers('planner'), status=400)
+
     async def test_agent_tool_publish_existing_stream_and_authenticated_sender(self):
         await self.post('/subscriptions', {'id': 'watch', 'stream': 'files', 'target': 'librarian', 'type': 'file.created'})
         args = {'stream': 'files', 'type': 'file.created', 'payload': {'path': 'fixture.txt'}, 'id': 'publish-once', 'publisher': 'forged'}

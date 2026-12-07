@@ -2,6 +2,32 @@
 from . import storage as dbs, grants, spawning
 
 
+def public_contacts(db):
+    """Operator-owned addressed-report recipients, independent of sender trust."""
+    stream = dbs.get(db, 'streams', 'agent.messages') or {}
+    return {name for name in stream.get('public_contacts', [])
+            if (dbs.get(db, 'identities', name) or {}).get('state') not in (None, 'deleted')}
+
+
+def public_contact_reply(db, sender, target, reply_to):
+    if sender not in public_contacts(db) or not reply_to:
+        return False
+    row = db.execute('SELECT * FROM events WHERE id=?', (reply_to,)).fetchone()
+    if row is None:
+        return False
+    event = dbs.event(row)
+    return (event['stream'] == 'agent.messages' and event['type'] == 'message.sent'
+            and event['publisher'] == target and event['payload'].get('to') == sender)
+
+
+def public_contact_message(db, stream, kind, payload):
+    # Only explicitly authored addressed text is released. Unrelated stream
+    # events, attachments, copied context and sender history retain their labels.
+    return (stream == 'agent.messages' and kind == 'message.sent' and isinstance(payload, dict)
+            and payload.get('to') in public_contacts(db) and isinstance(payload.get('text'), str)
+            and set(payload) <= {'to', 'text', 'reply_to', 'from_name'})
+
+
 def execution_location(db, identity, execution=None):
     job = dbs.get(db, 'ephemera', execution) if execution else None
     return job.get('backend_location', job.get('options', {}).get('backend_location', 'unknown')) if job else identity.get('backend_location', 'unknown')
