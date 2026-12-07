@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T13:13:13+00:00"
+revised_at: "2026-12-06T06:21:49+00:00"
 ---
 
 Event-layer ephemera use runtime lifetime:job and completion:explicit. A job spans conversations and native turns. Ordinary final assistant text neither sends a message nor completes the job. Legacy runtime jobs without explicit completion retain turn-completion behavior.
@@ -9,7 +9,7 @@ Use send_message(to=PARENT_ID,text=...) to converse with the actual parent named
 
 subscribe_events(streams=[...],type?,equals?) selects existing streams within the caller's grants. unsubscribe_events disables owned subscriptions and cancels pending deliveries, preserving admitted work. Recipient, lineage and locality restrictions still apply.
 
-wait_for_events(streams=[...],type?,equals?,id?,parent_message?) optionally subscribes and then BLOCKS the tool call without further model generation. Omitted streams retain existing subscriptions. A matching event or addressed parent message is admitted into the same native conversation before the call returns empty MCP content. The arriving event is ordinary context input, not returned controller state. Do not end a turn, poll, or send a waiting acknowledgement to simulate suspension. Both persistent identities and ephemera can suspend an active conversation this way. Ordinary persistent quiescence also remains event-wakeable.
+wait_for_events(streams=[...],type?,equals?,id?,parent_message?) optionally subscribes and then BLOCKS the tool call without further model generation. Omitted streams retain existing subscriptions. A matching event or addressed parent message is admitted into the same native conversation before the call returns empty MCP content. The arriving event is ordinary context input, not returned controller state. Do not end a turn, poll, or send a waiting acknowledgement to simulate suspension. Both persistent identities and ephemera can suspend an active conversation this way. Ordinary persistent quiescence also remains event-wakeable. Background shell completion produces no CointOS event and never wakes a wait; [[do/event/waits/wake/on/background/shell/completion.md]] owns that gap and the worker guidance.
 
 `parent_message` optionally explains the wait to the immediate parent. After the scheduler arms the wait, CointOS publishes one ordinary addressed message under a stable per-wait operation ID, then suspends. Reattachment returns the same publication without duplicate delivery. A persistent identity without a parent simply waits. This message neither completes the job nor supplies a wake event to itself. Reusing a wait ID with different message text is an invalid replay.
 
