@@ -44,16 +44,11 @@ class DirectContextTest(unittest.TestCase):
             personal=root/'child'; personal.mkdir()
             global_tree=root/'global';global_tree.mkdir()
             marker='Generated station policy from a designated leaf.'
-            owner=root/'owner';owner.mkdir()
-            owner_marker='Generated persistent owner inline.'
-            knowledge.run(owner,'init','Generated owner orientation.\n\n![[how/to/check.md]]',global_tree=global_tree)
-            knowledge.run(owner,'add','--local','--','how to check',owner_marker,global_tree=global_tree)
             knowledge.run(project,'init','![[how/to/review.md]]',global_tree=global_tree)
             knowledge.run(project,'add','--local','--','how to review',marker,global_tree=global_tree)
             binding=service.station_binding({'config':{'global_tree':str(global_tree)},'url':'http://fixture','token':'generated'},
                 {'directory':str(project),'tools':[]},'fixture',personal/'.knowledge',lineage=['fixture-parent'])
             del binding['mcp']['cointos']  # The generated provider needs no controller.
-            binding['released_owner_orientation']=str(owner)
             registry=Path(binding['mcp']['knowledgetrees']['environment']['KT_CONFIG'])
             self.assertNotIn('parent',json.loads(registry.read_text())['roots'])
             instance = {'id': 'fixture', 'backend': 'fixture', 'lifetime':'job', 'station':binding}
@@ -80,7 +75,6 @@ class DirectContextTest(unittest.TestCase):
                                      if m['role'] in ('system', 'developer'))
                     self.assertEqual(text.count(instructions), 1)
                     self.assertEqual(text.count(marker), 1)
-                    self.assertEqual(text.count(owner_marker), 1)
                     self.assertIn('return await tools.cointos.complete_job(', text)
                     self.assertIn(worker.NATIVE_HARNESS.strip(), text)
             finally:

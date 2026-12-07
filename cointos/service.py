@@ -2788,17 +2788,6 @@ def job_binding(service, record):
     folder = service['root'] / 'ephemera' / record.get('origin', ident)
     job_station = dict(options['station'])
     binding = station_binding(service, job_station, ident, folder / '.knowledge', lineage=[record['parent']])
-    # This fixed-leaf release belongs to the persistent owner, not to a station
-    # template, the immediate parent job, or per-spawn arguments.
-    binding.pop('released_owner_orientation', None)
-    if (record['parent'] != '__interactive__' and not binding.get('sandbox')
-            and 'knowledgetrees' in binding.get('mcp', {})):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
-            owner = dbs.require(db, 'identities', record['parent'])
-        owner_dir = event_context.identity_directory(service['root'], owner)
-        config_path = owner_dir / 'agent.json'
-        if config_path.is_file() and json.loads(config_path.read_text()).get('release_orientation_to_children') is True:
-            binding['released_owner_orientation'] = str(owner_dir)
     if record.get('parent_knowledge', 'none') == 'none' and 'knowledgetrees' in binding.get('mcp', {}):
         registry = Path(binding['mcp']['knowledgetrees']['environment']['KT_CONFIG'])
         roots = json.loads(registry.read_text())

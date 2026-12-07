@@ -6,41 +6,24 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 // Run KT inside the worker's filesystem boundary, using its actual actor grant.
-function renderedOrientation(kt, env, address) {
+function stationOrientation() {
+  if (!process.env.COINTOS_STATION_ORIENTATION) return '';
+  const {kt, env, root} = JSON.parse(process.env.COINTOS_STATION_ORIENTATION);
+  const registry = JSON.parse(readFileSync(env.KT_CONFIG, 'utf8'));
+  if (registry.roots?.station?.path !== root ||
+      !statSync(join(root, 'where/am/i.md'), {throwIfNoEntry:false})?.isFile()) return '';
   let rendered;
   try {
-    const output = execFileSync(kt, ['open', '--json', address], {
+    const output = execFileSync(kt, ['open', '--json', 'station:where/am/i.md'], {
       cwd: env.KT_MCP_PROJECT_DIR, env: {...process.env, ...env},
       encoding: 'utf8', timeout: 30000, stdio: ['ignore','pipe','ignore'],
     });
     rendered = JSON.parse(output).rendered;
   } catch {
-    throw new Error('Unable to load bound orientation: ' + address);
+    throw new Error('Unable to load the bound station orientation');
   }
-  if (typeof rendered !== 'string') throw new Error('Invalid orientation: ' + address);
+  if (typeof rendered !== 'string') throw new Error('Invalid station orientation');
   return rendered;
-}
-
-function startupOrientations() {
-  if (!process.env.COINTOS_STATION_ORIENTATION) return [];
-  const {kt, env, root, owner} = JSON.parse(process.env.COINTOS_STATION_ORIENTATION);
-  const registry = JSON.parse(readFileSync(env.KT_CONFIG, 'utf8'));
-  const sections = [];
-  if (owner) {
-    // Only this subprocess uses the owner's registry so relative inlines mean
-    // what they mean in the owner's orientation. No child MCP binding changes.
-    const scope = join(owner, 'knowledge-tools');
-    const ownerEnv = {...env, KT_MCP_PROJECT_DIR:owner, KT_CONFIG:join(scope,'roots.json'),
-      KT_ACCESS_STATE_DIR:join(scope,'access')};
-    sections.push(['Owning identity orientation (reference; your own persona still governs this job)',
-      renderedOrientation(kt, ownerEnv, 'local:where/am/i.md')]);
-  }
-  if (registry.roots?.station?.path === root &&
-      statSync(join(root, 'where/am/i.md'), {throwIfNoEntry:false})?.isFile()) {
-    sections.push(['Station orientation (station:where/am/i.md)',
-      renderedOrientation(kt, env, 'station:where/am/i.md')]);
-  }
-  return sections;
 }
 
 async function leaseRequest(path = '/') {
@@ -89,11 +72,9 @@ export default {
       // session hook can acknowledge that the replacement refresh is live.
       if (process.env.COINTOS_OPENAI_LEASE_DIR) await leaseRequest('/ready');
       const path = process.env.COINTOS_NATIVE_CONTEXT;
-      orientation ??= startupOrientations();
-      for (const [label, text] of orientation) {
-        if (text && !event.system.some(p => p.text?.includes(text))) {
-          event.system.push({type: 'text', text: label + ':\n' + text});
-        }
+      orientation ??= stationOrientation();
+      if (orientation && !event.system.some(p => p.text?.includes(orientation))) {
+        event.system.push({type: 'text', text: 'Station orientation (station:where/am/i.md):\n' + orientation});
       }
       if (!path && process.env.COINTOS_STATION_ORIENTATION) return;
       if (!path) throw new Error('CointOS native context path is missing');

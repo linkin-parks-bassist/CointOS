@@ -198,7 +198,6 @@ def station_orientation(instance):
             or not all(env.get(key) for key in ('KT_CONFIG', 'KT_MCP_PROJECT_DIR', 'KT_ACTOR'))):
         return None
     return {'kt': str(Path.home()/'.knowledge/.tools/kt'),
-            **({'owner': station['released_owner_orientation']} if station.get('released_owner_orientation') else {}),
             'env': {key: env[key] for key in ('KT_CONFIG','KT_MCP_PROJECT_DIR','KT_ACTOR','KT_ACCESS_STATE_DIR','KT_GLOBAL_ROOT') if key in env},
             'root': str((Path(station.get('knowledge_project') or station['directory'])/'.knowledge').resolve())}
 
