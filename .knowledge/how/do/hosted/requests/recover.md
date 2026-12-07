@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-06T11:27:07+00:00"
+revised_at: "2026-12-07T03:43:01+00:00"
 ---
 
 Hosted backends use ordinary OpenAI-compatible HTTP requests and streaming without native GPU preemption. Transient refusal, rate limiting, or truncated SSE does not establish completion, so the scheduler retains interrupted inputs and tool results across controller replacement and retries transient failures with paced backoff.
@@ -13,6 +13,6 @@ Explicit model-availability rejections such as `model_not_available_for_integrat
 
 Stock OpenCode owns the selected refresh grant. A worker sign-in error alone does not establish account-wide revocation. Other errors retain paced recovery and coalesced per-input `inference.failed` events. Backend failures exclude that backend for five minutes before availability returns to unknown; successful native completion clears exclusion. Fresh fallback is owned by how/does/the/model/router/recover/from/an/unusable/first/response.md.
 
-The native-wait watchdog samples history and session/request-scoped stream receipts every 15 seconds. Nonempty reasoning/text deltas advance receipts independently of diagnostics. Frozen history and stream emit `inference.stalled` after `inference_stall_seconds` (default 300) once per interval; event waits and pauses suspend it without cancelling generations or tools. Existing workers require safe replacement to load Python changes. Failure events reach parent lifecycle subscriptions even without phase changes.
+The native-wait watchdog samples history and session/request-scoped stream receipts every 15 seconds. Nonempty reasoning/text deltas advance receipts independently of diagnostics. Frozen history and stream emit `inference.stalled` after `inference_stall_seconds` (default 300) once per interval; event waits and pauses suspend it without cancelling generations or tools. The worker's SSE observer applies each event through `apply_native_event`, which retries a contended store transaction three times and logs then skips a persistent `sqlite3` failure instead of ending the thread; a dead observer stops all stream receipts and tool-call events, so long productive turns then alert as hanging. Existing workers require safe replacement to load Python changes. Failure events reach parent lifecycle subscriptions even without phase changes.
 
 Evidence: scheduler tests `test_native_credential_retry.py`, `test_native_error_events.py`, `test_openai_lease.py`, `test_hosted_request_recovery.py`, `test_inference_health.py`, `test_worker_recovery.py`, `test_lifecycle_push.py`, and CointOS `test_job_lifecycle.py` / `test_native_error_sidecar.py`.
