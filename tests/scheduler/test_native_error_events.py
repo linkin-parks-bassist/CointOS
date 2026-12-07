@@ -1,5 +1,5 @@
 from unittest.mock import patch
-import io,json
+import io,json,sqlite3
 import pytest
 from cointos_scheduler import store,native_events,worker,model
 
@@ -78,6 +78,31 @@ def test_observer_records_stream_health_without_retaining_private_output(tmp_pat
  with store.connect(root) as db:
   assert store.get(db,'native_progress','coin')=={'session':'ses_1','request':'input-1','event':'delta-1'}
   assert not any(e['kind']=='output' for e in store.events(db,'coin'))
+
+
+def test_observer_survives_a_locked_store_and_keeps_recording_stream_receipts(tmp_path):
+ # Incident health_f99f972ca9240d410b357aa2: an uncaught lock in the observer
+ # ended native progress observation for the rest of worker life, so a long
+ # productive turn looked silent to check_hanging_requests.
+ root,inst=setup(tmp_path,active_request='input-1')
+ events=[{'id':'delta-lock','type':'session.reasoning.delta','data':{'sessionID':'ses_1','delta':'first'}},
+         {'id':'delta-after-lock','type':'session.reasoning.delta','data':{'sessionID':'ses_1','delta':'second'}}]
+ body=(''.join('data: '+json.dumps(e)+'\n' for e in events)).encode()
+ real=worker.store.transaction
+ calls=[]
+ def flaky(root):
+  calls.append(root)
+  if len(calls)==1:
+   raise sqlite3.OperationalError('database is locked')
+  return real(root)
+ with patch.object(worker.store,'transaction',side_effect=flaky), \
+      patch.object(worker.time,'sleep',return_value=None), \
+      patch.object(worker.urllib.request,'urlopen',return_value=io.BytesIO(body)):
+  worker.observe(root,'coin','http://fixture','password')
+ assert len(calls)>1
+ with store.connect(root) as db:
+  receipt=store.get(db,'native_progress','coin')
+  assert receipt['event']=='delta-after-lock'
 
 
 def test_step_context_refusal_is_typed_before_gateway_retry():

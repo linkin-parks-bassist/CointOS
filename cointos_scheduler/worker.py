@@ -626,6 +626,50 @@ def recover(url, password, session):
     raise RuntimeError('native recovery connection ended before completion')
 
 
+def apply_native_event(root, ident, session, event):
+    """Persist one observed native event; return 'stop' when the worker is gone.
+
+    A contended writer can raise `sqlite3.OperationalError: database is locked`
+    even after the connection timeout. Losing one receipt is recoverable because
+    the next delta arrives within seconds; losing this thread is not. An uncaught
+    lock previously ended observation for the rest of the worker's life, which
+    suppressed stream receipts and made long productive turns look hung to the
+    health sidecar.
+    """
+    event_session, native_error = native_events.event_failure(event)
+    if not event_session:
+        return 'ok'
+    for attempt in range(3):
+        try:
+            with store.transaction(root) as db:
+                current = store.get(db, 'instances', ident)
+                if not current:
+                    return 'stop'
+                if event_session != (current.get('session') or session):
+                    return 'ok'
+                key = event.get('id')
+                if key and store.get(db, 'native_events', key):
+                    return 'ok'
+                if key:
+                    store.put(db, 'native_events', key, {'seen': True})
+                inference_health.record_stream_progress(db, current, event)
+                if native_error:
+                    native_events.failure(db, current, native_error, request=current.get('active_request'),
+                                          native_type=event.get('type') if event.get('type') in ('session.error', 'session.execution.failed', 'message.updated', 'session.message.updated') else 'native.error',
+                                          message=(event.get('data', {}).get('info') or {}).get('id'))
+                else:
+                    native_events.turn_complete(db, current, event)
+                if privacy.diagnostics(current):
+                    store.emit(db, ident, 'output', {'request': current.get('active_request'), 'output': event})
+            return 'ok'
+        except sqlite3.Error as error:
+            if attempt == 2:
+                print(f'cointos_scheduler.worker: native observation skipped ({ident}): {error}', file=sys.stderr)
+            else:
+                time.sleep(0.5)
+    return 'ok'
+
+
 def observe(root, ident, url, password, session=None):
     authorization = base64.b64encode(('opencode:' + password).encode()).decode()
     request = urllib.request.Request(url + '/api/event', headers={'Authorization': 'Basic ' + authorization})
@@ -635,29 +679,8 @@ def observe(root, ident, url, password, session=None):
                 if not line.startswith(b'data:'):
                     continue
                 event = json.loads(line[5:])
-                event_session, native_error = native_events.event_failure(event)
-                if not event_session:
-                    continue
-                with store.transaction(root) as db:
-                    current = store.get(db, 'instances', ident)
-                    if not current:
-                        return
-                    if event_session != (current.get('session') or session):
-                        continue
-                    key = event.get('id')
-                    if key and store.get(db, 'native_events', key):
-                        continue
-                    if key:
-                        store.put(db, 'native_events', key, {'seen': True})
-                    inference_health.record_stream_progress(db, current, event)
-                    if native_error:
-                        native_events.failure(db, current, native_error, request=current.get('active_request'),
-                                              native_type=event.get('type') if event.get('type') in ('session.error', 'session.execution.failed', 'message.updated', 'session.message.updated') else 'native.error',
-                                              message=(event.get('data', {}).get('info') or {}).get('id'))
-                    else:
-                        native_events.turn_complete(db, current, event)
-                    if privacy.diagnostics(current):
-                        store.emit(db, ident, 'output', {'request': current.get('active_request'), 'output': event})
+                if apply_native_event(root, ident, session, event) == 'stop':
+                    return
     except (OSError, ValueError):
         # Completion is reconciled against the native session export, never this observer alone.
         return
