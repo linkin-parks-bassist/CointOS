@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Register the persistent CointOS and knowledge-tree improvement owners."""
+import argparse
+from pathlib import Path
+
+from cointos_scheduler.client import call
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', default='cointel')
+    parser.add_argument('--url', default='http://127.0.0.1:4222')
+    parser.add_argument('--projects', type=Path, default=Path.home() / 'Projects')
+    args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[1]
+    token = (Path.home() / '.local/state/cointos' / args.profile / 'token').read_text().strip()
+
+    def api(action, body=None):
+        return call(args.url, token, action, body, timeout=30)
+
+    template = (repo / 'templates/environment-bugfixer.md').read_text()
+    identities = {row['id']: row for row in api('identities')}
+    stations = {row['id']: row for row in api('stations')}
+    for ident, project, peer in (
+        ('cointos-bugfixer', 'CointOS', 'knowledgetrees-bugfixer'),
+        ('knowledgetrees-bugfixer', 'knowledgetrees', 'cointos-bugfixer'),
+    ):
+        directory = (args.projects / project).resolve(strict=True)
+        station = {'id': ident, 'directory': str(directory),
+                   'knowledge_project': str(directory), 'tools': ['*'], 'agent_tools': ['*']}
+        if ident in stations:
+            if stations[ident] != station:
+                raise RuntimeError(f'{ident}: existing station differs; reconcile explicitly')
+        else:
+            api('stations', station)
+        if ident in identities:
+            old = identities[ident]
+            if old['backend'] != 'openai/gpt-6.2-astra' or old['station'] != ident or old['state'] != 'active':
+                raise RuntimeError(f'{ident}: existing identity differs; reconcile explicitly')
+        else:
+            api('identities', {'id': ident, 'station': ident, 'backend': 'openai/gpt-6.2-astra',
+                'agent_tools': ['*'], 'publish': ['*'], 'subscribe': ['*'],
+                'compaction': True, 'event_delivery': 'queue',
+                'context': template.format(identity=ident, project=project, peer=peer)})
+        print(f'{ident}: active, openai/gpt-6.2-astra, unsandboxed at {directory}')
+
+
+if __name__ == '__main__':
+    main()

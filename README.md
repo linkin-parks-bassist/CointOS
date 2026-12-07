@@ -6,6 +6,12 @@ Each agent has a stable identity, a private knowledge tree it keeps notes in, a 
 
 In this way one can create rather complex, responsive systems that carry out all sorts of tasks in a coordinated manner. Combining with *knowledgetrees*, agents are supplied with full-fidelity, permanent, ~zero-cost-lookup, autonomously maintained memory and configuration, so CointOS agents have, in effect, perfect memory, and can be configured, individually, to behave in any manner the user sees fit. In addition to persistent agents with identities, CointOS also has the *drones* of the hive: *ephemera*, identityless agents that appear temporarily simply to complete a task. CointOS agents, including ephemera, have the ability to spawn ephemera at will, allowing for delegation, parallelism, swarming, all of that kind of stuff.
 
+## Ask for environment improvements
+
+Agents can request changes whenever bugs, awkward workflows or missing capabilities impede their work. In a profile with the improvement owners installed, use CointOS `send_message(to="cointos-bugfixer", text="...")` for CointOS issues or `send_message(to="knowledgetrees-bugfixer", text="...")` for knowledge-tree tooling issues. Describe the friction and desired behavior, adding reproduction details when available. Each persistent fixer investigates, implements, validates, deploys, commits and pushes improvements, then replies to the requester.
+
+Register both owners with `.venv/bin/python scripts/install-environment-bugfixers --profile cointel`. The installer defaults to the local controller at port 4222 and repositories under `~/Projects`; use `--url` and `--projects` for another installation. Both identities use `openai/gpt-6.2-astra` and globally visible, unsandboxed stations with ordinary user access and all tools. Existing protected-data boundaries apply. Repeated installation preserves their personal guidance and executions. The canonical reporting procedure is [how agents request environment improvements](.knowledge/how/do/agents/request/environment/improvements.md).
+
 ## Concepts
 
 External Codex sessions receive addressed events through native active-turn steering over the app-server control socket. This route never queues a follow-up or starts a turn: if the session is idle, the durable event remains pending until a turn is active. Delivery acceptance and the model reading the event are separate observations; a running tool may finish before the model reacts.
