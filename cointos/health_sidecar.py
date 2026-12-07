@@ -2383,7 +2383,7 @@ class HealthSidecar:
         runtime_rss_mb: float = 1500.0,
         swap_pct_limit: float = 80.0,
         swap_critical_pct: float = 95.0,
-        swap_alert_mem_avail_gb: float = 32.0,
+        swap_alert_mem_avail_gb: float = 12.0,
         min_mem_avail_gb: float = 12.0,
         min_disk_free_gb: float = 15.0,
         disk_critical_free_gb: float = 6.0,
@@ -3043,6 +3043,11 @@ class HealthSidecar:
             swap_pct = (swap_used / mem["SwapTotal"]) * 100.0
             # Cold pages parked in a small swapfile with plentiful MemAvailable are benign;
             # alert on swap pressure only when RAM headroom is also constrained or swap is near exhaustion.
+            # `swap_alert_mem_avail_gb` mirrors `min_mem_avail_gb` because the served engine now
+            # permanently holds its weights and checkpoint cache, leaving ~15 GiB MemAvailable in
+            # normal operation. A fixed 32 GiB gate was always true at that baseline, so the 80-95%
+            # band re-fired every cooldown on parked desktop swap alone. The 95% band below stays
+            # unconditional, and host-ram still reports the critical floor independently.
             ram_constrained = avail_gb is None or avail_gb < self.swap_alert_mem_avail_gb
             if swap_pct >= self.swap_pct_limit and (ram_constrained or swap_pct >= self.swap_critical_pct):
                 details = {

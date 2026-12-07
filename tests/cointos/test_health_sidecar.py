@@ -797,17 +797,31 @@ class HealthSidecarTests(unittest.TestCase):
                 }):
                     self.assertEqual(sidecar.run_probes(), [])
 
-                # 2. Swap 85% full with constrained RAM (20 GiB available) -> alerts
+                # 2. Parked swap at the post-cutover baseline (82% full, 15 GiB
+                #    MemAvailable, which the served engine leaves in normal operation)
+                #    -> benign, no alert. A 32 GiB gate made this band permanently true.
+                with patch.object(health_sidecar, 'read_meminfo', return_value={
+                    'SwapTotal': 8 * 1024 * 1024,
+                    'SwapFree': int(1.44 * 1024 * 1024),
+                    'MemAvailable': int(14.8 * 1024 * 1024),
+                }):
+                    self.assertEqual(sidecar.run_probes(), [])
+
+                # 3. Swap 85% full with RAM at the critical floor (9 GiB available)
+                #    -> swap pressure is real; both the RAM floor and the swap band report.
                 with patch.object(health_sidecar, 'read_meminfo', return_value={
                     'SwapTotal': 8 * 1024 * 1024,
                     'SwapFree': int(1.2 * 1024 * 1024),
-                    'MemAvailable': 20 * 1024 * 1024,
+                    'MemAvailable': 9 * 1024 * 1024,
                 }):
                     emitted = sidecar.run_probes()
-                    self.assertEqual([e['target'] for e in emitted], ['host-swap'])
-                    self.assertEqual(emitted[0]['details']['mem_available_gib'], 20.0)
+                    self.assertEqual(
+                        sorted(e['target'] for e in emitted), ['host-ram', 'host-swap'],
+                    )
+                    swap = next(e for e in emitted if e['target'] == 'host-swap')
+                    self.assertEqual(swap['details']['mem_available_gib'], 9.0)
 
-                # 3. Swap >= 95% full even with 85 GiB RAM available -> alerts
+                # 4. Swap >= 95% full even with 85 GiB RAM available -> alerts
                 with patch.object(health_sidecar, 'read_meminfo', return_value={
                     'SwapTotal': 8 * 1024 * 1024,
                     'SwapFree': int(0.3 * 1024 * 1024),
