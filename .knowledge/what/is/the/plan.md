@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-06T23:40:44+00:00"
+revised_at: "2026-12-07T01:04:30+00:00"
 ---
 
-Qualify [[how/does/input/admission/remain/responsive/during/sqlite/contention.md]] and [[how/does/scheduler/private/retention/work.md]] through permitted replacements, preserving protected sessions and inference. Verify bounded cleanup I/O and attribute timeout recurrence; controller replacement does not reload workers.
+Qualify [[how/does/scheduler/private/retention/work.md]] through permitted worker replacements, preserving protected sessions and inference. Verify bounded cleanup I/O and attribute timeout recurrence; controller replacement does not reload workers.
 
 Qualify [queue-age telemetry](how/does/scheduler/telemetry/preserve/queue/age/without/inventing/token/progress.md) at the next authorized scheduler replacement, preserving live sessions and holds. Do not restart services for diagnostics.
 
