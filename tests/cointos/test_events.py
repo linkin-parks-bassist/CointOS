@@ -558,7 +558,8 @@ class Events(unittest.IsolatedAsyncioTestCase):
         startup=self.requests[child][job['request']]['context']['instructions']
         self.assertIn('Your parent is librarian',startup)
         self.assertIn('wait_for_events',startup)
-        self.assertIn('complete_job',startup)
+        self.assertIn('If exposed directly',startup)
+        self.assertIn('return await tools.cointos.complete_job({result:"your verified summary"})',startup)
         self.assertIn('parent-tree and job-private information must not be sent to unrelated identities',startup)
         self.assertIn('Local-only inference does not grant permission',startup)
         await self.post('/tools/send_message',{'to':'librarian','text':'Question from child','id':'question'},headers)
