@@ -57,12 +57,20 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         path=service.event_context.identity_directory(root,owner)/'agent.json'
         config=json.loads(path.read_text())
         config['child_instructions']='Use the generated review policy.'
+        config['release_orientation_to_children']=True
         path.write_text(json.dumps(config))
         first=await self.spawn(configuration={'instructions':'Custom persona', 'parent_knowledge':'none'})
-        second=await self.spawn(first,'nested')
+        second=await self.spawn(first,'nested',configuration={'parent_knowledge':'none'})
         other=await self.post('/tools/spawn_ephemeral',{'text':'Unrelated fixture'},self.actor_headers('planner'))
         for job,expected in ((first,1),(second,1),(other,0)):
             req=self.requests[job['id']][job['request']]
+            station=self.instances[job['id']]['station']
+            self.assertEqual(station.get('released_owner_orientation'),str(path.parent) if expected else None)
+            if expected:
+                from pathlib import Path
+                registry=Path(station['mcp']['knowledgetrees']['environment']['KT_CONFIG'])
+                self.assertNotIn('parent',json.loads(registry.read_text())['roots'])
+                self.assertNotIn(str(path.parent),station['knowledge_read'])
             self.assertEqual(req['context']['instructions'].count(config['child_instructions']),expected)
             self.assertNotIn(config['child_instructions'],req['text'])
         path.write_text(json.dumps({**config,'child_instructions':'Changed policy for future jobs.'}))

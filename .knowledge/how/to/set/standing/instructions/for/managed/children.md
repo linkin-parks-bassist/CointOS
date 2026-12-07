@@ -1,12 +1,14 @@
 ---
 status: green
-revised_at: "2026-12-07T03:34:19+00:00"
+revised_at: "2026-12-07T03:43:25+00:00"
 ---
 
 Put standing station policy in the station tree’s `where/am/i.md`. Write it there or use a standalone KT inline for policy whose full text must reach the child. An ordinary link leaves the linked answer available for later reading. Do not duplicate a tree-owned policy in a per-spawn brief.
 
 For a fresh managed job with the normal knowledge binding, the native context hook reads `station:where/am/i.md` with the child's KT actor, registry and filesystem restrictions. The rendered orientation reaches model system context alongside the prepared child persona. The station is independent of `parent_knowledge` and custom spawn instructions. It is not appended to the task or the controller's accepted input receipt. A native process snapshots the orientation at its first context hook and reuses it across follow-ups. New processes see the current leaf. Without a bound station orientation the hook adds nothing; sandboxed workers and knowledge-disabled bindings get no extra host-tree read. Existing native processes need not be interrupted.
 
+An owning persistent identity can set `"release_orientation_to_children": true` in its personal `agent.json` to release its full rendered `local:where/am/i.md`, including inlines, to its permitted managed descendants. Leave the field unset to keep this release off. The controller resolves the persistent owner for direct and nested jobs. The native hook renders that fixed leaf using the owner's KT registry within the child process’s existing filesystem confinement; it does not add the owner's tree to child MCP bindings or add a filesystem grant. The labeled owner section is reference material; the child keeps its own persona. This also applies with `parent_knowledge: none` and no station orientation, provided the managed knowledge binding can access the released leaf. An unreadable configured release fails the render rather than silently supplying different content. The accepted request does not contain the rendered release.
+
 For separate identity-wide literal instructions, `child_instructions` in the persistent identity’s personal `agent.json` accepts short text intended for every permitted child backend. New direct and nested managed jobs snapshot that field alongside their per-spawn persona; other identities on the same station do not inherit it. Omit it when the station tree owns the policy. Neither mechanism changes permissions or guarantees model compliance.
 
-Evidence: the generated native direct-provider test checks the inlined station marker and custom persona on first and follow-up provider requests without a parent binding. `tests/scheduler/test_station_orientation.py` covers worker selection and gateway projection. `tests/cointos/test_nested_ephemera.py` covers literal identity policy.
+Evidence: the generated native direct-provider test checks both inlined orientation markers and the custom persona on first and follow-up provider requests without a parent binding. `tests/scheduler/test_station_orientation.py` covers worker selection and gateway projection. `tests/cointos/test_nested_ephemera.py` covers literal identity policy.
