@@ -7,6 +7,7 @@ import threading
 import unittest
 import pytest
 from cointos.spawning import job_guidance
+from cointos import knowledge, service
 from cointos_scheduler import worker
 
 pytestmark = pytest.mark.slow
@@ -39,7 +40,18 @@ class DirectContextTest(unittest.TestCase):
         self.addCleanup(provider.shutdown)
         with tempfile.TemporaryDirectory(prefix='native-direct-context-') as temp:
             root = Path(temp)
-            instance = {'id': 'fixture', 'backend': 'fixture', 'station': {'directory': temp, 'tools': []}}
+            project=root/'station'; project.mkdir()
+            personal=root/'child'; personal.mkdir()
+            global_tree=root/'global';global_tree.mkdir()
+            marker='Generated station policy from a designated leaf.'
+            knowledge.run(project,'init','![[how/to/review.md]]',global_tree=global_tree)
+            knowledge.run(project,'add','--local','--','how to review',marker,global_tree=global_tree)
+            binding=service.station_binding({'config':{'global_tree':str(global_tree)},'url':'http://fixture','token':'generated'},
+                {'directory':str(project),'tools':[]},'fixture',personal/'.knowledge',lineage=['fixture-parent'])
+            del binding['mcp']['cointos']  # The generated provider needs no controller.
+            registry=Path(binding['mcp']['knowledgetrees']['environment']['KT_CONFIG'])
+            self.assertNotIn('parent',json.loads(registry.read_text())['roots'])
+            instance = {'id': 'fixture', 'backend': 'fixture', 'lifetime':'job', 'station':binding}
             backend = {'mode': 'opencode', 'provider': 'generated', 'model': 'default', 'provider_config': {
                 'package': '@opencode/ai/providers/openai-compatible',
                 'settings': {'baseURL': f'http://127.0.0.1:{provider.server_port}/v1', 'apiKey': 'generated-key'},
@@ -52,7 +64,7 @@ class DirectContextTest(unittest.TestCase):
             password = (root/'password').read_text()
             try:
                 session = worker.native(url, password, 'session', {'title': 'Generated direct fixture',
-                    'location': {'directory': temp}, 'agent': 'build'})['data']['id']
+                    'location': {'directory': str(project)}, 'agent': 'build'})['data']['id']
                 for text in ['First fixture turn.', 'Followup fixture turn.']:
                     worker.prepare_native_context(root, {'text': text}, backend)
                     worker.native(url, password, f'session/{session}/prompt', {'text': text, 'resume': True})
@@ -62,6 +74,7 @@ class DirectContextTest(unittest.TestCase):
                     text = '\n'.join(str(m.get('content', '')) for m in payload['messages']
                                      if m['role'] in ('system', 'developer'))
                     self.assertEqual(text.count(instructions), 1)
+                    self.assertEqual(text.count(marker), 1)
                     self.assertIn('return await tools.cointos.complete_job(', text)
                     self.assertIn(worker.NATIVE_HARNESS.strip(), text)
             finally:

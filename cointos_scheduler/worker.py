@@ -189,6 +189,19 @@ def relocate_native_session(directory, instance):
                        (instance['station']['directory'], instance['session'], instance['station']['directory']))
 
 
+def station_orientation(instance):
+    station = instance['station']
+    server = station.get('mcp', {}).get('knowledgetrees', {})
+    env = server.get('environment', {})
+    if (instance.get('lifetime') != 'job' or station.get('sandbox') or not station.get('knowledge', True)
+            or server.get('enabled') is False or server.get('disabled')
+            or not all(env.get(key) for key in ('KT_CONFIG', 'KT_MCP_PROJECT_DIR', 'KT_ACTOR'))):
+        return None
+    return {'kt': str(Path.home()/'.knowledge/.tools/kt'),
+            'env': {key: env[key] for key in ('KT_CONFIG','KT_MCP_PROJECT_DIR','KT_ACTOR','KT_ACCESS_STATE_DIR','KT_GLOBAL_ROOT') if key in env},
+            'root': str((Path(station.get('knowledge_project') or station['directory'])/'.knowledge').resolve())}
+
+
 def settings(instance, url, credential, config, *, display_model=None):
     station = instance['station']
     servers={name:{**{key:value for key,value in item.items() if key!='enabled'},
@@ -261,6 +274,8 @@ def settings(instance, url, credential, config, *, display_model=None):
                             'body': {'runtime_purpose': 'compaction'}}
     value['agents'] = {'build': {'system': NATIVE_HARNESS},
                        'compaction': {'model': 'runtime/compaction'}}
+    if station_orientation(instance):
+        value['plugins'] = [str(Path(__file__).with_name('native_context_plugin'))]
     return value
 
 
@@ -279,6 +294,11 @@ def environment(directory, instance, config):
     for name in ('COINTOS_AGENT', 'COINTOS_TASK_ID', 'COINTOS_CONFIG', 'COINTOS_STATE', 'OPENCODE_SERVER'):
         env.pop(name, None)
     selected = config['backends'][instance['backend']]
+    orientation = station_orientation(instance)
+    if orientation:
+        env['COINTOS_STATION_ORIENTATION'] = json.dumps(orientation)
+    else:
+        env.pop('COINTOS_STATION_ORIENTATION', None)
     env.pop('COINTOS_OPENAI_LEASE_DIR', None)
     env.pop('COINTOS_OPENAI_LEASE_ID', None)
     env.update(OPENCODE_CONFIG=str(directory / 'opencode.json'), OPENCODE_PASSWORD=(directory / 'password').read_text(),
