@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T13:03:52+00:00"
+revised_at: "2026-12-07T03:22:46+00:00"
 ---
 
 Persistent agents and ephemera can call `spawn_ephemeral`. Each job records its owning persistent identity separately from `parent_job`, the stable immediate-parent job origin when nested. Retry IDs are scoped to that immediate parent, and there is no nesting-depth cap. Actors retain their owning identity for protected-root and disclosure enforcement without making the persistent owner a nested job's direct parent.
@@ -14,6 +14,8 @@ Agent-tool spawn requires job `text` and an exact backend ID. Backend selection,
 ![[local:how/to/route/a/spawned/agent/to/a/model/backend/when/backend/is/omitted/or/auto.md]]
 
 Compaction defaults on and only local agents may disable it. Station inherits from the actual parent; nested jobs inherit that parent's narrowed native and agent tool ceilings. Scheduling weight defaults by class: an identity's direct children get the configured ephemera weight, an interactive session's direct children get the interactive weight, and deeper jobs inherit their parent job's weight (how/are/scheduling/priorities/configured.md). Additional stations require a grant. Configuration exposes `instructions`, `compaction`, event-delivery policy, `priority`/`weight` (only weight affects scheduling), `parent_knowledge`, `notify_parent`, `tools`, `agent_tools` and `routing`.
+
+Identity-wide `child_instructions`: [[how/to/set/standing/instructions/for/managed/children.md]].
 
 Every job gets its own retained tree. `parent_knowledge` defaults to `read`; `none` disables it and `read_write` permits writes. The ordinary knowledgetrees MCP binds `parent:` to the immediate parent's tree. The MCP starts in the job's personal folder independently of station cwd, and local-only restrictions remain even when parent knowledge is disabled.
 

@@ -1,5 +1,6 @@
 """Nested delegation follows immediate parentage over the ordinary tool/event path."""
 import contextlib
+import json
 import unittest
 from cointos import service, storage, job_lifecycle
 from tests.cointos import test_spawn_contract as fixtures
@@ -28,6 +29,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Your parent is '+second['id'],prompt)
         self.assertNotIn('Chain of command',prompt)
         self.assertNotIn('spawned by parent `librarian`',prompt)
+
         with storage.transaction(self.app['service']['root']) as db:
             record=storage.require(db,'ephemera',third['id'])
             subscription=storage.require(db,'subscriptions',job_lifecycle.subscription_name(record))
@@ -47,6 +49,30 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         # All three ancestor addresses receive the actual message through normal events.
         for ancestor in (root,first['id'],second['id']):
             self.assertTrue(any('Generated direct ancestor message' in r['text'] for r in self.requests[ancestor].values()))
+
+    async def test_standing_instructions_follow_owner_not_station_or_brief(self):
+        root=self.app['service']['root']
+        with storage.transaction(root) as db:
+            owner=storage.require(db,'identities','librarian')
+        path=service.event_context.identity_directory(root,owner)/'agent.json'
+        config=json.loads(path.read_text())
+        config['child_instructions']='Use the generated review policy.'
+        path.write_text(json.dumps(config))
+        first=await self.spawn(configuration={'instructions':'Custom persona', 'parent_knowledge':'none'})
+        second=await self.spawn(first,'nested')
+        other=await self.post('/tools/spawn_ephemeral',{'text':'Unrelated fixture'},self.actor_headers('planner'))
+        for job,expected in ((first,1),(second,1),(other,0)):
+            req=self.requests[job['id']][job['request']]
+            self.assertEqual(req['context']['instructions'].count(config['child_instructions']),expected)
+            self.assertNotIn(config['child_instructions'],req['text'])
+        path.write_text(json.dumps({**config,'child_instructions':'Changed policy for future jobs.'}))
+        await self.post('/tools/send_message',{'to':first['id'],'text':'Generated follow-up'},
+                        self.actor_headers('librarian'))
+        await self.post('/tick',{})
+        followups=[r for key,r in self.requests[first['id']].items() if key!=first['request']]
+        self.assertTrue(followups)
+        for req in followups:
+            self.assertEqual(req['context']['instructions'].count(config['child_instructions']),1)
 
     async def test_child_ceilings_and_immediate_parent_knowledge_and_controls(self):
         import json

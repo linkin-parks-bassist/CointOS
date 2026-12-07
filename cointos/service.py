@@ -632,6 +632,14 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 raise ValueError('choose an exact hosted backend from list_backends')
             if evaluation is not None or condition is not None:
                 options['notify_parent'] = False
+            if identity != '__interactive__':
+                owner_config = event_context.identity_directory(service['root'], parent) / 'agent.json'
+                if owner_config.exists():
+                    standing = json.loads(owner_config.read_text()).get('child_instructions', '')
+                    if not isinstance(standing, str):
+                        raise ValueError('child_instructions must be text')
+                    if standing.strip():
+                        options['child_instructions'] = standing.strip()
         selected_backend = options['backend']
         station = options['station']
         compaction = options['compaction']
@@ -688,6 +696,8 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         projection = await asyncio.to_thread(event_context.packet, folder, definition, events, current, service['config'].get('global_tree'))
         if guidance not in projection['context']['instructions']:
             projection['context']['instructions']+=guidance
+        if options.get('child_instructions'):
+            projection['context']['instructions'] += '\n\nStanding child instructions:\n' + options['child_instructions']
         projection['context']['preserve_native_history'] = True
         job_request = {'id': request_id, **projection, 'text': text, 'mode': 'inject',
                        'allowed_providers': options.get('allowed_providers')}
@@ -1112,6 +1122,9 @@ async def _deliver(service, row):
         if ephemeral:
             guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']))
             if guidance not in projection['context']['instructions']:projection['context']['instructions']+=guidance
+            standing = ephemeral.get('options', {}).get('child_instructions')
+            if standing:
+                projection['context']['instructions'] += '\n\nStanding child instructions:\n' + standing
         if ephemeral:projection['context']['preserve_native_history']=True
         request.update(projection)
     if subscription.get('condition'):
