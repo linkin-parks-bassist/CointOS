@@ -29,7 +29,9 @@ from .client import native_message_id as request_message_id, opencode as native
 
 NATIVE_HARNESS = """Carry out the assigned task within granted scope and preserve existing work.
 Your identity, goals and event-handling policy come from the supplied startup context.
-Use tools when they help; a tool call is optional, and ordinary replies are allowed.
+Follow the completion contract in your startup instructions. If it requires a tool
+to finish the job, call that tool with the actual result before ending the turn.
+Otherwise use tools when they help; ordinary replies are allowed.
 Do not block on interactive user questions or prompts; if clarification or external input
 is genuinely needed, send an event message using the messaging tools instead.
 Inside execute, tools and search are already available as globals; do not import them.

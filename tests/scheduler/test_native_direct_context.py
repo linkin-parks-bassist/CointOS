@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 import pytest
+from cointos.spawning import job_guidance
 from cointos_scheduler import worker
 
 pytestmark = pytest.mark.slow
@@ -44,7 +45,7 @@ class DirectContextTest(unittest.TestCase):
                 'settings': {'baseURL': f'http://127.0.0.1:{provider.server_port}/v1', 'apiKey': 'generated-key'},
                 'models': {'default': {'limit': {'context': 32768, 'output': 1024}}}}}
             config = {'backends': {'fixture': backend}, 'opencode_binary': str(NATIVE)}
-            instructions = 'You are fixture-identity. Your parent is fixture-parent. Startup orientation: fixture-project.'
+            instructions = 'You are fixture-identity. Startup orientation: fixture-project.' + job_guidance('fixture-parent')
             worker.prepare_native_context(root, {'context': {'version': 1, 'instructions': instructions}}, backend)
             process, url, _ = worker.launch(root, instance, config, 'http://127.0.0.1:1', 'generated')
             self.addCleanup(lambda: process.poll() is None and process.terminate())
@@ -61,6 +62,7 @@ class DirectContextTest(unittest.TestCase):
                     text = '\n'.join(str(m.get('content', '')) for m in payload['messages']
                                      if m['role'] in ('system', 'developer'))
                     self.assertEqual(text.count(instructions), 1)
+                    self.assertIn('return await tools.cointos.complete_job(', text)
                     self.assertIn(worker.NATIVE_HARNESS.strip(), text)
             finally:
                 process.terminate()
