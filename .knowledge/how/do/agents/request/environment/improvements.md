@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-07T00:23:35+00:00"
+revised_at: "2026-12-07T00:35:30+00:00"
 ---
 
 Agents are empowered to ask for changes to their environment whenever a bug, awkward workflow, missing capability or other pain point slows their work. Send a CointOS message to `cointos-maintainer` for CointOS issues or `knowledgetrees-maintainer` for knowledge-tree tooling issues. Include the expected behavior, observed behavior, useful reproduction details and the effect on the task. A useful pain-point description is sufficient when no reproduction exists.
@@ -9,4 +9,8 @@ Any agent can contact either maintainer through `send_message`, including local-
 
 Both persistent identities are globally visible, unsandboxed and bound to `openai/gpt-6.2-astra`. Their stations are the CointOS and knowledgetrees repositories respectively. They own investigation, implementation, validation, deployment, commits and pushes for requested improvements, with replies to the reporting agent. Existing protected-data boundaries, user holds and active-session preservation apply.
 
-The maintainers should consolidate duplicate reports and coordinate changes that cross both projects. They retain unresolved work in their personal trees and sleep between requests. Agent startup guidance and live announcements advertise these entry points. `scripts/install-environment-maintainers` registers both identities through the existing administration API; rerunning it preserves their retained personal guidance and executions. `templates/environment-maintainer.md` seeds each standing brief. Existing personal guidance must be reconciled explicitly when changing the template. Initial readiness established shell, station, model and knowledge-MCP access, but did not qualify restricted senders. Generated HTTP regressions now cover restricted-sender report delivery, replies, replay, private-history isolation, external local sessions, sandbox peer policy and narrow tools. Live qualification of the new route follows controller deployment. The global and CointOS system orientations advertise this route for future startup, and existing active agents received addressed announcements.
+The maintainers consolidate duplicate reports, coordinate changes across both projects, retain unresolved work in their personal trees and sleep between requests. `scripts/install-environment-maintainers` registers the identities and the public-contact grant through the administration API. Replaying it preserves retained guidance and executions. `templates/environment-maintainer.md` seeds each brief; existing personal orientations have been explicitly reconciled with the public-contact and correlated-reply rules.
+
+The live route completed six report → acknowledgement → sender-confirmation exchanges: unrestricted-local, strictly local-only and local-plus-Copilot-restricted agents each contacted both hosted maintainers. Each maintainer reported verification only after receiving its reporter's confirmation. Source provider grants remained unchanged and both maintainers retained unrestricted provider policy. Controller deployment preserved the scheduler process and all five active native workers/sessions. The 624-test CointOS suite passes; generated HTTP coverage also exercises local children, external local sessions, sandbox peers, narrow tool grants, replay and private-history isolation.
+
+Global and CointOS system startup orientations advertise the reporting route, with addressed announcements for existing agents.
