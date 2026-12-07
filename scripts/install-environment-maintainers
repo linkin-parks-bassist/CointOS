@@ -18,12 +18,12 @@ def main():
     def api(action, body=None):
         return call(args.url, token, action, body, timeout=30)
 
-    template = (repo / 'templates/environment-bugfixer.md').read_text()
+    template = (repo / 'templates/environment-maintainer.md').read_text()
     identities = {row['id']: row for row in api('identities')}
     stations = {row['id']: row for row in api('stations')}
     for ident, project, peer in (
-        ('cointos-bugfixer', 'CointOS', 'knowledgetrees-bugfixer'),
-        ('knowledgetrees-bugfixer', 'knowledgetrees', 'cointos-bugfixer'),
+        ('cointos-maintainer', 'CointOS', 'knowledgetrees-maintainer'),
+        ('knowledgetrees-maintainer', 'knowledgetrees', 'cointos-maintainer'),
     ):
         directory = (args.projects / project).resolve(strict=True)
         station = {'id': ident, 'directory': str(directory),
