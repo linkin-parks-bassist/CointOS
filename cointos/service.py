@@ -192,6 +192,10 @@ def matches(subscription, event):
             and all(field(event, path) == expected for path, expected in subscription.get('equals', {}).items()))
 
 
+class PublicationConflict(ValueError):
+    """The operation already belongs to a different immutable publication."""
+
+
 def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, at=None, dispatch=True):
     dbs.require(db, 'streams', stream)
     request = {'stream': stream, 'type': kind, 'payload': payload, 'publisher': publisher, 'causation': causation}
@@ -199,7 +203,7 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     row = db.execute('SELECT * FROM events WHERE operation=?', (operation,)).fetchone() if operation else None
     if row:
         if row['fingerprint'] != fingerprint:
-            raise ValueError('publication ID reused with different content')
+            raise PublicationConflict('publication ID reused with different content')
         return dbs.event(row)
     stream_config=dbs.require(db,'streams',stream)
     publisher_actor=dbs.get(db,'actors',publisher)
@@ -300,9 +304,23 @@ def _replayed_message(db, sender, body):
 def publish(service, body, publisher='system'):
     if not isinstance(body.get('type'), str) or not body['type']:
         raise ValueError('event type is required')
+    stream = body['stream']
+    key = dbs.digest([publisher, stream])
+    conflict = None
     with dbs.transaction(service['root']) as db:
-        event=publish_tx(db, body['stream'], body['type'], body.get('payload', {}), publisher,
-                          body.get('id'), body.get('causation'), body.get('at'))
+        try:
+            event=publish_tx(db, stream, body['type'], body.get('payload', {}), publisher,
+                              body.get('id'), body.get('causation'), body.get('at'))
+            db.execute("DELETE FROM objects WHERE kind='publication_conflicts' AND id=?", (key,))
+        except PublicationConflict as error:
+            # The replay check precedes event creation. Commit only the health observation.
+            conflict = error
+            prior = dbs.get(db, 'publication_conflicts', key) or {}
+            dbs.put(db, 'publication_conflicts', key, {'publisher':publisher,'stream':stream,
+                'conflicts_since_acceptance':prior.get('conflicts_since_acceptance',0)+1,
+                'last_conflict_at':time.time()})
+    if conflict is not None:
+        raise conflict
     if service.get('wake') is not None:service['wake'].set()
     _notify_event(service)
     return event
@@ -3690,6 +3708,9 @@ async def handle(request):
                 imported = [publish_tx(db, item['stream'], item['type'], item['payload'], item['publisher'],
                     item['id'], item.get('causation'), item['at'], dispatch=False) for item in rows]
             return web.json_response({'events': [{'id': item['id'], 'seq': item['seq']} for item in imported], 'woken': 0})
+        if parts == ['publication_conflicts'] and request.method == 'GET':
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                return web.json_response(dbs.objects(db,'publication_conflicts'))
         if parts == ['events']:
             if request.method == 'POST':
                 return web.json_response(publish(service, body))
@@ -3827,6 +3848,8 @@ async def handle(request):
         if len(parts) == 3 and parts[0] == 'identities' and request.method == 'POST':
             return web.json_response(await control_identity(service,parts[1],parts[2],body.get('id')))
         raise web.HTTPNotFound()
+    except PublicationConflict as error:
+        return web.json_response({'error':str(error),'code':'publication_id_conflict','retryable':False},status=400)
     except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         detail=str(error);status=400
         if detail.startswith('HTTP ') and detail[5:8].isdigit() and detail[8:10]==': ':

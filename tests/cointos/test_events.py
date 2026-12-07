@@ -359,7 +359,16 @@ class Events(unittest.IsolatedAsyncioTestCase):
         again = await self.post('/tools/emit_event', args, self.actor_headers('planner'))
         self.assertEqual(event['id'], again['id'])
         self.assertEqual(event['publisher'], 'planner')
-        await self.post('/tools/emit_event', {**args, 'payload': {'path': 'other'}}, self.actor_headers('planner'), status=400)
+        for _ in range(2):
+            conflict=await self.post('/tools/emit_event', {**args, 'payload': {'path': 'other'}}, self.actor_headers('planner'), status=400)
+            self.assertEqual(conflict,{'error':'publication ID reused with different content',
+                                       'code':'publication_id_conflict','retryable':False})
+        health=await self.get('/publication_conflicts')
+        self.assertEqual(len(health),1)
+        self.assertEqual(health[0]['conflicts_since_acceptance'],2)
+        self.assertEqual(set(health[0]),{'publisher','stream','conflicts_since_acceptance','last_conflict_at'})
+        self.assertEqual((await self.post('/tools/emit_event',args,self.actor_headers('planner')))['id'],event['id'])
+        self.assertEqual(await self.get('/publication_conflicts'),[])
         await self.post('/tools/emit_event', {**args, 'stream': 'missing'}, self.actor_headers('planner'), status=400)
         await self.post('/tick', {})
         instance = service.execution(self.app['service'], 'identity:librarian')
