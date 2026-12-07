@@ -21,7 +21,7 @@ class RevivalUnavailable(ValueError):
 
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
-from cointos_router import from_telemetry
+from cointos_router import from_telemetry, policy as router_policy
 from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
 
 
@@ -3212,6 +3212,16 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
                 _clear_delivery_backoff(service, row['id'])
                 with dbs.transaction(service['root']) as db:
                     db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?", (str(error), row['id']))
+            except router_policy.ProviderDirectoryRestriction as error:
+                # The provider policy rejects this station directory on every
+                # attempt, so retrying keeps the row pending forever. Retained
+                # conversation is unrecoverable here and the event remains on its
+                # stream for a deliberate resend.
+                failed.add(row['id'])
+                _clear_delivery_backoff(service, row['id'])
+                with dbs.transaction(service['root']) as db:
+                    db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?",
+                               ('permanent provider-policy rejection: ' + str(error), row['id']))
             except Exception as error:
                 held = isinstance(error, DeliveryHeld)
                 if held:

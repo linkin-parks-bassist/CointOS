@@ -3,6 +3,15 @@ import os
 
 REMOVED_PROVIDERS = frozenset({'deepseek', 'inco'})
 
+
+class ProviderDirectoryRestriction(ValueError):
+    """A provider may never run in this directory, so retrying cannot succeed.
+
+    Retry loops that treat ordinary ``ValueError`` as transient must test for
+    this subclass explicitly: a delivery to a job whose backend is pinned to a
+    provider forbidden at its station is terminal, not pending work.
+    """
+
 # Longest/most specific prefixes are evaluated independently; a directory that
 # falls under several rules is restricted to the intersection of their providers.
 DEFAULT_DIRECTORY_RULES = {

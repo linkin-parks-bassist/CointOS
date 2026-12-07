@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cointos import service, storage as dbs
+from cointos_router import policy
 
 
 def _pending(root):
@@ -62,6 +63,47 @@ class DeliveryFloodTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(dbs, 'transaction', side_effect=AssertionError('unexpected write transaction')):
                 await service._deliver_batch(state, rows, subscriptions, respect_backoff=False)
             self.assertEqual(len(calls), 1)
+
+    async def test_provider_directory_restriction_ends_delivery_instead_of_retrying(self):
+        # A completed interactive job pinned to github-copilot outside ~/Work can
+        # never be revived. Retrying left the row pending forever and raised
+        # pipeline.delivery_stuck; the delivery must end as undeliverable.
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state = {'root': root, 'config': {}}
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'streams', 'timer', {'id': 'timer'})
+                dbs.put(db, 'ephemera', 'job', {
+                    'id': 'job', 'parent': '__interactive__', 'state': 'complete',
+                    'backend': 'github-copilot/gemini-4-neon',
+                    'backend_explicit': True,
+                    'backend_location': 'hosted', 'provider': 'github-copilot'})
+                dbs.put(db, 'subscriptions', 'messages.job', {
+                    'id': 'messages.job', 'stream': 'timer', 'target': '__interactive__',
+                    'execution': 'job', 'revive_on_delivery': True})
+            service.publish(state, {'id': 'event-1', 'stream': 'timer',
+                                    'type': 'timer.due', 'payload': {}})
+
+            async def fake_runtime(_service, path, body=None):
+                self.assertEqual(path, 'instances/job/status')
+                return {'instance': {'id': 'job', 'state': 'complete'},
+                        'phase': 'complete', 'requests': [], 'revision': 1}
+
+            async def blocked_revival(*_args, **_kwargs):
+                raise policy.ProviderDirectoryRestriction('GitHub Copilot is restricted to ~/Work')
+
+            with contextlib.closing(dbs.connect(root)) as db:
+                rows, subscriptions = service._pending_deliveries(db)
+            with patch.object(service, 'runtime', fake_runtime), \
+                 patch.object(service, 'revive_ephemeral', blocked_revival):
+                await service._deliver_batch(state, rows, subscriptions)
+
+            self.assertEqual(_pending(root), [])
+            with contextlib.closing(dbs.connect(root)) as db:
+                row = db.execute("SELECT status, error FROM deliveries").fetchone()
+            self.assertEqual(row['status'], 'undeliverable')
+            self.assertIn('permanent provider-policy rejection', row['error'])
+            self.assertIn('restricted to ~/Work', row['error'])
 
     async def test_owner_backoff_clear_keeps_unrelated_stopped_jobs_in_backoff(self):
         with tempfile.TemporaryDirectory() as directory:

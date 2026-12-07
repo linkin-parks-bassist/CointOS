@@ -239,7 +239,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         raise ValueError('local-only or provider-restricted station/parent knowledge cannot be sent to backend: ' + str(selected))
     directory_error = router_policy.provider_directory_error(provider, station.get('directory'))
     if directory_error:
-        raise ValueError(directory_error)
+        raise router_policy.ProviderDirectoryRestriction(directory_error)
     if not compaction and hosted:
         raise ValueError('only local agents may disable compaction')
     fallbacks = alternatives(local_candidates, selected,

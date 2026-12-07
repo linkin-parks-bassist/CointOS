@@ -168,6 +168,16 @@ class ModelRouting(unittest.TestCase):
         self.assertEqual(local['backend'], LOCAL_QFN)
         self.assertFalse(local['compaction'])
 
+    def test_provider_directory_restriction_is_distinct_from_transient_validation(self):
+        # Delivery retry loops must be able to tell a station directory that
+        # forbids the backend forever from a validation error that can clear on
+        # retry, so the restriction uses its own ValueError subclass.
+        from cointos_router import policy
+
+        with self.assertRaises(policy.ProviderDirectoryRestriction):
+            self.resolve(backend=HOSTED_SMART)
+        self.assertTrue(issubclass(policy.ProviderDirectoryRestriction, ValueError))
+
     def test_default_local_backend_validation_and_stale_fallthrough(self):
         with self.assertRaisesRegex(ValueError, 'default_local_backend'):
             spawning.resolve(
