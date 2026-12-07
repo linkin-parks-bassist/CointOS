@@ -200,6 +200,31 @@ class Events(unittest.IsolatedAsyncioTestCase):
         instance = service.execution(self.app['service'], 'identity:' + identity)
         return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], instance)}
 
+    async def test_plain_message_subscription_reuses_persistent_inbox(self):
+        headers=self.actor_headers('librarian')
+        canonical='messages.librarian'
+        filters={'payload.to':'librarian'}
+        legacy='events.'+dbs.digest([service.execution(self.app['service'],'identity:librarian'),
+                                     'agent.messages',None,filters])
+        root=self.app['service']['root']
+        with dbs.transaction(root) as db:
+            dbs.put(db,'subscriptions',legacy,{'id':legacy,'target':'librarian','stream':'agent.messages',
+                                               'equals':filters,'enabled':False})
+        for options in ({},{'type':'message.sent','equals':filters},{}):
+            result=await self.post('/tools/subscribe_events',{'streams':['agent.messages'],**options},headers)
+            self.assertEqual([s['id'] for s in result['subscriptions']],[canonical])
+        event=await self.post('/tools/send_message',{'to':'librarian','text':'Generated inbox check'},
+                              self.actor_headers('planner'))
+        await self.post('/tick',{})
+        with contextlib.closing(dbs.connect(root)) as db:
+            rows=db.execute('SELECT subscription,status FROM deliveries WHERE event=?',(event['id'],))
+            self.assertEqual([tuple(row) for row in rows],[(canonical,'accepted')])
+            self.assertFalse(dbs.require(db,'subscriptions',legacy)['enabled'])
+        ack=await self.post('/tools/subscribe_events',{'streams':['agent.messages'],'require_ack':True},headers)
+        self.assertNotEqual(ack['subscriptions'][0]['id'],canonical)
+        with contextlib.closing(dbs.connect(root)) as db:
+            self.assertFalse(dbs.require(db,'subscriptions',canonical).get('require_ack'))
+
     async def test_public_contacts_roundtrip_restricted_senders_and_preserve_other_data(self):
         from cointos import disclosure, external_sessions
         self.backends['hosted'] = {'location': 'hosted', 'provider': 'openai'}

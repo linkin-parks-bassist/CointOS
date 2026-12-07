@@ -1369,6 +1369,15 @@ def event_subscriptions(service, actor, body, *, remove=False):
             if any(key in filters and filters[key]!=value for key,value in forced.items()):raise ValueError('event filter exceeds addressed stream grant')
             equals={**filters,**forced}
             ack_option={'require_ack':True} if options.get('require_ack') else {}
+            # A plain subscription to one's persistent inbox names the built-in
+            # message.sent route. Prefer it even over a disabled wildcard alias.
+            if (not actor['ephemeral'] and stream=='agent.messages' and event_type in (None,'message.sent')
+                    and equals==forced and not semantic):
+                inbox=next((row for row in existing if row['id']=='messages.'+identity['id']),None)
+                if (inbox and owned(inbox) and inbox['stream']==stream and inbox.get('type')=='message.sent'
+                        and inbox.get('equals')==equals and not inbox.get('condition') and not inbox.get('action')
+                        and bool(inbox.get('require_ack'))==bool(options.get('require_ack'))):
+                    inbox.update(enabled=True,**options);prepared.append(inbox);continue
             equivalent=next((row for row in existing if owned(row) and row['stream']==stream and row.get('type')==event_type
                 and row.get('equals',{})==equals and {key:row[key] for key in ('condition','result_stream','result_type') if key in row}==semantic
                 and bool(row.get('require_ack'))==bool(options.get('require_ack'))
