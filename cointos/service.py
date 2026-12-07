@@ -223,7 +223,10 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
         recipient_job=dbs.get(db,'ephemera',recipient)
         if recipient_job:recipient_job=lifecycle.current_job(db,recipient_job)
         recipient_identity=dbs.get(db,'identities',recipient_job['parent'] if recipient_job else recipient)
-        if recipient_identity:disclosure.require_route(db,event,recipient_identity['id'],recipient_job['id'] if recipient_job else None)
+        if recipient_identity:
+            disclosure.require_route(db,event,recipient_identity['id'],recipient_job['id'] if recipient_job else None)
+            if stream == 'agent.messages':
+                disclosure.preserve_inbox_providers(db, recipient_identity, allowed_provs)
     for subscription in dbs.objects(db, 'subscriptions') if dispatch else []:
         if matches(subscription, event):
             if subscription.get('target') == '__interactive__':

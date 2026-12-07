@@ -200,6 +200,28 @@ class Events(unittest.IsolatedAsyncioTestCase):
         instance = service.execution(self.app['service'], 'identity:' + identity)
         return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], instance)}
 
+    async def test_addressed_input_cannot_remove_explicit_station_providers(self):
+        state=self.app['service']
+        providers=['local','github-copilot']
+        with dbs.transaction(state['root']) as db:
+            station=dbs.require(db,'stations','desk')
+            dbs.put(db,'stations','desk',{**station,'allowed_providers':providers})
+            sender=dbs.require(db,'identities','planner')
+            dbs.put(db,'identities','planner',{**sender,'allowed_providers':['local']})
+            recipient=dbs.require(db,'identities','librarian')
+            dbs.put(db,'identities','librarian',{**recipient,'allowed_providers':providers})
+        message={'id':'generated-incompatible','to':'librarian','text':'Generated fixture'}
+        result=await self.post('/tools/send_message',message,self.actor_headers('planner'),status=400)
+        self.assertIn('message not delivered',result['error'])
+        with contextlib.closing(dbs.connect(state['root'])) as db:
+            self.assertIsNone(db.execute('SELECT id FROM events WHERE operation=?',(message['id'],)).fetchone())
+            self.assertEqual(dbs.require(db,'identities','librarian')['allowed_providers'],providers)
+        # Compatible messages and their existing disclosure labels are unchanged.
+        ok=await self.post('/tools/send_message',{**message,'to':'planner'},self.actor_headers('planner'))
+        self.assertTrue(ok['accepted'])
+        with contextlib.closing(dbs.connect(state['root'])) as db:
+            self.assertEqual(dbs.require(db,'event_labels',ok['id'])['allowed_providers'],['local'])
+
     async def test_plain_message_subscription_reuses_persistent_inbox(self):
         headers=self.actor_headers('librarian')
         canonical='messages.librarian'

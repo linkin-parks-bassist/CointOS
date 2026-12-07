@@ -77,3 +77,13 @@ def require_route(db, event, target, execution=None):
     prov = execution_provider(db, identity, execution)
     if not readable(db, event, loc, prov):
         grants.validate_message(True, loc)
+
+
+def preserve_inbox_providers(db, recipient, message_providers):
+    """A sender may not silently remove explicitly configured station providers."""
+    station = dbs.get(db, 'stations', recipient.get('station')) or {}
+    if station.get('allowed_providers') is None:
+        return
+    current = spawning.effective_allowed_providers(recipient, station)
+    if current - set(message_providers):
+        raise ValueError('message not delivered: its disclosure label would narrow the recipient station provider allowance')
