@@ -250,9 +250,9 @@ class Events(unittest.IsolatedAsyncioTestCase):
     async def test_public_contacts_roundtrip_restricted_senders_and_preserve_other_data(self):
         from cointos import disclosure, external_sessions
         self.backends['hosted'] = {'location': 'hosted', 'provider': 'openai'}
-        for target in ('cointos-maintainer', 'knowledgetrees-maintainer', 'ordinary-hosted'):
+        for target in ('environment-reporter', 'knowledgetrees-maintainer', 'ordinary-hosted'):
             await self.post('/identities', {'id': target, 'station': 'desk', 'backend': 'hosted', 'context': target})
-        contacts = ['cointos-maintainer', 'knowledgetrees-maintainer']
+        contacts = ['environment-reporter', 'knowledgetrees-maintainer']
         async with self.http.patch(self.url + '/streams/agent.messages',
                 json={'public_contacts': contacts}, headers=self.headers) as response:
             self.assertEqual(response.status, 200, await response.text())
