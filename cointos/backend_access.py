@@ -38,6 +38,16 @@ def bind(db, agent):
             'allowed_providers': policy['providers']}
 
 
+
+def _inherited_policy(db, agent):
+    if agent.get('standalone') or agent.get('driver') == 'external':
+        return None
+    parent_id = agent.get('parent_job') or agent.get('parent')
+    if not parent_id:
+        return None
+    parent = dbs.get(db, 'ephemera', parent_id) if agent.get('parent_job') else None
+    return dbs.get(db, 'backend_policies', key(parent) if parent else parent_id)
+
 def migrate(root):
     """Consume old copies once; explicit identity declarations beat event taint.
 
@@ -53,7 +63,8 @@ def migrate(root):
                 if kind == 'identities':
                     providers = definition.get('allowed_providers', agent.get('allowed_providers', station.get('allowed_providers')))
                 else:
-                    providers = agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers')))
+                    inherited = _inherited_policy(db, agent)
+                    providers = inherited['providers'] if inherited else agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers')))
                 create(db, key(agent), providers)
                 agent.pop('allowed_providers', None)
                 definition.pop('allowed_providers', None)
@@ -74,8 +85,7 @@ def prepare_record(db, kind, agent):
     if kind == 'identities':
         initial = definition.get('allowed_providers', agent.get('allowed_providers', station.get('allowed_providers')))
     else:
-        parent_id = agent.get('parent_job') or agent.get('parent')
-        parent_policy = dbs.get(db, 'backend_policies', parent_id) if parent_id else None
+        parent_policy = _inherited_policy(db, agent)
         initial = (parent_policy['providers'] if parent_policy else
                    agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers'))))
     create(db, key(agent), initial)

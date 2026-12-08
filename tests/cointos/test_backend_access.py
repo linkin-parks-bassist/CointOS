@@ -74,3 +74,13 @@ class BackendAuthority(unittest.TestCase):
             self.assertEqual(child['providers'], ['local'])
             backend_access.set_policy(db, 'parent', None)
             self.assertEqual(backend_access.create_child(db, 'child', stale_parent), child)
+
+    def test_legacy_child_migration_inherits_restored_parent_instead_of_tainted_options(self):
+        with dbs.transaction(self.root) as db:
+            parent = {'id': 'owner', 'allowed_providers': ['local'], 'definition': {'allowed_providers': ['local', 'github-copilot']}}
+            child = {'id': 'child', 'origin': 'child', 'parent': 'owner', 'options': {'allowed_providers': ['local']}}
+            for kind, agent in [('identities', parent), ('ephemera', child)]:
+                db.execute('INSERT INTO objects VALUES(?,?,?)', (kind, agent['id'], json.dumps(agent)))
+        backend_access.migrate(self.root)
+        with dbs.connect(self.root) as db:
+            self.assertEqual(dbs.require(db, 'backend_policies', 'child')['providers'], ['github-copilot', 'local'])
