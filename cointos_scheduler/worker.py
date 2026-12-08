@@ -247,13 +247,15 @@ def settings(instance, url, credential, config, *, display_model=None):
         grant = set(sandbox.narrow_tools(list(grant), sandbox_spec))
         servers = sandbox.narrow_mcp(servers, sandbox_spec)
     backend = config['backends'][instance['backend']]
+    tools = {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins}
+    websearch = {'provider': 'random'} if tools['websearch'] else False
     if backend.get('mode') == 'opencode':
         model_ref = f"{backend['provider']}/{backend['model']}"
         value = {
             'model': model_ref,
             'plugins': [str(Path(__file__).with_name('native_context_plugin'))],
             'mcp': {'servers': servers}, 'permission': permissions,
-            'tools': {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins},
+            'tools': tools, 'websearch': websearch,
             'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled',
             'agents': {'build': {'system': NATIVE_HARNESS}, 'compaction': {'model': model_ref}},
         }
@@ -268,7 +270,7 @@ def settings(instance, url, credential, config, *, display_model=None):
             'context': backend.get('context', 131072),
             'output': backend.get('output', 32768)}}}}},
         'mcp': {'servers': servers}, 'permission': permissions,
-        'tools': {name: False if name == 'question' else ('*' in grant or name in grant) for name in builtins},
+        'tools': tools, 'websearch': websearch,
         'compaction': {'auto': compaction_auto}, 'autoupdate': False, 'share': 'disabled'}
     models = value['providers']['runtime']['models']
     models['compaction'] = {**models['default'], 'name': 'Runtime compaction',

@@ -42,3 +42,25 @@ class NativeConfiguration(unittest.TestCase):
                 self.assertTrue(any(m.get('providerID')=='runtime' and m.get('id')=='default' for m in models))
             finally:
                 process.terminate();process.wait(timeout=10)
+
+
+class NativeWebSearchConfiguration(unittest.TestCase):
+    def test_websearch_provider_configured_when_tool_granted(self):
+        runtime_cfg = {'backends': {'local': {'mode': 'request', 'location': 'local', 'model': 'fixture'}}}
+        opencode_cfg = {'backends': {'hosted': {'mode': 'opencode', 'provider': 'github-copilot', 'model': 'fixture'}}}
+        for cfg, backend in ((runtime_cfg, 'local'), (opencode_cfg, 'hosted')):
+            granted = worker.settings(
+                {'id': 'a', 'backend': backend, 'station': {'directory': '/tmp', 'tools': ['*']}},
+                'http://127.0.0.1:1', 'tok', cfg,
+            )
+            self.assertEqual(granted['websearch'], {'provider': 'random'})
+            explicit = worker.settings(
+                {'id': 'b', 'backend': backend, 'station': {'directory': '/tmp', 'tools': ['websearch']}},
+                'http://127.0.0.1:1', 'tok', cfg,
+            )
+            self.assertEqual(explicit['websearch'], {'provider': 'random'})
+            restricted = worker.settings(
+                {'id': 'c', 'backend': backend, 'station': {'directory': '/tmp', 'tools': ['read', 'webfetch']}},
+                'http://127.0.0.1:1', 'tok', cfg,
+            )
+            self.assertIs(restricted['websearch'], False)
