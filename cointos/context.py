@@ -12,6 +12,9 @@ DEFAULT_EVENT_CHARS = 8192
 DEFAULT_CONTINUATION_SECONDS = 900
 
 POLICY_FIELDS = {'context', 'event_history', 'instructions', 'event_delivery', 'stream_event_delivery', 'startup_knowledge', 'compaction', 'continuation_seconds', 'context_reset_threshold', 'child_instructions', 'release_orientation_to_children'}
+# Grant copies are owned by backend_access and discarded from definitions at storage
+# ingress; a stale copy in agent.json never affects execution, so it cannot gate delivery.
+NON_DURABLE_FIELDS = {'allowed_providers', 'local_only', 'disclosure_local_only'}
 OPTIONAL_POLICY_KEYS = ('event_history', 'event_delivery', 'stream_event_delivery', 'compaction', 'startup_knowledge', 'continuation_seconds', 'instructions', 'context_reset_threshold')
 
 
@@ -267,8 +270,8 @@ def packet(directory, definition, events, current, global_tree=None):
     config, instructions = configuration(directory, global_tree)
     continuation = validate_continuation_seconds(config.get('continuation_seconds', DEFAULT_CONTINUATION_SECONDS))
     setting = policy(config.get('event_history'))
-    expected = {key: value for key, value in definition.items() if key not in POLICY_FIELDS}
-    actual = {key: value for key, value in config.items() if key not in POLICY_FIELDS}
+    expected = {key: value for key, value in definition.items() if key not in POLICY_FIELDS and key not in NON_DURABLE_FIELDS}
+    actual = {key: value for key, value in config.items() if key not in POLICY_FIELDS and key not in NON_DURABLE_FIELDS}
     if actual != expected:
         raise ValueError('agent execution binding changed on disk; explicitly rebind it before delivery')
     candidates = selected([event for event in events if event['seq'] <= current['seq']], setting) if setting else []

@@ -326,6 +326,21 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('ev_other', pkt['context']['history'][0]['content'])
         self.assertIn('ev_cur', pkt['text'])
 
+    def test_packet_ignores_stale_grant_copy_but_rejects_real_binding_change(self):
+        folder = self.root / 'identities' / 'grant_agent'
+        folder.mkdir(parents=True)
+        definition = {'id': 'grant_agent', 'station': 'desk', 'backend': 'local'}
+        config = {**definition, 'startup_knowledge': ['where/am/i.md'], 'allowed_providers': ['local']}
+        (folder / 'agent.json').write_text(json.dumps(config))
+        ev = {'id': 'ev_grant', 'seq': 1, 'stream': 'agent.messages', 'type': 'message.sent',
+              'publisher': 'desk', 'at': 1.0, 'payload': {'text': 'hi'}}
+        with mock.patch('cointos.context.knowledge.bootstrap'), mock.patch('cointos.context.knowledge.startup', return_value='inst'):
+            pkt = context.packet(folder, definition, [ev], ev)
+            self.assertIn('ev_grant', pkt['text'])
+            (folder / 'agent.json').write_text(json.dumps({**config, 'station': 'other'}))
+            with self.assertRaisesRegex(ValueError, 'binding changed on disk'):
+                context.packet(folder, definition, [ev], ev)
+
     def test_owned_stream_does_not_mutate_execution_binding(self):
         defn = {'id': 'alice', 'subscribe': ['agent.messages']}
         _seed_identity(self.root, 'alice', 'exec_alice', definition=defn)

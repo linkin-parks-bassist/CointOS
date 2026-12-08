@@ -33,6 +33,23 @@ class BackendAuthority(unittest.TestCase):
             self.assertEqual(dbs.require(db, 'backend_policies', 'professional')['providers'], ['local'])
             self.assertNotIn('allowed_providers', dbs.require(db, 'identities', 'professional'))
 
+    def test_migration_strips_grant_copies_from_materialized_agent_json(self):
+        folder = self.root / 'identities' / 'professional'
+        folder.mkdir(parents=True)
+        config = {'id': 'professional', 'station': 'professional', 'backend': 'local',
+                  'allowed_providers': ['local'], 'local_only': True,
+                  'event_history': {'max_events': 5, 'trim_events': 2}}
+        (folder / 'agent.json').write_text(json.dumps(config))
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'professional', {'id': 'professional', 'station': 'professional',
+                                                       'definition': {'id': 'professional', 'allowed_providers': ['local']}})
+        backend_access.migrate(self.root)
+        stored = json.loads((folder / 'agent.json').read_text())
+        self.assertNotIn('allowed_providers', stored)
+        self.assertNotIn('local_only', stored)
+        self.assertEqual(stored['backend'], 'local')
+        self.assertEqual(stored['event_history'], {'max_events': 5, 'trim_events': 2})
+
     def test_job_continuation_and_stale_parent_station_share_one_policy(self):
         with dbs.transaction(self.root) as db:
             backend_access.set_policy(db, 'owner', ['local', 'github-copilot'])

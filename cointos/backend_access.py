@@ -3,6 +3,8 @@
 Stations and definitions supply creation defaults. Event disclosure labels describe
 content; delivery, receipts and runtime reconciliation never change backend grants.
 """
+import json
+
 from . import storage as dbs
 
 
@@ -48,12 +50,35 @@ def _inherited_policy(db, agent):
     parent = dbs.get(db, 'ephemera', parent_id) if agent.get('parent_job') else None
     return dbs.get(db, 'backend_policies', key(parent) if parent else parent_id)
 
+CONFIG_COPY_KEYS = ('allowed_providers', 'local_only', 'disclosure_local_only')
+
+
+def _strip_config_copies(root, identity):
+    """Keep the materialized agent.json free of grant copies the definition drops.
+
+    Delivery compares the recorded definition with agent.json, so a leftover copy
+    marked every delivery as an on-disk binding change and retained it forever.
+    """
+    from . import context
+    path = context.identity_directory(root, identity) / 'agent.json'
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(value, dict) or not any(key in value for key in CONFIG_COPY_KEYS):
+        return
+    for key in CONFIG_COPY_KEYS:
+        value.pop(key, None)
+    context.atomic(path, json.dumps(value, indent=2) + '\n')
+
+
 def migrate(root):
     """Consume old copies once; explicit identity declarations beat event taint.
 
     Existing canonical policies always win on replay. Stale snapshots cannot
     override them on restart, rebind, renewal or child continuation.
     """
+    identities = []
     with dbs.transaction(root) as db:
         for kind in ('identities', 'ephemera'):
             for agent in dbs.objects(db, kind):
@@ -70,6 +95,10 @@ def migrate(root):
                 definition.pop('allowed_providers', None)
                 options.pop('allowed_providers', None)
                 dbs.put(db, kind, agent['id'], agent)
+                if kind == 'identities':
+                    identities.append(agent)
+    for agent in identities:
+        _strip_config_copies(root, agent)
 
 
 def prepare_record(db, kind, agent):
