@@ -301,20 +301,18 @@ class LocalOnlyIsolationIntegrationTests(PolicyHarness):
         })
         self.assertEqual(status, 400)
 
-        # Local non-local_only identity tainted by local_only delivery cannot switch to hosted or spawn hosted.
-        status, _ = await self.api(url, p_tok, 'POST', '/tools/send_message', {'to': 'alice', 'text': 'TAINT_ALICE'})
+        # A local delivery is content, not an implicit backend policy command.
+        status, _ = await self.api(url, p_tok, 'POST', '/tools/send_message', {'to': 'alice', 'text': 'LOCAL_MESSAGE'})
         self.assertEqual(status, 200)
         self.assertEqual((await self.api(url, tok, 'POST', '/tick'))[0], 200)
-        status, _ = await self.api(url, tok, 'POST', '/identities/alice/backend', {
-            'id': 'rebind-alice', 'backend': 'hosted',
-        })
-        self.assertEqual(status, 400)
+        status, policy = await self.api(url, tok, 'GET', '/identities/alice/backend-policy')
+        self.assertEqual(status, 200)
+        self.assertIsNone(policy['providers'])
         status, _ = await self.api(url, self.actor_token(svc, alice['instance']), 'POST', '/tools/spawn_ephemeral', {
-            'id': 'alice-hosted-none', 'text': 'Leak', 'backend': 'hosted',
+            'id': 'alice-hosted-none', 'text': 'Generated authorized task', 'backend': 'hosted',
             'configuration': {'parent_knowledge': 'none'},
         })
-        self.assertEqual(status, 400)
-        self.assertEqual(self.hosted_inputs(), [])
+        self.assertEqual(status, 200)
 
     async def test_defect_d1_local_only_send_message_to_hosted_ephemeral_child(self):
         svc, url, personal, alice, _ = await self._setup_basic_agents()

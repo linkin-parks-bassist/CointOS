@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import secrets
 import time
-from . import storage as dbs
+from . import storage as dbs, backend_access
 
 SAFE_ID = re.compile(r'[^A-Za-z0-9._-]+')
 
@@ -159,6 +159,8 @@ def register(service, body, tool_token_fn):
             taken = {item.get('name', '') for item in dbs.objects(db, 'ephemera') if item.get('name')}
             taken |= {item['id'] for item in dbs.objects(db, 'identities')}
             record['name'] = body.get('name') or names.invent(taken)
+        from cointos_router.policy import directory_allowed_providers
+        backend_access.create(db, ident, directory_allowed_providers(directory))
         dbs.put(db, 'ephemera', ident, record)
         dbs.put(db, 'actors', ident, actor)
 

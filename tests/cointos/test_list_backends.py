@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aiohttp import ClientSession, web
 
-from cointos import context as event_context, knowledge, mcp, service, spawning, storage as dbs
+from cointos import context as event_context, knowledge, mcp, service, spawning, storage as dbs, backend_access
 
 
 GENERATED_BACKENDS = {
@@ -223,6 +223,39 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
     def child_headers(self, job):
         return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], job['id'])}
 
+    async def test_timer_receipt_sync_and_restart_cannot_change_agent_policy(self):
+        state = self.app['service']
+        with dbs.transaction(state['root']) as db:
+            backend_access.set_policy(db, 'open-agent', ['local', 'hosted-primary'])
+            dbs.put(db, 'streams', 'stale-schedule', {'id': 'stale-schedule', 'allowed_providers': ['local']})
+            dbs.put(db, 'subscriptions', 'stale-schedule', {'id': 'stale-schedule', 'stream': 'stale-schedule', 'target': 'open-agent'})
+            dbs.put(db, 'streams', 'stale-receipts', {'id': 'stale-receipts', 'allowed_providers': ['local']})
+            dbs.put(db, 'subscriptions', 'stale-receipts', {'id': 'stale-receipts', 'stream': 'stale-receipts', 'target': 'open-agent'})
+        headers = self.actor_headers('open-agent')
+        expected = ['hosted-primary', 'local-minimal', 'local-step']
+        for cycle in range(3):
+            with dbs.transaction(state['root']) as db:
+                timer = service.publish_tx(db, 'stale-schedule', 'timer.due', {}, 'system', 'timer-' + str(cycle))
+                receipt = service.publish_tx(db, 'stale-receipts', 'telegram.message.delivered', {}, 'open-agent', 'receipt-' + str(cycle))
+                stale = dbs.require(db, 'identities', 'open-agent')
+                stale.update(allowed_providers=['local'], disclosure_local_only=True)
+                dbs.put(db, 'identities', 'open-agent', stale)
+                station = dbs.require(db, 'stations', 'open-desk')
+                dbs.put(db, 'stations', 'open-desk', {**station, 'allowed_providers': ['local']})
+            await self.post('/tick', {})
+            await service.sync_runtime_metadata(state)
+            backend_access.migrate(state['root'])
+            rows = await self.post('/tools/list_backends', {}, headers)
+            self.assertEqual([row['id'] for row in rows], expected)
+            with dbs.connect(state['root']) as db:
+                self.assertNotIn('allowed_providers', dbs.require(db, 'identities', 'open-agent'))
+                for event in (timer, receipt):
+                    self.assertEqual(db.execute('SELECT status FROM deliveries WHERE event=?', (event['id'],)).fetchone()[0], 'accepted')
+        async with self.http.put(self.url + '/identities/open-agent/backend-policy', json={'providers': ['local']}, headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+        rows = await self.post('/tools/list_backends', {}, headers)
+        self.assertEqual([row['id'] for row in rows], ['local-minimal', 'local-step'])
+
     async def test_admin_can_update_existing_station_without_recreating_identity(self):
         original = await self.post('/stations', {'id': 'open-desk', 'directory': str(self.work_open), 'tools': ['*']})
         self.assertEqual(original['tools'], ['*'])
@@ -249,6 +282,8 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
 
     async def test_budget_queries_only_models_visible_at_target_station(self):
         headers = self.actor_headers('open-agent')
+        with dbs.transaction(self.app['service']['root']) as db:
+            backend_access.set_policy(db, 'open-agent', ['local'])
         result = await self.post('/tools/list_backends', {'station': 'local-desk', 'budget': True}, headers)
         self.assertEqual(result['station'], 'local-desk')
         ids = ['local-minimal', 'local-step']
@@ -284,23 +319,23 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         local_result = await self.post('/tools/list_backends', {}, local_headers)
         self.assertEqual([item['id'] for item in local_result], ['local-minimal', 'local-step'])
 
-        # 3. Ephemeral child spawned on local_only station by open parent sees only local backends.
+        # 3. A station snapshot cannot narrow a child inherited from an unrestricted parent.
         local_child = await self.post('/tools/spawn_ephemeral', {'text': 'local work', 'station': 'local-desk'}, open_headers)
         child_result = await self.post('/tools/list_backends', {}, self.child_headers(local_child))
-        self.assertEqual([item['id'] for item in child_result], ['local-minimal', 'local-step'])
+        self.assertEqual([item['id'] for item in child_result], ['hosted-primary', 'local-minimal', 'local-step'])
 
         # 4. Ephemeral child spawned by local_only parent onto open-desk still inherits local_only restriction.
         inherited_child = await self.post('/tools/spawn_ephemeral', {'text': 'inherited local work', 'station': 'open-desk'}, local_headers)
         inherited_result = await self.post('/tools/list_backends', {}, self.child_headers(inherited_child))
         self.assertEqual([item['id'] for item in inherited_result], ['local-minimal', 'local-step'])
 
-        # 5. disclosure_local_only taint restricts previously unrestricted identity to local backends.
+        # 5. Stale disclosure copies cannot overwrite the authoritative agent grant.
         with dbs.transaction(self.app['service']['root']) as db:
             record = dbs.require(db, 'identities', 'open-agent')
             record['disclosure_local_only'] = True
             dbs.put(db, 'identities', 'open-agent', record)
         tainted_result = await self.post('/tools/list_backends', {}, open_headers)
-        self.assertEqual([item['id'] for item in tainted_result], ['local-minimal', 'local-step'])
+        self.assertEqual([item['id'] for item in tainted_result], ['hosted-primary', 'local-minimal', 'local-step'])
 
         # 6. agent_tools ceiling hides list_backends from catalog and denies direct calls.
         restricted_headers = self.actor_headers('restricted-agent')

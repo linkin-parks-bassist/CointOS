@@ -1,0 +1,60 @@
+"""Backend authority survives stale state, migration and logical job replacement."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from cointos import backend_access, storage as dbs
+
+
+class BackendAuthority(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = dbs.initialize(Path(self.temp.name))
+
+    def test_migration_restores_explicit_grant_and_removes_competing_copies(self):
+        # Raw SQL represents the old database before the new storage ingress exists.
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'stations', 'professional', {'id': 'professional', 'allowed_providers': ['local', 'github-copilot']})
+            legacy = {'id': 'professional', 'station': 'professional', 'allowed_providers': ['local'],
+                      'definition': {'allowed_providers': ['local', 'github-copilot']}}
+            db.execute('INSERT INTO objects VALUES(?,?,?)', ('identities', 'professional', json.dumps(legacy)))
+        backend_access.migrate(self.root)
+        with dbs.transaction(self.root) as db:
+            record = dbs.require(db, 'identities', 'professional')
+            self.assertNotIn('allowed_providers', record)
+            self.assertNotIn('allowed_providers', record['definition'])
+            self.assertEqual(backend_access.bind(db, record)['allowed_providers'], ['github-copilot', 'local'])
+            backend_access.set_policy(db, 'professional', ['local'])
+            # A stale full-record writer arrives after the explicit command.
+            dbs.put(db, 'identities', 'professional', legacy)
+        backend_access.migrate(self.root)
+        with dbs.connect(self.root) as db:
+            self.assertEqual(dbs.require(db, 'backend_policies', 'professional')['providers'], ['local'])
+            self.assertNotIn('allowed_providers', dbs.require(db, 'identities', 'professional'))
+
+    def test_job_continuation_and_stale_parent_station_share_one_policy(self):
+        with dbs.transaction(self.root) as db:
+            backend_access.set_policy(db, 'owner', ['local', 'github-copilot'])
+            dbs.put(db, 'identities', 'owner', {'id': 'owner'})
+            for ident in ('episode-1', 'episode-2'):
+                dbs.put(db, 'ephemera', ident, {'id': ident, 'origin': 'logical-job', 'parent': 'owner',
+                    'options': {'allowed_providers': ['local'], 'station': {'allowed_providers': ['local']}}})
+            self.assertEqual(dbs.require(db, 'backend_policies', 'logical-job')['providers'], ['github-copilot', 'local'])
+            backend_access.set_policy(db, 'logical-job', ['local'])
+            for ident in ('episode-1', 'episode-2'):
+                job = dbs.require(db, 'ephemera', ident)
+                self.assertEqual(backend_access.bind(db, job)['allowed_providers'], ['local'])
+                self.assertNotIn('allowed_providers', job['options'])
+                self.assertNotIn('allowed_providers', job['options']['station'])
+            self.assertIsNone(dbs.get(db, 'backend_policies', 'episode-2'))
+
+    def test_unrestricted_grant_ignores_legacy_local_flags(self):
+        with dbs.transaction(self.root) as db:
+            backend_access.set_policy(db, 'agent', None)
+            stale = {'id': 'agent', 'allowed_providers': ['local'], 'local_only': True, 'disclosure_local_only': True}
+            dbs.put(db, 'identities', 'agent', stale)
+            view = backend_access.bind(db, stale)
+            self.assertIsNone(view['allowed_providers'])
+            self.assertNotIn('local_only', view)
+            self.assertNotIn('disclosure_local_only', view)

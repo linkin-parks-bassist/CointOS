@@ -1,5 +1,5 @@
 """One locality and provider-trust rule for publication, addressed routing, delivery and event reads."""
-from . import storage as dbs, grants, spawning
+from . import storage as dbs, grants, spawning, backend_access
 
 
 def public_contacts(db):
@@ -53,6 +53,7 @@ def event_allowed_providers(db, event):
     stream = dbs.get(db, 'streams', event['stream']) or {}
     actor = dbs.get(db, 'actors', event['publisher'])
     owner = dbs.get(db, 'identities', (actor or {}).get('identity', event['publisher'])) or {}
+    if owner:owner=backend_access.bind(db, owner)
     job = dbs.get(db, 'ephemera', event['publisher']) if actor and actor.get('ephemeral') else None
     station_id = (job or owner).get('station')
     station = dbs.get(db, 'stations', station_id) if station_id else {}
@@ -77,13 +78,3 @@ def require_route(db, event, target, execution=None):
     prov = execution_provider(db, identity, execution)
     if not readable(db, event, loc, prov):
         grants.validate_message(True, loc)
-
-
-def preserve_inbox_providers(db, recipient, message_providers):
-    """A sender may not silently remove explicitly configured station providers."""
-    station = dbs.get(db, 'stations', recipient.get('station')) or {}
-    if station.get('allowed_providers') is None:
-        return
-    current = spawning.effective_allowed_providers(recipient, station)
-    if current - set(message_providers):
-        raise ValueError('message not delivered: its disclosure label would narrow the recipient station provider allowance')

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from aiohttp import ClientSession, web
-from cointos import service, sources, knowledge, storage as dbs
+from cointos import service, sources, knowledge, storage as dbs, backend_access
 
 
 def seed_global_procedure(root):
@@ -200,27 +200,19 @@ class Events(unittest.IsolatedAsyncioTestCase):
         instance = service.execution(self.app['service'], 'identity:' + identity)
         return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], instance)}
 
-    async def test_addressed_input_cannot_remove_explicit_station_providers(self):
-        state=self.app['service']
-        providers=['local','github-copilot']
+    async def test_addressed_input_preserves_canonical_backend_policy(self):
+        state = self.app['service']
+        providers = ['github-copilot', 'local']
         with dbs.transaction(state['root']) as db:
-            station=dbs.require(db,'stations','desk')
-            dbs.put(db,'stations','desk',{**station,'allowed_providers':providers})
-            sender=dbs.require(db,'identities','planner')
-            dbs.put(db,'identities','planner',{**sender,'allowed_providers':['local']})
-            recipient=dbs.require(db,'identities','librarian')
-            dbs.put(db,'identities','librarian',{**recipient,'allowed_providers':providers})
-        message={'id':'generated-incompatible','to':'librarian','text':'Generated fixture'}
-        result=await self.post('/tools/send_message',message,self.actor_headers('planner'),status=400)
-        self.assertIn('message not delivered',result['error'])
-        with contextlib.closing(dbs.connect(state['root'])) as db:
-            self.assertIsNone(db.execute('SELECT id FROM events WHERE operation=?',(message['id'],)).fetchone())
-            self.assertEqual(dbs.require(db,'identities','librarian')['allowed_providers'],providers)
-        # Compatible messages and their existing disclosure labels are unchanged.
-        ok=await self.post('/tools/send_message',{**message,'to':'planner'},self.actor_headers('planner'))
-        self.assertTrue(ok['accepted'])
-        with contextlib.closing(dbs.connect(state['root'])) as db:
-            self.assertEqual(dbs.require(db,'event_labels',ok['id'])['allowed_providers'],['local'])
+            backend_access.set_policy(db, 'planner', ['local'])
+            backend_access.set_policy(db, 'librarian', providers)
+        message = {'id': 'generated-local-message', 'to': 'librarian', 'text': 'Generated fixture'}
+        result = await self.post('/tools/send_message', message, self.actor_headers('planner'))
+        await self.post('/tick', {})
+        with dbs.connect(state['root']) as db:
+            self.assertEqual(dbs.require(db, 'backend_policies', 'librarian')['providers'], providers)
+            self.assertEqual(dbs.require(db, 'event_labels', result['id'])['allowed_providers'], ['local'])
+            self.assertEqual(db.execute('SELECT status FROM deliveries WHERE event=?', (result['id'],)).fetchone()[0], 'accepted')
 
     async def test_plain_message_subscription_reuses_persistent_inbox(self):
         headers=self.actor_headers('librarian')
@@ -258,13 +250,13 @@ class Events(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200, await response.text())
         with dbs.transaction(self.app['service']['root']) as db:
             sender = dbs.require(db, 'identities', 'planner')
-            sender['allowed_providers'] = ['local']
+            backend_access.set_policy(db, 'planner', ['local'])
             dbs.put(db, 'identities', 'planner', sender)
             private = service.publish_tx(db, 'files', 'private', {'secret': 'generated-private-marker'},
                                          'planner', 'private-before-report')
         for policy in (['local'], ['local', 'github-copilot']):
             with dbs.transaction(self.app['service']['root']) as db:
-                sender['allowed_providers'] = policy
+                backend_access.set_policy(db, 'planner', policy)
                 dbs.put(db, 'identities', 'planner', sender)
             for target in contacts:
                 text = 'Generated environment pain point: report tool is awkward'
@@ -287,7 +279,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
                         self.actor_headers('planner'), status=400)
         with dbs.connect(self.app['service']['root']) as db:
             self.assertFalse(disclosure.readable(db, private, 'hosted', 'openai'))
-            self.assertEqual(dbs.require(db, 'identities', 'planner')['allowed_providers'], ['local', 'github-copilot'])
+            self.assertEqual(dbs.require(db, 'backend_policies', 'planner')['providers'], ['github-copilot', 'local'])
             for target in contacts:
                 self.assertIsNone(dbs.require(db, 'identities', target).get('allowed_providers'))
         # External local sessions share the same publication and label authority.
@@ -326,7 +318,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         with dbs.transaction(self.app['service']['root']) as db:
             sender = dbs.require(db, 'identities', 'planner')
             sender['definition']['agent_tools'] = []
-            sender['allowed_providers'] = ['local']
+            backend_access.set_policy(db, 'planner', ['local'])
             dbs.put(db, 'identities', 'planner', sender)
             station = dbs.require(db, 'stations', 'desk')
             station['sandbox'] = {'mode': 'bwrap-airgap', 'allowed_peers': [], 'allow_mcp': ['cointos']}

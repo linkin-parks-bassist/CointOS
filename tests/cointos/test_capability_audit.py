@@ -383,7 +383,7 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(rev1['version'], rev2['version'])
         self.assertGreater(rev2['seq'], rev1['seq'])
 
-    def test_s12_publish_tx_routes_revived_job_and_parentage_preserves_live_local_only(self):
+    def test_s12_publish_tx_routes_revived_job_and_parentage_uses_canonical_grant(self):
         svc = _make_service(self.state)
         _, st = self._seed_identity('worker', backend='local', backend_location='local')
         with dbs.transaction(self.state) as db:
@@ -405,15 +405,16 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, 'local'):
                 service.publish_tx(db, 'local.msg', 'message.sent', {'to': 'job_v1', 'text': 'secret'}, 'system', 'op-local-1')
 
-            # Tightening live station to local_only + forbidden_roots propagates through parentage.resolve.
+            # Live filesystem restrictions propagate; station provider copies cannot change the job grant.
             live_st = dbs.require(db, 'stations', 'st')
             live_st['local_only'] = True
             live_st['forbidden_roots'] = [str(self.personal)]
             dbs.put(db, 'stations', 'st', live_st)
 
-            _, stations, _ = parentage.resolve(db, 'worker', 'job_v1')
+            parent, stations, _ = parentage.resolve(db, 'worker', 'job_v1')
             self.assertNotIn('local_only', stations['st'])
-            self.assertEqual(stations['st'].get('allowed_providers'), ['local'])
+            self.assertIsNone(stations['st'].get('allowed_providers'))
+            self.assertIsNone(parent.get('allowed_providers'))
             self.assertIn(str(self.personal), stations['st'].get('forbidden_roots', []))
 
 

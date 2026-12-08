@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-07T04:52:36+00:00"
+revised_at: "2026-12-08T00:50:42+00:00"
 ---
 
 Messages are durable events with authenticated sender, recipient, original text, operation identity and optional reply_to/causation. send_message targets an existing nondeleted identity, a retained job handle, user or mailbox:NAME. Paused/stopped identity recipients accept a durable event while their hold prevents execution; publication does not resume them. Retried operation IDs replay identical content and reject conflicts. [[how/does/the/cointos/mcp/client/recover/a/dropped/message/connection.md]] owns the MCP bridge's stable message IDs and connection-loss replay. A child's optional `wait_for_events(parent_message=...)` sends an ordinary message to its immediate parent after arming the wait; [[how/do/ephemeral/jobs/wait/for/events/and/complete.md]] owns wait admission and replay.
 
 The operator-controlled `public_contacts` list on `agent.messages` names identities that accept explicitly authored reports from any agent. `PATCH /streams/agent.messages` configures it through the administration API. For a direct `message.sent` containing only `to`, `text`, optional `reply_to` and `from_name`, publication records an unrestricted label for that report alone. Sender inference/delegation grants and unrelated event labels remain unchanged. Public contacts appear to sandboxed and narrowly tooled agents; their discovery, sending to these contacts and own-inbox access are available even without broad agent-tool grants. A contact can reply into a sandbox by referencing the original sender's report with `reply_to`. [[how/do/agents/request/environment/improvements.md]] owns the configured maintainer workflow.
 
-Restricted addressed messages that would narrow the recipient owner's effective explicit station provider list are refused before publication. Existing labels and previously restricted identities remain unchanged.
+Event disclosure labels control message content. Publication and delivery never change backend grants. [[how/does/the/agent/backend/policy/authority/work.md]] owns the single authority and explicit update handler.
 
 Managed identity/job recipients use agent.messages/message.sent with filtered subscriptions. Matching and delivery use the same pipeline as file, timer and transport events: one deterministic POST /instances/ID/inputs, carrying the event context and resolved inject/queue policy. Runtime sees generic inputs rather than message-specific delivery semantics. Defaults and immediacy are owned by how/do/agents/handle/live/events/and/context/exhaustion.md.
 

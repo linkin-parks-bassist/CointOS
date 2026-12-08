@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-05T05:51:58+00:00"
+revised_at: "2026-12-08T00:50:42+00:00"
 ---
 
 `cointos_router/` is a standalone, standard-library-only package that picks an inference backend for a task from privacy policy, live resource pressure and task shape. It imports neither `cointos` nor `cointos_scheduler`; callers pass plain backend dicts, a `ResourceSnapshot` and optional config, and receive a `RoutingDecision`.
 
-`policy.py` owns provider truth. Its retired-provider list applies to discovery, explicit scheduler bindings and routing. `DEFAULT_DIRECTORY_RULES` limits ~/Work to local plus github-copilot and ~/Personal to local. `provider_directory_error` restricts Copilot to the real ~/Work subtree, including explicit scheduler admission. `backend_provider` treats local locations as local, otherwise using provider or name prefix. `directory_allowed_providers` intersects matching prefixes; `effective_providers` intersects caller, station and directory limits. `filter_permitted_backends` enforces provider scope and excludes hosted backends when compaction is disabled.
+`policy.py` owns provider classification and directory rules; [[how/does/the/agent/backend/policy/authority/work.md]] owns CointOS agent grants. Its retired-provider list applies to discovery, explicit scheduler bindings and routing. `DEFAULT_DIRECTORY_RULES` limits ~/Work to local plus github-copilot and ~/Personal to local. `provider_directory_error` restricts Copilot to the real ~/Work subtree, including explicit scheduler admission. `backend_provider` treats local locations as local, otherwise using provider or name prefix. `directory_allowed_providers` intersects matching prefixes; `effective_providers` applies caller and directory limits; CointOS supplies the canonical grant and strips station provider copies. `filter_permitted_backends` enforces provider scope and excludes hosted backends when compaction is disabled.
 
 `resources.py` owns `ResourceSnapshot` and `from_telemetry`, which reads model memory, headroom, generation load and active instances from a CointOS telemetry dict. A resident model is large at 4 GiB or when its bytes are unknown; small local models are at most 2 GiB. `filter_local_by_resources` keeps resident and explicitly small local backends that fit headroom, excludes competing locals with `resident large local model occupies memory budget`, and always keeps at least one local backend.
 

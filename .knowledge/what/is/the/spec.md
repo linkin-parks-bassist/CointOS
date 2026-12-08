@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T10:27:03+00:00"
+revised_at: "2026-12-08T00:51:42+00:00"
 ---
 
 ![[what/are/the/requirements/for/the/standalone/scheduler.md]]
@@ -24,6 +24,8 @@ revised_at: "2026-12-05T10:27:03+00:00"
 ![[how/does/codex/event/steering/work.md]]
 
 ![[what/is/a/station.md]]
+
+![[how/does/the/agent/backend/policy/authority/work.md]]
 
 ![[what/is/the/scheduler/integration/contract.md]]
 

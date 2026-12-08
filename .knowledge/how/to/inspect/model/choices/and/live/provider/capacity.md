@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-05T05:51:58+00:00"
+revised_at: "2026-12-08T00:50:30+00:00"
 ---
 
 Call `get_provider_usage({"provider":"openai"})` for current OpenAI allowance. Omit `provider` for the station overview. Each `usage` row identifies the provider and reports available measurements such as the window length, percentage remaining, reset time and observation time. Separate credentials have separate readings scoped by backend ID. Unknown rows give a reason. `list_backends({"budget":true})` returns the same summary first and places the applicable readings on each model row.
 
 ![[how/to/launch/a/cointos/child.md]]
 
-The catalog filters caller, station and directory policy before querying providers. On cointel, `local` is the shared QFN binding. `spawn_reserved_backends` conceals identity-specific bindings such as `local_cointelprofessional` from new agent-tool jobs. The agent catalog exposes only `local` for local inference through the profile’s `spawn_local_backend` setting. Hosted providers are discovered through OpenCode. For `local`, `serving` shows the model IDs reported by the configured loopback `/v1/models` endpoint and the observation time. The `model` field is the configured label. An unavailable probe returns `serving.status: unknown`.
+The catalog reads the caller's single canonical backend policy and applies execution-directory rules before querying providers. Station provider defaults initialize new agents once; stale station bindings and event labels cannot narrow an existing grant. [[how/does/the/agent/backend/policy/authority/work.md]] owns updates and migration. On cointel, `local` is the shared QFN binding. `spawn_reserved_backends` conceals identity-specific bindings such as `local_cointelprofessional` from new agent-tool jobs. The agent catalog exposes only `local` for local inference through the profile’s `spawn_local_backend` setting. Hosted providers are discovered through OpenCode. For `local`, `serving` shows the model IDs reported by the configured loopback `/v1/models` endpoint and the observation time. The `model` field is the configured label. An unavailable probe returns `serving.status: unknown`.
 
 `available: false` means a current temporary exclusion. After its retry window, both `available` fields become unknown and `last_observed_available` preserves the last result.
 

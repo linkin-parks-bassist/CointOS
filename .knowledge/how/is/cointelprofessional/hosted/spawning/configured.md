@@ -1,11 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-07T07:34:02+00:00"
+revised_at: "2026-12-08T00:50:30+00:00"
 ---
 
-Cointelprofessional runs its own inference locally on `local_cointelprofessional` and may spawn ephemera on local or GitHub Copilot backends. David explicitly authorized restoring Copilot spawning. Its retained identity, definition, personal `agent.json` and station permit `allowed_providers: [local, github-copilot]`; the station selects GitHub Copilot as its hosted provider. Keep the explicit provider list when reconciling configuration.
+Cointelprofessional is authorised to use local inference and work-provided GitHub Copilot. Its backend policy must retain `["github-copilot", "local"]`. Its own inference uses `local_cointelprofessional`; Copilot is available for work delegation. This is David's standing requirement.
 
-The identity allowance can narrow after delivery of restricted events because it also represents information retained by the agent. An allowance restoration requires explicit user authority. Backend discovery through the identity's authenticated `list_backends` is the first operational check; a child admission and completion qualify actual provider execution. Do not replay failed scheduled jobs automatically.
+![[how/does/the/agent/backend/policy/authority/work.md]]
 
+The recurrence was caused by the retained `agent.schedule.cointelprofessional` stream carrying `["local"]`. The 8:30am timer inherited that label, and the previous delivery handler intersected it into the identity's backend allowance. Subsequent Telegram receipts inherited the narrowed identity label. Restoring only the identity left this producer able to repeat the failure.
 
-Verification: the live identity's authenticated `list_backends(provider="github-copilot", budget=true)` exposes 25 Copilot backend choices, and all pass the spawn provider policy using its current parent and station records. The allowance persists after subsequent controller activity. This verifies restored discovery and permission; no provider-execution probe or failed-job replay was performed.
+The replacement removes event-delivery and controller grant writers and migrates declared authority into a single policy record. Live deployment and authenticated catalog/restart qualification are pending. Do not treat the previous restoration's transient catalog result as evidence of persistence.

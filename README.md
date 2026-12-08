@@ -123,7 +123,7 @@ Starter templates live in `examples/`:
 - `examples/runtime-native.json` and `examples/inference.json`: Step-preemption local backend (`cointos_scheduler.control_socket`) paired with the standalone Halogen container on port `8731`.
 - `examples/events.json` and `examples/identity.json`: Minimal CointOS service and identity definitions.
 
-An identity or station with `allowed_providers: ["local"]` rejects hosted inference backends and keeps its semantic evaluators on local backends as well (the older `local_only: true` flag is accepted and converted to this). Optional privacy policies (`privacy: {diagnostics: false, completed_turns: "retain" | "discard"}`) suppress diagnostic log copies and reclaim SQLite space while retaining unfinished work.
+Each logical agent has one durable backend policy owned by `cointos/backend_access.py`. Creation consumes an explicit `allowed_providers` declaration or a station default once; children inherit their immediate parent's canonical policy. Timers, receipts, station updates and controller reconciliation cannot change that grant. Administrators inspect or explicitly replace it with `GET` or `PUT /identities/ID/backend-policy` (or `/ephemera/ID/backend-policy`), using a body such as `{"providers":["local","github-copilot"]}`. A null provider list is unrestricted. Event disclosure labels continue to protect particular content independently of backend grants. Optional privacy policies (`privacy: {diagnostics: false, completed_turns: "retain" | "discard"}`) suppress diagnostic log copies and reclaim SQLite space while retaining unfinished work.
 
 ## Day-to-Day Operation
 

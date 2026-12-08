@@ -3,7 +3,7 @@ import asyncio
 import contextlib
 import json
 import time
-from . import context as event_context, priorities, sources, spawning, storage as dbs
+from . import context as event_context, priorities, sources, spawning, storage as dbs, backend_access
 
 SCHEDULE_KEYS = ('at', 'daily', 'cron', 'every_seconds')
 
@@ -201,6 +201,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
         taken = {item.get('name', '') for item in dbs.objects(db, 'ephemera') if item.get('name')}
         taken |= {item['id'] for item in dbs.objects(db, 'identities')}
         record['name'] = names.invent(taken)
+        backend_access.create(db, ident, station_ap)
         dbs.put(db, 'ephemera', ident, record)
         dbs.put(db, 'actors', ident, actor)
         dbs.put(db, 'subscriptions', 'messages.' + ident, {

@@ -22,7 +22,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import bundles, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
+from . import backend_access, bundles, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
 
 
 def _clean_title(value):
@@ -208,11 +208,14 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     stream_config=dbs.require(db,'streams',stream)
     publisher_actor=dbs.get(db,'actors',publisher)
     owner=dbs.get(db,'identities',(publisher_actor or {}).get('identity',publisher))
+    if owner:owner=backend_access.bind(db, owner)
     subject=dbs.get(db,'identities',payload.get('identity') or payload.get('parent') or '') if isinstance(payload,dict) else None
     source_actor=dbs.get(db,'actors',payload.get('execution','')) if isinstance(payload,dict) else None
     if not subject and source_actor:subject=dbs.get(db,'identities',source_actor['identity'])
+    if subject:subject=backend_access.bind(db, subject)
     inherited=dbs.get(db,'event_labels',causation) if causation else None
     publishing_job=dbs.get(db,'ephemera',publisher) if publisher_actor and publisher_actor.get('ephemeral') else None
+    if publishing_job:owner=backend_access.bind(db, publishing_job)
     publishing_station=dbs.get(db,'stations',publishing_job['station']) if (publishing_job and publishing_job.get('station')) else {}
     allowed_provs = spawning.intersect_allowed_providers(publishing_station, stream_config, owner, subject, inherited)
     if disclosure.public_contact_message(db, stream, kind, payload):
@@ -229,8 +232,6 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
         recipient_identity=dbs.get(db,'identities',recipient_job['parent'] if recipient_job else recipient)
         if recipient_identity:
             disclosure.require_route(db,event,recipient_identity['id'],recipient_job['id'] if recipient_job else None)
-            if stream == 'agent.messages':
-                disclosure.preserve_inbox_providers(db, recipient_identity, allowed_provs)
     for subscription in dbs.objects(db, 'subscriptions') if dispatch else []:
         if matches(subscription, event):
             if subscription.get('target') == '__interactive__':
@@ -345,6 +346,8 @@ def execution(service, key):
 def station_binding(service, station, instance_id, private=None, *, lineage=None):
     station = json.loads(json.dumps(station))
     station.pop('id', None)
+    for field in ('allowed_providers', 'local_only', 'disclosure_local_only'):
+        station.pop(field, None)
     validate_station_fields(station, require_directory=False)
     sandbox_spec = None
     if station.get('sandbox'):
@@ -435,7 +438,9 @@ def _personal_directory(value):
 async def identity_create(service, body):
     await require_runtime(service)
     ident = named(body['id'])
-    body = dict(body)
+    body = spawning.normalize_providers(body)
+    has_provider_declaration = 'allowed_providers' in body
+    declared_providers = body.pop('allowed_providers', None)
     if 'personal_directory' in body:
         body['personal_directory'] = _personal_directory(body['personal_directory'])
     compaction = event_context.validate_compaction(body.get('compaction', True))
@@ -462,7 +467,7 @@ async def identity_create(service, body):
         raise ValueError('only local agents may disable compaction')
     with contextlib.closing(dbs.connect(service['root'])) as db:
         station = dbs.require(db, 'stations', body['station'])
-    station_ap = spawning.effective_allowed_providers(station, body)
+    station_ap = declared_providers if has_provider_declaration else spawning.intersect_allowed_providers(station)
     if not spawning.backend_permitted(body['backend'], backends[body['backend']], allowed_providers=station_ap):
         raise ValueError('station requires local inference' if spawning.is_local_only(station, body) else 'station provider policy refuses backend: ' + str(body['backend']))
     ceiling = station.get('agent_tools', ['*'])
@@ -480,13 +485,13 @@ async def identity_create(service, body):
     private = await asyncio.to_thread(init_knowledge, folder)
     record = {'id': ident, 'definition': body, 'instance': instance, 'station': body['station'],
               'backend': body['backend'], 'backend_location': backends[body['backend']]['location'],
-              **({'allowed_providers': sorted(station_ap)} if station_ap is not None else {}),
               'bootstrap_context': body.get('context', ''),
               'private_tree': str(private), 'publish': body.get('publish', ['*']), 'state': 'active', 'compaction': compaction}
     if 'personal_directory' in body:
         record['personal_directory'] = body['personal_directory']
     payload = _identity_instance_payload(service, record, station)
     with dbs.transaction(service['root']) as db:
+        backend_access.create(db, ident, station_ap)
         dbs.put(db, 'actors', instance, {'execution': instance, 'identity': ident, 'ephemeral': False})
         dbs.put(db, 'identities', ident, {**record, 'state': 'creating','admission':'creating'})
     try:
@@ -518,7 +523,7 @@ async def change_backend(service, ident, body):
     if not {'id', 'backend'} <= set(body) or set(body) - {'id', 'backend', 'station'} or not isinstance(body['id'], str) or not body['id']:
         raise ValueError('backend change requires stable id and backend')
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        identity = dbs.require(db, 'identities', ident)
+        identity = backend_access.bind(db, dbs.require(db, 'identities', ident))
         existing = dbs.get(db, 'backend_changes', body['id'])
         station = dbs.require(db, 'stations', body.get('station', identity['station']))
         in_flight = [item for item in dbs.objects(db, 'backend_changes')
@@ -547,7 +552,7 @@ async def change_backend(service, ident, body):
     previous_state = (in_flight[-1].get('previous_state', 'active') if in_flight else 'active') if identity['state'] == 'reconfiguring' else identity['state']
     if previous_state not in ('active', 'stopped', 'paused'):
         raise ValueError('binding change requires an eligible identity state')
-    rebind_ap = spawning.effective_allowed_providers(station, identity)
+    rebind_ap = spawning.effective_allowed_providers(identity)
     if not spawning.backend_permitted(body['backend'], backends[body['backend']], allowed_providers=rebind_ap):
         raise ValueError('station requires local inference' if spawning.is_local_only(station, identity) else 'station provider policy refuses backend: ' + str(body['backend']))
     if not identity.get('compaction', True) and backends[body['backend']]['location'] != 'local':
@@ -605,8 +610,6 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             parent, stations, parent_record = parentage.resolve(db, identity, parent_job)
             dbs.require(db, 'stations', station_id or parent['station'])
             existing = dbs.get(db, 'ephemera', ident)
-            event_label = dbs.get(db, 'event_labels', event['id']) if isinstance(event, dict) and event.get('id') else None
-            event_ap = spawning.intersect_allowed_providers(event_label) if event_label is not None else None
         if existing and existing.get('intent'):
             if existing['intent'] != intent:
                 raise ValueError('ephemeral operation ID reused with different content')
@@ -620,11 +623,6 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         else:
             if not existing and parent['state'] in ('stopped', 'deleted'):
                 raise ValueError('parent is ' + parent['state'] + '; cannot spawn ephemeral')
-            if event_ap is not None:
-                merged_ap = spawning.intersect_allowed_providers(parent, {'allowed_providers': event_ap})
-                resolve_parent = {**spawning.normalize_providers(parent), 'allowed_providers': merged_ap}
-            else:
-                resolve_parent = parent
             if (budget_actor is not None and service['config'].get('require_explicit_spawn_backend')
                     and (not isinstance(backend, str) or not backend.strip()
                          or backend in ('local_default', 'hosted_default', 'hosted_fast', 'hosted_smart'))):
@@ -645,7 +643,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                     raise ValueError('backend is reserved for existing executions or operator use; choose an ID from list_backends')
                 backends = visible_backends
             options = spawning.resolve(
-                service['config'], resolve_parent, stations, backends,
+                service['config'], parent, stations, backends,
                 backend=backend, station_id=station_id, configuration=raw_configuration,
                 text=text, title=title or '', resources=resources,
             )
@@ -662,6 +660,11 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                     if standing.strip():
                         options['child_instructions'] = standing.strip()
         selected_backend = options['backend']
+        if isinstance(event, dict) and event.get('id'):
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                info = backends[selected_backend]
+                if not disclosure.readable(db, event, info['location'], spawning.backend_provider(selected_backend, info)):
+                    raise ValueError('event provider policy refuses disclosure to selected backend')
         station = options['station']
         compaction = options['compaction']
         resolved_configuration = {**options['policy'], 'compaction': compaction}
@@ -720,8 +723,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         if options.get('child_instructions'):
             projection['context']['instructions'] += '\n\nStanding child instructions:\n' + options['child_instructions']
         projection['context']['preserve_native_history'] = True
-        job_request = {'id': request_id, **projection, 'text': text, 'mode': 'inject',
-                       'allowed_providers': options.get('allowed_providers')}
+        job_request = {'id': request_id, **projection, 'text': text, 'mode': 'inject'}
         record = {
             'id': ident, 'fingerprint': fingerprint, 'intent': intent, 'options': options,
             'backend': selected_backend, 'backend_location': options['backend_location'],
@@ -751,6 +753,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 record['name'] = names.invent(taken)
             if evaluation is not None:
                 dbs.put(db, 'evaluations', ident, dbs.get(db, 'evaluations', ident) or {**evaluation, 'id': ident})
+            backend_access.create(db, origin, options.pop('allowed_providers', None))
             dbs.put(db, 'ephemera', ident, record)
             if revival_request:lifecycle.bind_job_successor(db,previous,ident)
             job_lifecycle.ensure(db, record)
@@ -1034,15 +1037,6 @@ async def _deliver(service, row):
         if ev_allowed is not None and standalone_target:
             if not disclosure.readable(db, event, target_location, target_provider):
                 raise ValueError('restricted event cannot be delivered to unauthorized standalone ephemeral')
-    if ev_allowed is not None and not standalone_target:
-        with dbs.transaction(service['root']) as db:
-            target = dbs.require(db,'identities',identity['id'])
-            disclosure.require_route(db, event, identity['id'], recipient if ephemeral else None)
-            tainted = spawning.intersect_allowed_providers(target, {'allowed_providers': ev_allowed})
-            target = spawning.normalize_providers(target)
-            if tainted is not None:
-                target['allowed_providers'] = tainted
-            dbs.put(db, 'identities', target['id'], target)
     observed = initial_observed
     if prior_request and not subscription.get('condition'):
         original_recipient=request.get('_recipient',recipient)
@@ -1940,7 +1934,7 @@ async def _tool(service, actor, name, body):
                 'definition': {'tool_providers': []},
             }
         else:
-            identity = dbs.require(db, 'identities', actor['identity'])
+            identity = backend_access.bind(db, dbs.require(db, 'identities', actor['identity']))
     # Native MCP discovery runs during creation/rebinding and must not depend on
     # the worker whose startup it is enabling. Calls still honor runtime holds.
     settling_job = actor['ephemeral'] and name == 'complete_job'
@@ -2126,7 +2120,7 @@ async def _tool(service, actor, name, body):
         if len([key for key in ('at', 'daily', 'every_seconds','cron') if key in source]) != 1:
             raise ValueError('select one schedule: at, daily, cron or every_seconds')
         sources.timer(source, None, time.time())
-        allowed_provs = spawning.effective_allowed_providers(binding, identity)
+        allowed_provs = spawning.effective_allowed_providers(identity)
         if spawn_mode and body.get('backend'):
             backends = await runtime(service, 'backends')
             if body['backend'] not in backends:
@@ -2136,7 +2130,7 @@ async def _tool(service, actor, name, body):
         with dbs.transaction(service['root']) as db:
             stream = source['stream']
             existing_stream = spawning.normalize_providers(dbs.get(db, 'streams', stream) or {'id': stream})
-            stream_ap = spawning.intersect_allowed_providers(existing_stream, binding, identity)
+            stream_ap = spawning.intersect_allowed_providers(existing_stream, identity)
             dbs.put(db, 'streams', stream, {
                 **existing_stream, 'id': stream, 'owner': identity['id'],
                 **({'allowed_providers': stream_ap} if stream_ap is not None else {}),
@@ -2205,12 +2199,16 @@ async def _tool(service, actor, name, body):
         if name=='subscribe_events' and body.get('condition'):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 parent,stations,_=parentage.resolve(db,actor['identity'],actor['execution'] if actor['ephemeral'] else None)
-                watched_streams=[dbs.get(db,'streams',s) or {} for s in body.get('streams',[]) if isinstance(s,str)]
-            watched_ap = spawning.intersect_allowed_providers(parent, *watched_streams)
-            if watched_ap is not None:
-                parent={**spawning.normalize_providers(parent),'allowed_providers':watched_ap}
-            spawning.resolve(service['config'],parent,stations,await runtime(service,'backends'),
-                backend=body.get('evaluator_backend'),station_id=body.get('evaluator_station'))
+            backends = await runtime(service, 'backends')
+            evaluator = spawning.resolve(service['config'], parent, stations, backends,
+                backend=body.get('evaluator_backend'), station_id=body.get('evaluator_station'))
+            info = backends[evaluator['backend']]
+            provider = spawning.backend_provider(evaluator['backend'], info)
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                for stream in body.get('streams', []):
+                    limits = spawning.effective_allowed_providers(dbs.require(db, 'streams', stream))
+                    if not spawning.provider_permitted(info['location'], provider, limits):
+                        raise ValueError('local-only or provider-restricted stream cannot be disclosed to evaluator')
         subscriptions=event_subscriptions(service,actor,body,remove=name=='unsubscribe_events')
         if name!='wait_for_events':return {'subscriptions':subscriptions}
         return await wait_for_admission(service,actor,body,observed)
@@ -2711,13 +2709,8 @@ async def _apply_backend_change(service, existing, backends):
         identity = dbs.require(db, 'identities', ident)
         final_state = identity['state'] if identity.get('state') in ('deleted', 'paused', 'stopped') else desired_state
         identity = spawning.normalize_providers(identity)
-        eff_ap = spawning.intersect_allowed_providers(identity, station)
         identity.update(backend=existing['backend'], backend_location=backends[existing['backend']]['location'],
                         station=station['id'], state=final_state)
-        if eff_ap is not None:
-            identity['allowed_providers'] = eff_ap
-        else:
-            identity.pop('allowed_providers', None)
         identity.pop('runtime_config_error', None)
         identity['definition']['backend'] = existing['backend']
         identity['definition']['station'] = station['id']
@@ -2759,12 +2752,7 @@ async def sync_runtime_metadata(service, *, start_push=None):
                     dbs.put(db, 'identities', identity['id'], identity)
                     continue
                 identity = spawning.normalize_providers(identity)
-                eff_ap = spawning.intersect_allowed_providers(identity, station)
                 identity.update(backend_location=backend_info['location'])
-                if eff_ap is not None:
-                    identity['allowed_providers'] = eff_ap
-                else:
-                    identity.pop('allowed_providers', None)
                 identity.pop('runtime_config_error', None)
                 dbs.put(db, 'identities', identity['id'], identity)
         caps = await runtime(service, 'capabilities')
@@ -3836,6 +3824,15 @@ async def handle(request):
                 return web.json_response(saved)
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 return web.json_response(dbs.objects(db, kind))
+        if len(parts) == 3 and parts[0] in ('identities', 'ephemera') and parts[2] == 'backend-policy' and request.method in ('GET', 'PUT'):
+            with dbs.transaction(service['root']) as db:
+                agent = dbs.require(db, parts[0], parts[1])
+                policy_id = backend_access.key(agent)
+                if request.method == 'PUT':
+                    if set(body) != {'providers'}:
+                        raise ValueError('backend policy requires providers')
+                    return web.json_response(backend_access.set_policy(db, policy_id, body['providers']))
+                return web.json_response(dbs.require(db, 'backend_policies', policy_id))
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'context' and request.method == 'GET':
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 identity = dbs.require(db, 'identities', parts[1])
@@ -3898,6 +3895,7 @@ def application(root, config, url):
     priorities.validate(config)
     root = dbs.initialize(root)
     migrate_local_only(root)
+    backend_access.migrate(root)
     service = {'root': root, 'config': {'poll_seconds': 0.25, **config}, 'url': url,
                'runtime_token': Path(config['scheduler_token_file']).expanduser().read_text().strip(),
                'token': secret(root), 'closing': False, 'source_locks': {}, 'source_tasks': {}, 'delivery_lock': asyncio.Lock(),'wake':asyncio.Event()}

@@ -92,6 +92,9 @@ def require(db, kind, key):
 
 
 def put(db, kind, key, value):
+    if kind in ('identities', 'ephemera'):
+        from . import backend_access
+        value = backend_access.prepare_record(db, kind, value)
     db.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', (kind,key,canonical(value)))
     return value
 

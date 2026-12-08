@@ -1,0 +1,83 @@
+"""The sole durable backend grant for each logical agent.
+
+Stations and definitions supply creation defaults. Event disclosure labels describe
+content; delivery, receipts and runtime reconciliation never change backend grants.
+"""
+from . import storage as dbs
+
+
+def key(agent):
+    return agent.get('origin') or agent['id']
+
+
+def set_policy(db, agent_id, providers):
+    if providers is not None:
+        if not isinstance(providers, (list, set, tuple)) or any(not isinstance(p, str) or not p.strip() for p in providers):
+            raise ValueError('providers must be a list of provider names or null')
+        providers = sorted(set(p.strip() for p in providers))
+    return dbs.put(db, 'backend_policies', agent_id, {'id': agent_id, 'providers': providers})
+
+
+def create(db, agent_id, providers):
+    return dbs.get(db, 'backend_policies', agent_id) or set_policy(db, agent_id, providers)
+
+
+def bind(db, agent):
+    """Materialize the canonical grant for pure policy functions, never persist it."""
+    policy = dbs.require(db, 'backend_policies', key(agent))
+    return {**{k: v for k, v in agent.items() if k not in ('allowed_providers', 'local_only', 'disclosure_local_only')},
+            'allowed_providers': policy['providers']}
+
+
+def migrate(root):
+    """Consume old copies once; explicit identity declarations beat event taint.
+
+    Existing canonical policies always win on replay. Stale snapshots cannot
+    override them on restart, rebind, renewal or child continuation.
+    """
+    with dbs.transaction(root) as db:
+        for kind in ('identities', 'ephemera'):
+            for agent in dbs.objects(db, kind):
+                definition = agent.get('definition') or {}
+                options = agent.get('options') or {}
+                station = dbs.get(db, 'stations', agent.get('station')) or {}
+                if kind == 'identities':
+                    providers = definition.get('allowed_providers', agent.get('allowed_providers', station.get('allowed_providers')))
+                else:
+                    providers = agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers')))
+                create(db, key(agent), providers)
+                agent.pop('allowed_providers', None)
+                definition.pop('allowed_providers', None)
+                options.pop('allowed_providers', None)
+                dbs.put(db, kind, agent['id'], agent)
+
+
+def prepare_record(db, kind, agent):
+    """Storage ingress consumes initial declarations and discards stale grant copies.
+
+    Updating any other part of an agent cannot write or reset its backend policy.
+    """
+    from .spawning import normalize_providers
+    agent = normalize_providers(agent)
+    definition = normalize_providers(agent.get('definition') or {})
+    options = dict(agent.get('options') or {})
+    station = dbs.get(db, 'stations', agent.get('station')) or {}
+    if kind == 'identities':
+        initial = definition.get('allowed_providers', agent.get('allowed_providers', station.get('allowed_providers')))
+    else:
+        parent_id = agent.get('parent_job') or agent.get('parent')
+        parent_policy = dbs.get(db, 'backend_policies', parent_id) if parent_id else None
+        initial = (parent_policy['providers'] if parent_policy else
+                   agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers'))))
+    create(db, key(agent), initial)
+    agent.pop('allowed_providers', None)
+    if 'definition' in agent:
+        definition.pop('allowed_providers', None)
+        agent['definition'] = definition
+    if 'options' in agent:
+        options.pop('allowed_providers', None)
+        if isinstance(options.get('station'), dict):
+            options['station'] = {k: v for k, v in options['station'].items()
+                                  if k not in ('allowed_providers', 'local_only', 'disclosure_local_only')}
+        agent['options'] = options
+    return agent

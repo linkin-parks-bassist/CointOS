@@ -144,7 +144,7 @@ def spawn_station(parent, stations, station_id=None):
         raise ValueError('spawn station is not granted to this identity')
     if station_id not in stations:
         raise ValueError('unknown station')
-    station = dict(stations[station_id])
+    station = {k: v for k, v in stations[station_id].items() if k not in ('allowed_providers', 'local_only', 'disclosure_local_only')}
     parent_station = stations[parent['station']]
     return station, parent_station
 
@@ -164,7 +164,7 @@ def agent_backends(config, backends):
 def backend_catalog(config, parent, stations, backends, *, station_id=None,
                     compaction=True, binding=None, identity=None):
     station, parent_station = spawn_station(parent, stations, station_id)
-    allowed = effective_allowed_providers(station, parent_station, parent, binding, identity)
+    allowed = effective_allowed_providers(parent)
     directory_rules = (config.get('router') or {}).get('directory_rules')
     allowed = router_policy.effective_providers(station, allowed, directory_rules)
     visible = {}
@@ -192,7 +192,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     access = value.get('parent_knowledge', 'read')
     if access not in ('none', 'read', 'read_write'):
         raise ValueError('invalid parent_knowledge grant')
-    allowed_provs = effective_allowed_providers(station, parent_station, parent)
+    allowed_provs = effective_allowed_providers(parent)
     compaction = context.validate_compaction(value.get('compaction', True))
     routing_decision = None
     local_candidates = {name: item for name, item in backends.items() if item.get('location') == 'local'}

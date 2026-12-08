@@ -4,7 +4,7 @@ from cointos import spawning
 
 class Defaults(unittest.TestCase):
     def setUp(self):
-        self.parent = {'station': 'desk', 'backend': 'cloud', 'definition': {'priority': 4, 'weight': 2}}
+        self.parent = {'allowed_providers': ['local'], 'station': 'desk', 'backend': 'cloud', 'definition': {'priority': 4, 'weight': 2}}
         self.stations = {'desk': {'id': 'desk', 'tools': ['read'], 'local_only': True}, 'other': {'id': 'other', 'tools': []}}
         self.backends = {'local': {'location': 'local'}, 'cloud': {'location': 'hosted'}}
 
@@ -36,7 +36,7 @@ class Defaults(unittest.TestCase):
             self.resolve(backend='cloud', station_id='other')
         with self.assertRaises(ValueError):
             self.resolve(backend='cloud', station_id='other', configuration={'parent_knowledge': 'none'})
-        self.stations['desk']['local_only'] = False
+        self.parent['allowed_providers'] = None
         v = self.resolve(backend='cloud', station_id='other', configuration={'parent_knowledge': 'none'})
         self.assertEqual(v['backend'], 'cloud')
 
