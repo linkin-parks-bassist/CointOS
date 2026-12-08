@@ -1,9 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-08T00:47:00+00:00"
+revised_at: "2026-12-08T00:57:44+00:00"
 ---
-
-Consolidate backend permission into one durable policy per logical agent. Route catalog, allowance, spawning, continuations and explicit changes through that authority; delete event-delivery and controller mutation paths. Migrate live grants, restore Professional's authorised local/Copilot policy, verify recurring timers, receipts and restart stability, and reconcile affected guidance.
 
 Qualify [[how/does/scheduler/private/retention/work.md]] through permitted worker replacements, preserving protected sessions and inference. Verify bounded cleanup I/O and attribute timeout recurrence; controller replacement does not reload workers.
 
