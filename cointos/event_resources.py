@@ -2,7 +2,7 @@
 import math
 from pathlib import Path
 import time
-from . import sources, spawning, storage as dbs
+from . import backend_access, sources, spawning, storage as dbs
 
 KINDS={
     'filesystem':{'path','glob','file','initial'},
@@ -93,8 +93,9 @@ def manage(service,actor,identity,binding,name,body):
             job=dbs.require(db,'ephemera',actor['execution'])
             if job['parent']!=owner:raise ValueError('job belongs to another identity')
             owner=job.get('origin',job['id'])
+            identity={**identity, 'allowed_providers': backend_access.bind(db, job)['allowed_providers']}
         else:
-            identity=dbs.require(db,'identities',owner)
+            identity=backend_access.bind(db, dbs.require(db,'identities',owner))
         if name=='create_stream':
             if set(body)-{'id','local_only','allowed_providers','delivery_mode'}:raise ValueError('unknown stream arguments')
             ident=_named(body.get('id'));existing=dbs.get(db,'streams',ident)

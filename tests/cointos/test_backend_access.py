@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from cointos import backend_access, storage as dbs
+from cointos import backend_access, spawning, storage as dbs
 
 
 class BackendAuthority(unittest.TestCase):
@@ -58,3 +58,19 @@ class BackendAuthority(unittest.TestCase):
             self.assertIsNone(view['allowed_providers'])
             self.assertNotIn('local_only', view)
             self.assertNotIn('disclosure_local_only', view)
+
+    def test_backend_admission_honours_the_exact_grant_for_local_and_hosted(self):
+        for provider in ('local', 'github-copilot'):
+            info = {'location': 'local' if provider == 'local' else 'hosted', 'provider': provider}
+            self.assertFalse(spawning.backend_permitted(provider + '/model', info, allowed_providers=[]))
+            self.assertTrue(spawning.backend_permitted(provider + '/model', info, allowed_providers=[provider]))
+
+    def test_child_admission_reads_current_grant_and_replay_preserves_accepted_grant(self):
+        with dbs.transaction(self.root) as db:
+            backend_access.set_policy(db, 'parent', ['local', 'github-copilot'])
+            stale_parent = {'id': 'parent', 'allowed_providers': ['local', 'github-copilot']}
+            backend_access.set_policy(db, 'parent', ['local'])
+            child = backend_access.create_child(db, 'child', stale_parent)
+            self.assertEqual(child['providers'], ['local'])
+            backend_access.set_policy(db, 'parent', None)
+            self.assertEqual(backend_access.create_child(db, 'child', stale_parent), child)

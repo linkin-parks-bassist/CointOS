@@ -251,6 +251,8 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('allowed_providers', dbs.require(db, 'identities', 'open-agent'))
                 for event in (timer, receipt):
                     self.assertEqual(db.execute('SELECT status FROM deliveries WHERE event=?', (event['id'],)).fetchone()[0], 'accepted')
+        async with self.http.put(self.url + '/identities/open-agent/backend-policy', json={'providers': ['local']}, headers=headers) as response:
+            self.assertEqual(response.status, 401)
         async with self.http.put(self.url + '/identities/open-agent/backend-policy', json={'providers': ['local']}, headers=self.headers) as response:
             self.assertEqual(response.status, 200)
         rows = await self.post('/tools/list_backends', {}, headers)

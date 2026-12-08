@@ -620,6 +620,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             if existing.get('input') is not None:
                 return await _admit_ephemeral(service, ident, fail_on_hold=True)
             options = existing['options']
+            backends = await runtime(service, 'backends')
         else:
             if not existing and parent['state'] in ('stopped', 'deleted'):
                 raise ValueError('parent is ' + parent['state'] + '; cannot spawn ephemeral')
@@ -753,7 +754,10 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 record['name'] = names.invent(taken)
             if evaluation is not None:
                 dbs.put(db, 'evaluations', ident, dbs.get(db, 'evaluations', ident) or {**evaluation, 'id': ident})
-            backend_access.create(db, origin, options.pop('allowed_providers', None))
+            policy = backend_access.create_child(db, origin, parent_record or parent)
+            if not spawning.backend_permitted(selected_backend, backends[selected_backend], allowed_providers=policy['providers']):
+                raise ValueError('current agent backend policy refuses child backend')
+            options.pop('allowed_providers', None)
             dbs.put(db, 'ephemera', ident, record)
             if revival_request:lifecycle.bind_job_successor(db,previous,ident)
             job_lifecycle.ensure(db, record)
@@ -1599,7 +1603,7 @@ async def _manage_event_resource(service, actor, identity, binding, name, body):
     return result
 
 
-async def _spawn_backend_catalog(service, body, parent, stations, *, binding, identity, usage_only=False):
+async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=False):
     fields = {'station', 'provider'} if usage_only else {'station', 'compaction', 'budget', 'provider'}
     if set(body) - fields:
         raise ValueError('unexpected backend lookup argument')
@@ -1617,7 +1621,7 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, binding, id
     backends = await runtime(service, action)
     rows = spawning.backend_catalog(
         service.get('config', {}), parent, stations, backends, station_id=station_id,
-        compaction=compaction, binding=binding, identity=identity,
+        compaction=compaction,
     )
     if provider is not None:
         rows = [row for row in rows if row['provider'] == provider]
@@ -1716,7 +1720,7 @@ async def _tool(service, actor, name, body):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
             stations.setdefault(parent['station'], binding)
-            return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, usage_only=name == 'get_provider_usage')
+            return await _spawn_backend_catalog(service, body, parent, stations, usage_only=name == 'get_provider_usage')
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
@@ -2338,7 +2342,7 @@ async def _tool(service, actor, name, body):
     if name in ('list_backends', 'get_provider_usage'):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
-        return await _spawn_backend_catalog(service, body, parent, stations, binding=binding, identity=identity, usage_only=name == 'get_provider_usage')
+        return await _spawn_backend_catalog(service, body, parent, stations, usage_only=name == 'get_provider_usage')
     if name == 'list_ephemera':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             return _list_ephemera(db, actor, body)

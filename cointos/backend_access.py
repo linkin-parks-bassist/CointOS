@@ -22,6 +22,15 @@ def create(db, agent_id, providers):
     return dbs.get(db, 'backend_policies', agent_id) or set_policy(db, agent_id, providers)
 
 
+
+def create_child(db, agent_id, parent):
+    """Read inheritance inside the same transaction that admits the child."""
+    existing = dbs.get(db, 'backend_policies', agent_id)
+    if existing:
+        return existing
+    policy = dbs.require(db, 'backend_policies', key(parent))
+    return create(db, agent_id, policy['providers'])
+
 def bind(db, agent):
     """Materialize the canonical grant for pure policy functions, never persist it."""
     policy = dbs.require(db, 'backend_policies', key(agent))

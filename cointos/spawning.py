@@ -22,7 +22,7 @@ def backend_provider(name, info):
 
 
 def normalize_providers(record):
-    """Return a copy of record with allowed_providers as sole source of truth (never stores local_only)."""
+    """Normalize provider declarations and content labels; backend_access owns agent grants."""
     out = dict(record)
     legacy_local = bool(out.pop('local_only', False))
     legacy_disc = bool(out.pop('disclosure_local_only', False))
@@ -86,11 +86,9 @@ def provider_permitted(location, provider, allowed_providers):
 def backend_permitted(name, info, *, local_only=False, allowed_providers=None):
     if backend_provider(name, info) in router_policy.REMOVED_PROVIDERS:
         return False
-    if info.get('location') == 'local':
-        return True
     if allowed_providers is not None:
         return backend_provider(name, info) in allowed_providers
-    return not local_only
+    return info.get('location') == 'local' or not local_only
 
 
 def public_backends(backends, *, local_only=False, allowed_providers=None):
@@ -162,7 +160,7 @@ def agent_backends(config, backends):
 
 
 def backend_catalog(config, parent, stations, backends, *, station_id=None,
-                    compaction=True, binding=None, identity=None):
+                    compaction=True):
     station, parent_station = spawn_station(parent, stations, station_id)
     allowed = effective_allowed_providers(parent)
     directory_rules = (config.get('router') or {}).get('directory_rules')
