@@ -48,7 +48,8 @@ class RequestReadBounds(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store.require(db, 'requests', 'old-0')['state'], 'complete')
 
     async def test_wait_rereads_queued_payload_before_mutation(self):
-        self.seed_history()
+        # Retained history is irrelevant here because any global scan fails; the
+        # 8 MiB ledger stays with the memory-bound test so this scenario stays quick.
         service.submit_input(self.svc, 'job', {
             'id': 'wake', 'text': 'preserve this queued payload', 'mode': 'queue',
         })
@@ -64,7 +65,6 @@ class RequestReadBounds(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all('text' not in row and 'history' not in row for row in metadata))
 
     async def test_injection_reads_only_owned_live_requests(self):
-        self.seed_history()
         with store.transaction(self.svc['root']) as db:
             for ident, owner, state in [
                 ('wake', 'job', 'queued'), ('other-wake', 'other', 'queued'),
