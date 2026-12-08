@@ -3044,8 +3044,8 @@ class HealthSidecar:
             # Cold pages parked in a small swapfile with plentiful MemAvailable are benign;
             # alert on swap pressure only when RAM headroom is also constrained or swap is near exhaustion.
             # `swap_alert_mem_avail_gb` mirrors `min_mem_avail_gb` because the served engine now
-            # permanently holds its weights and checkpoint cache, leaving ~15 GiB MemAvailable in
-            # normal operation. A fixed 32 GiB gate was always true at that baseline, so the 80-95%
+            # permanently holds its weights and checkpoint cache, leaving roughly 13-13.5 GiB
+            # MemAvailable in normal operation (about 15 GiB before browser memory grew). A fixed 32 GiB gate was always true at that baseline, so the 80-95%
             # band re-fired every cooldown on parked desktop swap alone. The 95% band below stays
             # unconditional, and host-ram still reports the critical floor independently.
             ram_constrained = avail_gb is None or avail_gb < self.swap_alert_mem_avail_gb
