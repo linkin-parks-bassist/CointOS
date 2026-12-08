@@ -1,0 +1,18 @@
+[Unit]
+Description=CointOS user-session allowlisted service restart helper
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/CointOS
+ExecStart=%h/Projects/CointOS/.venv/bin/python -m cointos.service_restart_helper
+Restart=always
+RestartSec=3
+MemoryMax=128M
+CPUQuota=10%
+UMask=0077
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target
