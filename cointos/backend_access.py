@@ -60,8 +60,8 @@ def _strip_config_copies(root, identity):
     marked every delivery as an on-disk binding change and retained it forever.
     """
     from . import context
-    path = context.identity_directory(root, identity) / 'agent.json'
     try:
+        path = context.identity_directory(root, identity) / 'agent.json'
         value = json.loads(path.read_text())
     except (OSError, ValueError):
         return
