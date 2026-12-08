@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-08T00:57:44+00:00"
+revised_at: "2026-12-08T18:09:53+00:00"
 ---
 
-Qualify [[how/does/scheduler/private/retention/work.md]] through permitted worker replacements, preserving protected sessions and inference. Verify bounded cleanup I/O and attribute timeout recurrence; controller replacement does not reload workers.
+Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 
 Qualify [queue-age telemetry](how/does/scheduler/telemetry/preserve/queue/age/without/inventing/token/progress.md) at the next authorized scheduler replacement, preserving live sessions and holds. Do not restart services for diagnostics.
 
