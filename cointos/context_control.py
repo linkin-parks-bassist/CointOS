@@ -1,7 +1,7 @@
 """One authority for context pressure, delivery holds and persistent handoffs."""
 import contextlib
 import time
-from . import context, storage as dbs, priorities
+from . import context, disclosure, storage as dbs, priorities
 
 
 CONTINUE = ('Continue unfinished work from your knowledge tree and recent events. '
@@ -159,16 +159,21 @@ async def advance(service, owner, request_id, api, binding, execution):
                 record = dbs.require(db, 'context_controls', identity['id'])
         with contextlib.closing(dbs.connect(service['root'])) as db:
             station = dbs.require(db, 'stations', identity['station'])
-            events = dbs.events(db)
+            loc = disclosure.execution_location(db, identity)
+            prov = disclosure.execution_provider(db, identity)
+            all_events = dbs.events(db)
+            events = [item for item in all_events if disclosure.readable(db, item, loc, prov)]
+            delivered_ids = context.delivered_event_ids(db, identity['id'])
         new = execution(service, 'context-refresh:' + old)
         compaction = config.get('compaction', identity.get('compaction', True))
         wake = {'id': 'context_refresh_' + dbs.digest(old)[:24],
-                'seq': max((e['seq'] for e in events), default=0) + 1,
+                'seq': max((e['seq'] for e in all_events), default=0) + 1,
                 'stream': 'agent.lifecycle', 'type': 'context.refreshed',
                 'publisher': identity['id'], 'at': record['at'],
                 'payload': {'previous': old, 'handoff': record['handoff']}}
         projection = context.packet(folder, identity['definition'], events, wake,
-                                    service['config'].get('global_tree'))
+                                    service['config'].get('global_tree'),
+                                    delivered_ids=delivered_ids)
         projection['text'] += '\n\nContext refreshed. Resume from this handoff:\n' + record['handoff']
         payload = {'id': new, 'backend': identity['backend'],
                    'station': binding(service, station, new, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),

@@ -3,7 +3,7 @@ import contextlib
 import json
 import time
 from pathlib import Path
-from . import context, storage as dbs, job_lifecycle, priorities
+from . import context, disclosure, storage as dbs, job_lifecycle, priorities
 
 
 def current_job(db, subject):
@@ -337,8 +337,13 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
         admission = receipt.get('input')
         if admission is None:
             with contextlib.closing(dbs.connect(service['root'])) as db:
+                loc = disclosure.execution_location(db, current)
+                prov = disclosure.execution_provider(db, current)
+                events = [item for item in dbs.events(db) if disclosure.readable(db, item, loc, prov)]
+                delivered_ids = context.delivered_event_ids(db, current['id'])
                 projection = context.packet(context.identity_directory(service['root'], current), current['definition'],
-                                            dbs.events(db), event, service['config'].get('global_tree'))
+                                            events, event, service['config'].get('global_tree'),
+                                            delivered_ids=delivered_ids)
             projection['text'] += '\n' + continuation
             admission = {'id': 'respawn_' + event['id'], 'mode': 'inject', **projection}
             with dbs.transaction(service['root']) as db:

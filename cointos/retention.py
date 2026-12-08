@@ -201,9 +201,15 @@ def prune(service, completed_requests=None):
                 policies = _event_history_policies(root, identity)
                 if policies:
                     keep = set()
+                    delivered_ids = context.delivered_event_ids(db, identity['id'])
                     for policy in policies[:1]:
                         try:
-                            keep.update(e['id'] for e in context.window(context.selected(all_events, policy), policy))
+                            keep.update(
+                                e['id'] for e in context.window(
+                                    context.selected(all_events, policy, delivered_ids=delivered_ids),
+                                    policy,
+                                )
+                            )
                         except ValueError:
                             pass
                     window_by_identity[identity['id']] = keep

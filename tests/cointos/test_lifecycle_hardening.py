@@ -148,7 +148,7 @@ class LifecycleHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.rt = ScriptedRuntime()
         self.packet_patch = mock.patch(
             'cointos.lifecycle.context.packet',
-            side_effect=lambda folder, defn, events, ev, gt: {'text': 'projected:' + ev['id']},
+            side_effect=lambda folder, defn, events, ev, gt, **_kw: {'text': 'projected:' + ev['id']},
         )
         self.cfg_patch = mock.patch(
             'cointos.lifecycle.context.configuration',

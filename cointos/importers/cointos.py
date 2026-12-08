@@ -64,9 +64,7 @@ def export(root, profile, instructions, transfer_work=False):
     bundle={'format':'cointos.bundle.v1',
         'identity':{'id':ident,'name':name,'station':ident,'backend':'local','tool_providers':['telegram'],
             'context':instructions.format(name=name,station=station),
-            'event_history':{'max_events':maximum,'trim_events':trim,'include':[{'stream':stream+'.history'},
-                {'stream':stream+'.inbox','equals':{'payload.route':'bound'}},{'stream':stream+'.receipts'},{'stream':'agent.messages','equals':{'payload.to':ident}},
-                {'stream':'agent.jobs','equals':{'payload.parent':ident}},{'stream':'agent.schedule.'+ident}]}},
+            'event_history':{'max_events':maximum,'trim_events':trim,'include':[{'stream':stream+'.history'}]}},
         'station':{'id':ident,'directory':station,'allowed_providers':['local'],'tools':['shell','read','edit','write','glob','grep','webfetch']},
         'tool_providers':{'telegram':provider},
         'streams':[{'id':stream+suffix} for suffix in ('.history','.inbox','.receipts')],
@@ -92,7 +90,6 @@ def export(root, profile, instructions, transfer_work=False):
         bundle['identity']['backend']='local_'+ident
         bundle['identity']['default_local_backend']='local_'+ident
         bundle['station']['knowledge_project']=station
-        bundle['identity']['event_history']['include'].append({'stream':'agent.tasks','equals':{'payload.parent':ident}})
         bundle['streams'].append({'id':'agent.tasks'})
         bundle['subscriptions'].append({'id':'tasks.'+ident,'stream':'agent.tasks','target':ident,'equals':{'payload.parent':ident}})
         for stream in bundle['streams']:stream['allowed_providers']=['local']

@@ -100,6 +100,24 @@ def atomic(path, text):
         if os.path.exists(temporary): os.unlink(temporary)
 
 
+def _validate_filter_rules(rules, name):
+    if not isinstance(rules, list):
+        raise ValueError(f'event_history {name} must be scoped stream filters')
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError(f'event_history {name} must be scoped stream filters')
+        stream = rule.get('stream')
+        prefix = rule.get('stream_prefix')
+        if stream is not None and not isinstance(stream, str):
+            raise ValueError(f'event_history {name} must be scoped stream filters')
+        if prefix is not None and (not isinstance(prefix, str) or not prefix):
+            raise ValueError(f'event_history {name} must be scoped stream filters')
+        if (stream is None) == (prefix is None):
+            raise ValueError(f'event_history {name} must be scoped stream filters')
+        if not isinstance(rule.get('equals', {}), dict):
+            raise ValueError(f'event_history {name} must be scoped stream filters')
+
+
 def policy(value):
     if value is None:
         return None
@@ -110,10 +128,10 @@ def policy(value):
         raise ValueError('event_history needs max_events >= trim_events >= 1')
     if type(value.get('max_event_chars',DEFAULT_EVENT_CHARS)) is not int or value.get('max_event_chars',DEFAULT_EVENT_CHARS)<1:
         raise ValueError('max_event_chars must be a positive integer')
-    include = value.get('include', [])
-    if not isinstance(include, list) or any(not isinstance(rule, dict) or not isinstance(rule.get('stream'), str)
-            or not isinstance(rule.get('equals', {}), dict) for rule in include):
-        raise ValueError('event_history include must be scoped stream filters')
+    if 'include' in value and value['include'] is not None:
+        _validate_filter_rules(value['include'], 'include')
+    if 'exclude' in value and value['exclude'] is not None:
+        _validate_filter_rules(value['exclude'], 'exclude')
     return value
 
 
@@ -181,10 +199,63 @@ def field(value, path):
     return value
 
 
-def selected(events, config):
-    return [event for event in events if any(rule['stream'] == event['stream']
-        and all(field(event, path) == expected for path, expected in rule.get('equals', {}).items())
-        for rule in config.get('include', []))]
+def _matches_rule(event, rule):
+    if 'stream' in rule and rule['stream'] != event.get('stream'):
+        return False
+    if 'stream_prefix' in rule and not str(event.get('stream', '')).startswith(rule['stream_prefix']):
+        return False
+    return all(field(event, path) == expected for path, expected in rule.get('equals', {}).items())
+
+
+def delivered_event_ids(db, target, *, execution=None, origin=None):
+    """Return event IDs delivered to a recipient's model-facing subscriptions."""
+    subscriptions = {sub['id']: sub for sub in dbs.objects(db, 'subscriptions')}
+    lineage = None
+    if execution is not None:
+        lineage = {execution}
+        if origin:
+            for job in dbs.objects(db, 'ephemera'):
+                if job.get('origin', job['id']) == origin:
+                    lineage.add(job['id'])
+    delivered = set()
+    rows = db.execute(
+        "SELECT DISTINCT event, subscription FROM deliveries WHERE target=? AND status='accepted'",
+        (target,),
+    ).fetchall()
+    for row in rows:
+        sub = subscriptions.get(row['subscription'])
+        if sub is not None:
+            if sub.get('sink') or sub.get('condition') or sub.get('action') in ('spawn', 'respawn'):
+                continue
+            sub_exec = sub.get('execution')
+            if execution is None:
+                if sub_exec:
+                    continue
+            elif sub_exec not in lineage:
+                continue
+        elif execution is not None:
+            continue
+        delivered.add(row['event'])
+    return delivered
+
+
+def selected(events, config, *, delivered_ids=None):
+    exclude = config.get('exclude') or []
+    include = config.get('include')
+    if delivered_ids is not None:
+        extra = include or []
+        return [
+            event for event in events
+            if (event['id'] in delivered_ids or any(_matches_rule(event, rule) for rule in extra))
+            and not any(_matches_rule(event, rule) for rule in exclude)
+        ]
+    if include is None:
+        return [event for event in events if not any(_matches_rule(event, rule) for rule in exclude)]
+    return [
+        event for event in events
+        if any(_matches_rule(event, rule) for rule in include)
+        and not any(_matches_rule(event, rule) for rule in exclude)
+    ]
 
 
 def window(events, config):
@@ -265,7 +336,7 @@ def delivery_brief(directory,event,path,limit,*,current):
     finally:os.unlink(temporary)
 
 
-def packet(directory, definition, events, current, global_tree=None):
+def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None):
     directory = register(directory, definition, global_tree)
     config, instructions = configuration(directory, global_tree)
     continuation = validate_continuation_seconds(config.get('continuation_seconds', DEFAULT_CONTINUATION_SECONDS))
@@ -274,7 +345,7 @@ def packet(directory, definition, events, current, global_tree=None):
     actual = {key: value for key, value in config.items() if key not in POLICY_FIELDS and key not in NON_DURABLE_FIELDS}
     if actual != expected:
         raise ValueError('agent execution binding changed on disk; explicitly rebind it before delivery')
-    candidates = selected([event for event in events if event['seq'] <= current['seq']], setting) if setting else []
+    candidates = selected([event for event in events if event['seq'] <= current['seq']], setting, delivered_ids=delivered_ids) if setting else []
     if not any(event['id'] == current['id'] for event in candidates):
         candidates.append(current)
     candidates.sort(key=lambda event: event['seq'])

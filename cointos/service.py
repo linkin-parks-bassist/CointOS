@@ -717,8 +717,18 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         created_at = existing['created_at'] if existing else time.time()
         with contextlib.closing(dbs.connect(service['root'])) as db:
             events = [item for item in dbs.events(db) if disclosure.readable(db, item, options['backend_location'])] if include_history else []
+            delivered_ids = None
+            if include_history:
+                delivered_ids = event_context.delivered_event_ids(db, identity)
+                if parent_job:
+                    delivered_ids |= event_context.delivered_event_ids(
+                        db, identity, execution=parent_job, origin=parent_record.get('origin') if parent_record else None
+                    )
         current = _idempotent_job_event(folder, request_id, identity, text, events, created_at)
-        projection = await asyncio.to_thread(event_context.packet, folder, definition, events, current, service['config'].get('global_tree'))
+        projection = await asyncio.to_thread(
+            event_context.packet, folder, definition, events, current,
+            service['config'].get('global_tree'), delivered_ids=delivered_ids,
+        )
         if guidance not in projection['context']['instructions']:
             projection['context']['instructions']+=guidance
         if options.get('child_instructions'):
@@ -1132,12 +1142,23 @@ async def _deliver(service, row):
                 item for item in dbs.events(db)
                 if disclosure.readable(db, item, target_location, target_provider)
             ]
+            if ephemeral:
+                delivered_ids = event_context.delivered_event_ids(
+                    db, identity['id'], execution=ephemeral['id'], origin=ephemeral.get('origin')
+                )
+                if ephemeral.get('include_history'):
+                    delivered_ids |= event_context.delivered_event_ids(db, identity['id'])
+            else:
+                delivered_ids = event_context.delivered_event_ids(db, identity['id'])
         folder=projection_folder
         definition=identity['definition'] if not ephemeral else json.loads((folder/'agent.json').read_text())
         if ephemeral:
             definition={key:value for key,value in definition.items() if key not in ('startup_knowledge','instructions')}
             definition['context']='You are an ephemeral agent with one assigned job and no persistent persona.'
-        projection=await asyncio.to_thread(event_context.packet,folder,definition,observations,event,service['config'].get('global_tree'))
+        projection=await asyncio.to_thread(
+            event_context.packet,folder,definition,observations,event,
+            service['config'].get('global_tree'),delivered_ids=delivered_ids,
+        )
         if ephemeral:
             guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']))
             if guidance not in projection['context']['instructions']:projection['context']['instructions']+=guidance

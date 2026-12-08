@@ -400,7 +400,7 @@ class ImporterRecoveryTests(unittest.TestCase):
             self.assertEqual(bundle['cursor_seeds'], {})
             self.assertIn({'id':'alpha.receipts','stream':'telegram.alpha.receipts',
                 'target':'alpha','type':'telegram.message.delivered'}, bundle['subscriptions'])
-            self.assertIn({'stream':'telegram.alpha.receipts'},bundle['identity']['event_history']['include'])
+            self.assertEqual(bundle['identity']['event_history']['include'], [{'stream': 'telegram.alpha.history'}])
             config_path = root / 'config/coins/alpha.json'
             config = json.loads(config_path.read_text())
             config['retain_diagnostics'] = False
