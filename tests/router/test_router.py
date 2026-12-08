@@ -272,6 +272,17 @@ def test_copilot_cannot_be_selected_outside_work_even_when_allowlisted(backends,
     assert name not in permitted and name in excluded
 
 
+def test_copilot_allowed_in_cointos_repo(backends):
+    from cointos_router import policy
+    from cointos_scheduler.service import station_backend_error
+    cointos_dir = str(HOME / 'Projects' / 'CointOS')
+    station = {'directory': cointos_dir, 'allowed_providers': ALL_PROVIDERS}
+    name = 'github-copilot/claude-sonnet-5.5'
+    assert station_backend_error(station, name, backends[name]) is None
+    permitted, excluded = policy.filter_permitted_backends(backends, allowed_providers=None, directory=cointos_dir)
+    assert name in permitted and name not in excluded
+
+
 @pytest.mark.parametrize(
     "resources",
     [

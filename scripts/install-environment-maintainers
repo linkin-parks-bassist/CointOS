@@ -21,9 +21,16 @@ def main():
         return call(args.url, token, action, body, timeout=30)
 
     template = (repo / 'templates/environment-maintainer.md').read_text()
+    cointos_template = (repo / 'templates/cointos-maintainer.md').read_text()
     identities = {row['id']: row for row in api('identities')}
     stations = {row['id']: row for row in api('stations')}
-    for ident, project in (('knowledgetrees-maintainer', 'knowledgetrees'),):
+    maintainers = (
+        ('knowledgetrees-maintainer', 'knowledgetrees', 'openai/gpt-6.2-astra',
+         template.format(identity='knowledgetrees-maintainer', project='knowledgetrees')),
+        ('cointos-maintainer', 'CointOS', 'github-copilot/gemini-4-neon',
+         cointos_template),
+    )
+    for ident, project, backend, context in maintainers:
         directory = (args.projects / project).resolve(strict=True)
         station = {'id': ident, 'directory': str(directory),
                    'knowledge_project': str(directory), 'tools': ['*'], 'agent_tools': ['*']}
@@ -34,25 +41,25 @@ def main():
             api('stations', station)
         if ident in identities:
             old = identities[ident]
-            if old['backend'] != 'openai/gpt-6.2-astra' or old['station'] != ident or old['state'] != 'active':
+            if old['backend'] != backend or old['station'] != ident or old['state'] != 'active':
                 raise RuntimeError(f'{ident}: existing identity differs; reconcile explicitly')
         else:
-            api('identities', {'id': ident, 'station': ident, 'backend': 'openai/gpt-6.2-astra',
+            api('identities', {'id': ident, 'station': ident, 'backend': backend,
                 'agent_tools': ['*'], 'publish': ['*'], 'subscribe': ['*'],
                 'compaction': True, 'event_delivery': 'queue',
-                'context': template.format(identity=ident, project=project)})
-        print(f'{ident}: active, openai/gpt-6.2-astra, unsandboxed at {directory}')
+                'context': context})
+        print(f'{ident}: active, {backend}, unsandboxed at {directory}')
     # This is an operator grant for authored reports from every agent, including
     # local-only and provider-restricted identities. It does not widen their data.
     stream = next(row for row in api('streams') if row['id'] == 'agent.messages')
     contacts = sorted(set(stream.get('public_contacts', [])) |
-                      {'knowledgetrees-maintainer'})
+                      {ident for ident, _, _, _ in maintainers})
     request = Request(args.url.rstrip('/') + '/streams/agent.messages',
         data=json.dumps({'public_contacts': contacts}).encode(), method='PATCH',
         headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
     with urlopen(request, timeout=30) as response:
         json.load(response)
-    print('Knowledge-tree maintainer accepts addressed reports from every agent')
+    print('Environment maintainers accept addressed reports from every agent')
 
 
 if __name__ == '__main__':

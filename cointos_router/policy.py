@@ -27,15 +27,21 @@ def backend_provider(name, info):
     return info.get('provider') or name.split('/', 1)[0]
 
 
+COPILOT_ALLOWED_DIRS = (
+    os.path.expanduser('~/Work'),
+    os.path.expanduser('~/Projects/CointOS'),
+)
+
+
 def provider_directory_error(provider, directory):
-    """Copilot is reserved for work, including explicit choices and fallback."""
+    """Copilot is reserved for ~/Work and ~/Projects/CointOS, including explicit choices and fallback."""
     if provider in REMOVED_PROVIDERS:
         return 'provider is disabled in CointOS'
     if provider == 'github-copilot':
-        work = os.path.realpath(os.path.expanduser('~/Work'))
         path = os.path.realpath(os.path.expanduser(directory)) if directory else ''
-        if path != work and not path.startswith(work + os.sep):
-            return 'GitHub Copilot is restricted to ~/Work'
+        allowed = tuple(os.path.realpath(d) for d in COPILOT_ALLOWED_DIRS)
+        if not any(path == root or path.startswith(root + os.sep) for root in allowed):
+            return 'GitHub Copilot is restricted to ~/Work and ~/Projects/CointOS'
     return None
 
 
