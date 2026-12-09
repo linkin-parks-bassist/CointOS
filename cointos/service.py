@@ -1302,7 +1302,8 @@ async def revive_ephemeral(service, identity, body):
             backend=revive_backend,station_id=current['station'],configuration=controls)
         with dbs.transaction(service['root']) as db:
             dbs.put(db,'previous_transcripts',current['id'],{'execution':current['id'],'identity':identity,
-                'path':str(path),'native':False,'authorized_execution':ident,'job_origin':origin,'kind':'ephemeral'})
+                'path':str(path),'native':False,'authorized_execution':ident,'job_origin':origin,'kind':'ephemeral',
+                'retired_at':time.time(),'successor':ident})
         return await spawn(service,identity,text or 'Revived job is waiting for its parent message.',
             'revive:'+operation,station_id=current['station'],backend=revive_backend,previous=current['id'],
             configuration=controls,include_history=current.get('include_history',False),retained_history=retained,
@@ -2089,10 +2090,24 @@ async def _tool(service, actor, name, body):
     if name == 'read_previous_transcript':
         from . import transcript_cli
         with contextlib.closing(dbs.connect(service['root'])) as db:
-            allowed = [item for item in dbs.objects(db, 'previous_transcripts')
-                if item['identity'] == actor['identity'] and (not actor['ephemeral']
-                    or item.get('job_origin') == ephemeral.get('origin',actor['execution']))]
-        selected = next((item for item in allowed if item['execution'] == body.get('execution')), None) if body.get('execution') else (next((item for item in reversed(allowed) if actor['ephemeral'] or item['kind']=='persistent'),None))
+            rows = db.execute(
+                "SELECT rowid, body FROM objects WHERE kind='previous_transcripts' ORDER BY rowid ASC"
+            ).fetchall()
+            allowed = []
+            for row in rows:
+                item = json.loads(row['body'])
+                if item['identity'] == actor['identity'] and (
+                    not actor['ephemeral']
+                    or item.get('job_origin') == ephemeral.get('origin', actor['execution'])
+                ):
+                    allowed.append((row['rowid'], item))
+        if body.get('execution'):
+            selected = next((item for _, item in allowed if item['execution'] == body['execution']), None)
+        else:
+            eligible = [(rid, item) for rid, item in allowed if actor['ephemeral'] or item['kind'] == 'persistent']
+            selected = next((item for _, item in reversed(eligible) if item.get('successor') == actor['execution']), None)
+            if selected is None and eligible:
+                selected = max(eligible, key=lambda pair: (pair[1].get('retired_at') or 0.0, pair[0]))[1]
         if selected is None:
             raise ValueError('no authorized previous transcript')
         if selected.get('native'):

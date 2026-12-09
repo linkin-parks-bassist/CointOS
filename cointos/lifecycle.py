@@ -252,7 +252,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
             new = receipt.get('execution') or execution(service, 'respawn:' + event['id'])
         previous = {'execution': old, 'identity': identity['id'], 'path': None if private else str(path),
             'native': private, 'authorized_execution': new if ephemeral else None, 'job_origin': origin,
-            'kind': 'ephemeral' if ephemeral else 'persistent'}
+            'kind': 'ephemeral' if ephemeral else 'persistent', 'retired_at': time.time(), 'successor': new}
         with dbs.transaction(service['root']) as db:
             receipt.update(id=event['id'], execution=new, previous=old, state='creating',
                            compaction=compaction, continuation=continuation)

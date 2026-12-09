@@ -207,7 +207,8 @@ async def advance(service, owner, request_id, api, binding, execution):
             current_identity.update(instance=new, compaction=record['payload']['compaction'])
             dbs.put(db, 'identities', identity['id'], current_identity)
             dbs.put(db, 'previous_transcripts', old, {'execution': old, 'identity': identity['id'],
-                    'path': None, 'native': True, 'kind': 'persistent'})
+                    'path': None, 'native': True, 'kind': 'persistent',
+                    'retired_at': time.time(), 'successor': new})
             record['state'] = 'bound'
             dbs.put(db, 'context_controls', record['id'], record)
     await retire(service, old, api)
