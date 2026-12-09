@@ -291,6 +291,9 @@ def first_response_fallback(root, ident, config, request_id, error):
         if pending.get('inference_failure') in ('access_refused', 'model_unavailable', 'invalid_request'):
             error = pending.get('last_error') or error
         reason = inference_health.category(error)
+        if reason == 'interrupted':
+            # A deliberate cancellation is not a failed first response.
+            return False
         old_backend = instance['backend']
         old_provider = backend_provider(old_backend, config['backends'][old_backend])
         remaining = [name for name in instance.get('backend_fallbacks', [])

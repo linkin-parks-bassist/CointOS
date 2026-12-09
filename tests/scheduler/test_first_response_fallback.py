@@ -48,6 +48,14 @@ def test_fallback_preserves_native_auth_failure_after_generic_wait_error(tmp_pat
         }
 
 
+def test_deliberate_abort_does_not_fall_back(tmp_path):
+    root, old, _, config = setup(tmp_path)
+    assert not service.first_response_fallback(root, 'child', config, 'input', 'Step interrupted')
+    with store.connect(root) as db:
+        assert store.require(db, 'instances', 'child')['backend'] == old['backend']
+        assert not store.events(db, 'child', kind='backend.fallback')
+
+
 @pytest.mark.parametrize('state',['paused','stopped','deleted','complete'])
 def test_holds_and_completed_jobs_never_fall_back(tmp_path,state):
     root,_,_,config=setup(tmp_path,state=state)
