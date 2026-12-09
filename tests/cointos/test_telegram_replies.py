@@ -1,0 +1,123 @@
+"""Tests for the reply tool and 10-minute unhandled Telegram message watchdog."""
+import contextlib
+import tempfile
+import unittest
+from unittest import mock
+from cointos import service, storage as dbs, telegram_replies
+
+
+class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = dbs.initialize(self.temp.name)
+        self.svc = {'root': self.root, 'config': {'telegram_reply_timeout_seconds': 600.0}}
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'stations', 'st', {'id': 'st', 'directory': self.temp.name})
+            dbs.put(db, 'identities', 'coin', {
+                'id': 'coin', 'instance': 'exec_1', 'state': 'active', 'station': 'st',
+                'backend': 'local', 'backend_location': 'local',
+                'publish': ['*'], 'definition': {},
+            })
+            dbs.put(db, 'actors', 'exec_1', {'execution': 'exec_1', 'identity': 'coin', 'ephemeral': False})
+            for sid in ('telegram.coin.inbox', 'user.messages', 'agent.messages', 'work.teams.messages'):
+                dbs.put(db, 'streams', sid, {'id': sid})
+            dbs.put(db, 'subscriptions', 'coin.inbox', {
+                'id': 'coin.inbox', 'stream': 'telegram.coin.inbox', 'target': 'coin',
+                'equals': {'payload.route': 'bound'},
+            })
+            dbs.put(db, 'subscriptions', 'messages.coin', {
+                'id': 'messages.coin', 'stream': 'agent.messages', 'type': 'message.sent',
+                'target': 'coin', 'equals': {'payload.to': 'coin'},
+            })
+            dbs.put(db, 'subscriptions', 'coin.teams', {
+                'id': 'coin.teams', 'stream': 'work.teams.messages', 'target': 'coin',
+            })
+        self.actor = {'execution': 'exec_1', 'identity': 'coin', 'ephemeral': False}
+
+    async def _fake_runtime(self, _svc, _path, _body=None):
+        return {'instance': {'id': 'exec_1', 'state': 'running'}, 'phase': 'running', 'revision': 1, 'requests': []}
+
+    def _publish_tg(self, message_id, *, at=1000.0, route='bound', kind='telegram.message'):
+        return service.publish(self.svc, {
+            'stream': 'telegram.coin.inbox',
+            'type': kind,
+            'at': at,
+            'payload': {
+                'route': route,
+                'message': {'message_id': message_id, 'from': {'id': 7}, 'text': f'hello {message_id}'},
+            },
+        }, 'source:coin.telegram')
+
+    async def test_send_message_alone_does_not_mark_handled_and_10min_watchdog_fires(self):
+        ev = self._publish_tg(142, at=1000.0)
+        # Non-Telegram stream is never tracked.
+        service.publish(self.svc, {
+            'stream': 'work.teams.messages', 'type': 'teams.message.received', 'at': 1000.0,
+            'payload': {'text': 'teams ping'},
+        }, 'system')
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            await service.tool(self.svc, self.actor, 'send_message', {'to': 'user', 'text': 'plain send'})
+
+        # Before 10 minutes: no escalation.
+        self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=1599.0), [])
+
+        # At 10 minutes: escalation fires because send_message does NOT mark Telegram messages handled.
+        emitted = telegram_replies.check_unhandled(self.svc, service.publish, now=1600.0)
+        self.assertEqual(len(emitted), 1)
+        payload = emitted[0]['payload']
+        self.assertEqual(payload['to'], 'coin')
+        self.assertEqual(payload['kind'], 'telegram.unhandled_messages')
+        self.assertEqual(len(payload['unhandled']), 1)
+        self.assertEqual(payload['unhandled'][0]['message_id'], 142)
+        self.assertEqual(payload['unhandled'][0]['event_id'], ev['id'])
+        self.assertEqual(payload['unhandled'][0]['age_seconds'], 600)
+
+        # Does not re-fire before another 10 minutes.
+        self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=2100.0), [])
+        # Re-fires after another 10 minutes if still unhandled.
+        emitted2 = telegram_replies.check_unhandled(self.svc, service.publish, now=2200.0)
+        self.assertEqual(len(emitted2), 1)
+
+    async def test_reply_sends_user_message_marks_handled_and_dedups(self):
+        ev1 = self._publish_tg(201, at=1000.0)
+        ev2 = self._publish_tg(202, at=1005.0)
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            res = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [201, ev2['id']],
+                'text': 'Both handled!',
+            })
+            self.assertTrue(res['ok'])
+            self.assertEqual(res['handled'], [201, ev2['id']])
+            self.assertEqual(res['already_handled'], [])
+            self.assertTrue(res['sent'])
+
+            # Dedup: calling reply again on already-handled IDs without text is a clean no-op.
+            res2 = await service.tool(self.svc, self.actor, 'reply', {'message_ids': [201, 202]})
+            self.assertEqual(res2['handled'], [])
+            self.assertEqual(res2['already_handled'], [201, 202])
+            self.assertIsNone(res2['sent'])
+
+        # Watchdog stays silent past 10 minutes.
+        self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=5000.0), [])
+
+        # Confirm user.messages received the reply text linked to ev1.
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            user_msgs = [e for e in dbs.events(db) if e['stream'] == 'user.messages']
+        self.assertEqual(len(user_msgs), 1)
+        self.assertEqual(user_msgs[0]['payload']['text'], 'Both handled!')
+        self.assertEqual(user_msgs[0]['payload']['reply_to'], ev1['id'])
+
+    async def test_paused_or_stopped_identity_is_not_escalated(self):
+        self._publish_tg(301, at=1000.0)
+        with dbs.transaction(self.root) as db:
+            ident = dbs.require(db, 'identities', 'coin')
+            ident['state'] = 'stopped'
+            dbs.put(db, 'identities', 'coin', ident)
+        self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=2000.0), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

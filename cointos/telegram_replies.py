@@ -1,0 +1,208 @@
+"""Single authority for tracking handled status and 10-minute escalation of received Telegram messages."""
+import contextlib
+from datetime import datetime
+import time
+from . import storage as dbs
+
+
+KIND = 'telegram_reply_state'
+DEFAULT_TIMEOUT_SECONDS = 600.0
+
+
+def _now_iso(ts):
+    return datetime.fromtimestamp(float(ts)).astimezone().isoformat(timespec='seconds')
+
+
+def _extract_message_id(event):
+    if event.get('type') != 'telegram.message':
+        return None
+    payload = event.get('payload')
+    if not isinstance(payload, dict) or payload.get('route') != 'bound':
+        return None
+    message = payload.get('message')
+    if not isinstance(message, dict):
+        return None
+    mid = message.get('message_id')
+    if isinstance(mid, bool) or not isinstance(mid, int):
+        return None
+    return mid
+
+
+def track_delivery(db, event, subscription):
+    """Record a newly delivered bound Telegram user message for a persistent identity."""
+    if not isinstance(subscription, dict):
+        return None
+    if subscription.get('sink') or subscription.get('condition') or subscription.get('action') in ('spawn', 'respawn'):
+        return None
+    if subscription.get('execution'):
+        return None
+    target = subscription.get('target')
+    if not target or target.startswith('sink:') or target in ('__interactive__', '__standalone__'):
+        return None
+    mid = _extract_message_id(event)
+    if mid is None:
+        return None
+    key = f'{target}:{mid}'
+    existing = dbs.get(db, KIND, key)
+    if existing is not None:
+        return existing
+    received_at = float(event.get('at') or time.time())
+    record = {
+        'id': key,
+        'identity': target,
+        'stream': event['stream'],
+        'event_id': event['id'],
+        'message_id': mid,
+        'received_at': received_at,
+        'handled_at': None,
+        'escalated_at': None,
+        'escalation_count': 0,
+        'reply_event_id': None,
+    }
+    dbs.put(db, KIND, key, record)
+    return record
+
+
+def normalize_message_ids(raw):
+    if not isinstance(raw, list) or not raw:
+        raise ValueError('message_ids must be a non-empty list of Telegram message IDs or event IDs')
+    normalized = []
+    seen = set()
+    for item in raw:
+        if isinstance(item, bool):
+            raise ValueError('message_ids entries must be integers or non-empty strings')
+        if isinstance(item, int):
+            val = item
+        elif isinstance(item, str) and item.strip():
+            s = item.strip()
+            val = int(s) if s.isdigit() else s
+        else:
+            raise ValueError('message_ids entries must be integers or non-empty strings')
+        if val not in seen:
+            seen.add(val)
+            normalized.append(val)
+    return normalized
+
+
+def resolve_event_ids(db, identity_id, message_ids):
+    """Resolve any matching CointOS event IDs for the given message_ids."""
+    records = [r for r in dbs.objects(db, KIND) if r.get('identity') == identity_id]
+    by_mid = {r['message_id']: r for r in records if r.get('message_id') is not None}
+    by_eid = {r['event_id']: r for r in records if r.get('event_id')}
+    out = []
+    for item in message_ids:
+        rec = by_mid.get(item) if isinstance(item, int) else by_eid.get(item)
+        if rec and rec.get('event_id'):
+            out.append(rec['event_id'])
+        elif isinstance(item, str) and item.startswith('evt_'):
+            out.append(item)
+    return out
+
+
+def mark_handled(db, identity_id, message_ids, *, reply_event_id=None, now=None):
+    """Mark the given Telegram message IDs or event IDs handled for identity_id."""
+    ts = float(now if now is not None else time.time())
+    records = [r for r in dbs.objects(db, KIND) if r.get('identity') == identity_id]
+    by_mid = {r['message_id']: r for r in records if r.get('message_id') is not None}
+    by_eid = {r['event_id']: r for r in records if r.get('event_id')}
+
+    handled = []
+    already_handled = []
+    for item in message_ids:
+        rec = by_mid.get(item) if isinstance(item, int) else by_eid.get(item)
+        if rec is not None:
+            if rec.get('handled_at') is not None:
+                already_handled.append(item)
+                continue
+            rec['handled_at'] = ts
+            if reply_event_id:
+                rec['reply_event_id'] = reply_event_id
+            dbs.put(db, KIND, rec['id'], rec)
+            handled.append(item)
+        else:
+            # Record a handled tombstone so duplicate or proactive calls remain idempotent.
+            key = f'{identity_id}:{item}'
+            rec = {
+                'id': key,
+                'identity': identity_id,
+                'stream': f'telegram.{identity_id}.inbox',
+                'event_id': item if isinstance(item, str) and item.startswith('evt_') else None,
+                'message_id': item if isinstance(item, int) else None,
+                'received_at': ts,
+                'handled_at': ts,
+                'escalated_at': None,
+                'escalation_count': 0,
+                'reply_event_id': reply_event_id,
+            }
+            dbs.put(db, KIND, key, rec)
+            handled.append(item)
+    return {'handled': handled, 'already_handled': already_handled}
+
+
+def check_unhandled(service, publish_fn, *, now=None):
+    """Emit one escalation event per active identity with Telegram messages unhandled past timeout."""
+    timeout = float(service.get('config', {}).get('telegram_reply_timeout_seconds', DEFAULT_TIMEOUT_SECONDS))
+    ts = float(now if now is not None else time.time())
+    due_by_identity = {}
+    with contextlib.closing(dbs.connect(service['root'])) as db:
+        identities = {item['id']: item for item in dbs.objects(db, 'identities')}
+        for rec in dbs.objects(db, KIND):
+            if rec.get('handled_at') is not None:
+                continue
+            ident_id = rec.get('identity')
+            ident = identities.get(ident_id)
+            if not ident or ident.get('state') != 'active':
+                continue
+            age = ts - float(rec.get('received_at') or ts)
+            if age < timeout:
+                continue
+            last_esc = rec.get('escalated_at')
+            if last_esc is not None and (ts - float(last_esc)) < timeout:
+                continue
+            due_by_identity.setdefault(ident_id, []).append((rec, int(age)))
+
+    emitted = []
+    for ident_id, items in due_by_identity.items():
+        items.sort(key=lambda pair: (pair[0].get('received_at', 0.0), pair[0].get('message_id') or 0))
+        summary_items = []
+        lines = []
+        for rec, age in items:
+            mid = rec.get('message_id')
+            eid = rec.get('event_id')
+            mins = max(1, age // 60)
+            summary_items.append({
+                'message_id': mid,
+                'event_id': eid,
+                'age_seconds': age,
+                'received_at': _now_iso(rec['received_at']),
+            })
+            lines.append(f'- telegram message_id {mid} (event {eid}, unhandled for {mins}m)')
+        ids_hint = [rec['message_id'] for rec, _ in items if rec.get('message_id') is not None]
+        text = (
+            'Unhandled user Telegram message(s) exceeded the reply timeout:\n'
+            + '\n'.join(lines)
+            + f'\nInspect with read_event if needed, then call reply(message_ids={ids_hint}, text="...") to reply and mark them handled.'
+        )
+        event = publish_fn(
+            service,
+            {
+                'stream': 'agent.messages',
+                'type': 'message.sent',
+                'payload': {
+                    'to': ident_id,
+                    'kind': 'telegram.unhandled_messages',
+                    'unhandled': summary_items,
+                    'text': text,
+                },
+            },
+            'system',
+        )
+        with dbs.transaction(service['root']) as db:
+            for rec, _ in items:
+                fresh = dbs.get(db, KIND, rec['id'])
+                if fresh and fresh.get('handled_at') is None:
+                    fresh['escalated_at'] = ts
+                    fresh['escalation_count'] = int(fresh.get('escalation_count', 0)) + 1
+                    dbs.put(db, KIND, fresh['id'], fresh)
+        emitted.append(event)
+    return emitted

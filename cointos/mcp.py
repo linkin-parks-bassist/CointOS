@@ -70,6 +70,9 @@ TOOLS = [
           'causation': {'type': 'string'}}, ('stream', 'type', 'payload')),
     tool('send_message', 'Send an addressed message to an identity through its durable inbox/event stream. Preserve reply_to for replies.',
          {'to': {'type': 'string'}, 'text': {'type': 'string'}, 'id': {'type': 'string'}, 'reply_to': {'type': 'string'}}, ('to', 'text')),
+    tool('reply', 'Reply to one or more received Telegram messages and mark them handled. This is the only tool that marks received Telegram messages handled (send_message alone does not). Pass message_ids (Telegram message_id integers or CointOS evt_ IDs) and optional text to send to the user; omit text only if you already answered via media/reaction or intentionally need no text reply.',
+         {'message_ids': {'type': 'array', 'items': {'type': ['integer', 'string']}, 'minItems': 1},
+          'text': {'type': 'string'}, 'id': {'type': 'string'}}, ('message_ids',)),
     tool('inbox', 'Read this identity’s addressed message events after a returned sequence cursor. Reading does not prove action.',
          {'after': {'type': 'integer', 'minimum': 0}}),
     tool('ack_event', 'Acknowledge delivery of an event addressed to you by the delivery_id included in its payload. Acknowledgement is per subscription, so acknowledging one subscription never clears another subscriber\'s delivery. Pass one delivery_id or a list.',
@@ -127,7 +130,7 @@ def _call_with_connect_retry(url, token, action, arguments, *, timeout):
             return call(url, token, action, arguments, timeout=timeout)
         except (OSError, http.client.RemoteDisconnected) as error:
             refused = isinstance(error, urllib.error.URLError) and getattr(error.reason, 'errno', None) == errno.ECONNREFUSED
-            replayable = action == 'tools/send_message' and bool(arguments.get('id')) and (
+            replayable = action in ('tools/send_message', 'tools/reply') and bool(arguments.get('id')) and (
                 isinstance(error, (ConnectionError, http.client.RemoteDisconnected)) or
                 isinstance(error, urllib.error.URLError) and isinstance(error.reason, (ConnectionError, http.client.RemoteDisconnected)))
             if not (refused or replayable) or time.monotonic() + delay > deadline:
@@ -182,7 +185,7 @@ def respond(request, token=None):
         else:
             return {'isError': True, 'content': [{'type': 'text', 'text': 'tool arguments must be an object'}]}
         waiting=parameters['name']=='wait_for_events'
-        if waiting or parameters['name']=='send_message':
+        if waiting or parameters['name'] in ('send_message', 'reply'):
             arguments.setdefault('id',uuid.uuid4().hex)
         try:
             call_timeout = None if waiting else float(os.environ.get('COINTOS_TIMEOUT', '120'))

@@ -60,7 +60,7 @@ class Startup(unittest.TestCase):
             self.assertIn('Generated Telegram helper persona.',startup)
             self.assertIn('telegram.message',startup)
             self.assertIn('source, event identity',startup)
-            self.assertIn('cointos MCP tool send_message({"to":"user","text":"your reply"})',startup)
+            self.assertIn('cointos MCP tool reply({"message_ids":[142],"text":"your reply"})',startup)
             self.assertIn('final assistant text stays in the internal transcript',startup)
             self.assertIn('not delivered to Telegram',startup)
             self.assertIn('If the reply tool is unavailable or fails',startup)

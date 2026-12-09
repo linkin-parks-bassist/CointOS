@@ -1,10 +1,10 @@
 """Purpose-specific agent receipts without echoed instructions or snapshots."""
-MUTATIONS = frozenset({'complete_job','refresh_context','finish_obligation','emit_event','ack_event','send_message',
+MUTATIONS = frozenset({'complete_job','refresh_context','finish_obligation','emit_event','ack_event','send_message','reply',
     'subscribe_events','unsubscribe_events','schedule_event','pause_schedule','resume_schedule',
     'cancel_schedule','report_result','report_evaluation','create_stream','configure_source',
     'remove_source','attachment_route','attachment_route_stop','attachment_retry'})
 RECEIPT_FIELDS = ('id','seq','state','status','accepted','ok','queued','delivery','to','stream',
-                  'type','publisher','causation','enabled','paused','outcome','error','operation','request','count','cron','daily','at','every_seconds','timezone','kind','duplicate','recorded_at','retried','succeeded','failed','skipped','location','milestone')
+                  'type','publisher','causation','enabled','paused','outcome','error','operation','request','count','cron','daily','at','every_seconds','timezone','kind','duplicate','recorded_at','retried','succeeded','failed','skipped','location','milestone','sent')
 
 
 def present(service,actor,name,value, *, include_result=False):
@@ -21,6 +21,10 @@ def present(service,actor,name,value, *, include_result=False):
         for key in ('subscriptions','deliveries'):
             if isinstance(value.get(key),list):receipt[key]=[{k:x[k] for k in ('id','stream','enabled','state','status','delivery_id','delivery_mode','require_ack','type','action') if k in x} for x in value[key] if isinstance(x,dict)]
         if name == 'ack_event' and isinstance(value.get('acknowledged'),list):receipt['acknowledged']=value['acknowledged']
+        if name == 'reply':
+            for key in ('handled', 'already_handled'):
+                if isinstance(value.get(key), list):
+                    receipt[key] = value[key]
         if name == 'attachment_retry' and isinstance(value.get('states'),dict):receipt['states']=value['states']
         value=receipt
     if name.startswith('telegram_') and name.removeprefix('telegram_').startswith(('send','edit','delete','set','answer','pin','unpin','ban','unban','restrict','promote','leave','approve','decline','revoke','stop','close','copy','forward')) and isinstance(value,dict):

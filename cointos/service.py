@@ -22,7 +22,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import backend_access, bundles, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities
+from . import backend_access, bundles, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
 
 
 def _clean_title(value):
@@ -251,6 +251,7 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
                        (delivery, event['id'], subscription.get('target', 'sink:' + subscription.get('sink', '')), subscription['id'], 'pending', None, None))
             if ack_required:
                 db.execute('INSERT OR IGNORE INTO delivery_acks(delivery,ack_required) VALUES(?,1)', (delivery,))
+            telegram_replies.track_delivery(db, event, subscription)
     return event
 
 
@@ -2044,7 +2045,7 @@ async def _tool(service, actor, name, body):
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
-        persistent_only={'refresh_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule'}
+        persistent_only={'refresh_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply'}
         return [item for item in TOOLS if allowed(item['name']) and
                 not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
@@ -2257,6 +2258,43 @@ async def _tool(service, actor, name, body):
             raise ValueError('stream publication is not granted')
         event=publish(service, body, sender)
         return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},'accepted':True}
+    if name == 'reply':
+        if actor['ephemeral']:
+            raise ValueError('reply requires a persistent identity')
+        message_ids = telegram_replies.normalize_message_ids(body.get('message_ids'))
+        text = body.get('text')
+        if text is not None and not isinstance(text, str):
+            raise ValueError('reply text must be a string')
+        sent_event = None
+        if text is not None and text != '':
+            send_body = {'to': 'user', 'text': text}
+            if body.get('id'):
+                send_body['id'] = body['id']
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                prior = _replayed_message(db, sender, send_body)
+                resolved_eids = telegram_replies.resolve_event_ids(db, identity['id'], message_ids)
+            if prior is not None:
+                sent_event = prior
+            else:
+                reply_to = resolved_eids[0] if resolved_eids else None
+                sent_event = publish(service, {
+                    'stream': 'user.messages', 'type': 'message.sent',
+                    'payload': {'to': 'user', 'text': text, 'reply_to': reply_to},
+                    'id': send_body.get('id'), 'causation': reply_to,
+                }, sender)
+        with dbs.transaction(service['root']) as db:
+            marked = telegram_replies.mark_handled(
+                db, identity['id'], message_ids,
+                reply_event_id=sent_event['id'] if sent_event else None,
+            )
+        return {
+            'ok': True,
+            'accepted': True,
+            'handled': marked['handled'],
+            'already_handled': marked['already_handled'],
+            'sent': sent_event['id'] if sent_event else None,
+            **({'id': sent_event['id'], 'seq': sent_event['seq'], 'to': 'user', 'delivery': 'not_confirmed'} if sent_event else {}),
+        }
     if name == 'send_message':
         if not isinstance(body.get('to'), str) or not body['to']:
             raise ValueError('recipient is required')
@@ -3383,6 +3421,7 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     # Replay happens after runtime reconciliation so a context-exhaustion
     # replacement's new execution is already visible as the recipient.
     replay_unacked(service)
+    telegram_replies.check_unhandled(service, publish)
     with contextlib.closing(dbs.connect(service['root'])) as db:
         pending,subscriptions=_pending_deliveries(db)
     attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
