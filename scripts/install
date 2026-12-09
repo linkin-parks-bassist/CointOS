@@ -27,7 +27,6 @@ UNIT_FILES = (
     'cointos-repair.service',
     'cointos-health-sidecar.service',
     'cointos-messenger.service',
-    'cointos-service-restart-helper.service',
 )
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, text=True, **kwargs)
