@@ -136,6 +136,17 @@ def test_tool_execution_failure_is_not_promoted_to_inference_failure(tmp_path,ev
   assert not any(e['kind'] in ('native.error','inference.failed') for e in store.events(db,'coin'))
 
 
+def test_deliberate_abort_is_not_promoted_to_inference_failure(tmp_path):
+ root,inst=setup(tmp_path)
+ event={'id':'abort-1','type':'session.error',
+        'data':{'sessionID':'ses_1','error':{'type':'aborted','message':'Step interrupted'}}}
+ with patch.object(worker.urllib.request,'urlopen',return_value=io.BytesIO(('data: '+json.dumps(event)+'\n').encode())):
+  worker.observe(root,'coin','http://fixture','password')
+ with store.connect(root) as db:
+  assert not any(e['kind'] in ('native.error','inference.failed') for e in store.events(db,'coin'))
+  assert store.get(db,'backend_health','local') is None
+
+
 def test_tool_failure_is_ignored_by_retained_drain(tmp_path):
  root,inst=setup(tmp_path)
  event={'id':'tool-1','type':'session.tool.failed','data':{'sessionID':'ses_1','error':{'message':'No tool named "tools" is currently available.','type':'tool.execution'}}}

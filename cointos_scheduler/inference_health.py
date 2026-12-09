@@ -25,6 +25,11 @@ def category(error):
     # replaying the same history cannot help and must not loop.
     if any(term in text for term in ('does not support image input', 'does not accept image input')):
         return 'invalid_request'
+    # An OpenCode abort is a deliberate cancellation (session revert, operator
+    # stop), not evidence that the backend failed. It must not mark the model
+    # unavailable or raise an inference failure.
+    if any(term in text for term in ("'type': 'aborted'", '"type": "aborted"', 'step interrupted')):
+        return 'interrupted'
     return 'inference_error'
 
 
@@ -32,6 +37,9 @@ def failure(db, instance, request, error, *, retrying=None):
     reason = category(error)
     backend = instance['backend']
     now = time.time()
+    if reason == 'interrupted':
+        # Deliberate cancellation: the worker owns resume and no backend failed.
+        return False
     retrying = reason == 'inference_error' if retrying is None else retrying
     # Every error is observable, even if the native worker retries it. Coalesce
     # identical retries per input, but preserve distinct failure categories.

@@ -129,6 +129,45 @@ class WorkerRecoveryTests(unittest.TestCase):
             assert any(e['kind'] == 'inference.failed' for e in store.events(db, owner='rejected'))
         assert len(prompts) == 1
 
+    def test_deliberate_native_abort_is_not_an_inference_failure(self):
+        root, inst = _setup_instance(self.root, 'aborted')
+        _add_request(root, 'aborted', 'req-1', 'Generated public fixture')
+        messages = []
+        prompts = []
+        synthetics = []
+        done = False
+
+        def fake_native(url, pw, action, body=None, method=None, **kwargs):
+            nonlocal done
+            if action.endswith('/prompt'):
+                prompts.append(body)
+                messages.append({'id': body['id'], 'type': 'user'})
+                messages.append({'type': 'assistant', 'finish': 'abort',
+                                 'error': {'type': 'aborted', 'message': 'Step interrupted'}})
+                return {}
+            if action.endswith('/synthetic'):
+                synthetics.append(body)
+                messages.append({'type': 'assistant', 'finish': 'stop',
+                                 'content': [{'type': 'text', 'text': 'recovered answer'}]})
+                return {}
+            if action.endswith('/export'):
+                if any(m.get('finish') == 'stop' for m in messages):
+                    done = True
+                return {'data': {'info': {'id': inst['session']}, 'messages': list(messages)}}
+            return {}
+
+        with patch('cointos_scheduler.worker.launch', return_value=(_make_proc(lambda: done), 'http://127.0.0.1:9994', {})),              patch('cointos_scheduler.worker.native', side_effect=fake_native),              patch('cointos_scheduler.worker.observe', return_value=None):
+            worker.work(root, 'aborted')
+        with contextlib.closing(store.connect(root)) as db:
+            events = store.events(db, 'aborted')
+            assert store.require(db, 'requests', 'req-1')['state'] == 'complete'
+            assert not [e for e in events if e['kind'] == 'inference.failed']
+            assert not [e for e in events if e['kind'] == 'native.error']
+            backend = store.get(db, 'backend_health', 'local')
+            assert backend is None or backend.get('available') is not False
+        assert prompts
+        assert synthetics
+
     def _restore_env(self):
         if self._old_url is None:
             os.environ.pop('COINTOS_SCHEDULER_URL', None)

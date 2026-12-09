@@ -1,3 +1,4 @@
+import contextlib
 import tempfile
 from unittest.mock import patch
 from pathlib import Path
@@ -153,6 +154,26 @@ def test_surviving_unsupported_image_refusal_is_terminal_not_replayed():
         with store.transaction(root) as db:
             assert health.failure(db, {'id': 'job', 'backend': 'local'}, {'id': 'input'}, error)
             assert store.events(db, owner='job')[0]['data']['retrying'] is False
+
+
+def test_deliberate_native_abort_is_not_a_backend_failure():
+    errors = [
+        "{'type': 'aborted', 'message': 'Step interrupted'}",
+        {'type': 'aborted', 'message': 'Step interrupted'},
+        'Step interrupted',
+    ]
+    for error in errors:
+        assert health.category(error) == 'interrupted'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(tmp)
+            with store.transaction(root) as db:
+                assert health.failure(db, {'id': 'job', 'backend': 'local'}, {'id': 'input'}, error) is False
+                assert store.events(db, owner='job') == []
+            with contextlib.closing(store.connect(root)) as db:
+                assert store.get(db, 'backend_health', 'local') is None
+    # Transport failures are still backend failures, not deliberate aborts.
+    assert health.category('Connection aborted.') == 'inference_error'
+    assert health.category('connection reset by peer') == 'inference_error'
 
 
 def test_integrator_model_unavailability_overrides_invalid_request_wrapper():
