@@ -68,7 +68,7 @@ TOOLS = [
     tool('emit_event', 'Deliberately publish an event into an existing stream. Returns durable acceptance, not subscriber completion.',
          {'stream': {'type': 'string'}, 'type': {'type': 'string'}, 'payload': {'type': 'object'}, 'id': {'type': 'string'},
           'causation': {'type': 'string'}}, ('stream', 'type', 'payload')),
-    tool('send_message', 'Send an addressed message to an identity through its durable inbox/event stream. Preserve reply_to for replies.',
+    tool('send_message', 'Send an addressed message to an agent identity or a proactive message to "user". Does NOT mark received Telegram messages handled — use reply(message_ids=[...], text="...") to answer received user Telegram messages. Preserve reply_to for agent replies.',
          {'to': {'type': 'string'}, 'text': {'type': 'string'}, 'id': {'type': 'string'}, 'reply_to': {'type': 'string'}}, ('to', 'text')),
     tool('reply', 'Reply to one or more received Telegram messages and mark them handled. This is the only tool that marks received Telegram messages handled (send_message alone does not). Pass message_ids (Telegram message_id integers or CointOS evt_ IDs) and optional text to send to the user; omit text only if you already answered via media/reaction or intentionally need no text reply.',
          {'message_ids': {'type': 'array', 'items': {'type': ['integer', 'string']}, 'minItems': 1},

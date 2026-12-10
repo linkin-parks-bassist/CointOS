@@ -11,7 +11,7 @@ class CoordinatorTemplate(unittest.TestCase):
         prompt=template.format(name='Generatedcoin',station='/generated/station')
         for instruction in ('Telegram coordinator','spawn_ephemeral','ephemeral_status','finish_obligation',
                 'send_message','schedule_event','timezone','distinct stable event/message IDs',
-                'very first tool call must be send_message with a brief acknowledgement','copy/move/destination','Filtering with head'):
+                'very first tool call must be reply with a brief acknowledgement','copy/move/destination','Filtering with head'):
             self.assertIn(instruction,prompt)
         self.assertNotIn('use report_result',prompt)
         self.assertNotIn('Finish with done',prompt)
