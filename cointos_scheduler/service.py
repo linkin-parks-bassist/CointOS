@@ -1090,6 +1090,13 @@ def _persist_metrics(root, ident, telemetry, started_at):
         return summary
 
 
+def _project_with_fallback(body, request, *, native_anchor_offset=None):
+    try:
+        return context.project(body, request, native_anchor_offset=native_anchor_offset)
+    except ValueError:
+        return context._retain_native(body, request)
+
+
 def _context_episode(root, instance, active, body, now):
     """Retain one cold projection boundary; policy comes from the caller packet."""
     with store.transaction(root) as db:
@@ -1106,15 +1113,26 @@ def _context_episode(root, instance, active, body, now):
                 except ValueError:offset=-1  # Keep native working state through the visible projection fallback.
                 episode={'request':candidate['id'],'native_offset':offset}
         prior=store.get(db,'requests',episode['request']) if episode else None
-        selected=context.continuation_request(active,prior,last,now)
+        # Recency is an admission decision, not a deadline for an in-flight
+        # turn. Retain its selected anchor across tools, pauses and replacement.
+        receipt=store.get(db,'contexts',instance['id']) or {}
+        admitted=(episode or {}).get('active_request') == active['id'] or (
+            receipt.get('request') == active['id'] and prior is not None
+            and receipt.get('anchor_request') == prior['id'])
+        selected=prior if enabled and admitted and prior is not None else context.continuation_request(active,prior,last,now)
         key=store.digest([instance['id'],selected['id']])
         compacted=store.get(db,'compactions',key)
         if enabled:
             if episode and selected['id']==episode['request']:
                 offset=episode['native_offset']
             else:
-                offset=None if compacted or body.get('runtime_purpose')=='compaction' else context.native_offset(body,selected)
+                if compacted or body.get('runtime_purpose')=='compaction':
+                    offset=None
+                else:
+                    try:offset=context.native_offset(body,selected)
+                    except ValueError:offset=-1  # Keep native working state through the visible projection fallback.
                 episode={'request':selected['id'],'native_offset':offset}
+            episode={**episode,'active_request':active['id']}
             store.put(db,'context_episodes',instance['id'],episode)
         else:
             offset=None
@@ -1242,13 +1260,13 @@ async def inference(request, service):
             selected = anchor
             body = (context.for_compaction(body, anchor) if compacting else
                     context.after_compaction(body, anchor) if compacted else
-                    context.project(body, anchor, native_anchor_offset=(episode or {}).get('native_offset')))
+                    _project_with_fallback(body, anchor, native_anchor_offset=(episode or {}).get('native_offset')))
     if active and active.get('context'):
         selected,anchor_offset,compaction_key,compacted=await asyncio.to_thread(
             _context_episode,service['root'],instance,active,body,time.time())
         body = (context.for_compaction(body,selected) if compacting else
                 context.after_compaction(body,selected) if compacted else
-                context.project(body,selected,native_anchor_offset=anchor_offset))
+                _project_with_fallback(body,selected,native_anchor_offset=anchor_offset))
     external=instance.get('driver')=='external'
     session_id=(request.headers.get('X-OpenCode-Session-Id') or '').strip() or None
     parent_session_id=(request.headers.get('X-OpenCode-Parent-Session-Id') or '').strip() or None

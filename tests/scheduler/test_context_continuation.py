@@ -49,7 +49,9 @@ class ContextContinuation(unittest.TestCase):
   selected,offset,_,_=self.select(self.second,messages,self.now+56)
   self.assertEqual(selected['id'],'first')
   self.assertIn(self.trace[1],context.project({'messages':messages},selected,native_anchor_offset=offset)['messages'])
-  self.select(self.second,messages,self.now+901)
+  third=self.request('third','Third event')
+  with store.transaction(self.root) as db:store.put(db,'requests','third',third)
+  self.select(third,[*messages,{'role':'user','content':third['text']}],self.now+901)
   privacy.scrub_completed(self.root,'generated')
   with contextlib.closing(store.connect(self.root)) as db:
    self.assertNotIn('context',store.require(db,'requests','first'))
@@ -64,6 +66,28 @@ class ContextContinuation(unittest.TestCase):
   with contextlib.closing(store.connect(self.root)) as db:self.assertEqual(store.require(db,'context_episodes','generated')['request'],'second')
   again=service._context_episode(Path(self.root),dict(self.instance),self.second,{'messages':messages},self.now+5000)
   self.assertEqual(again[0]['id'],'second')  # same active run never expires halfway through
+ def test_warm_admission_does_not_expire_mid_turn_or_after_controller_replacement(self):
+  self.cold();self.complete()
+  messages=[*self.base,{'role':'user','content':self.first['text']},*self.trace,{'role':'user','content':self.second['text']}]
+  selected,offset,key,_=self.select(self.second,messages,self.now+899)
+  self.assertEqual(selected['id'],'first')
+  # Recovery may no longer contain the second input verbatim. Expiring the
+  # warm selection here used to demand a fresh boundary and raise HTTP 400.
+  recovered=[{'role':'system','content':'Native harness'},*self.trace,
+             {'role':'user','content':'Continue the interrupted turn.'}]
+  again=service._context_episode(Path(self.root),dict(self.instance),self.second,{'messages':recovered},self.now+5000)
+  self.assertEqual((again[0]['id'],again[1],again[2]),('first',offset,key))
+  projected=context.project({'messages':recovered},again[0],native_anchor_offset=again[1])
+  self.assertIn(self.trace[1],projected['messages'])
+  self.assertEqual(projected['runtime_context_anchor_fallback'],'missing-anchor-native-history-retained')
+ def test_existing_projection_receipt_migrates_active_warm_admission(self):
+  self.cold();self.complete()
+  with store.transaction(self.root) as db:
+   episode=store.require(db,'context_episodes','generated');episode.pop('active_request',None)
+   store.put(db,'context_episodes','generated',episode)
+   store.put(db,'contexts','generated',{'request':'second','anchor_request':'first'})
+  selected,_,_,_=self.select(self.second,[*self.base,*self.trace],self.now+5000)
+  self.assertEqual(selected['id'],'first')
  def test_legacy_context_metadata_bootstraps_recent_anchor_without_reset(self):
   self.complete()
   with store.transaction(self.root) as db:store.put(db,'contexts','generated',{'request':'first'})
@@ -101,3 +125,27 @@ class ContextContinuation(unittest.TestCase):
   self.assertEqual(projected['runtime_context_anchor_fallback'],'missing-anchor-native-history-retained')
   self.assertIn(self.trace[1],projected['messages']);self.assertIn(missing[1],projected['messages'])
   self.assertIn({'role':'system','content':'Frozen identity first'},projected['messages'])
+
+ def test_new_cold_episode_with_duplicate_or_missing_anchor_falls_back_to_native_trace(self):
+  # Duplicate deliveries of the same event text or a compacted-away boundary
+  # on a new cold episode must retain native working state instead of raising
+  # a terminal HTTP 400 invalid_request.
+  duplicate=[*self.base,{'role':'user','content':'First event'},{'role':'user','content':'First event'}]
+  selected,offset,_,_=self.select(self.first,duplicate)
+  self.assertEqual(selected['id'],'first')
+  self.assertEqual(offset,-1)
+  projected=service._project_with_fallback({'messages':duplicate},selected,native_anchor_offset=offset)
+  self.assertEqual(projected['runtime_context_anchor_fallback'],'missing-anchor-native-history-retained')
+  self.assertIn({'role':'system','content':'Frozen identity first'},projected['messages'])
+  # Missing anchor on a new cold episode (e.g. after compaction).
+  missing=[{'role':'system','content':'Native harness'},{'role':'assistant','content':'COMPACTED_SUMMARY'},{'role':'user','content':'Other text'}]
+  selected2,offset2,_,_=self.select(self.second,missing,self.now+5000)
+  self.assertEqual(selected2['id'],'second')
+  self.assertEqual(offset2,-1)
+  projected2=service._project_with_fallback({'messages':missing},selected2,native_anchor_offset=offset2)
+  self.assertEqual(projected2['runtime_context_anchor_fallback'],'missing-anchor-native-history-retained')
+  self.assertIn({'role':'assistant','content':'COMPACTED_SUMMARY'},projected2['messages'])
+  # Zero continuation_seconds (offset=None) also falls back safely at the gateway boundary.
+  zero={**self.second,'context':{**self.second['context'],'continuation_seconds':0}}
+  projected3=service._project_with_fallback({'messages':missing},zero,native_anchor_offset=None)
+  self.assertEqual(projected3['runtime_context_anchor_fallback'],'missing-anchor-native-history-retained')
