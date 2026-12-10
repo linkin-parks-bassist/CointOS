@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-02T06:16:01+00:00"
+revised_at: "2026-12-10T11:26:13+00:00"
 ---
 
 The CointOS Scheduler preserves CointOS Coin's context/prefix reuse contract. CointOS selects scoped event windows and continuation policy; the scheduler projects that commanded context without making cache state conversation authority. Compatible shared system/tool prefixes remain reusable across front trims. Exact rendered-token identity determines restoration; divergence never permits pretending a stale cache matches.
 
-context-v1 continuation_seconds is optional, finite and nonnegative, defaulting to zero for ordinary runtime clients. Opting in creates a durable context_episodes pointer to the first cold request and its native boundary after leading native system messages. That request's startup and selected-history prefix remain frozen while native assistant/tool work and new events accumulate after the same boundary. Events within the commanded interval since durable request.complete reuse this anchor; the active request never expires mid-run. Expiry begins a new cold packet and excludes earlier native working context. Ephemeral preserve_native_history:true retains its separate semantics. Rebuilding from a new packet at every event instead discards earlier assistant/tool work; blindly preserving every new packet would resurrect pre-cold history.
+context-v1 continuation_seconds is optional, finite and nonnegative, defaulting to zero for ordinary runtime clients. Opting in creates a durable context_episodes pointer to the first cold request and its native boundary after leading native system messages. That request's startup and selected-history prefix remain frozen while native assistant/tool work and new events accumulate after the same boundary. Events within the commanded interval since durable request.complete reuse this anchor; the active request never expires mid-run. `context_episodes.active_request` binds admission to its selected anchor, with legacy recovery from projection receipts. See [[when/should/persistent/agents/reuse/working/context.md]]. Expiry begins a new cold packet and excludes earlier native working context. Ephemeral preserve_native_history:true retains its separate semantics. Rebuilding from a new packet at every event instead discards earlier assistant/tool work; blindly preserving every new packet would resurrect pre-cold history.
 
 ![[how/does/scheduler/compaction/preserve/the/active/episode.md]]
 
