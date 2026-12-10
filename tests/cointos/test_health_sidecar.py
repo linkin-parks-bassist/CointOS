@@ -826,9 +826,44 @@ class HealthSidecarTests(unittest.TestCase):
                     'SwapTotal': 8 * 1024 * 1024,
                     'SwapFree': int(0.3 * 1024 * 1024),
                     'MemAvailable': 85 * 1024 * 1024,
+                }), patch.object(health_sidecar, 'read_pressure_vmstat', return_value={
+                    'pswpin': 10, 'pswpout': 20, 'oom_kill': 0,
                 }):
                     emitted = sidecar.run_probes()
                     self.assertEqual([e['target'] for e in emitted], ['host-swap'])
+                    self.assertEqual(emitted[0]['details']['pswpin'], 10)
+                    self.assertEqual(emitted[0]['details']['pswpout'], 20)
+                    self.assertEqual(emitted[0]['details']['oom_kill'], 0)
+
+    def test_host_swap_diagnostic_policy_requires_attribution_and_benign_silence(self):
+        policy = health_sidecar.HEALTH_REPAIR_POLICY
+        self.assertIn('pswpin', policy)
+        self.assertIn('VmSwap', policy)
+        self.assertIn('cold parked swap pages', policy)
+        self.assertIn('stay silent', policy)
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=False)
+            captured = {}
+            def fake_build(event, prompt):
+                captured['prompt'] = prompt
+                return ['/bin/true']
+            fake_proc = type('FakeProc', (), {'pid': 12345, 'poll': lambda self: None})()
+            with patch.object(health_sidecar, 'build_diag_command', side_effect=fake_build), \
+                 patch.object(health_sidecar.subprocess, 'Popen', return_value=fake_proc):
+                launched = sidecar._launch_neon('memory.high:host-swap', {
+                    'id': 'health_swap_test',
+                    'type': 'memory.high',
+                    'target': 'host-swap',
+                    'severity': 'high',
+                    'summary': 'Host swap 99% full (15.9/16.0 GiB)',
+                    'details': {'swap_pct': 99.6, 'mem_available_gib': 44.0, 'pswpin': 10, 'pswpout': 20, 'oom_kill': 0},
+                })
+            self.assertTrue(launched)
+            prompt = captured['prompt']
+            self.assertIn('pswpin', prompt)
+            self.assertIn('VmSwap', prompt)
+            self.assertIn('stay silent', prompt)
+            self.assertIn('cold parked swap', prompt)
 
     def test_root_disk_headroom_alerts_before_the_filesystem_fills(self):
         with tempfile.TemporaryDirectory() as tmp:

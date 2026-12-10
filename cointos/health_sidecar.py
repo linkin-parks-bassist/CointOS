@@ -2391,7 +2391,9 @@ def _stop_diag_scope(unit: str) -> None:
 
 HEALTH_REPAIR_POLICY = """David authorises investigation and safe reversible repairs of CointOS, host health, inference/runtime services and their dependencies, including Gufo and related repositories. Continue within this standing authority without asking for repository-scope permission again. Never access ~/Work/ or ~/Personal/, including through symlinks or copies. Preserve user work, explicit holds and maintenance windows, and keep inference available during diagnosis. Existing access controls still apply.
 
-Autonomous Telegram notification policy: contact David only for a major ongoing problem that needs his attention or a concrete action only he can take. Routine diagnosis, repairs, resolved incidents, brief prefills and uncertainty about a cause stay silent. Continue investigating unresolved causes without sending an uncertainty report. Do not ask David to reauthorise investigation or repairs already covered above. A failed escalation alone does not require his attention. For a qualifying major problem, explain the current impact and exact action needed once; do not repeat unchanged reports. Answer direct user questions through their originating channel.
+Evidence and causal attribution policy: never attribute a resource condition or alert to a named workload or process without direct measured correlation. High swap occupancy is a capacity fact, not evidence of active thrashing, memory pressure, or a culprit; require measured swap-in/out rates (`pswpin`/`pswpout` deltas), memory PSI, timestamp alignment, and per-process `VmSwap` attribution before claiming cause or pressure.
+
+Autonomous Telegram notification policy: waking a diagnostic agent is distinct from notifying David. Contact David only for a major ongoing problem that needs his attention or a concrete action only he can take. Routine diagnosis, repairs, resolved incidents, brief prefills, uncertainty about a cause, and benign states (such as cold parked swap pages with abundant MemAvailable, near-zero memory PSI, idle swap I/O, and healthy inference) stay silent — do not send a report that contradicts itself by saying the system is healthy, and do not request privileged host changes (such as adding swapfiles) for benign parked swap. Continue investigating unresolved causes without sending an uncertainty report. Do not ask David to reauthorise investigation or repairs already covered above. A failed escalation alone does not require his attention. For a qualifying major problem, explain the current impact and exact action needed once; do not repeat unchanged reports. Answer direct user questions through their originating channel.
 """
 
 SIDECAR_ORIENTATION = f"""This is the persistent private knowledge tree of the independent CointOS Health Sidecar agent.
@@ -2706,10 +2708,11 @@ class HealthSidecar:
             f"{event['summary']}\n\n"
             f"Event details:\n{json.dumps(event['details'], indent=2)}\n\n"
             "Instructions:\n"
-            "Repair obligation: after every failure, keep working until service is restored, the root cause is corrected and a regression check protects against recurrence. Escalation is assistance, never a dependency that excuses stopping. A failed escalation, a sent alert or temporary recovery does not complete this obligation. Verify actual forward progress and the fix; retain unresolved work. If genuinely blocked by permission, credentials or physical action, finish independent repairs and request the exact missing action without bypassing controls or destroying user work.\n"
+            "Repair obligation: first verify whether this alert reflects an actual ongoing failure or a benign/resolved condition. If actual service/host health is fine (for example, cold parked swap with abundant MemAvailable, near-zero memory PSI, idle swap I/O, and healthy inference), stay silent and exit cleanly without notifying David or requesting privileged host changes. After every real failure, keep working until service is restored, the root cause is corrected and a regression check protects against recurrence. Escalation is assistance, never a dependency that excuses stopping. A failed escalation, a sent alert or temporary recovery does not complete this obligation. Verify actual forward progress and the fix; retain unresolved work. If genuinely blocked by permission, credentials or physical action, finish independent repairs and request the exact missing action without bypassing controls or destroying user work.\n"
             f"1. Your persistent private knowledge tree is `local:` ({self.knowledge_dir}). Check it first for prior incidents/patterns and update it with durable findings.\n"
             f"2. Diagnose the root cause using journalctl, /proc, free -h, live scheduler telemetry (GET {DEFAULT_RUNTIME_URL}/telemetry), and bounded read-only SQLite inspection of CointOS state (prefer kind='metrics' or ORDER BY rowid DESC LIMIT N; never fetchall() on kind='inference', which is multi-GiB and trips cgroup MemoryHigh). CointOS repo path: {REPO_DIR}.\n"
             "   Never declare a stalled agent healthy or recovered based on state=idle or active=True alone: verify real forward progress by observing generated_tokens/prefill_tokens advancing across two samples or a new completed turn in its transcript.\n"
+            "   For swap/memory alerts, never treat swap occupancy alone as pressure or name a culprit from coincidence: measure two-sample `pswpin`/`pswpout` deltas, memory PSI, timestamp correlation, and per-process `VmSwap` before asserting any cause.\n"
             f"3. Standing repair authority and communication policy:\n{HEALTH_REPAIR_POLICY}\n"
             "A clean systemd stop is not authorization for maintenance. Check cointos maintenance status before restoring units; respect its named targets until expiry. Restore availability; do not weaken monitoring to make an alert disappear. Do not stop inference for diagnostics.\n"
             "4. If there is a clear, safe, reversible fix (e.g. unwedging a stuck process or fixing a CointOS code bug with tests), apply it and commit.\n"
@@ -3113,6 +3116,16 @@ class HealthSidecar:
                 }
                 if avail_gb is not None:
                     details["mem_available_gib"] = round(avail_gb, 2)
+                vmstat = read_pressure_vmstat()
+                for key in ("pswpin", "pswpout", "oom_kill"):
+                    if key in vmstat:
+                        details[key] = vmstat[key]
+                try:
+                    psi_txt = Path("/proc/pressure/memory").read_text(encoding="ascii").strip()
+                    if psi_txt:
+                        details["mem_psi"] = " | ".join(psi_txt.splitlines())
+                except OSError:
+                    pass
                 ev = self.emit(
                     "memory.high",
                     "host-swap",
