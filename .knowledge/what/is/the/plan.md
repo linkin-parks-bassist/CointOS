@@ -1,9 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-10T14:59:48+00:00"
+revised_at: "2026-12-10T15:05:16+00:00"
 ---
-
-Complete the CointOS maintainer's error-path audit and implement diagnostic eligibility for every reported failure, finite retry-loop wake caps (more generous for retryable errors), and silent-when-benign investigation. Verify transport/native/controller/lifecycle/sidecar coverage and deploy safely. [[how/does/the/independent/health/sidecar/work.md]] owns the requirement.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 
