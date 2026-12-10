@@ -122,6 +122,23 @@ class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user_msgs[1]['payload']['text'], 'Follow-up answer!')
         self.assertEqual(user_msgs[1]['payload']['reply_to'], ev1['id'])
 
+    async def test_reply_with_empty_string_marks_handled_without_sending(self):
+        self._publish_tg(250, at=1000.0)
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            res = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [250],
+                'text': '',
+            })
+        self.assertTrue(res['ok'])
+        self.assertTrue(res['accepted'])
+        self.assertEqual(res['handled'], [250])
+        self.assertEqual(res['already_handled'], [])
+        self.assertIsNone(res['sent'])
+        self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=5000.0), [])
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            user_msgs = [e for e in dbs.events(db) if e['stream'] == 'user.messages']
+        self.assertEqual(user_msgs, [])
+
     async def test_paused_or_stopped_identity_is_not_escalated(self):
         self._publish_tg(301, at=1000.0)
         with dbs.transaction(self.root) as db:
