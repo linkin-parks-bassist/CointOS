@@ -1536,6 +1536,50 @@ def check_stalled_inference(
     return stalled
 
 
+def engine_busy_for_another_owner(
+    runtime_url: str,
+    runtime_token: str | None,
+    owner: str,
+    *,
+    timeout: float = 5.0,
+) -> bool:
+    """True when the local engine is serving a different owner while ``owner`` is not running.
+
+    A request-mode local turn occupies the shared engine slot for its whole
+    duration, so a queued owner's silence is queue latency rather than a
+    wedged native execution. The worker's ``ProgressWatchdog`` cannot see
+    scheduler queueing and reports that silence as ``inference.stalled``.
+    Content-free telemetry only: per-instance reading/executing/decoding flags.
+    """
+    url = runtime_url.rstrip("/") + "/telemetry"
+    headers = {"Authorization": f"Bearer {runtime_token}"} if runtime_token else {}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return False
+    requests = data.get("requests") if isinstance(data, dict) else None
+    if not isinstance(requests, list):
+        return False
+    owner_queued = False
+    owner_active = False
+    other_active = False
+    for item in requests:
+        if not isinstance(item, dict):
+            continue
+        active = bool(item.get("reading") or item.get("executing") or item.get("decoding"))
+        if item.get("instance") == owner:
+            if active:
+                owner_active = True
+            else:
+                owner_queued = True
+        elif active:
+            other_active = True
+    # Only a job the local engine knows about and has not started can be waiting
+    # in its queue. A hosted backend never appears here, so it is never suppressed.
+    return owner_queued and not owner_active and other_active
+
+
 def check_hanging_requests(
     runtime_db: Path,
     *,
@@ -3299,6 +3343,18 @@ class HealthSidecar:
                 and reason == "no_native_progress"
                 and self._open_tool_call_running(owner)
             )
+            # The worker watchdog also cannot see that the shared single-slot
+            # local engine is mid-turn for another owner. A queued ephemeral
+            # job's silence there is lottery/queue latency, not a wedge; the
+            # engine later serves it and it progresses. Keep alerting when the
+            # engine is not serving anyone, which is the actual freeze shape.
+            suppress_queued = (
+                kind == "inference.stalled"
+                and reason == "no_native_progress"
+                and not suppress_tool_call
+                and engine_busy_for_another_owner(
+                    DEFAULT_RUNTIME_URL, _read_token(DEFAULT_RUNTIME_TOKEN_FILE), owner)
+            )
             if kind == "request.failed" and data.get("retrying") is False and not self.dry_run:
                 # This is the final worker decision after bounded recovery/fallback,
                 # unlike the earlier native.error observation. No model is needed
@@ -3323,6 +3379,8 @@ class HealthSidecar:
                 self._state["runtime_failures"] = seen
             if suppress_tool_call:
                 LOG.info("Suppressed inference.stalled alert for %s: declared tool call still running.", owner)
+            elif suppress_queued:
+                LOG.info("Suppressed inference.stalled alert for %s: queued behind an active local engine turn.", owner)
             elif duplicate:
                 LOG.info("Suppressed duplicate runtime failure alert for %s within %.0fs.",
                          failure_key, RUNTIME_FAILURE_SUPPRESS_SECONDS)

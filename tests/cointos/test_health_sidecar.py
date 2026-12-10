@@ -1234,7 +1234,8 @@ class HealthSidecarTests(unittest.TestCase):
 
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True, runtime_db=rt_db)
             emitted = []
-            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))):
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))), \
+                 patch.object(health_sidecar, 'engine_busy_for_another_owner', return_value=False):
                 sidecar.handle_runtime_event({
                     'seq': 1, 'kind': 'inference.stalled', 'owner': 'inst_tool',
                     'data': {'id': 'job', 'backend': 'opencode-go/x', 'reason': 'no_native_progress'},
@@ -1246,6 +1247,63 @@ class HealthSidecarTests(unittest.TestCase):
                 })
             self.assertEqual(len(emitted), 1)
             self.assertEqual(emitted[0][0][0], 'inference.failure')
+
+    def test_inference_stalled_queued_behind_active_local_turn_stays_silent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            emitted = []
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))), \
+                 patch.object(health_sidecar, 'engine_busy_for_another_owner', return_value=True):
+                sidecar.handle_runtime_event({
+                    'seq': 4, 'kind': 'inference.stalled', 'owner': 'inst_queued',
+                    'data': {'id': 'job', 'backend': 'local',
+                             'reason': 'no_native_progress', 'seconds': 300},
+                })
+            self.assertEqual(emitted, [])
+
+    def test_inference_stalled_with_idle_engine_still_alerts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            emitted = []
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))), \
+                 patch.object(health_sidecar, 'engine_busy_for_another_owner', return_value=False):
+                sidecar.handle_runtime_event({
+                    'seq': 5, 'kind': 'inference.stalled', 'owner': 'inst_wedged',
+                    'data': {'id': 'job', 'backend': 'local',
+                             'reason': 'no_native_progress', 'seconds': 300},
+                })
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0][0][0], 'inference.failure')
+
+    def test_engine_busy_for_another_owner_reads_content_free_telemetry(self):
+        telemetry = {'requests': [
+            {'instance': 'inst_busy', 'reading': True, 'executing': True, 'decoding': False},
+            {'instance': 'inst_queued', 'reading': False, 'executing': False, 'decoding': False},
+        ]}
+
+        class _Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        helper = health_sidecar.engine_busy_for_another_owner
+        with patch.object(health_sidecar.urllib.request, 'urlopen',
+                          return_value=_Response(json.dumps(telemetry).encode())):
+            self.assertTrue(helper('http://127.0.0.1:4212', 'tok', 'inst_queued'))
+            self.assertFalse(helper('http://127.0.0.1:4212', 'tok', 'inst_busy'))
+        # Both owners busy: the queried owner is running, so its silence is its own turn.
+        both = {'requests': [
+            {'instance': 'inst_busy', 'reading': True},
+            {'instance': 'inst_queued', 'reading': True},
+        ]}
+        with patch.object(health_sidecar.urllib.request, 'urlopen',
+                          return_value=_Response(json.dumps(both).encode())):
+            self.assertFalse(helper('http://127.0.0.1:4212', 'tok', 'inst_queued'))
+        # Unreachable engine must not suppress the alert.
+        with patch.object(health_sidecar.urllib.request, 'urlopen', side_effect=OSError('down')):
+            self.assertFalse(helper('http://127.0.0.1:4212', 'tok', 'inst_queued'))
 
     def test_inference_stalled_without_declared_tool_timeout_remains_alertable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1272,7 +1330,8 @@ class HealthSidecarTests(unittest.TestCase):
 
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True, runtime_db=rt_db)
             emitted = []
-            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))):
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))), \
+                 patch.object(health_sidecar, 'engine_busy_for_another_owner', return_value=False):
                 sidecar.handle_runtime_event({
                     'seq': 3, 'kind': 'inference.stalled', 'owner': 'inst_tool',
                     'data': {'id': 'job', 'backend': 'github-copilot/test',
