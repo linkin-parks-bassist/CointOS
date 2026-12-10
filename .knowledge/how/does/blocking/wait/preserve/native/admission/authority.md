@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-11-30T08:48:09+11:00"
+revised_at: "2026-12-10T20:41:55+00:00"
 ---
 
-Blocking tool suspension uses wait control with a stable per-call ID and after_requests listing previously admitted input IDs. Runtime stores this baseline and blocking_wait atomically. Legacy /wait without the baseline remains a turn-draining wait intent.
+Blocking tool suspension uses wait control with a stable per-call ID and after_requests listing previously model-consumed input IDs. Mid-turn steered injections set durable `native_inbox='enqueued'` until OpenCode emits `session.inbox.delivered` (`native_inbox='delivered'`, reconciled by `native_events.inbox_delivered`); `wait_for_admission` excludes running `native_inbox='enqueued'` inputs from `after_requests` so `wait_for_events` never parks over an unconsumed inbox injection, then parks cleanly once delivered. Runtime stores this baseline and blocking_wait atomically. Legacy /wait without the baseline remains a turn-draining wait intent.
 
 Queued inputs outside the baseline and later arriving inputs become wakes_wait, with effective inject delivery even when requested_mode was queue: a suspended tool cannot finish its turn to release ordinary queued work. A racing already-admitted input prevents a stale wait flag. Successful native admission preserves the first admitted_at and clears blocking waiting. Both idle/primary prompt admission and active injection establish that receipt; reconciling an old baseline request does not wake itself. The public /wait endpoint forwards after_requests, and upper control retries retain the same baseline. Stop/delete/complete clear stale wait flags while preserving their explicit terminal/hold semantics. Status projects waiting ahead of the old running input until admission. Explicit holds retain authority. An authorized mechanical replacement can resume with after_requests to atomically re-arm its saved event wait before starting the worker; this avoids an automatic generation between separate resume and wait commands. Normal resume without that parameter resumes work normally.
 

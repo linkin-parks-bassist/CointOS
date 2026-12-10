@@ -127,3 +127,42 @@ class WaitAdmission(unittest.IsolatedAsyncioTestCase):
                 with contextlib.closing(store.connect(self.svc['root'])) as db:
                     self.assertEqual(store.all_records(db,'inference'),[])
         finally:await runner.cleanup()
+
+    async def test_mid_turn_inject_enqueued_in_native_inbox_wakes_wait_until_delivered_then_parks_cleanly(self):
+        from cointos_scheduler import client as sched_client, native_events
+        service.submit_input(self.svc,'job',{'id':'mid_inj','text':'mid-turn grant','mode':'inject'})
+        with patch.object(worker,'native',return_value={}):
+            count=worker.admit_and_inject(self.svc['root'],'job','http://fixture','generated','session',[])
+        self.assertEqual(count,1)
+        meta=next(r for r in self.status()['requests'] if r['id']=='mid_inj')
+        self.assertEqual(meta['state'],'running')
+        self.assertEqual(meta['native_inbox'],'enqueued')
+        # Calling wait while mid_inj is still unconsumed in native inbox (excluded from after_requests)
+        # must NOT park the execution.
+        await service.control(self.svc,'job','wait','w-before-drain',after_requests=['active'])
+        self.assertEqual(self.status()['phase'],'running')
+        # Once OpenCode emits session.inbox.delivered for mid_inj, native_inbox transitions to delivered.
+        delivered_ev={
+            'type':'session.inbox.delivered',
+            'data':{'inboxID':sched_client.native_message_id('mid_inj'),'sessionID':'session'},
+        }
+        with store.transaction(self.svc['root']) as db:
+            inst=store.require(db,'instances','job')
+            self.assertTrue(native_events.inbox_delivered(db,inst,delivered_ev))
+        meta_after=next(r for r in self.status()['requests'] if r['id']=='mid_inj')
+        self.assertEqual(meta_after['native_inbox'],'delivered')
+        # Now wait with both active and delivered mid_inj in after_requests parks cleanly (no spin).
+        await service.control(self.svc,'job','wait','w-after-drain',after_requests=['active','mid_inj'])
+        self.assertEqual(self.status()['phase'],'waiting')
+        # Reverse race: if session.inbox.delivered arrives before admit_and_inject commits, delivered is preserved.
+        service.submit_input(self.svc,'job',{'id':'fast_inj','text':'fast grant','mode':'inject'})
+        with store.transaction(self.svc['root']) as db:
+            inst=store.require(db,'instances','job')
+            self.assertTrue(native_events.inbox_delivered(db,inst,{
+                'type':'session.inbox.delivered',
+                'data':{'inboxID':sched_client.native_message_id('fast_inj'),'sessionID':'session'},
+            }))
+        with patch.object(worker,'native',return_value={}):
+            worker.admit_and_inject(self.svc['root'],'job','http://fixture','generated','session',[])
+        fast_meta=next(r for r in self.status()['requests'] if r['id']=='fast_inj')
+        self.assertEqual(fast_meta['native_inbox'],'delivered')

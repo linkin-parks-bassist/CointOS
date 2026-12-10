@@ -697,6 +697,7 @@ def apply_native_event(root, ident, session, event):
                                           native_type=event.get('type') if event.get('type') in ('session.error', 'session.execution.failed', 'message.updated', 'session.message.updated') else 'native.error',
                                           message=(event.get('data', {}).get('info') or {}).get('id'))
                 else:
+                    native_events.inbox_delivered(db, current, event)
                     native_events.turn_complete(db, current, event)
                 if privacy.diagnostics(current):
                     store.emit(db, ident, 'output', {'request': current.get('active_request'), 'output': event})
@@ -757,6 +758,8 @@ def admit_and_inject(root, ident, url, password, session, active_injected):
             current = store.require(db, 'requests', injection['id'])
             if current['state'] == 'queued':
                 current['state'] = 'running'
+                if current.get('native_inbox') != 'delivered':
+                    current['native_inbox'] = 'enqueued'
                 _commit_native_admission(db,ident,current)
                 store.emit(db, ident, 'request.running', {'id': injection['id']})
                 active_injected.append(injection['id'])
@@ -1424,7 +1427,7 @@ def work(root, ident):
                                 inj_req = store.get(db, 'requests', inj_id)
                                 if inj_req and inj_req['state'] != 'cancelled':
                                     inj_req.update(state='complete', completed_at=time.time())
-                                    for transient in ('recovery', 'retry_at', 'last_error', 'attempts', 'inference_failure'):
+                                    for transient in ('recovery', 'retry_at', 'last_error', 'attempts', 'inference_failure', 'native_inbox'):
                                         inj_req.pop(transient, None)
                                     store.put(db, 'requests', inj_id, inj_req)
                                     store.emit(db, ident, 'request.' + inj_req['state'], {'id': inj_id})

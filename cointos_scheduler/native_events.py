@@ -1,5 +1,26 @@
 """Promote native failures to content-free durable lifecycle and recovery facts."""
-from . import store, model, inference_health
+from . import store, model, inference_health, client
+
+
+def inbox_delivered(db, instance, event):
+    """Mark a mid-turn steered request delivered once OpenCode drains its native inbox."""
+    if event.get('type') != 'session.inbox.delivered':
+        return False
+    data = event.get('data') or event.get('properties') or {}
+    inbox_id = data.get('inboxID') if isinstance(data, dict) else None
+    if not isinstance(inbox_id, str) or not inbox_id:
+        return False
+    updated = False
+    for meta in store.request_metadata(db, instance['id']):
+        if meta.get('state') not in ('queued', 'running') or meta.get('native_inbox') == 'delivered':
+            continue
+        if client.native_message_id(meta['id']) == inbox_id:
+            req = store.get(db, 'requests', meta['id'])
+            if req is not None and req.get('native_inbox') != 'delivered':
+                req['native_inbox'] = 'delivered'
+                store.put(db, 'requests', req['id'], req)
+                updated = True
+    return updated
 
 
 def turn_complete(db, instance, event):
@@ -117,6 +138,7 @@ def drain(service, after, limit=256):
                 failure(db,current,error,request=current.get('active_request'),
                         native_type='native.error',message=(event.get('data',{}).get('info') or {}).get('id'))
             elif current and session == current.get('session'):
+                inbox_delivered(db,current,event)
                 turn_complete(db,current,event)
         if rows:
             after=rows[-1]['seq']

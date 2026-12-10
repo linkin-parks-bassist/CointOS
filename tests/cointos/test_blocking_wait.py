@@ -127,3 +127,64 @@ class WaitShutdown(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state['suspended_tools'],set())
             with storage.connect(state['root']) as db:
                 self.assertEqual(storage.get(db,'tool_waits','retained'),{'id':'retained','admitted':['old']})
+
+    async def test_wait_for_admission_does_not_park_over_unconsumed_native_inbox_injection(self):
+        from unittest.mock import AsyncMock, patch
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage.initialize(root)
+            svc = {'root': root, 'config': {'scheduler_url': 'http://127.0.0.1:4212'}, 'runtime_token': 'tok'}
+            actor = {'identity': 'alice', 'execution': 'job1', 'ephemeral': True}
+            observed_enqueued = {
+                'phase': 'running',
+                'revision': 10,
+                'requests': [
+                    {'id': 'turn1', 'state': 'running', 'admitted_at': 1.0},
+                    {'id': 'inj1', 'state': 'running', 'admitted_at': 2.0, 'native_inbox': 'enqueued'},
+                ],
+            }
+            controls = []
+            async def fake_control(_svc, _exec, action, _op, _rt, after_requests=None):
+                controls.append((action, after_requests))
+            with patch.object(service.execution_state, 'control', side_effect=fake_control), \
+                 patch.object(service.execution_state, 'snapshot', new=AsyncMock(return_value=observed_enqueued)):
+                out = await service.wait_for_admission(svc, actor, {'id': 'w-enq'}, observed_enqueued)
+            self.assertIsNone(out)
+            # Only turn1 was already consumed; inj1 (native_inbox='enqueued') was NOT in after_requests,
+            # so wait_for_admission returned immediately without parking.
+            self.assertEqual(controls, [('wait', ['turn1'])])
+            with storage.connect(root) as db:
+                rec = storage.get(db, 'tool_waits', 'wait:job1:w-enq')
+                self.assertTrue(rec['complete'])
+                self.assertEqual(rec['admitted'], ['turn1'])
+
+            # Once inj1 is delivered to the model (native_inbox='delivered'), wait_for_admission
+            # includes both turn1 and inj1 in after_requests and parks until a later event arrives.
+            observed_delivered = {
+                'phase': 'running',
+                'revision': 12,
+                'requests': [
+                    {'id': 'turn1', 'state': 'running', 'admitted_at': 1.0},
+                    {'id': 'inj1', 'state': 'running', 'admitted_at': 2.0, 'native_inbox': 'delivered'},
+                ],
+            }
+            observed_next = {
+                'phase': 'running',
+                'revision': 13,
+                'requests': [
+                    *observed_delivered['requests'],
+                    {'id': 'ev2', 'state': 'running', 'admitted_at': 3.0},
+                ],
+            }
+            snapshots = [observed_delivered, observed_next]
+            async def fake_iter(*_args, **_kwargs):
+                yield {'seq': 13, 'kind': 'request.running'}
+            controls.clear()
+            with patch.object(service.execution_state, 'control', side_effect=fake_control), \
+                 patch.object(service.execution_state, 'snapshot', new=AsyncMock(side_effect=snapshots)), \
+                 patch.object(service.runtime_feed, 'iter_lifecycle_events', side_effect=fake_iter):
+                out2 = await service.wait_for_admission(svc, actor, {'id': 'w-del'}, observed_delivered)
+            self.assertIsNone(out2)
+            self.assertEqual(controls, [('wait', ['turn1', 'inj1'])])

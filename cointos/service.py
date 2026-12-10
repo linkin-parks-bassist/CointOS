@@ -1614,7 +1614,8 @@ async def wait_for_admission(service, actor, body, observed):
             if parent in ('__interactive__', '__standalone__'):
                 parent = None
             waiting={'parent_message':message, 'parent':parent, 'id':operation,'after':observed['revision'],
-                     'admitted':[r['id'] for r in observed['requests'] if r['state']!='queued']}
+                     'admitted':[r['id'] for r in observed['requests']
+                                 if r['state']!='queued' and not (r['state']=='running' and r.get('native_inbox')=='enqueued')]}
             dbs.put(db,'tool_waits',operation,waiting)
     if waiting.get('complete'):return None
     await execution_state.control(service,actor['execution'],'wait',operation,runtime,
