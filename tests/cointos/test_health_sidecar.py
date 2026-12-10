@@ -841,6 +841,9 @@ class HealthSidecarTests(unittest.TestCase):
         self.assertIn('VmSwap', policy)
         self.assertIn('cold parked swap pages', policy)
         self.assertIn('stay silent', policy)
+        self.assertIn('not an immediate-restart emergency', policy)
+        self.assertIn('coordinate with active runtime/measurement owners', policy)
+        self.assertIn('maintenance mechanism', policy)
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=False)
             captured = {}

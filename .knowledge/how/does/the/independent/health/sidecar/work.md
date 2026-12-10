@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T15:03:42+00:00"
+revised_at: "2026-12-10T19:44:42+00:00"
 ---
 
 `cointos/health_sidecar.py` and `cointos/messenger.py` run as independent user services without scheduler/CointOS dependency coupling. Both diagnostic roles prefer OpenCode Go on halomit. `excluded_providers` filters stale snapshots and explicit diagnostic preferences. Its launcher uses the shared router over configured native backends, with hosted choices before local fallback; absent a snapshot, fallback metadata includes `opencode-go/deepseek-v4.1-flash`. An access-refused incident excludes its failed provider for that diagnostic. An error-only first response tries the next approved candidate, including when the native CLI exits zero. Text, reasoning or a tool attempt ends automatic replay. Local inference is a final optional fallback rather than a dependency. how/does/the/model/router/recover/from/an/unusable/first/response.md owns qualification. Diagnostic commands set KT_ACTOR=cointos-health; its per-root CointOS grant preserves root denies and force-private protections. Same-user processes can still signal or modify these services.
@@ -19,7 +19,7 @@ Surviving `cointos-health-diag-*.scope` units are adopted on startup and refresh
 
 ![[how/does/health/diagnostic/escalation/stay/bounded.md]]
 
-`HEALTH_REPAIR_POLICY` supplies standing authority and notification instructions to diagnostic prompts, Telegram prompts and new private-tree orientations. Authority includes host inference dependencies such as Gufo; ~/Work/ and ~/Personal/ remain excluded. Autonomous reports require a major ongoing problem needing operator attention or action; uncertainty, routine repairs and brief prefills stay silent. Direct questions receive answers. Repairs preserve inference, user work, holds and maintenance authority. Existing private orientations require reconciliation when policy changes.
+`HEALTH_REPAIR_POLICY` supplies standing authority, restart coordination, causal-attribution, and silent-when-benign rules to prompts and private orientations (excluding ~/Work/ and ~/Personal/). Benign RSS growth is not an immediate-restart emergency: planned scheduler/controller tuning restarts must coordinate with active runtime/measurement owners and use the maintenance mechanism while preserving memory wakes. Autonomous reports require a major ongoing problem needing operator action. Existing private orientations require reconciliation when policy changes.
 
 Diagnostics persist through repair and regression verification. OpenCode uses `run --auto` with explicit denies. Messenger retains bearer authentication and durable retry.
 

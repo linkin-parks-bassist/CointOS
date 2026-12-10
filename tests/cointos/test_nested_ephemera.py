@@ -320,6 +320,62 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msgs[0]['payload']['text'], 'hello child')
         self.assertEqual(ephemera_scans, [])
 
+    async def test_transient_scheduler_unavailability_returns_retryable_503_and_preserves_idempotent_replay_and_holds(self):
+        import urllib.error
+        from unittest.mock import patch
+        from cointos import mcp as cointos_mcp
+        child=await self.spawn(key='sched-503-child')
+        # 1. While scheduler refuses connections, tool call returns structured retryable 503 (not 500).
+        async def refused(*_args, **_kwargs):
+            raise urllib.error.URLError(ConnectionRefusedError(111, 'Connection refused'))
+        with patch.object(service, 'runtime', side_effect=refused):
+            async with self.http.post(
+                self.url + '/tools/send_message',
+                json={'id': 'msg-op-503', 'to': 'librarian', 'text': 'hello across restart'},
+                headers=self.child_headers(child),
+            ) as resp:
+                self.assertEqual(resp.status, 503)
+                self.assertEqual(resp.headers.get('Retry-After'), '2')
+                err = await resp.json()
+                self.assertEqual(err['code'], 'scheduler_unavailable')
+                self.assertTrue(err['retryable'])
+        # 2. Once scheduler returns, replaying the same operation ID succeeds once and deduplicates on repeat.
+        first = await self.post(
+            '/tools/send_message',
+            {'id': 'msg-op-503', 'to': 'librarian', 'text': 'hello across restart'},
+            self.child_headers(child),
+        )
+        second = await self.post(
+            '/tools/send_message',
+            {'id': 'msg-op-503', 'to': 'librarian', 'text': 'hello across restart'},
+            self.child_headers(child),
+        )
+        self.assertTrue(first['accepted'])
+        self.assertEqual(first['id'], second['id'])
+        # 3. Real hold on the child itself is still enforced after scheduler recovery.
+        self.instances[child['id']]['state'] = 'paused'
+        await self.post(
+            '/tools/send_message',
+            {'id': 'msg-op-held', 'to': 'librarian', 'text': 'must stay blocked'},
+            self.child_headers(child),
+            status=400,
+        )
+        # 4. MCP client retries structured HTTP 503 scheduler_unavailable with the same durable operation ID.
+        seen_ids = []
+        def fake_call(_url, _tok, _action, args, timeout=30):
+            seen_ids.append(args['id'])
+            if len(seen_ids) == 1:
+                raise ValueError('HTTP 503: scheduler temporarily unavailable: connection refused')
+            return {'id': args['id'], 'accepted': True}
+        with patch.object(cointos_mcp, 'call', side_effect=fake_call), \
+             patch.object(cointos_mcp.time, 'sleep'):
+            out = cointos_mcp._call_with_connect_retry(
+                'http://127.0.0.1:4222', 'tok', 'tools/send_message',
+                {'id': 'durable-op-1', 'to': 'librarian', 'text': 'hi'}, timeout=10,
+            )
+        self.assertEqual(out, {'id': 'durable-op-1', 'accepted': True})
+        self.assertEqual(seen_ids, ['durable-op-1', 'durable-op-1'])
+
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()
         headers=self.child_headers(first)

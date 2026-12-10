@@ -140,6 +140,11 @@ def _call_with_connect_retry(url, token, action, arguments, *, timeout):
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 1)
+        except ValueError as error:
+            if not str(error).startswith('HTTP 503: scheduler temporarily unavailable') or time.monotonic() + delay > deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 1)
 
 
 

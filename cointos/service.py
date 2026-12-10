@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import fcntl
 import hmac
+import http.client
 import importlib
 import json
 import math
@@ -12,6 +13,7 @@ import secrets
 import subprocess
 import sys
 import time
+import urllib.error
 from urllib.parse import urlencode
 
 TERMINAL_JOB_PHASES = ('complete','failed','deleted','cancelled','stopped')
@@ -4308,6 +4310,12 @@ async def handle(request):
         raise web.HTTPNotFound()
     except PublicationConflict as error:
         return web.json_response({'error':str(error),'code':'publication_id_conflict','retryable':False},status=400)
+    except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException) as error:
+        return web.json_response(
+            {'error': f'scheduler temporarily unavailable: {error}', 'code': 'scheduler_unavailable', 'retryable': True},
+            status=503,
+            headers={'Retry-After': '2'},
+        )
     except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         detail=str(error);status=400
         if detail.startswith('HTTP ') and detail[5:8].isdigit() and detail[8:10]==': ':
