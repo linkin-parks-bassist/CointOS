@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-05T02:25:27+00:00"
+revised_at: "2026-12-10T03:40:39+00:00"
 ---
 
 Persistent startup behavior belongs in the personal knowledge tree. context.identity_directory resolves explicit personal_directory, retained private_tree parent, then controller-root/identities/<id>. context.identity_knowledge retains a configured tree when no directory override exists. That folder owns agent.json, events, context windows and memory. Creation, delivery, knowledge access, rebind, recovery, retention and bundle updates use those helpers. Station cwd and process HOME do not relocate artifacts; moving existing files requires explicit migration.
 
-context.configuration runs ordinary kt info --no-prove with the personal folder as cwd and names its folder/tree paths. agent.json startup_knowledge selects additional personal leaves. Common guidance is inlined; rare procedures remain retrieval links. Selected leaves, inlines, global procedure/orientation and system orientations participate in prefix caching. Unchanged revision renewal does not rewrite model instructions.
+context.configuration runs ordinary kt info --no-prove --tool-args with the personal folder as cwd, so each startup also carries one compact argument signature per knowledge-tree MCP tool. agent.json startup_knowledge selects additional personal leaves. Common guidance is inlined; rare procedures remain retrieval links. Selected leaves, inlines, global procedure/orientation and system orientations participate in prefix caching. Unchanged revision renewal does not rewrite model instructions.
 
 ![[how/do/direct/provider/workers/receive/startup/context.md]]
 

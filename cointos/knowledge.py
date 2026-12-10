@@ -239,7 +239,8 @@ def startup(directory, config, global_tree=None):
         system_leaves={name:read(directory,name+':where/am/i.md',global_tree) for name in systems}
         dependencies=[item['address'] for leaf in [*leaves,*system_leaves.values()] for item in leaf.get('inlines',[])]
         discovered={file_for(value) for value in normalized+dependencies}|info_paths
-        info=run(directory,'info','--no-prove',global_tree=global_tree)
+        # --tool-args: one compact MCP signature per knowledge-tree tool, so children stop guessing argument names.
+        info=run(directory,'info','--no-prove','--tool-args',global_tree=global_tree)
         # Revision framing changes on renewal without changing agent instructions.
         info=re.sub(r' revision=[0-9a-f]{64}', '', info)
         info=re.sub(r'; revision=[0-9a-f]{64}', '', info)
