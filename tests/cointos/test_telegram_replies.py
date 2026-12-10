@@ -100,15 +100,27 @@ class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res2['already_handled'], [201, 202])
             self.assertIsNone(res2['sent'])
 
+            # Calling reply again WITH new text on an already-handled ID still delivers the text.
+            res3 = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [201],
+                'text': 'Follow-up answer!',
+            })
+            self.assertEqual(res3['handled'], [])
+            self.assertEqual(res3['already_handled'], [201])
+            self.assertTrue(res3['sent'])
+            self.assertNotEqual(res3['sent'], res['sent'])
+
         # Watchdog stays silent past 10 minutes.
         self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=5000.0), [])
 
-        # Confirm user.messages received the reply text linked to ev1.
+        # Confirm user.messages received both the initial reply and the follow-up reply text.
         with contextlib.closing(dbs.connect(self.root)) as db:
             user_msgs = [e for e in dbs.events(db) if e['stream'] == 'user.messages']
-        self.assertEqual(len(user_msgs), 1)
+        self.assertEqual(len(user_msgs), 2)
         self.assertEqual(user_msgs[0]['payload']['text'], 'Both handled!')
         self.assertEqual(user_msgs[0]['payload']['reply_to'], ev1['id'])
+        self.assertEqual(user_msgs[1]['payload']['text'], 'Follow-up answer!')
+        self.assertEqual(user_msgs[1]['payload']['reply_to'], ev1['id'])
 
     async def test_paused_or_stopped_identity_is_not_escalated(self):
         self._publish_tg(301, at=1000.0)
