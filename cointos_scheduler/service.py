@@ -16,7 +16,7 @@ import time
 from aiohttp import web
 from . import admission, context, history, model, scheduler, snapshot_manager, store, injection
 
-from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity
+from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity, retention
 
 RETIRE_TIMEOUT_SECONDS = 3.0
 
@@ -1928,6 +1928,10 @@ async def maintain(service):
                     ensure_worker(service, instance)
                 except Exception as error:
                     service['last_maintain_error'] = str(error)
+            try:
+                retention.maintain(service['root'], state=service.setdefault('retention_state', {}))
+            except Exception as error:
+                service['last_retention_error'] = str(error)
         except Exception as error:
             service['last_maintain_error'] = str(error)
         await asyncio.sleep(max(1.0, service['config']['poll_seconds']))

@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 from aiohttp import web
-from . import client, service
+from . import client, retention, service
 
 
 def main():
@@ -22,6 +22,10 @@ def main():
     attach = sub.add_parser('attach', help='open the existing native session in this terminal')
     attach.add_argument('instance')
     attach.add_argument('--root', type=Path, required=True)
+    prune = sub.add_parser('prune', help='reclaim terminal instance scratch')
+    prune.add_argument('--root', type=Path, required=True)
+    prune.add_argument('--grace-seconds', type=float, default=retention.DEFAULT_GRACE_SECONDS)
+    prune.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     if args.command == 'serve':
         config = json.loads(args.config.read_text())
@@ -30,6 +34,9 @@ def main():
     elif args.command == 'attach':
         from .viewer import attach
         attach(args.root, args.instance)
+    elif args.command == 'prune':
+        print(json.dumps(retention.prune_terminal_workspaces(
+            args.root, grace_seconds=args.grace_seconds, apply=not args.dry_run), indent=2))
     else:
         result = client.call(args.url, args.token_file.read_text().strip(), args.action, json.loads(args.json) if args.json else None)
         print(json.dumps(result, indent=2))
