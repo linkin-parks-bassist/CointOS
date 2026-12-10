@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T00:43:16+00:00"
+revised_at: "2026-12-10T12:24:15+00:00"
 ---
 
 Authenticated HTTP through cointos_scheduler.client is the boundary. Request bodies are not subject to aiohttp's default 1 MiB cap; model context limits remain separate. Prefill waits check closed HTTP transports every 0.1 seconds and cancel their scheduler futures before first output; native work yields at safe chunk boundaries. POST /instances binds a handle to backend/station; POST /instances/ID/inputs admits text with mode inject (default) or queue. /capabilities advertises execution_protocol:2, input modes, context/history versions, lifecycle_policy, execution_status_versions:[1], control_protocol:1 and lifecycle_push_versions:[1].
@@ -9,7 +9,7 @@ Instance-relative paths below live under /instances/ID. GET /instances/ID/status
 
 ![[what/owns/execution/lifecycle/state.md]]
 
-Creation chooses priority/weight, station, backend and lifetime persistent or job. completion:explicit jobs span turns. IDs reject changed reuse. Workers get bound credentials; backend keys remain controller-side. Fresh jobs may carry backend_fallbacks; inputs carry allowed_providers and expected_backend admission fences. how/does/the/model/router/recover/from/an/unusable/first/response.md owns fallback. local_only rejects hosted inference. Compatible backend edits refresh the retained runner/session and invalidate inference replay; unsafe configuration faults remain confined to the affected instance. Explicit POST /binding (also /backend) takes stable id/backend and optional station while stopped, validates locality, permits same-backend station repair with unfinished work, requires settled inputs for changing backend, preserves the native session/creation receipt and increments inference generation.
+Creation chooses priority, station, backend and lifetime persistent or job. completion:explicit jobs span turns. IDs reject changed reuse. Workers get bound credentials; backend keys remain controller-side. Fresh jobs may carry backend_fallbacks; inputs carry allowed_providers and expected_backend admission fences. how/does/the/model/router/recover/from/an/unusable/first/response.md owns fallback. local_only rejects hosted inference. Compatible backend edits refresh the retained runner/session and invalidate inference replay; unsafe configuration faults remain confined to the affected instance. Explicit POST /binding (also /backend) takes stable id/backend and optional station while stopped, validates locality, permits same-backend station repair with unfinished work, requires settled inputs for changing backend, preserves the native session/creation receipt and increments inference generation.
 
 The default driver is opencode. driver:external binds independently running applications to /v1/chat/completions without creating a worker or accepting /inputs. how/do/external/clients/use/scheduler/inference.md owns its client identity, private launcher and provider migration.
 

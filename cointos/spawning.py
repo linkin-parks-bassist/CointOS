@@ -108,7 +108,7 @@ def public_backends(backends, *, local_only=False, allowed_providers=None):
 
 
 FIELDS = {
-    'event_delivery', 'stream_event_delivery', 'compaction', 'priority', 'weight',
+    'event_delivery', 'stream_event_delivery', 'compaction', 'priority',
     'instructions', 'parent_knowledge', 'notify_parent', 'tools', 'agent_tools',
     'routing',
 }
@@ -250,16 +250,15 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         context.validate_delivery_mode(value['event_delivery'])
     if 'stream_event_delivery' in value:
         context.validate_stream_event_delivery(value['stream_event_delivery'])
-    # Lottery weight: direct children of an identity or interactive session take
-    # that class's configured priority; deeper descendants inherit their parent job's.
+    # Lottery & admission priority: direct children of an identity or interactive
+    # session take that class's configured priority; deeper descendants inherit their parent job's.
     if parent.get('spawn_class'):
-        inherited_weight = priorities.weight(config, parent['spawn_class'])
+        inherited_priority = priorities.for_class(config, parent['spawn_class'])
     else:
-        inherited_weight = parent['definition'].get('weight', priorities.weight(config, 'ephemera'))
-    priority = value.get('priority', parent['definition'].get('priority', 0))
-    weight = value.get('weight', inherited_weight)
-    if type(priority) is not int or isinstance(weight, bool) or not isinstance(weight, (float, int)) or not math.isfinite(weight) or weight <= 0:
-        raise ValueError('priority must be integer and weight positive finite')
+        inherited_priority = parent['definition'].get('priority', priorities.for_class(config, 'ephemera'))
+    priority = value.get('priority', inherited_priority)
+    if isinstance(priority, bool) or not isinstance(priority, (float, int)) or not math.isfinite(priority) or priority <= 0:
+        raise ValueError('priority must be a positive finite number')
     instructions = value.get('instructions', PERSONA)
     if not isinstance(instructions, str) or not instructions.strip():
         raise ValueError('startup instructions must be nonempty text')
@@ -291,7 +290,6 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         'station': station,
         'station_id': station_id,
         'priority': priority,
-        'weight': weight,
         'instructions': instructions,
         'compaction': compaction,
         'parent_knowledge': access,

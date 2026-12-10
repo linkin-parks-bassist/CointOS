@@ -261,7 +261,9 @@ def create(service, body):
     if 'privacy' in body:privacy.policy(body['privacy'])
     if 'history' in body:
         history.validate(body['history'])
-    scheduler.validate(body.get('priority', 0), body.get('weight', 1))
+    if 'weight' in body:
+        raise ValueError('weight is no longer supported; use priority')
+    scheduler.validate(body.get('priority', 1))
     request = {**body, 'station': station, 'id': ident}
     with store.transaction(service['root']) as db:
         old = store.replay(db, 'instances', ident, request)
@@ -391,8 +393,8 @@ async def submit_input_async(service, instance_id, body):
 submit = submit_input
 
 def configure(service, ident, body):
-    if not isinstance(body,dict) or not body or set(body)-{'compaction','priority','weight'}:
-        raise ValueError('configuration accepts compaction, priority and weight')
+    if not isinstance(body,dict) or not body or set(body)-{'compaction','priority'}:
+        raise ValueError('configuration accepts compaction and priority')
     if 'compaction' in body and type(body['compaction']) is not bool:
         raise ValueError('compaction must be a boolean')
     with store.transaction(service['root']) as db:
@@ -400,9 +402,9 @@ def configure(service, ident, body):
         if instance['state']=='deleted':raise ValueError('instance is deleted')
         if body.get('compaction') is False and service['config']['backends'][instance['backend']]['location']!='local':
             raise ValueError('only local agents may disable compaction')
-        scheduler.validate(body.get('priority',instance.get('priority',0)),body.get('weight',instance.get('weight',1)))
+        scheduler.validate(body.get('priority',instance.get('priority',1)))
         changed={key:value for key,value in body.items()
-                 if instance.get(key,{'compaction':True,'priority':0,'weight':1}[key])!=value}
+                 if instance.get(key,{'compaction':True,'priority':1}[key])!=value}
         if changed:
             instance.update(changed)
             store.put(db,'instances',ident,instance)
@@ -871,7 +873,6 @@ async def dispatch_pool(service, name):
                     item['paused'] = instance['state'] == 'paused'
                     tier = scheduling_tier(service, instance)
                     item['priority'] = tier['priority']
-                    item['weight'] = tier['weight']
                     # Boost only until the first decode token exists. A fresh
                     # job (native None) still needs its whole prompt prefilled.
                     item['initial_prefill'] = bool(
@@ -903,8 +904,7 @@ async def dispatch_pool(service, name):
                 if tracked_job is not None:
                     admission_pool.update_tier(
                         tracked_id,
-                        priority=tracked_job.get('priority', 0),
-                        weight=tracked_job.get('weight', 1),
+                        priority=tracked_job.get('priority', 1),
                     )
             claimed_clients = {
                 _base_scheduling_client(live_by_id[tracked_id])
@@ -918,8 +918,7 @@ async def dispatch_pool(service, name):
             pending_local.sort(key=lambda item: (
                 0 if item.get('native') is not None else 1,
                 0 if item.get('purpose') != 'compaction' else 1,
-                -item.get('priority', 0),
-                -float(item.get('weight', 1)),
+                -float(item.get('priority', 1)),
             ))
             for item in pending_local:
                 base = _base_scheduling_client(item)
@@ -928,8 +927,7 @@ async def dispatch_pool(service, name):
                 snapshot = item.get('kv_snapshot') if item['backend'].get('snapshots') else None
                 result = admission_pool.acquire(
                     item['id'],
-                    priority=item.get('priority', 0),
-                    weight=item.get('weight', 1),
+                    priority=item.get('priority', 1),
                     snapshot=snapshot,
                 )
                 claimed_clients.add(base)
@@ -944,8 +942,7 @@ async def dispatch_pool(service, name):
                             victim_snapshot = victim.get('kv_snapshot') if victim['backend'].get('snapshots') else None
                             requeued = admission_pool.acquire(
                                 victim['id'],
-                                priority=victim.get('priority', 0),
-                                weight=victim.get('weight', 1),
+                                priority=victim.get('priority', 1),
                                 snapshot=victim_snapshot,
                             )
                             _apply_restored_snapshot(victim, requeued)
@@ -2019,17 +2016,36 @@ def migrate_local_only(root):
                 store.put(db, 'instances', row['id'], row)
 
 
+def migrate_priority_field(root):
+    """One-time migration of persisted instance weight -> priority."""
+    with store.transaction(root) as db:
+        for instance in store.all_records(db, 'instances'):
+            changed = False
+            if 'weight' in instance:
+                old_weight = instance.pop('weight')
+                if isinstance(old_weight, (int, float)) and not isinstance(old_weight, bool) and math.isfinite(old_weight) and old_weight > 0:
+                    instance['priority'] = old_weight
+                changed = True
+            prio = instance.get('priority')
+            if prio is not None and (isinstance(prio, bool) or not isinstance(prio, (int, float)) or not math.isfinite(prio) or prio <= 0):
+                instance['priority'] = 1
+                changed = True
+            if changed:
+                store.put(db, 'instances', instance['id'], instance)
+
+
 def scheduling_tier(service, instance):
-    """Lottery weight for one request; configured external_client_weight overrides clients' own."""
-    weight = instance.get('weight', 1)
-    if instance.get('driver') == 'external' and 'external_client_weight' in service['config']:
-        weight = service['config']['external_client_weight']
-    return {'priority': instance.get('priority', 0), 'weight': weight}
+    """Lottery priority for one request; configured external_client_priority overrides clients' own."""
+    priority = instance.get('priority', 1)
+    if instance.get('driver') == 'external' and 'external_client_priority' in service['config']:
+        priority = service['config']['external_client_priority']
+    return {'priority': priority}
 
 
 def application(root, config, url):
     root = store.initialize(root)
     migrate_local_only(root)
+    migrate_priority_field(root)
     config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, 'max_concurrent_local': 4, **config}
     limit = config.get('worker_crash_limit', 3)
     if type(limit) is not int or limit < 1:
@@ -2038,7 +2054,9 @@ def application(root, config, url):
     if type(stable) not in (int, float) or not math.isfinite(stable) or stable <= 0:
         raise ValueError('worker_stable_seconds must be finite and positive')
     if 'external_client_weight' in config:
-        scheduler.validate(0, config['external_client_weight'])
+        raise ValueError('external_client_weight is no longer supported; use external_client_priority')
+    if 'external_client_priority' in config:
+        scheduler.validate(config['external_client_priority'])
     from cointos_router.policy import REMOVED_PROVIDERS, backend_provider
     config['backends'] = {name: info for name, info in config['backends'].items()
                           if backend_provider(name, info) not in REMOVED_PROVIDERS}

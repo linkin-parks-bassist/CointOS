@@ -58,7 +58,7 @@ def resolve(db, identity, parent_job=None):
     if live_station.get('forbidden_roots'):
         delegated_station['forbidden_roots'] = list(dict.fromkeys([*delegated_station.get('forbidden_roots', []), *live_station['forbidden_roots']]))
     stations[job['station']] = delegated_station
-    definition = {key: options[key] for key in ('priority', 'weight', 'agent_tools') if key in options}
+    definition = {key: options[key] for key in ('priority', 'agent_tools') if key in options}
     definition['default_local_backend'] = owner['definition'].get('default_local_backend')
     parent = {**owner, 'station': job['station'], 'backend': job['backend'], 'definition': definition}
     parent.update(allowed_providers=backend_access.bind(db, job)['allowed_providers'])

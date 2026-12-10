@@ -4,7 +4,7 @@ from cointos import spawning
 
 class Defaults(unittest.TestCase):
     def setUp(self):
-        self.parent = {'allowed_providers': ['local'], 'station': 'desk', 'backend': 'cloud', 'definition': {'priority': 4, 'weight': 2}}
+        self.parent = {'allowed_providers': ['local'], 'station': 'desk', 'backend': 'cloud', 'definition': {'priority': 4}}
         self.stations = {'desk': {'id': 'desk', 'tools': ['read'], 'local_only': True}, 'other': {'id': 'other', 'tools': []}}
         self.backends = {'local': {'location': 'local'}, 'cloud': {'location': 'hosted'}}
 
@@ -16,14 +16,14 @@ class Defaults(unittest.TestCase):
         self.assertEqual(v['backend'], 'local')
         self.assertTrue(v['compaction'])
         self.assertTrue(v['notify_parent'])
-        self.assertEqual((v['parent_knowledge'], v['priority'], v['weight']), ('read', 4, 2))
+        self.assertEqual((v['parent_knowledge'], v['priority']), ('read', 4))
 
     def test_explicit_controls_and_station_grants(self):
         self.parent['definition']['spawn_stations'] = ['other']
         v = self.resolve(
             station_id='other',
             configuration={
-                'tools': [], 'priority': 2, 'weight': 3,
+                'tools': [], 'priority': 3,
                 'instructions': 'Generated job behavior.',
                 'parent_knowledge': 'none', 'notify_parent': False, 'compaction': False,
             },

@@ -1301,7 +1301,7 @@ async def revive_ephemeral(service, identity, body):
         event_context.atomic(path,json.dumps(transcript,ensure_ascii=False,indent=2)+'\n')
         options=current['options']
         controls={**options.get('policy',{}),**{key:options[key] for key in
-            ('priority','weight','instructions','parent_knowledge','notify_parent','agent_tools') if key in options},
+            ('priority','instructions','parent_knowledge','notify_parent','agent_tools') if key in options},
             'compaction':current['compaction'],'tools':options['station'].get('tools',['*'])}
         backends=await runtime(service,'backends')
         revive_backend=current['backend']
@@ -2409,33 +2409,24 @@ async def _tool(service, actor, name, body):
         inst = (observed.get('instance') or {}) if isinstance(observed, dict) else {}
         if actor['ephemeral']:
             opts = (ephemeral.get('options') or {}) if isinstance(ephemeral, dict) else {}
-            eff_priority = inst.get('priority', opts.get('priority', 0))
-            eff_weight = inst.get('weight', opts.get('weight', 1))
+            eff_priority = inst.get('priority', opts.get('priority', 1))
         else:
-            eff_priority = inst.get('priority', identity['definition'].get('priority', 0))
-            eff_weight = inst.get('weight', priorities.identity(service['config'], identity['definition']))
+            eff_priority = inst.get('priority', priorities.identity(service['config'], identity['definition']))
         return {
             'id': sender, 'identity': identity['id'], 'ephemeral': bool(actor['ephemeral']),
             'station': binding.get('directory'),
             'priority': eff_priority,
-            'weight': eff_weight,
             'priority_control_enabled': bool((service.get('config') or {}).get('allow_agent_priority_control', True)),
         }
     if name == 'set_priority':
         if not bool((service.get('config') or {}).get('allow_agent_priority_control', True)):
             raise ValueError('agent priority control is disabled by operator configuration')
-        updates = {}
-        if 'priority' in body and body['priority'] is not None:
-            if type(body['priority']) is not int:
-                raise ValueError('priority must be an integer')
-            updates['priority'] = body['priority']
-        if 'weight' in body and body['weight'] is not None:
-            w = body['weight']
-            if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0:
-                raise ValueError('weight must be a positive finite number')
-            updates['weight'] = float(w)
-        if not updates:
-            raise ValueError('set_priority requires priority and/or weight')
+        if 'weight' in body:
+            raise ValueError('weight is no longer supported; use priority')
+        prio = body.get('priority')
+        if isinstance(prio, bool) or not isinstance(prio, (int, float)) or not math.isfinite(prio) or prio <= 0:
+            raise ValueError('priority must be a positive finite number')
+        updates = {'priority': float(prio)}
         target_child = None
         if body.get('id'):
             with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -2448,39 +2439,27 @@ async def _tool(service, actor, name, body):
             target_exec = actor['execution']
         await runtime(service, 'instances/' + target_exec + '/configuration', updates)
         with dbs.transaction(service['root']) as db:
-            if target_child is not None:
+            if target_child is not None or actor['ephemeral']:
                 rec = dbs.require(db, 'ephemera', target_exec)
                 opts = dict(rec.get('options') or {})
-                opts.update(updates)
+                opts['priority'] = updates['priority']
+                opts.pop('weight', None)
                 rec['options'] = opts
                 dbs.put(db, 'ephemera', target_exec, rec)
-                eff_priority = opts.get('priority', 0)
-                eff_weight = opts.get('weight', 1)
-            elif actor['ephemeral']:
-                rec = dbs.require(db, 'ephemera', target_exec)
-                opts = dict(rec.get('options') or {})
-                opts.update(updates)
-                rec['options'] = opts
-                dbs.put(db, 'ephemera', target_exec, rec)
-                eff_priority = opts.get('priority', 0)
-                eff_weight = opts.get('weight', 1)
             else:
                 rec = dbs.require(db, 'identities', identity['id'])
                 defn = dict(rec.get('definition') or {})
-                defn.update(updates)
+                defn['priority'] = updates['priority']
+                defn.pop('weight', None)
                 rec['definition'] = defn
                 dbs.put(db, 'identities', identity['id'], rec)
-                # Delivery compares the recorded definition with agent.json, so a
-                # durable priority change must reach the materialized binding too;
-                # otherwise every later delivery is refused as a stale binding.
                 config_path = event_context.identity_directory(service['root'], rec) / 'agent.json'
                 if config_path.is_file():
                     config = json.loads(config_path.read_text())
-                    config.update(updates)
+                    config['priority'] = updates['priority']
+                    config.pop('weight', None)
                     event_context.atomic(config_path, json.dumps(config, indent=2) + '\n')
-                eff_priority = defn.get('priority', 0)
-                eff_weight = defn.get('weight', priorities.identity(service['config'], defn))
-        return {'ok': True, 'id': target_exec, 'priority': eff_priority, 'weight': eff_weight}
+        return {'ok': True, 'id': target_exec, 'priority': updates['priority']}
     if name == 'list_identities':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             public_contacts = disclosure.public_contacts(db)
@@ -2662,7 +2641,7 @@ def _identity_instance_payload(service, record, station):
     return {'id': record['instance'], 'backend': record['backend'],
         'station': station_binding(service, station, record['instance'], event_context.identity_knowledge(service['root'], record), lineage=[record['id']]),
         'compaction': record['compaction'],
-        'priority': body.get('priority', 0), 'weight': priorities.identity(service['config'], body), 'title': body.get('name', record['id']),
+        'priority': priorities.identity(service['config'], body), 'title': body.get('name', record['id']),
         **({'privacy': body['privacy']} if 'privacy' in body else {}),
         **({'history': body['history']} if 'history' in body else {})}
 
@@ -2709,7 +2688,7 @@ async def reconcile_identity_scheduling(service):
         for record in live:
             try:
                 await runtime(service, 'instances/' + record['instance'] + '/configuration',
-                              {'weight': priorities.identity(service['config'], record['definition'])})
+                              {'priority': priorities.identity(service['config'], record['definition'])})
             except Exception as error:
                 if not lifecycle.not_found(error):
                     raise
@@ -3100,7 +3079,6 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
             **({'history':record['history']} if record.get('history') else {}),
             'compaction': record['compaction'],
             'priority': options['priority'],
-            'weight': options['weight'],
         })
     with dbs.transaction(service['root']) as db:
         current = dbs.require(db, 'ephemera', ident)
@@ -4106,11 +4084,46 @@ async def close_service(service):
     for task in tuple(service.get('stream_tasks',())):task.cancel()
 
 
+def migrate_priority_field(root):
+    """One-time migration of persisted identity/ephemeral weight -> priority."""
+    def _migrate_dict(d):
+        changed = False
+        if 'weight' in d:
+            w = d.pop('weight')
+            if isinstance(w, (int, float)) and not isinstance(w, bool) and math.isfinite(w) and w > 0:
+                d['priority'] = w
+            changed = True
+        p = d.get('priority')
+        if p is not None and (isinstance(p, bool) or not isinstance(p, (int, float)) or not math.isfinite(p) or p <= 0):
+            d.pop('priority', None)
+            changed = True
+        return changed
+
+    with dbs.transaction(root) as db:
+        for ident in dbs.objects(db, 'identities'):
+            defn = ident.get('definition')
+            if isinstance(defn, dict) and _migrate_dict(defn):
+                dbs.put(db, 'identities', ident['id'], ident)
+                try:
+                    cfg_path = event_context.identity_directory(root, ident) / 'agent.json'
+                    if cfg_path.is_file():
+                        cfg = json.loads(cfg_path.read_text())
+                        if _migrate_dict(cfg):
+                            event_context.atomic(cfg_path, json.dumps(cfg, indent=2) + '\n')
+                except OSError:
+                    pass
+        for job in dbs.objects(db, 'ephemera'):
+            opts = job.get('options')
+            if isinstance(opts, dict) and _migrate_dict(opts):
+                dbs.put(db, 'ephemera', job['id'], job)
+
+
 def application(root, config, url):
     priorities.validate(config)
     root = dbs.initialize(root)
     migrate_local_only(root)
     backend_access.migrate(root)
+    migrate_priority_field(root)
     service = {'root': root, 'config': {'poll_seconds': 0.25, **config}, 'url': url,
                'runtime_token': Path(config['scheduler_token_file']).expanduser().read_text().strip(),
                'token': secret(root), 'closing': False, 'source_locks': {}, 'source_tasks': {}, 'delivery_lock': asyncio.Lock(),'wake':asyncio.Event()}

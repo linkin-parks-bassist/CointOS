@@ -1,18 +1,19 @@
 """Configured scheduling priorities for CointOS-created executions.
 
-The scheduler runs one weighted lottery over every contender: instance n wins a
-slice with probability w(n) / sum(w), so nothing starves. A priority here is
-that lottery weight. CointOS assigns each execution a class:
+The scheduler runs one priority lottery over every contender: instance n wins a
+slice with probability p(n) / sum(p), so nothing starves, and local admission
+orders/preempts slots by the same priority value. CointOS assigns each
+execution a class:
 
 - ``identities``: persistent identities (coins). An identity definition's own
-  ``weight`` overrides this class.
+  ``priority`` overrides this class.
 - ``interactive``: jobs spawned directly from an interactive (user-driven)
   session.
 - ``ephemera``: jobs spawned directly by an identity, and scheduled jobs.
 
-Deeper descendants inherit their parent job's weight, so a child of interactive
-work stays interactive and a coin's grandchildren stay ephemeral. An explicit
-``configuration.weight`` at spawn still wins.
+Deeper descendants inherit their parent job's priority, so a child of
+interactive work stays interactive and a coin's grandchildren stay ephemeral.
+An explicit ``configuration.priority`` at spawn still wins.
 """
 
 import math
@@ -29,15 +30,15 @@ def validate(config):
     value = (config or {}).get('priorities', {})
     if not isinstance(value, dict) or set(value) - set(CLASSES):
         raise ValueError('priorities accepts only ' + ', '.join(CLASSES))
-    for name, weight in value.items():
-        if not _positive(weight):
-            raise ValueError('priorities.' + name + ' must be a positive finite lottery weight')
+    for name, prio in value.items():
+        if not _positive(prio):
+            raise ValueError('priorities.' + name + ' must be a positive finite priority')
     return value
 
 
-def weight(config, name):
+def for_class(config, name):
     return ((config or {}).get('priorities') or {}).get(name, DEFAULTS[name])
 
 
 def identity(config, definition):
-    return definition.get('weight', weight(config, 'identities'))
+    return definition.get('priority', for_class(config, 'identities'))

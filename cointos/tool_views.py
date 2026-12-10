@@ -16,12 +16,9 @@ def job(record, observed=None, *, requested=None, subscriptions=None, controls=N
         if key in record and (record[key] is None or type(record[key]) in (str,int,float,bool)):
             view[key]=record[key]
     options = record.get('options') if isinstance(record.get('options'), dict) else {}
-    priority = instance.get('priority', options.get('priority', 0))
-    weight = instance.get('weight', options.get('weight', 1))
-    if type(priority) is int:
+    priority = instance.get('priority', options.get('priority', 1))
+    if isinstance(priority, (int, float)) and not isinstance(priority, bool):
         view['priority'] = priority
-    if isinstance(weight, (int, float)) and not isinstance(weight, bool):
-        view['weight'] = weight
     if record.get('parent_job'):
         view['parent']=record['parent_job']
     for key in ('last_error','configuration_error'):

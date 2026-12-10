@@ -86,10 +86,9 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         import json
         from pathlib import Path
         tools=['spawn_ephemeral','send_message','ephemeral_status','control_ephemeral']
-        first=await self.spawn(configuration={'tools':['read'],'agent_tools':tools,'priority':7,'weight':2})
+        first=await self.spawn(configuration={'tools':['read'],'agent_tools':tools,'priority':7})
         second=await self.spawn(first,'second')
         self.assertEqual(self.instances[second['id']]['priority'],7)
-        self.assertEqual(self.instances[second['id']]['weight'],2)
         binding=self.instances[second['id']]['station']
         first_tree=(self.app['service']['root']/'ephemera'/first['id']/'.knowledge').resolve()
         registry=json.loads(Path(binding['mcp']['knowledgetrees']['environment']['KT_CONFIG']).read_text())

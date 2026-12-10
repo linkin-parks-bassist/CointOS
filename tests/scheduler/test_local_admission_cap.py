@@ -44,13 +44,13 @@ class LocalAdmissionCapTests(unittest.TestCase):
         self.assertEqual(status['queued'], 0)
         self.assertEqual(set(status['active_ids']), {'run-0', 'run-2', 'run-3', 'run-4'})
 
-    def test_queue_is_ordered_by_priority_then_weight(self):
+    def test_queue_is_ordered_by_priority(self):
         pool = admission.LocalAdmissionPool(max_concurrent=1)
         pool.acquire('holder', priority=99)
-        pool.acquire('low', priority=1, weight=1)
-        pool.acquire('mid', priority=2, weight=1)
-        pool.acquire('high', priority=2, weight=9)
-        pool.acquire('top', priority=3, weight=1)
+        pool.acquire('low', priority=1)
+        pool.acquire('mid', priority=2)
+        pool.acquire('high', priority=9)
+        pool.acquire('top', priority=30)
 
         self.assertEqual(pool.status()['queued_ids'], ['top', 'high', 'mid', 'low'])
         self.assertEqual(pool.release('holder').request_id, 'top')
@@ -61,16 +61,16 @@ class LocalAdmissionCapTests(unittest.TestCase):
     def test_lower_priority_work_never_displaces_higher_priority(self):
         pool = admission.LocalAdmissionPool(max_concurrent=1)
         self.assertTrue(pool.acquire('important', priority=5).admitted)
-        waiting = pool.acquire('background', priority=0, idle=True)
+        waiting = pool.acquire('background', priority=1, idle=True)
         self.assertTrue(waiting.queued)
         self.assertEqual(pool.status()['active_ids'], ['important'])
         self.assertEqual(pool.status()['queued_ids'], ['background'])
 
     def test_idle_slot_is_preferred_for_preemption(self):
         pool = admission.LocalAdmissionPool(max_concurrent=2)
-        pool.acquire('busy', priority=0)
-        pool.acquire('idle', priority=0, idle=True)
-        result = pool.acquire('urgent', priority=1)
+        pool.acquire('busy', priority=1)
+        pool.acquire('idle', priority=1, idle=True)
+        result = pool.acquire('urgent', priority=2)
         self.assertTrue(result.admitted)
         self.assertEqual(result.evicted, ('idle',))
         self.assertEqual(pool.status()['active_ids'], ['busy', 'urgent'])
@@ -81,7 +81,7 @@ class LocalAdmissionCapTests(unittest.TestCase):
             pool = admission.LocalAdmissionPool(max_concurrent=1, snapshot_manager=manager)
             key = pool.snapshot_key('low')
 
-            self.assertTrue(pool.acquire('low', priority=0, idle=True, snapshot=b'kv-low').admitted)
+            self.assertTrue(pool.acquire('low', priority=1, idle=True, snapshot=b'kv-low').admitted)
             result = pool.acquire('high', priority=5, snapshot=b'kv-high')
             self.assertTrue(result.admitted)
             self.assertEqual(result.evicted, ('low',))
@@ -95,7 +95,7 @@ class LocalAdmissionCapTests(unittest.TestCase):
             self.assertEqual(pool.status()['active_ids'], ['high'])
 
             pool.release('high')
-            restored = pool.acquire('low', priority=0, idle=True)
+            restored = pool.acquire('low', priority=1, idle=True)
             self.assertTrue(restored.admitted)
             self.assertTrue(restored.restored)
             self.assertEqual(restored.snapshot, b'kv-low')
@@ -106,11 +106,11 @@ class LocalAdmissionCapTests(unittest.TestCase):
             manager = _snapshot_manager(Path(tmp))
             pool = admission.LocalAdmissionPool(max_concurrent=1, snapshot_manager=manager)
 
-            pool.acquire('low', priority=0, idle=True, snapshot=b'low-state')
+            pool.acquire('low', priority=1, idle=True, snapshot=b'low-state')
             pool.acquire('high', priority=4)
             self.assertEqual(manager.locate(pool.snapshot_key('low'))[0], 'disk')
 
-            waiting = pool.acquire('low', priority=0, idle=True)
+            waiting = pool.acquire('low', priority=1, idle=True)
             self.assertTrue(waiting.queued)
             promoted = pool.release('high')
             self.assertEqual(promoted.request_id, 'low')
@@ -135,18 +135,20 @@ class LocalAdmissionCapTests(unittest.TestCase):
             admission.LocalAdmissionPool(max_concurrent=0)
         pool = admission.LocalAdmissionPool(max_concurrent=1)
         with self.assertRaises(ValueError):
-            pool.acquire('', priority=0)
+            pool.acquire('', priority=1)
         with self.assertRaises(ValueError):
-            pool.acquire('x', priority=1.5)
+            pool.acquire('x', priority=0)
         with self.assertRaises(ValueError):
-            pool.acquire('x', weight=0)
+            pool.acquire('x', priority=-1)
+        with self.assertRaises(ValueError):
+            pool.acquire('x', priority=True)
 
     def test_update_tier_handles_lowering_and_raising_priority(self):
         pool = admission.LocalAdmissionPool(max_concurrent=1)
         pool.acquire('holder', priority=99)
-        pool.acquire('a', priority=10, weight=1)
-        pool.acquire('b', priority=5, weight=1)
-        self.assertTrue(pool.update_tier('a', priority=1, weight=1))
+        pool.acquire('a', priority=10)
+        pool.acquire('b', priority=5)
+        self.assertTrue(pool.update_tier('a', priority=1))
         self.assertEqual(pool.status()['queued_ids'], ['b', 'a'])
         self.assertEqual(pool.release('holder').request_id, 'b')
         self.assertEqual(pool.release('b').request_id, 'a')
@@ -154,8 +156,8 @@ class LocalAdmissionCapTests(unittest.TestCase):
     def test_set_max_concurrent_promotes_queued_work(self):
         pool = admission.LocalAdmissionPool(max_concurrent=1)
         pool.acquire('r0', priority=10)
-        pool.acquire('r1', weight=1)
-        pool.acquire('r2', weight=5)
+        pool.acquire('r1', priority=1)
+        pool.acquire('r2', priority=5)
         promoted = pool.set_max_concurrent(3)
         self.assertEqual([item.request_id for item in promoted], ['r2', 'r1'])
         self.assertEqual(pool.status()['active'], 3)
@@ -224,12 +226,11 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(http.close)
         return app['service'], url, work, http
 
-    def _create_instance(self, svc, work: Path, ident: str, *, priority: int = 0, weight: float = 1):
+    def _create_instance(self, svc, work: Path, ident: str, *, priority: float = 1):
         service.create(svc, {
             'id': ident,
             'backend': 'local',
             'priority': priority,
-            'weight': weight,
             'station': {'directory': str(work), 'tools': []},
         })
         return {'Authorization': 'Bearer ' + service.instance_token(svc, ident)}
@@ -244,7 +245,7 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dispatch_pool_enforces_max_concurrent_local_cap_without_dropping(self):
         svc, url, work, http = await self._start_service(max_concurrent_local=2)
-        headers = {f'a{i}': self._create_instance(svc, work, f'a{i}', weight=1) for i in range(4)}
+        headers = {f'a{i}': self._create_instance(svc, work, f'a{i}', priority=1) for i in range(4)}
 
         in_flight: set[str] = set()
         peak_in_flight = 0
@@ -295,9 +296,9 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(svc['admission_pools']['local-gpu'].status()['active'], 0)
         self.assertEqual(svc['admission_pools']['local-gpu'].status()['queued'], 0)
 
-    async def test_live_weight_recovery_preserves_idle_instances_native_turn(self):
+    async def test_live_priority_recovery_preserves_idle_instances_native_turn(self):
         svc, url, work, http = await self._start_service(max_concurrent_local=1)
-        headers = self._create_instance(svc, work, 'waiting', weight=100)
+        headers = self._create_instance(svc, work, 'waiting', priority=100)
         finish = asyncio.Event()
         state = {'prompt': [1, 2], 'generated': [3], 'prefill_tokens': 1}
 
@@ -319,13 +320,13 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
                     job.get('native') is state for job in svc['pools'].get('local-gpu', {}).values()))
                 ident, job = next(iter(svc['pools']['local-gpu'].items()))
                 # Idle instance state does not abandon an active native request.
-                service.configure(svc, 'waiting', {'weight': 1000})
-                await self._wait_for(lambda: job['weight'] == 1000)
+                service.configure(svc, 'waiting', {'priority': 1000})
+                await self._wait_for(lambda: job['priority'] == 1000)
                 self.assertIs(svc['pools']['local-gpu'][ident], job)
                 self.assertIs(job['native'], state)
                 self.assertFalse(job['future'].done())
-                service.configure(svc, 'waiting', {'weight': 100})
-                await self._wait_for(lambda: job['weight'] == 100)
+                service.configure(svc, 'waiting', {'priority': 100})
+                await self._wait_for(lambda: job['priority'] == 100)
                 finish.set()
                 self.assertEqual((await asyncio.wait_for(task, 2))[0], 200)
             finally:
@@ -335,7 +336,7 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_paused_turn_releases_native_resident_before_admission(self):
         svc, url, work, http = await self._start_service(max_concurrent_local=1)
-        headers = self._create_instance(svc, work, 'waiting', weight=100)
+        headers = self._create_instance(svc, work, 'waiting', priority=100)
         finish = asyncio.Event()
         state = {'prompt': [1, 2], 'generated': [3], 'prefill_tokens': 1}
         released = []
@@ -377,10 +378,10 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
 
-    async def test_dispatch_pool_preempts_lower_weight_spills_snapshot_and_restores(self):
+    async def test_dispatch_pool_preempts_lower_priority_spills_snapshot_and_restores(self):
         svc, url, work, http = await self._start_service(max_concurrent_local=1, snapshots=True)
-        low_headers = self._create_instance(svc, work, 'low', weight=1)
-        high_headers = self._create_instance(svc, work, 'high', weight=50)
+        low_headers = self._create_instance(svc, work, 'low', priority=1)
+        high_headers = self._create_instance(svc, work, 'high', priority=50)
 
         low_started = asyncio.Event()
         release_high = asyncio.Event()
@@ -448,8 +449,8 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dispatch_pool_serializes_same_session_compaction_and_generation(self):
         svc, url, work, http = await self._start_service(max_concurrent_local=4)
-        h1 = self._create_instance(svc, work, 'agent-1', weight=10)
-        h2 = self._create_instance(svc, work, 'agent-2', weight=10)
+        h1 = self._create_instance(svc, work, 'agent-1', priority=10)
+        h2 = self._create_instance(svc, work, 'agent-2', priority=10)
 
         active_owners: set[str] = set()
         saw_self_overlap = False
@@ -515,8 +516,8 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_live_max_concurrent_local_increase_promotes_queued_job(self):
         svc, url, work, http = await self._start_service(max_concurrent_local=1)
-        h0 = self._create_instance(svc, work, 'a0', weight=1)
-        h1 = self._create_instance(svc, work, 'a1', weight=1)
+        h0 = self._create_instance(svc, work, 'a0', priority=1)
+        h1 = self._create_instance(svc, work, 'a1', priority=1)
 
         a0_started = asyncio.Event()
         a1_started = asyncio.Event()

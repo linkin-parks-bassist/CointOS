@@ -265,7 +265,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
         if ephemeral:
             options = job.get('options', {})
             controls = {**options.get('policy', {}), **{k: options[k] for k in
-                ('priority', 'weight', 'instructions', 'parent_knowledge', 'notify_parent', 'agent_tools') if k in options}, 'compaction': compaction}
+                ('priority', 'instructions', 'parent_knowledge', 'notify_parent', 'agent_tools') if k in options}, 'compaction': compaction}
             if options.get('station') and 'tools' in options['station']:
                 controls['tools'] = options['station']['tools']
             with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -285,8 +285,8 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
                 with contextlib.closing(dbs.connect(service['root'])) as db:
                     station=dbs.require(db,'stations',identity['station'])
                 body = {'id': new, 'backend': identity['backend'], 'station': binding(service, station, new, context.identity_knowledge(service['root'], identity)),
-                    'compaction': compaction, 'priority': identity['definition'].get('priority', 0),
-                    'weight': priorities.identity(service['config'], identity['definition']), 'title': identity['definition'].get('name', identity['id'])}
+                    'compaction': compaction,
+                    'priority': priorities.identity(service['config'], identity['definition']), 'title': identity['definition'].get('name', identity['id'])}
                 if 'privacy' in identity['definition']:
                     body['privacy'] = identity['definition']['privacy']
                 try:

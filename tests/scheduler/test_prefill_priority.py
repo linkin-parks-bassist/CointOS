@@ -23,10 +23,10 @@ class PrefillShare(unittest.TestCase):
                 run = 0
         return counts, longest
 
-    def test_low_weight_initial_prefill_gets_about_75_percent_without_stalling_decoder(self):
+    def test_low_priority_initial_prefill_gets_about_75_percent_without_stalling_decoder(self):
         contenders = [
-            {'id': 'prefill', 'owner': 'prefill', 'weight': 2, 'initial_prefill': True},
-            {'id': 'decode', 'owner': 'decode', 'weight': 1000},
+            {'id': 'prefill', 'owner': 'prefill', 'priority': 2, 'initial_prefill': True},
+            {'id': 'decode', 'owner': 'decode', 'priority': 1000},
         ]
         counts, longest = self._run(contenders)
         share = counts['prefill'] / self.SLOTS
@@ -36,9 +36,9 @@ class PrefillShare(unittest.TestCase):
         # The decoder keeps making progress: no 64-slice gap without it.
         self.assertLess(longest, 64)
 
-    def test_normal_weights_resume_once_initial_prefill_is_false(self):
-        plain = [{'id': 'prefill', 'owner': 'prefill', 'weight': 2},
-                 {'id': 'decode', 'owner': 'decode', 'weight': 1000}]
+    def test_normal_priorities_resume_once_initial_prefill_is_false(self):
+        plain = [{'id': 'prefill', 'owner': 'prefill', 'priority': 2},
+                 {'id': 'decode', 'owner': 'decode', 'priority': 1000}]
         flagged = [{**plain[0], 'initial_prefill': False},
                    {**plain[1], 'initial_prefill': False}]
         for slot in range(500):

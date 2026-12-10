@@ -36,8 +36,7 @@ class AdmissionResult:
 @dataclass
 class _Request:
     request_id: str
-    priority: int
-    weight: float
+    priority: float
     sequence: int
     idle: bool = False
     snapshot: bytes | None = None
@@ -54,7 +53,7 @@ class LocalAdmissionPool:
 
         self._active: dict[str, _Request] = {}
         self._queued: dict[str, _Request] = {}
-        self._heap: list[tuple[int, float, int, str]] = []
+        self._heap: list[tuple[float, int, str]] = []
         self._sequence = itertools.count()
         self._spilled: set[str] = set()
 
@@ -63,21 +62,20 @@ class LocalAdmissionPool:
         self,
         request_id: str,
         *,
-        priority: int = 0,
-        weight: float = 1,
+        priority: float = 1,
         idle: bool = False,
         snapshot: bytes | bytearray | None = None,
     ) -> AdmissionResult:
         """Admit ``request_id`` or place it on the priority wait queue."""
-        self._validate(request_id, priority, weight)
+        self._validate(request_id, priority)
+        new_priority = float(priority)
         data = bytes(snapshot) if snapshot is not None else None
 
         if request_id in self._active:
             raise ValueError(f'request is already active: {request_id!r}')
         if request_id in self._queued:
             entry = self._queued[request_id]
-            entry.priority = priority
-            entry.weight = float(weight)
+            entry.priority = new_priority
             entry.idle = idle
             if data is not None:
                 entry.snapshot = data
@@ -86,8 +84,7 @@ class LocalAdmissionPool:
 
         entry = _Request(
             request_id=request_id,
-            priority=priority,
-            weight=float(weight),
+            priority=new_priority,
             sequence=next(self._sequence),
             idle=idle,
             snapshot=data,
@@ -95,7 +92,7 @@ class LocalAdmissionPool:
 
         evicted: list[str] = []
         if len(self._active) >= self.max_concurrent:
-            victim = self._pick_victim(priority, entry.weight)
+            victim = self._pick_victim(new_priority)
             if victim is None:
                 self._enqueue(entry)
                 return AdmissionResult(request_id, admitted=False, queued=True)
@@ -178,20 +175,18 @@ class LocalAdmissionPool:
         """Return active IDs followed by queued IDs."""
         return tuple(self._active) + tuple(self._queued)
 
-    def update_tier(self, request_id: str, *, priority: int, weight: float) -> bool:
-        """Update priority and weight on an active or queued request."""
-        self._validate(request_id, priority, weight)
-        new_weight = float(weight)
+    def update_tier(self, request_id: str, *, priority: float) -> bool:
+        """Update priority on an active or queued request."""
+        self._validate(request_id, priority)
+        new_priority = float(priority)
         entry = self._active.get(request_id)
         if entry is not None:
-            entry.priority = priority
-            entry.weight = new_weight
+            entry.priority = new_priority
             return True
         entry = self._queued.get(request_id)
         if entry is not None:
-            if (entry.priority, entry.weight) != (priority, new_weight):
-                entry.priority = priority
-                entry.weight = new_weight
+            if entry.priority != new_priority:
+                entry.priority = new_priority
                 self._push(entry)
             return True
         return False
@@ -221,25 +216,23 @@ class LocalAdmissionPool:
 
     # ------------------------------------------------------------- internals
     @staticmethod
-    def _validate(request_id: str, priority: int, weight: float) -> None:
+    def _validate(request_id: str, priority: float) -> None:
         if not isinstance(request_id, str) or not request_id:
             raise ValueError('request_id must be a nonempty string')
-        if type(priority) is not int:
-            raise ValueError('priority must be an integer')
-        if (isinstance(weight, bool) or not isinstance(weight, (int, float))
-                or not math.isfinite(weight) or weight <= 0):
-            raise ValueError('weight must be a positive finite number')
+        if (isinstance(priority, bool) or not isinstance(priority, (int, float))
+                or not math.isfinite(priority) or priority <= 0):
+            raise ValueError('priority must be a positive finite number')
 
     def _ordered_queue(self) -> list[_Request]:
         return sorted(
             self._queued.values(),
-            key=lambda entry: (-entry.priority, -entry.weight, entry.sequence),
+            key=lambda entry: (-entry.priority, entry.sequence),
         )
 
     def _push(self, entry: _Request) -> None:
         heapq.heappush(
             self._heap,
-            (-entry.priority, -entry.weight, entry.sequence, entry.request_id),
+            (-entry.priority, entry.sequence, entry.request_id),
         )
 
     def _enqueue(self, entry: _Request) -> None:
@@ -248,13 +241,12 @@ class LocalAdmissionPool:
 
     def _pop_next(self) -> _Request | None:
         while self._heap:
-            neg_priority, neg_weight, sequence, request_id = heapq.heappop(self._heap)
+            neg_priority, sequence, request_id = heapq.heappop(self._heap)
             entry = self._queued.get(request_id)
             if (
                 entry is not None
                 and entry.sequence == sequence
                 and neg_priority == -entry.priority
-                and neg_weight == -entry.weight
             ):
                 del self._queued[request_id]
                 return entry
@@ -281,18 +273,18 @@ class LocalAdmissionPool:
             snapshot=payload,
         )
 
-    def _pick_victim(self, priority: int, weight: float) -> _Request | None:
+    def _pick_victim(self, priority: float) -> _Request | None:
         # Only strictly lower-priority work may be displaced.  Idle slots are
         # preferred so running decode loops are not interrupted needlessly.
         candidates = [
             entry for entry in self._active.values()
-            if (entry.priority, entry.weight) < (priority, weight)
+            if entry.priority < priority
         ]
         if not candidates:
             return None
         idle = [entry for entry in candidates if entry.idle]
         return min(idle or candidates, key=lambda entry: (
-            entry.priority, entry.weight, entry.sequence))
+            entry.priority, entry.sequence))
 
     def _spill(self, entry: _Request) -> bool:
         if self.snapshot_manager is None or entry.snapshot is None:

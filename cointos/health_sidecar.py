@@ -1791,18 +1791,16 @@ def high_priority_identities(
     ) -> None:
         if state in ("deleted", "stopped"):
             return
-        weight = _numeric(weight_raw)
-        priority = _numeric(priority_raw) or 0.0
-        if weight is None and default_weight is not None:
-            weight = default_weight
-        if weight is None and priority <= 0:
+        priority = _numeric(priority_raw)
+        if priority is None and default_weight is not None:
+            priority = default_weight
+        if priority is None or priority <= 0:
             return
-        if not ((weight is not None and weight >= min_weight) or priority >= min_priority):
+        if priority < min_weight and priority < min_priority:
             return
         entry = {
             "id": record_id,
-            "weight": weight,
-            "priority": int(priority),
+            "priority": priority,
             "state": state,
         }
         aliases = {record_id, *aliases_raw}

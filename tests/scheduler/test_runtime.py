@@ -76,20 +76,20 @@ for path, mode in [(root / 'private', 'r'), (root / 'outside', 'w')]:
 
 class Lottery(unittest.TestCase):
     def test_precedence_slice_owner_draw_and_no_historical_scores(self):
-        a = {'id': 'a', 'owner': 'owner-a', 'priority': 5, 'weight': 1}
-        b = {'id': 'b', 'owner': 'owner-b', 'priority': 5, 'weight': 1}
+        a = {'id': 'a', 'owner': 'owner-a', 'priority': 1}
+        b = {'id': 'b', 'owner': 'owner-b', 'priority': 1}
         self.assertEqual(scheduler.pick([a, b], 1, 10, 'a', 0), 'a')
-        # One pool: priority never pre-empts or excludes; only weight changes odds.
-        self.assertEqual(scheduler.pick([a, {**b, 'priority': 0}], 1, 10, 'a', 0), 'a')
-        heavy = {**b, 'weight': 9}
+        # Incumbent retains its current slice; priority changes lottery odds.
+        heavy = {**b, 'priority': 9}
+        self.assertEqual(scheduler.pick([a, heavy], 1, 10, 'a', 0), 'a')
         wins = sum(scheduler.pick([a, heavy], i, 1) == 'b' for i in range(4000))
         self.assertAlmostEqual(wins / 4000, 0.9, delta=0.03)
-        self.assertEqual({scheduler.pick([{**a, 'priority': -50}, b], i, 1) for i in range(40)}, {'a', 'b'})
         self.assertEqual(scheduler.pick([a, b], 12, 10), scheduler.pick([{**a, 'spent': 99999}, b], 12, 10))
         winners = {scheduler.pick([a, b], i, 1) for i in range(40)}
         self.assertEqual(winners, {'a', 'b'})
-        with self.assertRaises(ValueError):
-            scheduler.pick([{**a, 'weight': 0}], 1, 1)
+        for bad in (0, -50, True, float('inf')):
+            with self.assertRaises(ValueError):
+                scheduler.pick([{**a, 'priority': bad}], 1, 1)
 
 
 class API(unittest.IsolatedAsyncioTestCase):

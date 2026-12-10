@@ -213,7 +213,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     await runtime_fn(service, 'instances', {
         'id': ident, 'backend': backend_name, 'station': bound,
         'compaction': True, 'title': f"{record['name']} ({job['name']})",
-        'weight': priorities.weight(service.get('config'), 'ephemera'),
+        'priority': priorities.for_class(service.get('config'), 'ephemera'),
         'completion_mode': 'turn',
     })
     await runtime_fn(service, f'instances/{ident}/inputs', {

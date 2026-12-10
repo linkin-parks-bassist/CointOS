@@ -11,7 +11,7 @@ from . import storage as dbs, knowledge
 DEFAULT_EVENT_CHARS = 8192
 DEFAULT_CONTINUATION_SECONDS = 900
 
-POLICY_FIELDS = {'context', 'event_history', 'instructions', 'event_delivery', 'stream_event_delivery', 'startup_knowledge', 'compaction', 'continuation_seconds', 'context_reset_threshold', 'child_instructions', 'release_orientation_to_children'}
+POLICY_FIELDS = {'context', 'event_history', 'instructions', 'event_delivery', 'stream_event_delivery', 'startup_knowledge', 'compaction', 'continuation_seconds', 'context_reset_threshold', 'child_instructions', 'release_orientation_to_children', 'priority'}
 # Grant copies are owned by backend_access and discarded from definitions at storage
 # ingress; a stale copy in agent.json never affects execution, so it cannot gate delivery.
 NON_DURABLE_FIELDS = {'allowed_providers', 'local_only', 'disclosure_local_only'}

@@ -177,8 +177,7 @@ async def advance(service, owner, request_id, api, binding, execution):
         projection['text'] += '\n\nContext refreshed. Resume from this handoff:\n' + record['handoff']
         payload = {'id': new, 'backend': identity['backend'],
                    'station': binding(service, station, new, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),
-                   'compaction': compaction, 'priority': identity['definition'].get('priority', 0),
-                   'weight': priorities.identity(service['config'], identity['definition']),
+                   'compaction': compaction, 'priority': priorities.identity(service['config'], identity['definition']),
                    'title': identity['definition'].get('name', identity['id'])}
         if 'privacy' in identity['definition']:
             payload['privacy'] = identity['definition']['privacy']
