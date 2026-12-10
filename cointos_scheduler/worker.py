@@ -602,12 +602,12 @@ def cancel_unattended_forms(url, password, session):
 
 
 def _abort_stalled_native(server_url, password, session, waiter, process, *, abort_fn=None, grace_seconds=5.0):
-    """Unwind a wedged native session via abort first, then terminate the daemon if still stuck."""
+    """Unwind a wedged native session via OpenCode V2 session interrupt first, then terminate the daemon if still stuck."""
     try:
         if abort_fn is not None:
             abort_fn(server_url, password, session)
         else:
-            native(server_url, password, 'session/' + session + '/abort', {}, timeout=DEFAULT_CONTROL_TIMEOUT)
+            native(server_url, password, 'session/' + session + '/interrupt', {}, timeout=DEFAULT_CONTROL_TIMEOUT)
     except Exception:
         pass
     if waiter is not None:

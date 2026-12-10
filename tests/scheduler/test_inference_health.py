@@ -190,6 +190,37 @@ def test_abort_stalled_native_terminates_wedged_process_when_abort_does_not_unwi
     assert not waiter.is_alive()
 
 
+def test_abort_stalled_native_uses_opencode_v2_interrupt_and_preserves_daemon_when_unwound():
+    import threading
+    from unittest.mock import patch
+    from cointos_scheduler import worker
+
+    called = []
+    release = threading.Event()
+    waiter = threading.Thread(target=release.wait, daemon=True)
+    waiter.start()
+
+    def fake_native(url, pw, action, body=None, timeout=None):
+        called.append((url, pw, action, body))
+        release.set()
+        return {'interrupted': True}
+
+    class GuardedProcess:
+        def __init__(self):
+            self.terminated = False
+        def poll(self):
+            return None
+        def terminate(self):
+            self.terminated = True
+
+    proc = GuardedProcess()
+    with patch.object(worker, 'native', side_effect=fake_native):
+        worker._abort_stalled_native('http://127.0.0.1:45953', 'pw', 'ses_1', waiter, proc, grace_seconds=1.0)
+    assert called == [('http://127.0.0.1:45953', 'pw', 'session/ses_1/interrupt', {})]
+    assert proc.terminated is False
+    assert not waiter.is_alive()
+
+
 def test_queued_behind_local_job_disambiguates_queue_wait_from_native_wedge():
     # Owner queued while another owner is decoding -> queued_behind_local_job (True).
     busy_other = lambda url, tok, t: {
