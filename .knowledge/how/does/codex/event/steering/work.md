@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-02T13:18:46+00:00"
+revised_at: "2026-12-10T20:52:38+00:00"
 ---
 
-Codex event delivery uses native `turn/steer` as soon as an addressed CointOS SSE event arrives. It never calls Codex's conversation queue or starts a replacement turn. Event text is labelled as an external observation rather than a new user instruction.
+Codex event delivery uses native `turn/steer` as soon as an addressed CointOS SSE event arrives. It never calls Codex's conversation queue or starts a replacement turn. Steered event text (`cointos/codex_inbox.py:event_text`) sends only the concise `CointOS event <type> on <stream>:` header and payload, with no repeated per-event boilerplate footer.
 
 `cointos/codex_steer.py` connects by WebSocket over the existing Unix control socket under `$CODEX_HOME/app-server-control/app-server-control.sock` (default `~/.codex`). It initializes the protocol, reads thread metadata and one metadata-only latest turn, then sends `turn/steer` with the required active `expectedTurnId`. A deterministic UUID derived from the event ID is supplied as `clientUserMessageId`. An acknowledgement must name the expected turn. Raw JSON lines through `codex app-server proxy` are not this socket's framing.
 
