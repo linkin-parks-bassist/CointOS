@@ -298,6 +298,95 @@ class RetentionTests(unittest.TestCase):
         for value in result.values():
             self.assertIsInstance(value, (int, bool))
 
+    def test_write_does_not_wait_for_prune_scan(self):
+        import threading
+        import time
+
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alice', _make_identity('alice', diagnostics=False))
+            svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'alice', 'text': 'stall check'}, 'bob', 'op-scan-stall', at=1.0,
+            )
+        _write_json(self.root / 'identities/alice/context/window.json', {'events': []})
+
+        original = retention._owned_by_identity
+        scanning = threading.Event()
+        release = threading.Event()
+
+        def slow_scan(*args, **kwargs):
+            scanning.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        outcome = {}
+
+        def run_prune():
+            outcome['result'] = retention.prune(self.service)
+
+        with mock.patch.object(retention, '_owned_by_identity', slow_scan):
+            worker = threading.Thread(target=run_prune)
+            worker.start()
+            try:
+                self.assertTrue(scanning.wait(5), 'prune never reached its scan')
+                started = time.monotonic()
+                with dbs.transaction(self.root) as db:
+                    dbs.put(db, 'markers', 'probe', {'ok': True})
+                elapsed = time.monotonic() - started
+            finally:
+                release.set()
+                worker.join(10)
+
+        self.assertFalse(worker.is_alive())
+        self.assertLess(elapsed, 0.2, f'synchronous write waited {elapsed:.3f}s for prune')
+        self.assertEqual(outcome['result']['events_tombstoned'], 1)
+
+    def test_apply_keeps_event_that_became_active_after_planning(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alice', _make_identity('alice', diagnostics=False))
+            ev = svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'alice', 'text': 'raced'}, 'bob', 'op-race', at=1.0,
+            )
+        _write_json(self.root / 'identities/alice/context/window.json', {'events': []})
+
+        plan = retention._plan(self.root, set())
+        self.assertEqual([item['id'] for item in plan['event_tombstones']], [ev['id']])
+
+        # A delivery created between planning and apply must protect the event.
+        with dbs.transaction(self.root) as db:
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('d_race', ev['id'], 'alice', 'sub', 'pending', None, None),
+            )
+        counts, _, _, active = retention._apply(self.root, plan, set())
+
+        self.assertEqual(counts['events_tombstoned'], 0)
+        self.assertIn(ev['id'], active)
+        self.assertEqual(json.loads(self._event_row(ev['id'])['payload']), ev['payload'])
+
+    def test_hourly_vacuum_requires_reclaimable_free_pages(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alice', _make_identity('alice', diagnostics=False))
+            dbs.put(db, 'identities', 'bob', _make_identity('bob', diagnostics=True))
+            ev = svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'bob', 'text': 'hello'}, 'bob', 'op-free-pages', at=10.0,
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('del_free_pages', ev['id'], 'bob', 'sub_bob', 'accepted',
+                 dbs.canonical({'id': 'req_free_pages'}), None),
+            )
+        self.service['_last_nonprivate_vacuum_at'] = 0.0
+
+        with mock.patch.object(retention, '_vacuum_and_checkpoint') as vacuum_mock:
+            result = retention.prune(self.service, completed_requests={'req_free_pages'})
+
+        self.assertEqual(result['delivery_requests_scrubbed'], 1)
+        self.assertFalse(result['vacuumed'])
+        vacuum_mock.assert_not_called()
+
     def test_nonprivate_prune_checkpoints_wal_without_vacuum(self):
         import time
 

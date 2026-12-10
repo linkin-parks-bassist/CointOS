@@ -1,6 +1,8 @@
 """Retention and privacy pruning for upper-layer durable state."""
 import contextlib
 import json
+import sqlite3
+import time
 from pathlib import Path
 from . import context, storage as dbs
 
@@ -155,6 +157,446 @@ def _vacuum_and_checkpoint(root):
         conn.close()
 
 
+def _connect_readonly(root):
+    """Open the events database for reads without taking the write lock."""
+    path = (Path(root) / 'events.sqlite3').resolve()
+    db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def _free_pages(root):
+    with contextlib.closing(_connect_readonly(root)) as db:
+        freelist = db.execute('PRAGMA freelist_count').fetchone()[0]
+        total = db.execute('PRAGMA page_count').fetchone()[0]
+    return freelist, total
+
+
+def _should_reclaim_space(root):
+    """Reclaim only when enough free pages make a VACUUM worth a stall."""
+    try:
+        freelist, total = _free_pages(root)
+    except sqlite3.Error:
+        return False
+    return total > 0 and freelist >= 1000 and freelist * 10 >= total
+
+
+def _compact_ephemera(job):
+    """Shrink one finished ephemera result in place. Returns True when changed."""
+    res = job.get('result')
+    if not isinstance(res, dict):
+        return False
+    changed = False
+    st = res.get('status')
+    if isinstance(st, dict) and 'requests' in st:
+        req_list = st.get('requests') if isinstance(st.get('requests'), list) else []
+        compact_counts = {
+            label: sum(1 for item in req_list if isinstance(item, dict) and item.get('state') == key)
+            for label, key in (('queued', 'queued'), ('running', 'running'), ('completed', 'complete'), ('failed', 'failed'))
+        }
+        inst = st.get('instance') if isinstance(st.get('instance'), dict) else {}
+        res['status'] = {
+            'phase': st.get('phase'),
+            'revision': st.get('revision'),
+            'instance': {k: inst[k] for k in ('id', 'state', 'exhausted', 'result', 'last_error', 'configuration_error') if k in inst},
+        }
+        res['input_counts'] = compact_counts
+        changed = True
+    req_obj = res.get('request')
+    if isinstance(req_obj, dict) and len(req_obj) > 6:
+        res['request'] = {k: req_obj[k] for k in ('id', 'state', 'created_at', 'completed_at', 'error') if k in req_obj}
+        changed = True
+    out_obj = res.get('output')
+    if out_obj is not None:
+        raw_out = dbs.canonical(out_obj)
+        if len(raw_out) > 8192:
+            if isinstance(out_obj, dict):
+                txt = out_obj.get('text') if isinstance(out_obj.get('text'), str) else None
+                if txt is not None:
+                    res['output'] = {'type': out_obj.get('type', 'session.result'), 'text': txt[:8192], 'truncated': True}
+                else:
+                    res['output'] = {'type': out_obj.get('type', 'session.result'), 'summary': raw_out[:8192], 'truncated': True}
+            else:
+                res['output'] = raw_out[:8192]
+            changed = True
+    return changed
+
+
+def _plan(root, completed):
+    """Read-only pass that decides what pruning would remove.
+
+    Runs entirely outside the write transaction so the event loop's synchronous
+    writes are never blocked behind a retention scan.
+    """
+    with contextlib.closing(_connect_readonly(root)) as db:
+        db.execute('BEGIN')
+        try:
+            identities = dbs.objects(db, 'identities')
+            private_identities = {item['id']: item for item in identities if _is_private(item)}
+            if not private_identities:
+                return None
+
+            private_ids = set(private_identities)
+            actors = dbs.objects(db, 'actors')
+            ephemera = dbs.objects(db, 'ephemera')
+            subscriptions = dbs.objects(db, 'subscriptions')
+            obligations = dbs.objects(db, 'obligations')
+            sources = dbs.objects(db, 'sources')
+            delivery_rows = db.execute(
+                'SELECT d.id, d.event, d.target, d.status, d.request, '
+                'a.ack_required, a.acked_at FROM deliveries d '
+                'LEFT JOIN delivery_acks a ON a.delivery=d.id ORDER BY d.rowid')
+            all_events = dbs.events(db)
+
+            window_by_identity = {item['id']: _window_events(root, item) for item in identities}
+            for identity in identities:
+                if window_by_identity[identity['id']] is None:
+                    policies = _event_history_policies(root, identity)
+                    if policies:
+                        keep = set()
+                        delivered_ids = context.delivered_event_ids(db, identity['id'])
+                        for policy in policies[:1]:
+                            try:
+                                keep.update(
+                                    e['id'] for e in context.window(
+                                        context.selected(all_events, policy, delivered_ids=delivered_ids),
+                                        policy,
+                                    )
+                                )
+                            except ValueError:
+                                pass
+                        window_by_identity[identity['id']] = keep
+                    else:
+                        window_by_identity[identity['id']] = (
+                            {e['id'] for e in all_events if e['publisher'] == identity['id'] or e.get('payload', {}).get('to') == identity['id']}
+                            if _is_private(identity) else set()
+                        )
+
+            delivered_to = {}
+            active_delivery_events = set()
+            delivery_scrubs = []
+            for delivery_id, event_id, target, status, request, ack_required, acked_at in delivery_rows:
+                delivered_to.setdefault(target, set()).add(event_id)
+                if status in ACTIVE_DELIVERY_STATUSES:
+                    active_delivery_events.add(event_id)
+                elif status == 'accepted' and ack_required and acked_at is None:
+                    # A retained subscription delivery must keep its event and request
+                    # until the receiving agent acknowledges it.
+                    active_delivery_events.add(event_id)
+                elif status == 'accepted' and request:
+                    req_id = _parse_request_id(request)
+                    if req_id is not None and req_id in completed:
+                        delivery_scrubs.append({'id': delivery_id, 'request': request})
+                    else:
+                        active_delivery_events.add(event_id)
+                elif request:
+                    delivery_scrubs.append({'id': delivery_id, 'request': request})
+
+            global_keep_events = set(active_delivery_events)
+            for keep_ids in window_by_identity.values():
+                global_keep_events.update(keep_ids)
+            active_origins = {
+                job.get('origin', job['id'])
+                for job in ephemera
+                if not job.get('successor') and job.get('state') != 'deleted'
+            }
+            for origin in active_origins:
+                ephemeral_keep = _ephemeral_window_events(root, origin)
+                if ephemeral_keep:
+                    global_keep_events.update(ephemeral_keep)
+
+            identity_meta = {}
+            for ident_id, identity in private_identities.items():
+                ephemera_ids = {job['id'] for job in ephemera if job.get('parent') == ident_id}
+                ephemera_origins = {
+                    job.get('origin', job['id']) for job in ephemera if job.get('parent') == ident_id
+                }
+                executions = {
+                    *(item['execution'] for item in actors if item.get('identity') == ident_id),
+                    *ephemera_ids,
+                }
+                if identity.get('instance'):
+                    executions.add(identity['instance'])
+                identity_meta[ident_id] = (
+                    _event_history_policies(root, identity),
+                    executions,
+                    ephemera_ids,
+                    ephemera_origins,
+                    delivered_to.get(ident_id, set()),
+                )
+
+            sources_with_active_deliveries = {
+                event.get('publisher') or ''
+                for event in all_events
+                if event['id'] in active_delivery_events
+                and (event.get('publisher') or '').startswith('source:')
+            }
+            sources_with_active_deliveries = {
+                publisher[len('source:'):] for publisher in sources_with_active_deliveries
+            }
+            event_tombstones = []
+            for event in all_events:
+                if event['id'] in active_delivery_events:
+                    continue
+                if event['id'] in global_keep_events:
+                    continue
+                if event['payload'] == TOMBSTONE:
+                    continue
+                owners = [
+                    ident_id for ident_id, meta in identity_meta.items()
+                    if _owned_by_identity(event, ident_id, *meta)
+                ]
+                if owners:
+                    event_tombstones.append({'id': event['id'], 'owners': owners})
+
+            respawn_scrubs = []
+            for respawn in dbs.objects(db, 'respawns'):
+                input_record = respawn.get('input')
+                if respawn.get('state') == 'accepted' and isinstance(input_record, dict) and input_record.get('id') in completed:
+                    actor = dbs.get(db, 'actors', respawn['execution'])
+                    if actor and actor['identity'] in private_ids:
+                        respawn_scrubs.append(respawn['id'])
+
+            obligation_scrubs = []
+            for obligation in obligations:
+                ob_id = obligation.get('id') or ''
+                owner = obligation.get('identity')
+                owned = (
+                    owner in private_ids
+                    or any(ob_id.startswith('obligation.' + ident_id + '.') for ident_id in private_ids)
+                )
+                if not owned:
+                    continue
+                if obligation.get('state') not in FINISHED_OBLIGATION_STATES:
+                    continue
+                if 'instruction' in obligation:
+                    obligation_scrubs.append(ob_id)
+
+            source_scrubs = []
+            for source in sources:
+                if source.get('kind') != 'timer':
+                    continue
+                if 'message' not in source:
+                    continue
+                if any(key in source for key in RECURRING_TIMER_KEYS):
+                    continue
+                if not _source_belongs_to_private(source, private_ids, subscriptions):
+                    continue
+                cursor = dbs.get(db, 'cursors', source['id'])
+                if not (isinstance(cursor, dict) and cursor.get('finished') is True):
+                    continue
+                if source['id'] in sources_with_active_deliveries:
+                    continue
+                source_scrubs.append(source['id'])
+
+            ephemera_updates = []
+            for job in ephemera:
+                if job.get('state') not in ('complete', 'failed', 'deleted', 'cancelled', 'stopped'):
+                    continue
+                if not isinstance(job.get('result'), dict):
+                    continue
+                old_body = dbs.canonical(job)
+                if _compact_ephemera(job):
+                    ephemera_updates.append({
+                        'id': job['id'], 'old': old_body, 'new': dbs.canonical(job),
+                    })
+
+            file_keep_by_identity = {
+                ident_id: window_by_identity.get(ident_id, set()) | active_delivery_events
+                for ident_id in private_ids
+            }
+
+            return {
+                'private_identities': private_identities,
+                'event_tombstones': event_tombstones,
+                'delivery_scrubs': delivery_scrubs,
+                'respawn_scrubs': respawn_scrubs,
+                'obligation_scrubs': obligation_scrubs,
+                'source_scrubs': source_scrubs,
+                'ephemera_updates': ephemera_updates,
+                'file_keep_by_identity': file_keep_by_identity,
+            }
+        finally:
+            db.rollback()
+
+
+def _chunks(items, size=400):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def _delivery_active(status, request, ack_required, acked_at, completed):
+    if status in ACTIVE_DELIVERY_STATUSES:
+        return True
+    if status == 'accepted' and ack_required and acked_at is None:
+        return True
+    if status == 'accepted' and request:
+        req_id = _parse_request_id(request)
+        return not (req_id is not None and req_id in completed)
+    return False
+
+
+def _active_source_ids(db, source_ids):
+    """Source ids whose published events still have an active delivery.
+
+    Run after this transaction has nulled completed request bodies, so any
+    surviving accepted request means that delivery is still running.
+    """
+    statuses = sorted(ACTIVE_DELIVERY_STATUSES)
+    status_ph = ','.join('?' * len(statuses))
+    active = set()
+    for chunk in _chunks([f'source:{sid}' for sid in source_ids]):
+        placeholders = ','.join('?' * len(chunk))
+        rows = db.execute(
+            'SELECT DISTINCT e.publisher FROM events e JOIN deliveries d ON d.event=e.id '
+            'LEFT JOIN delivery_acks a ON a.delivery=d.id '
+            f'WHERE e.publisher IN ({placeholders}) AND (d.status IN ({status_ph}) '
+            "OR (d.status='accepted' AND a.ack_required=1 AND a.acked_at IS NULL) "
+            "OR (d.status='accepted' AND d.request IS NOT NULL))",
+            [*chunk, *statuses],
+        )
+        for row in rows:
+            active.add(row[0][len('source:'):])
+    return active
+
+
+def _apply(root, plan, completed):
+    """Apply the planned deltas inside one short write transaction.
+
+    Active deliveries and finished/privacy state are re-read here, so a delivery
+    or acknowledgement created after planning still protects its event.
+    """
+    counts = {
+        'events_tombstoned': 0,
+        'delivery_requests_scrubbed': 0,
+        'ephemera_compacted': 0,
+        'obligations_scrubbed': 0,
+        'sources_scrubbed': 0,
+    }
+    private_modified = False
+    private_ids = set()
+    active_events = set()
+    tombstone_json = dbs.canonical(TOMBSTONE)
+
+    with dbs.transaction(root) as db:
+        private_ids = {
+            item['id'] for item in dbs.objects(db, 'identities') if _is_private(item)
+        }
+
+        # Only the events this pass would tombstone need a fresh delivery check.
+        tombstone_ids = [item['id'] for item in plan['event_tombstones']]
+        for chunk in _chunks(tombstone_ids):
+            placeholders = ','.join('?' * len(chunk))
+            rows = db.execute(
+                'SELECT d.event, d.status, d.request, a.ack_required, a.acked_at '
+                'FROM deliveries d LEFT JOIN delivery_acks a ON a.delivery=d.id '
+                f'WHERE d.event IN ({placeholders})', chunk)
+            for event_id, status, request, ack_required, acked_at in rows:
+                if _delivery_active(status, request, ack_required, acked_at, completed):
+                    active_events.add(event_id)
+
+        planned_scrubs = {item['id']: item['request'] for item in plan['delivery_scrubs']}
+        for chunk in _chunks(list(planned_scrubs)):
+            placeholders = ','.join('?' * len(chunk))
+            rows = db.execute(
+                'SELECT d.id, d.target, d.status, d.request, a.ack_required, a.acked_at '
+                'FROM deliveries d LEFT JOIN delivery_acks a ON a.delivery=d.id '
+                f'WHERE d.id IN ({placeholders})', chunk)
+            for delivery_id, target, status, request, ack_required, acked_at in rows:
+                if planned_scrubs.get(delivery_id) != request:
+                    continue
+                if _delivery_active(status, request, ack_required, acked_at, completed):
+                    continue
+                changed = db.execute(
+                    'UPDATE deliveries SET request=NULL WHERE id=? AND request=?',
+                    (delivery_id, request),
+                )
+                if changed.rowcount:
+                    counts['delivery_requests_scrubbed'] += 1
+                    if target in private_ids:
+                        private_modified = True
+
+        planned_tombstones = {item['id']: item['owners'] for item in plan['event_tombstones']}
+        for event_id, owners in planned_tombstones.items():
+            if event_id in active_events:
+                continue
+            if not any(owner in private_ids for owner in owners):
+                continue
+            changed = db.execute(
+                'UPDATE events SET payload=? WHERE id=? AND payload<>?',
+                (tombstone_json, event_id, tombstone_json),
+            )
+            if changed.rowcount:
+                counts['events_tombstoned'] += 1
+
+        for respawn_id in plan['respawn_scrubs']:
+            respawn = dbs.get(db, 'respawns', respawn_id)
+            if not respawn:
+                continue
+            input_record = respawn.get('input')
+            if respawn.get('state') != 'accepted' or not isinstance(input_record, dict):
+                continue
+            if input_record.get('id') not in completed:
+                continue
+            actor = dbs.get(db, 'actors', respawn.get('execution'))
+            if not actor or actor.get('identity') not in private_ids:
+                continue
+            respawn.pop('input')
+            respawn['input_retained'] = False
+            dbs.put(db, 'respawns', respawn_id, respawn)
+            counts['delivery_requests_scrubbed'] += 1
+
+        for ob_id in plan['obligation_scrubs']:
+            obligation = dbs.get(db, 'obligations', ob_id)
+            if not obligation:
+                continue
+            owner = obligation.get('identity')
+            if owner not in private_ids and not any(
+                ob_id.startswith('obligation.' + ident_id + '.') for ident_id in private_ids
+            ):
+                continue
+            if obligation.get('state') not in FINISHED_OBLIGATION_STATES:
+                continue
+            if 'instruction' not in obligation:
+                continue
+            obligation.pop('instruction')
+            dbs.put(db, 'obligations', ob_id, obligation)
+            counts['obligations_scrubbed'] += 1
+
+        active_sources = _active_source_ids(db, plan['source_scrubs'])
+        subscriptions = None
+        for source_id in plan['source_scrubs']:
+            source = dbs.get(db, 'sources', source_id)
+            if not source or source.get('kind') != 'timer' or 'message' not in source:
+                continue
+            if any(key in source for key in RECURRING_TIMER_KEYS):
+                continue
+            cursor = dbs.get(db, 'cursors', source_id)
+            if not (isinstance(cursor, dict) and cursor.get('finished') is True):
+                continue
+            if source_id in active_sources:
+                continue
+            if subscriptions is None:
+                subscriptions = dbs.objects(db, 'subscriptions')
+            if not _source_belongs_to_private(source, private_ids, subscriptions):
+                continue
+            source.pop('message')
+            dbs.put(db, 'sources', source_id, source)
+            counts['sources_scrubbed'] += 1
+
+        updates = plan['ephemera_updates']
+        if updates:
+            cursor = db.executemany(
+                "UPDATE objects SET body=? WHERE kind='ephemera' AND id=? AND body=?",
+                [(item['new'], item['id'], item['old']) for item in updates],
+            )
+            counts['ephemera_compacted'] = max(cursor.rowcount, 0)
+
+    if counts['events_tombstoned'] + counts['obligations_scrubbed'] + counts['sources_scrubbed'] > 0:
+        private_modified = True
+    return counts, private_modified, private_ids, active_events
+
+
 def prune(service, completed_requests=None):
     """Prune retained payloads and projections for private-profile identities.
 
@@ -163,276 +605,64 @@ def prune(service, completed_requests=None):
     root = Path(service['root']) if isinstance(service, dict) else Path(service)
     completed = set(completed_requests) if completed_requests is not None else set()
 
-    events_tombstoned = 0
-    delivery_requests_scrubbed = 0
-    ephemera_compacted = 0
+    plan = _plan(root, completed)
+    if plan is None:
+        return {
+            'events_tombstoned': 0,
+            'delivery_requests_scrubbed': 0,
+            'event_files_deleted': 0,
+            'obligations_scrubbed': 0,
+            'sources_scrubbed': 0,
+            'vacuumed': False,
+        }
+
+    counts, private_modified, private_ids, active_events = _apply(root, plan, completed)
+
     event_files_deleted = 0
-    obligations_scrubbed = 0
-    sources_scrubbed = 0
-    private_modified = False
-
-    with dbs.transaction(root) as db:
-        identities = dbs.objects(db, 'identities')
-        private_identities = {item['id']: item for item in identities if _is_private(item)}
-        if not private_identities:
-            return {
-                'events_tombstoned': 0,
-                'delivery_requests_scrubbed': 0,
-                'event_files_deleted': 0,
-                'obligations_scrubbed': 0,
-                'sources_scrubbed': 0,
-                'vacuumed': False,
-            }
-
-        private_ids = set(private_identities)
-        actors = dbs.objects(db, 'actors')
-        ephemera = dbs.objects(db, 'ephemera')
-        subscriptions = dbs.objects(db, 'subscriptions')
-        obligations = dbs.objects(db, 'obligations')
-        sources = dbs.objects(db, 'sources')
-        delivery_rows = [dict(row) for row in db.execute(
-            'SELECT d.*, a.ack_required, a.acked_at FROM deliveries d '
-            'LEFT JOIN delivery_acks a ON a.delivery=d.id ORDER BY d.rowid')]
-        all_events = dbs.events(db)
-
-        window_by_identity = {item['id']: _window_events(root, item) for item in identities}
-        for identity in identities:
-            if window_by_identity[identity['id']] is None:
-                policies = _event_history_policies(root, identity)
-                if policies:
-                    keep = set()
-                    delivered_ids = context.delivered_event_ids(db, identity['id'])
-                    for policy in policies[:1]:
-                        try:
-                            keep.update(
-                                e['id'] for e in context.window(
-                                    context.selected(all_events, policy, delivered_ids=delivered_ids),
-                                    policy,
-                                )
-                            )
-                        except ValueError:
-                            pass
-                    window_by_identity[identity['id']] = keep
-                else:
-                    window_by_identity[identity['id']] = (
-                        {e['id'] for e in all_events if e['publisher'] == identity['id'] or e.get('payload', {}).get('to') == identity['id']}
-                        if _is_private(identity) else set()
-                    )
-
-        delivered_to = {}
-        active_delivery_events = set()
-        for row in delivery_rows:
-            target = row['target']
-            event_id = row['event']
-            delivered_to.setdefault(target, set()).add(event_id)
-            status = row['status']
-            if status in ACTIVE_DELIVERY_STATUSES:
-                active_delivery_events.add(event_id)
-            elif status == 'accepted' and row.get('ack_required') and row.get('acked_at') is None:
-                # A retained subscription delivery must keep its event and request
-                # until the receiving agent acknowledges it.
-                active_delivery_events.add(event_id)
-            elif status == 'accepted' and row['request']:
-                req_id = _parse_request_id(row['request'])
-                if req_id is not None and req_id in completed:
-                    db.execute('UPDATE deliveries SET request=NULL WHERE id=?', (row['id'],))
-                    delivery_requests_scrubbed += 1
-                    if target in private_ids:
-                        private_modified = True
-                else:
-                    active_delivery_events.add(event_id)
-            elif row['request']:
-                db.execute('UPDATE deliveries SET request=NULL WHERE id=?', (row['id'],))
-                delivery_requests_scrubbed += 1
-                if target in private_ids:
-                    private_modified = True
-
-        global_keep_events = set(active_delivery_events)
-        for keep_ids in window_by_identity.values():
-            global_keep_events.update(keep_ids)
-        active_origins = {
-            job.get('origin', job['id'])
-            for job in ephemera
-            if not job.get('successor') and job.get('state') != 'deleted'
-        }
-        for origin in active_origins:
-            ephemeral_keep = _ephemeral_window_events(root, origin)
-            if ephemeral_keep:
-                global_keep_events.update(ephemeral_keep)
-
-        identity_meta = {}
-        for ident_id, identity in private_identities.items():
-            ephemera_ids = {job['id'] for job in ephemera if job.get('parent') == ident_id}
-            ephemera_origins = {
-                job.get('origin', job['id']) for job in ephemera if job.get('parent') == ident_id
-            }
-            executions = {
-                *(item['execution'] for item in actors if item.get('identity') == ident_id),
-                *ephemera_ids,
-            }
-            if identity.get('instance'):
-                executions.add(identity['instance'])
-            identity_meta[ident_id] = (
-                _event_history_policies(root, identity),
-                executions,
-                ephemera_ids,
-                ephemera_origins,
-                delivered_to.get(ident_id, set()),
-            )
-
-        tombstone_json = dbs.canonical(TOMBSTONE)
-        sources_with_active_deliveries = set()
-        for event in all_events:
-            if event['id'] in active_delivery_events:
-                publisher = event.get('publisher') or ''
-                if publisher.startswith('source:'):
-                    sources_with_active_deliveries.add(publisher[len('source:'):])
-                continue
-            if event['id'] in global_keep_events:
-                continue
-            if event['payload'] == TOMBSTONE:
-                continue
-            if any(
-                _owned_by_identity(event, ident_id, *meta)
-                for ident_id, meta in identity_meta.items()
-            ):
-                db.execute('UPDATE events SET payload=? WHERE id=?', (tombstone_json, event['id']))
-                events_tombstoned += 1
-
-        for respawn in dbs.objects(db,'respawns'):
-            input_record=respawn.get('input')
-            if respawn.get('state')=='accepted' and isinstance(input_record,dict) and input_record.get('id') in completed:
-                actor=dbs.get(db,'actors',respawn['execution'])
-                if actor and actor['identity'] in private_ids:
-                    respawn.pop('input');respawn['input_retained']=False
-                    dbs.put(db,'respawns',respawn['id'],respawn);delivery_requests_scrubbed+=1
-
-        for obligation in obligations:
-            ob_id = obligation.get('id') or ''
-            owner = obligation.get('identity')
-            owned = (
-                owner in private_ids
-                or any(ob_id.startswith('obligation.' + ident_id + '.') for ident_id in private_ids)
-            )
-            if not owned:
-                continue
-            if obligation.get('state') not in FINISHED_OBLIGATION_STATES:
-                continue
-            if 'instruction' in obligation:
-                obligation.pop('instruction')
-                dbs.put(db, 'obligations', ob_id, obligation)
-                obligations_scrubbed += 1
-
-        for source in sources:
-            if source.get('kind') != 'timer':
-                continue
-            if 'message' not in source:
-                continue
-            if any(key in source for key in RECURRING_TIMER_KEYS):
-                continue
-            if not _source_belongs_to_private(source, private_ids, subscriptions):
-                continue
-            cursor = dbs.get(db, 'cursors', source['id'])
-            if not (isinstance(cursor, dict) and cursor.get('finished') is True):
-                continue
-            if source['id'] in sources_with_active_deliveries:
-                continue
-            source.pop('message')
-            dbs.put(db, 'sources', source['id'], source)
-            sources_scrubbed += 1
-
-        for job in ephemera:
-            if job.get('state') not in ('complete', 'failed', 'deleted', 'cancelled', 'stopped'):
-                continue
-            res = job.get('result')
-            if not isinstance(res, dict):
-                continue
-            changed = False
-            st = res.get('status')
-            if isinstance(st, dict) and 'requests' in st:
-                req_list = st.get('requests') if isinstance(st.get('requests'), list) else []
-                compact_counts = {
-                    label: sum(1 for item in req_list if isinstance(item, dict) and item.get('state') == key)
-                    for label, key in (('queued', 'queued'), ('running', 'running'), ('completed', 'complete'), ('failed', 'failed'))
-                }
-                inst = st.get('instance') if isinstance(st.get('instance'), dict) else {}
-                res['status'] = {
-                    'phase': st.get('phase'),
-                    'revision': st.get('revision'),
-                    'instance': {k: inst[k] for k in ('id', 'state', 'exhausted', 'result', 'last_error', 'configuration_error') if k in inst},
-                }
-                res['input_counts'] = compact_counts
-                changed = True
-            req_obj = res.get('request')
-            if isinstance(req_obj, dict) and len(req_obj) > 6:
-                res['request'] = {k: req_obj[k] for k in ('id', 'state', 'created_at', 'completed_at', 'error') if k in req_obj}
-                changed = True
-            out_obj = res.get('output')
-            if out_obj is not None:
-                raw_out = dbs.canonical(out_obj)
-                if len(raw_out) > 8192:
-                    if isinstance(out_obj, dict):
-                        txt = out_obj.get('text') if isinstance(out_obj.get('text'), str) else None
-                        if txt is not None:
-                            res['output'] = {'type': out_obj.get('type', 'session.result'), 'text': txt[:8192], 'truncated': True}
-                        else:
-                            res['output'] = {'type': out_obj.get('type', 'session.result'), 'summary': raw_out[:8192], 'truncated': True}
-                    else:
-                        res['output'] = raw_out[:8192]
-                    changed = True
-            if changed:
-                dbs.put(db, 'ephemera', job['id'], job)
-                ephemera_compacted += 1
-
-        file_keep_by_identity = {
-            ident_id: window_by_identity.get(ident_id, set()) | active_delivery_events
-            for ident_id in private_ids
-        }
-
-    for ident_id, keep_ids in file_keep_by_identity.items():
-        ident_dir = context.identity_directory(root, private_identities[ident_id])
+    for ident_id, keep_ids in plan['file_keep_by_identity'].items():
+        if ident_id not in private_ids:
+            continue
+        keep = keep_ids | active_events
+        ident_dir = context.identity_directory(root, plan['private_identities'][ident_id])
         events_dir = ident_dir / 'events'
         if events_dir.is_dir():
             for path in events_dir.glob('*.json'):
-                if path.is_file() and path.stem not in keep_ids:
+                if path.is_file() and path.stem not in keep:
                     try:
                         path.unlink()
                         event_files_deleted += 1
                     except FileNotFoundError:
                         pass
 
-    db_modified = (
-        events_tombstoned
-        + delivery_requests_scrubbed
-        + ephemera_compacted
-        + obligations_scrubbed
-        + sources_scrubbed
-    ) > 0
-    if events_tombstoned + obligations_scrubbed + sources_scrubbed > 0:
-        private_modified = True
+    db_modified = sum(counts.values()) > 0
     vacuumed = False
-    if db_modified:
-        import time as _time
-        now_mono = _time.monotonic()
+    if private_modified:
+        _vacuum_and_checkpoint(root)
+        vacuumed = True
+        if isinstance(service, dict):
+            service['_last_nonprivate_vacuum_at'] = time.monotonic()
+    elif db_modified:
+        now_mono = time.monotonic()
         last_vac = service.get('_last_nonprivate_vacuum_at', 0.0) if isinstance(service, dict) else 0.0
-        if private_modified or (now_mono - last_vac >= 3600.0):
+        if now_mono - last_vac >= 3600.0 and _should_reclaim_space(root):
             _vacuum_and_checkpoint(root)
             vacuumed = True
             if isinstance(service, dict):
                 service['_last_nonprivate_vacuum_at'] = now_mono
-        else:
-            with contextlib.closing(dbs.connect(root)) as conn:
-                conn.execute('PRAGMA wal_checkpoint(PASSIVE)')
+    if db_modified and not vacuumed:
+        with contextlib.closing(dbs.connect(root)) as conn:
+            conn.execute('PRAGMA wal_checkpoint(PASSIVE)')
     with contextlib.suppress(Exception):
         import ctypes as _ctypes
         _ctypes.CDLL('libc.so.6').malloc_trim(0)
 
     return {
-        'events_tombstoned': events_tombstoned,
-        'delivery_requests_scrubbed': delivery_requests_scrubbed,
-        'ephemera_compacted': ephemera_compacted,
+        'events_tombstoned': counts['events_tombstoned'],
+        'delivery_requests_scrubbed': counts['delivery_requests_scrubbed'],
+        'ephemera_compacted': counts['ephemera_compacted'],
         'event_files_deleted': event_files_deleted,
-        'obligations_scrubbed': obligations_scrubbed,
-        'sources_scrubbed': sources_scrubbed,
+        'obligations_scrubbed': counts['obligations_scrubbed'],
+        'sources_scrubbed': counts['sources_scrubbed'],
         'vacuumed': vacuumed,
     }
+
