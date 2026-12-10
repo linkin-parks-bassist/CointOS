@@ -376,6 +376,32 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out, {'id': 'durable-op-1', 'accepted': True})
         self.assertEqual(seen_ids, ['durable-op-1', 'durable-op-1'])
 
+    async def test_target_only_parent_pause_allows_child_revival_on_delivery_while_hereditary_pause_blocks_it(self):
+        from cointos import lifecycle
+        child=await self.spawn(key='revive-under-pause')
+        self.transcripts[child['id']]={'format':'opencode.projected.v1','data':{'info':{'id':'g'},'messages':[{'text':'prior turn'}]}}
+        await self.post('/tools/complete_job',{'result':'done'},self.child_headers(child))
+        # Target-only pause on persistent parent Coin.
+        await service.control_identity(self.app['service'],'librarian','pause','op-tp-1')
+        ev=service.publish(self.app['service'],{'stream':'agent.messages','type':'message.sent',
+            'payload':{'to':child['id'],'text':'new prefill task'}},'operator')
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            dels=[dict(r) for r in db.execute('SELECT * FROM deliveries WHERE event=?',(ev['id'],))]
+        self.assertEqual(len(dels),1)
+        await service.deliver(self.app['service'],dels[0])
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            self.assertEqual(storage.require(db,'identities','librarian')['state'],'paused')
+            self.assertEqual(db.execute('SELECT status FROM deliveries WHERE id=?',(dels[0]['id'],)).fetchone()['status'],'accepted')
+            revived=lifecycle.current_job(db,storage.require(db,'ephemera',child['id']))
+        self.assertNotEqual(revived['id'],child['id'])
+        # Under hereditary pause on the parent Coin, revival IS blocked.
+        self.transcripts[revived['id']]={'format':'opencode.projected.v1','data':{'info':{'id':'g2'},'messages':[{'text':'prior turn 2'}]}}
+        await self.post('/tools/complete_job',{'result':'done2'},self.child_headers(revived))
+        await service.control_identity(self.app['service'],'librarian','pause','op-hp-1',hereditary=True)
+        with self.assertRaises(ValueError) as ctx:
+            await service.revive_ephemeral(self.app['service'],'librarian',{'id':revived['id'],'operation':'rev-blocked'})
+        self.assertIn('identity hold prevents job revival',str(ctx.exception))
+
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()
         headers=self.child_headers(first)

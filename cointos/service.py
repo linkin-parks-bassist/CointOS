@@ -1288,7 +1288,9 @@ async def revive_ephemeral(service, identity, body):
             parent, stations, _ = parentage.resolve(db, identity, original.get('parent_job'))
             existing=dbs.get(db,'ephemera',ident)
             current=lifecycle.current_job(db,original)
-        if parent['state']!='active':raise ValueError('identity hold prevents job revival')
+            hereditary_holds = _active_hereditary_holds(db, identity, original.get('parent_job'))
+        if (parent['state']!='active' and parent['state']!='paused') or hereditary_holds:
+            raise ValueError('identity hold prevents job revival')
         if existing:
             if existing.get('revival_request')!=intent:raise ValueError('revival operation reused with different content')
             if existing.get('admission')=='creating':return await _admit_ephemeral(service,ident)
@@ -3017,7 +3019,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         return None
     with contextlib.closing(dbs.connect(service['root'])) as db:
         hereditary_holds = _active_hereditary_holds(db, record['parent'], record.get('parent_job'))
-    if (parent['state'] != 'active' and not (record.get('parent_job') and parent['state'] == 'paused')) or hereditary_holds:
+    if (parent['state'] != 'active' and not ((record.get('parent_job') or record.get('revival_request')) and parent['state'] == 'paused')) or hereditary_holds:
         if record.get('instance_created') and not record.get('held'):
             with contextlib.suppress(Exception):
                 await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
@@ -3101,7 +3103,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
     with contextlib.closing(dbs.connect(service['root'])) as db:
         current_parent, _, _ = parentage.resolve(db, record['parent'], record.get('parent_job'))
         hereditary_holds = _active_hereditary_holds(db, record['parent'], record.get('parent_job'))
-    if (current_parent['state'] != 'active' and not (record.get('parent_job') and current_parent['state'] == 'paused')) or hereditary_holds:
+    if (current_parent['state'] != 'active' and not ((record.get('parent_job') or record.get('revival_request')) and current_parent['state'] == 'paused')) or hereditary_holds:
         with contextlib.suppress(Exception):
             await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
         with dbs.transaction(service['root']) as db:
