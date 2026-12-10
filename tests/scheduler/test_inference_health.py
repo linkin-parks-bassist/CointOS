@@ -299,6 +299,8 @@ def test_deliberate_native_abort_is_not_a_backend_failure():
         "{'type': 'aborted', 'message': 'Step interrupted'}",
         {'type': 'aborted', 'message': 'Step interrupted'},
         'Step interrupted',
+        'Step interrupted (user): native recovery did not finish; retained work will retry',
+        'turn interrupted before completion',
     ]
     for error in errors:
         assert health.category(error) == 'interrupted'

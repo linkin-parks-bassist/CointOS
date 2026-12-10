@@ -661,7 +661,13 @@ def recover(url, password, session):
                 _, error = native_events.event_failure(event)
                 if error:
                     raise RuntimeError(store.canonical(error))
-                raise RuntimeError('native recovery did not finish; retained work will retry')
+                # event_failure() yields no error only for a deliberate
+                # interruption, so this wait can only end here when the
+                # followed turn was cancelled (session revert or operator
+                # stop). Preserve that classification instead of reporting a
+                # generic failure that marks a healthy backend unavailable.
+                cancellation=(event.get('data') or {}).get('reason') or 'runtime'
+                raise RuntimeError(f'Step interrupted ({cancellation}): native recovery did not finish; retained work will retry')
     raise RuntimeError('native recovery connection ended before completion')
 
 
@@ -1377,6 +1383,11 @@ def work(root, ident):
                                     last_error = current.get('last_error') or last_error
                                 terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted',
                                     retrying=False if (router_exhausted or stall_terminal) else None)
+                                # Report a deliberate cancellation as such, never as the
+                                # stale backend failure that preceded it.
+                                interrupted_reason=('interrupted' if inference_health.category(
+                                    last_error or 'turn interrupted') == 'interrupted'
+                                    else current.get('inference_failure'))
                                 current.update(state='failed' if terminal_failure else 'interrupted', recovery=True, attempts=attempts,
                                                last_error=last_error or 'turn interrupted',
                                                retry_at=time.time() + delay)
@@ -1385,7 +1396,7 @@ def work(root, ident):
                                 store.emit(db, ident, 'request.failed' if terminal_failure else 'request.interrupted', {
                                     'id': request['id'], 'error': current['last_error'],
                                     'backend': instance['backend'],
-                                    'reason': current.get('inference_failure'),
+                                    'reason': interrupted_reason,
                                     'attempts': attempts,
                                     'retrying': not terminal_failure, 'retry_in': delay
                                 })
@@ -1403,7 +1414,7 @@ def work(root, ident):
                                     store.put(db, 'requests', inj_id, inj_req)
                                     store.emit(db, ident, 'request.failed' if inj_req['state'] == 'failed' else 'request.interrupted', {
                                         'id': inj_id, 'error': inj_req['last_error'],
-                                        'backend': instance['backend'], 'reason': current.get('inference_failure'),
+                                        'backend': instance['backend'], 'reason': interrupted_reason,
                                         'attempts': inj_attempts,
                                         'retrying': inj_req['state'] != 'failed', 'retry_in': delay
                                     })

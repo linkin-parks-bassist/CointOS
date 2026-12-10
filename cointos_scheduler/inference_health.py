@@ -39,7 +39,11 @@ def category(error):
     # An OpenCode abort is a deliberate cancellation (session revert, operator
     # stop), not evidence that the backend failed. It must not mark the model
     # unavailable or raise an inference failure.
-    if any(term in text for term in ("'type': 'aborted'", '"type": "aborted"', 'step interrupted')):
+    # 'turn interrupted' covers native history that ended in a cancellation
+    # without a readable error payload; that branch is only reached after the
+    # runtime reports the turn interrupted.
+    if any(term in text for term in ("'type': 'aborted'", '"type": "aborted"',
+                                     'step interrupted', 'turn interrupted')):
         return 'interrupted'
     return 'inference_error'
 

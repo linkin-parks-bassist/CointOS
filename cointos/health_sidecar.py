@@ -3413,6 +3413,23 @@ class HealthSidecar:
         if kind in RUNTIME_ERROR_KINDS:
             data = payload.get("data") or {}
             if not isinstance(data, dict):data = {}
+            raw_reason = data.get("reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                reason = raw_reason.strip()[:64]
+            else:
+                reason = kind
+            if kind == "request.interrupted" and reason == "interrupted":
+                # Deliberate cancellation (session revert or operator stop) is
+                # retained work, not an inference failure: the worker owns
+                # resume, and a real wedge still surfaces as inference.stalled
+                # or request.failed. One cancellation can interrupt several
+                # queued deliveries at once, so counting them as a retry loop
+                # would wake diagnostics for a normal operator action.
+                LOG.info("Ignoring deliberate interruption for %s.", owner)
+                with self._lock:
+                    self._state["runtime_cursor"] = seq
+                    self._save_state()
+                return
             # Non-retryable errors wake diagnostics immediately (threshold 1).
             # Retryable loops have a more generous but bounded threshold so
             # normal transient recovery stays quiet while stuck loops surface.
@@ -3440,11 +3457,6 @@ class HealthSidecar:
                         self._state["runtime_cursor"] = seq
                         self._save_state()
                     return
-            raw_reason = data.get("reason")
-            if isinstance(raw_reason, str) and raw_reason.strip():
-                reason = raw_reason.strip()[:64]
-            else:
-                reason = kind
             # The worker watchdog cannot see that a long declared tool call is
             # still executing; treat its bounded silence as activity, not a wedge.
             suppress_tool_call = (

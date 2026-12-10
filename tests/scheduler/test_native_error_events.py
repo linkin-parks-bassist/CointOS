@@ -255,6 +255,20 @@ def test_recovery_preserves_provider_failure_category():
   assert inference_health.category(caught.value)=='access_refused'
 
 
+def test_recovery_reports_a_deliberate_interruption_as_cancelled_not_a_backend_failure():
+ from cointos_scheduler import inference_health
+ event={'type':'session.execution.interrupted','data':{'sessionID':'ses_1','reason':'user'}}
+ stream=io.BytesIO(('data: {}\n'+'data: '+json.dumps(event)+'\n').encode())
+ with patch.object(worker,'history',return_value=[{'type':'user','text':'work'}]), \
+      patch.object(worker,'native'), patch.object(worker.urllib.request,'urlopen',return_value=stream):
+  with pytest.raises(RuntimeError) as caught:
+   worker.recover('http://fixture','password','ses_1')
+  assert inference_health.category(caught.value)=='interrupted'
+  # The retained-work reason survives for the operator and the retry path.
+  assert 'retained work will retry' in str(caught.value)
+  assert 'user' in str(caught.value)
+
+
 @pytest.mark.parametrize('state',['idle','running','paused'])
 def test_native_auth_failure_gates_retry_even_without_useful_wait_error(tmp_path,state):
  root,inst=setup(tmp_path,state=state)

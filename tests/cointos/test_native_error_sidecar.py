@@ -146,6 +146,26 @@ def test_inference_error_alerts_on_non_transient_or_repeated_retries_only(tmp_pa
  assert agent._state['runtime_cursor'] == 52
 
 
+def test_deliberate_interruption_burst_never_wakes_diagnostics(tmp_path):
+ agent=sidecar(tmp_path)
+ # One session revert interrupts every queued delivery at the same instant;
+ # that is retained work, not a retry loop against a failing backend.
+ with patch.object(agent,'emit') as emit:
+  for i in range(1, health.RETRYABLE_LOOP_ALERT_THRESHOLD * 3):
+   agent.handle_runtime_event({'seq':300+i,'kind':'request.interrupted','owner':'child','data':{
+    'reason':'interrupted','retrying':True,'attempts':i,
+    'error':'Step interrupted (user): native recovery did not finish; retained work will retry'}})
+  emit.assert_not_called()
+ assert agent._state['runtime_cursor']==300+health.RETRYABLE_LOOP_ALERT_THRESHOLD*3-1
+ # A non-deliberate interruption loop still reaches diagnostics at the cap.
+ with patch.object(agent,'emit') as emit:
+  for i in range(1, health.RETRYABLE_LOOP_ALERT_THRESHOLD+1):
+   agent.handle_runtime_event({'seq':400+i,'kind':'request.interrupted','owner':'other','data':{
+    'reason':'worker-exit','retrying':True,'attempts':i}})
+  emit.assert_called_once()
+  assert emit.call_args.args[4]['kind']=='request.interrupted'
+
+
 def test_all_runtime_error_kinds_and_lifecycle_mirror_reach_diagnostics(tmp_path):
  from cointos_scheduler import lifecycle_push
  assert health.LIFECYCLE_KINDS == lifecycle_push.LIFECYCLE_KINDS
