@@ -65,7 +65,7 @@ def export(root, profile, instructions, transfer_work=False):
         'identity':{'id':ident,'name':name,'station':ident,'backend':'local','tool_providers':['telegram'],
             'context':instructions.format(name=name,station=station),
             'event_history':{'max_events':maximum,'trim_events':trim,'include':[{'stream':stream+'.history'}]}},
-        'station':{'id':ident,'directory':station,'allowed_providers':['local'],'tools':['shell','read','edit','write','glob','grep','webfetch']},
+        'station':{'id':ident,'directory':station,'allowed_providers':['local'],'tools':['shell','read','edit','write','glob','grep','webfetch','websearch']},
         'tool_providers':{'telegram':provider},
         'streams':[{'id':stream+suffix} for suffix in ('.history','.inbox','.receipts')],
         'sources':[source], 'sinks':[{'id':ident+'.telegram','module':'cointos.telegram',**provider,
