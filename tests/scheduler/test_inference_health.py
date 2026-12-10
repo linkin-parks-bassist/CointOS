@@ -190,6 +190,35 @@ def test_abort_stalled_native_terminates_wedged_process_when_abort_does_not_unwi
     assert not waiter.is_alive()
 
 
+def test_queued_behind_local_job_disambiguates_queue_wait_from_native_wedge():
+    # Owner queued while another owner is decoding -> queued_behind_local_job (True).
+    busy_other = lambda url, tok, t: {
+        'requests': [
+            {'instance': 'other', 'decoding': True},
+            {'instance': 'mytrym', 'reading': False, 'executing': False, 'decoding': False},
+        ]
+    }
+    assert health.queued_behind_local_job('http://127.0.0.1:4212', 'tok', 'mytrym', fetcher=busy_other) is True
+    # Engine idle or serving nobody -> real native_wedge (False).
+    nobody_active = lambda url, tok, t: {
+        'requests': [
+            {'instance': 'mytrym', 'reading': False, 'executing': False, 'decoding': False},
+        ]
+    }
+    assert health.queued_behind_local_job('http://127.0.0.1:4212', 'tok', 'mytrym', fetcher=nobody_active) is False
+    # Owner itself active -> not queued behind another job (False).
+    self_active = lambda url, tok, t: {
+        'requests': [
+            {'instance': 'mytrym', 'decoding': True},
+            {'instance': 'other', 'decoding': True},
+        ]
+    }
+    assert health.queued_behind_local_job('http://127.0.0.1:4212', 'tok', 'mytrym', fetcher=self_active) is False
+    # Hosted owner absent from local telemetry -> False.
+    hosted = lambda url, tok, t: {'requests': [{'instance': 'other', 'decoding': True}]}
+    assert health.queued_behind_local_job('http://127.0.0.1:4212', 'tok', 'hosted_job', fetcher=hosted) is False
+
+
 def test_expired_subscription_signin_is_terminal_access_refusal():
     errors = [
         'This ChatGPT sign-in has expired or was revoked. Connect again.',

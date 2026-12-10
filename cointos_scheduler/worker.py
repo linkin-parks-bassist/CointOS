@@ -1236,18 +1236,34 @@ def work(root, ident):
                                         except Exception:
                                             signature = watchdog.signature
                                         if watchdog.observe(signature, progress=streamed, waiting=waiting):
+                                            try:
+                                                sched_token = (root / 'token').read_text().strip()
+                                            except OSError:
+                                                sched_token = None
+                                            queued_local = inference_health.queued_behind_local_job(url, sched_token, ident)
                                             with store.transaction(root) as db:
                                                 store.emit(db, ident, 'inference.stalled', {
                                                     'id': request['id'], 'backend': instance['backend'],
-                                                    'reason': 'no_native_progress', 'seconds': watchdog.seconds})
-                                        if watchdog.should_abort(waiting=waiting):
-                                            with store.transaction(root) as db:
-                                                store.emit(db, ident, 'inference.stall_abort', {
-                                                    'id': request['id'], 'backend': instance['backend'],
-                                                    'reason': 'no_native_progress', 'seconds': watchdog.abort_seconds})
-                                            _abort_stalled_native(server_url, password, instance['session'], waiter, process)
-                                            stalled_abort = True
-                                            break
+                                                    'reason': 'no_native_progress', 'seconds': watchdog.seconds,
+                                                    'classification': 'queued_behind_local_job' if queued_local else 'native_wedge'})
+                                        if not waiting and watchdog.abort_seconds is not None and not watchdog.aborted:
+                                            try:
+                                                sched_token = (root / 'token').read_text().strip()
+                                            except OSError:
+                                                sched_token = None
+                                            queued_local = inference_health.queued_behind_local_job(url, sched_token, ident)
+                                            if queued_local:
+                                                # Legitimate local GPU queue wait: never abort or kill healthy work.
+                                                watchdog.changed_at = time.monotonic()
+                                            elif watchdog.should_abort(waiting=waiting):
+                                                with store.transaction(root) as db:
+                                                    store.emit(db, ident, 'inference.stall_abort', {
+                                                        'id': request['id'], 'backend': instance['backend'],
+                                                        'reason': 'no_native_progress', 'seconds': watchdog.abort_seconds,
+                                                        'classification': 'native_wedge'})
+                                                _abort_stalled_native(server_url, password, instance['session'], waiter, process)
+                                                stalled_abort = True
+                                                break
                                     admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
                                     waiter.join(poll_seconds)
                                 if stalled_abort:

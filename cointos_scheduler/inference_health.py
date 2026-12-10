@@ -1,5 +1,7 @@
 """Durable inference outcomes; advertised models are not proof of availability."""
+import json
 import time
+import urllib.request
 from . import store
 
 
@@ -111,6 +113,40 @@ def stream_progress(db, instance, request):
             and receipt.get('request') == request['id']):
         return receipt.get('event')
     return None
+
+
+def queued_behind_local_job(scheduler_url, token, owner, *, timeout=2.0, fetcher=None):
+    """True when the shared local engine is serving another owner while owner is queued."""
+    if not scheduler_url or not owner:
+        return False
+    url = scheduler_url.rstrip('/') + '/telemetry'
+    try:
+        if fetcher is not None:
+            data = fetcher(url, token, timeout)
+        else:
+            headers = {'Authorization': f'Bearer {token}'} if token else {}
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+                data = json.loads(resp.read().decode('utf-8', errors='replace'))
+    except Exception:
+        return False
+    requests = data.get('requests') if isinstance(data, dict) else None
+    if not isinstance(requests, list):
+        return False
+    owner_queued = False
+    owner_active = False
+    other_active = False
+    for item in requests:
+        if not isinstance(item, dict):
+            continue
+        active = bool(item.get('reading') or item.get('executing') or item.get('decoding'))
+        if item.get('instance') == owner:
+            if active:
+                owner_active = True
+            else:
+                owner_queued = True
+        elif active:
+            other_active = True
+    return owner_queued and not owner_active and other_active
 
 
 class ProgressWatchdog:
