@@ -408,6 +408,90 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
         self.assertIn('coalesced-ok', b2)
         self.assertEqual(calls, 1)
 
+    async def test_logprobs_body_default_stripped_and_cached_on_tools_stream_400(self):
+        from cointos_scheduler import model as sched_model
+        sched_model._NO_STREAM_TOOL_LOGPROBS.clear()
+        seen_payloads = []
+
+        async def upstream(request):
+            body = await request.json()
+            seen_payloads.append(body)
+            if body.get('logprobs') and body.get('tools') and body.get('stream'):
+                return web.json_response(
+                    {'error': {'message': 'logprobs is not supported with tools + stream'}},
+                    status=400,
+                )
+            return web.Response(
+                body=_sse_chunk('qwen4-ok') + _sse_chunk(finish='stop') + b'data: [DONE]\n\n',
+                content_type='text/event-stream',
+            )
+
+        provider = web.Application()
+        provider.router.add_post('/v1/chat/completions', upstream)
+        pr, pu = await start(provider)
+        self.addAsyncCleanup(pr.cleanup)
+        app, _, url = await self.start_runtime(pu, location='local')
+        backend_name = next(iter(app['service']['config']['backends']))
+        app['service']['config']['backends'][backend_name]['body_defaults'] = {'logprobs': True, 'top_logprobs': 0}
+        self._create_instance(app)
+
+        tool_payload = {
+            'stream': True,
+            'tools': [{'type': 'function', 'function': {'name': 'ping', 'parameters': {'type': 'object'}}}],
+            'messages': [{'role': 'user', 'content': 'first tool call'}],
+        }
+        async with self.http.post(url + '/v1/chat/completions', json=tool_payload, headers=self._auth(app)) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn('qwen4-ok', await resp.text())
+        # First call tried with logprobs (400), then retried without logprobs (200).
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertTrue(seen_payloads[0].get('logprobs'))
+        self.assertNotIn('logprobs', seen_payloads[1])
+        self.assertNotIn('top_logprobs', seen_payloads[1])
+
+        # Second tools+stream call omits logprobs on the very first attempt (cached capability).
+        tool_payload2 = {**tool_payload, 'messages': [{'role': 'user', 'content': 'second tool call'}]}
+        async with self.http.post(url + '/v1/chat/completions', json=tool_payload2, headers=self._auth(app)) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn('qwen4-ok', await resp.text())
+        self.assertEqual(len(seen_payloads), 3)
+        self.assertNotIn('logprobs', seen_payloads[2])
+
+        # Non-tools streaming call still includes body_defaults logprobs.
+        plain_payload = {'stream': True, 'messages': [{'role': 'user', 'content': 'plain chat'}]}
+        async with self.http.post(url + '/v1/chat/completions', json=plain_payload, headers=self._auth(app)) as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(len(seen_payloads), 4)
+        self.assertTrue(seen_payloads[3].get('logprobs'))
+
+    async def test_repeated_non_transient_refusal_escalates_to_400_and_emits_lifecycle_error(self):
+        async def upstream(request):
+            await request.json()
+            return web.json_response({'error': 'unsupported request feature'}, status=400)
+
+        provider = web.Application()
+        provider.router.add_post('/v1/chat/completions', upstream)
+        pr, pu = await start(provider)
+        self.addAsyncCleanup(pr.cleanup)
+        app, _, url = await self.start_runtime(pu, extra_config={'inference_retry_attempts': 1})
+        self._create_instance(app)
+
+        payload = {'stream': True, 'messages': [{'role': 'user', 'content': 'bad feature'}]}
+        statuses = []
+        for _ in range(3):
+            async with self.http.post(url + '/v1/chat/completions', json=payload, headers=self._auth(app)) as resp:
+                statuses.append(resp.status)
+                body = await resp.json()
+                self.assertFalse(body['error']['retryable'])
+        # First two preserve 502 retryable=false; 3rd escalates to HTTP 400 to stop infinite client retries.
+        self.assertEqual(statuses, [502, 502, 400])
+        with contextlib.closing(store.connect(app['service']['root'])) as db:
+            err_events = store.events(db, 'agent1', kind='inference.error')
+        self.assertEqual(len(err_events), 3)
+        self.assertEqual(err_events[-1]['data']['backend'], next(iter(app['service']['config']['backends'])))
+        self.assertFalse(err_events[-1]['data']['transient'])
+        self.assertEqual(err_events[-1]['data']['failures'], 3)
+
     async def test_explicit_user_pause_and_stop_still_block_inference(self):
         async def upstream(request):
             await request.json()

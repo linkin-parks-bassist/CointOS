@@ -200,7 +200,7 @@ RUNTIME_FAILURE_SUPPRESS_SECONDS = 60.0
 # sidecar stays deployable without importing the scheduler package.
 LIFECYCLE_KINDS = frozenset({
     "native.turn.complete",
-    "native.error", "inference.failed", "inference.stalled", "request.failed",
+    "native.error", "inference.error", "inference.failed", "inference.stalled", "request.failed",
     "request.accepted",
     "request.running",
     "request.complete",
@@ -3327,12 +3327,21 @@ class HealthSidecar:
         kind = payload.get("kind")
         if kind == "request.complete":
             self.check_kv_misses_now()
-        if kind in {"native.error", "inference.failed", "inference.stalled", "request.failed", "daemon.failed", "daemon.crash_loop", "context.exhausted"}:
+        if kind in {"native.error", "inference.error", "inference.failed", "inference.stalled", "request.failed", "daemon.failed", "daemon.crash_loop", "context.exhausted"}:
             data = payload.get("data") or {}
             if not isinstance(data, dict):data = {}
+            if kind == "inference.error":
+                # Preserve normal transient retries (attempts 1-2); alert on any
+                # non-transient refusal or sustained retry loop (>= 3 failures).
+                failures = int(data.get("failures") or 0) if isinstance(data.get("failures"), (int, float)) else 0
+                if data.get("transient") is not False and failures < 3:
+                    with self._lock:
+                        self._state["runtime_cursor"] = seq
+                        self._save_state()
+                    return
             reason = data.get("reason")
-            if reason not in {"context_limit", "model_unavailable", "access_refused", "invalid_request", "inference_error", "no_native_progress", "worker_crash_loop"}:
-                reason = "native_failure"
+            if reason not in {"context_limit", "model_unavailable", "access_refused", "invalid_request", "inference_error", "no_native_progress", "worker_crash_loop", "stall_timeout"}:
+                reason = "inference_error" if kind == "inference.error" else "native_failure"
             owner = str(payload.get("owner", "unknown"))
             # The worker watchdog cannot see that a long declared tool call is
             # still executing; treat its bounded silence as activity, not a wedge.

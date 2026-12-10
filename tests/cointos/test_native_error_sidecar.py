@@ -114,3 +114,31 @@ def test_crash_loop_reaches_sidecar_once_with_retry_counts(tmp_path):
  with patch.object(restarted,'emit') as emit:
   restarted.handle_runtime_event(event)
   emit.assert_not_called()
+
+
+def test_inference_error_alerts_on_non_transient_or_repeated_retries_only(tmp_path):
+ agent=sidecar(tmp_path)
+ # Early transient retries (failures 1 and 2) stay silent so normal recovery completes quietly.
+ t1={'seq':40,'kind':'inference.error','owner':'amateur','data':{
+  'backend':'local','reason':'inference_error','transient':True,'retrying':True,'failures':1}}
+ t2={'seq':41,'kind':'inference.error','owner':'amateur','data':{
+  'backend':'local','reason':'inference_error','transient':True,'retrying':True,'failures':2}}
+ # Sustained transient retry loop (failures >= 3) alerts.
+ t3={'seq':42,'kind':'inference.error','owner':'amateur','data':{
+  'backend':'local','reason':'inference_error','transient':True,'retrying':False,'failures':3}}
+ # Any non-transient refusal alerts immediately on failure 1 regardless of wording.
+ nt={'seq':43,'kind':'inference.error','owner':'other','data':{
+  'backend':'local','reason':'invalid_request','transient':False,'retrying':False,'failures':1}}
+ with patch.object(agent,'emit') as emit:
+  agent.handle_runtime_event(t1)
+  agent.handle_runtime_event(t2)
+  emit.assert_not_called()
+  agent.handle_runtime_event(t3)
+  assert emit.call_count == 1
+  assert emit.call_args.args[1] == 'amateur'
+  assert emit.call_args.args[4]['kind'] == 'inference.error'
+  agent.handle_runtime_event(nt)
+  assert emit.call_count == 2
+  assert emit.call_args.args[1] == 'other'
+  assert emit.call_args.args[4]['reason'] == 'invalid_request'
+ assert agent._state['runtime_cursor'] == 43

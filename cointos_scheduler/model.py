@@ -143,11 +143,24 @@ def without_images(body):
     return result if removed else None
 
 
-async def forward(backend, body, emit, *, image_fallback=True):
-    """Preserve framing; recover explicit unsupported-image rejection once with text errors."""
+_NO_STREAM_TOOL_LOGPROBS: set[tuple[str, str]] = set()
+
+
+async def forward(backend, body, emit, *, image_fallback=True, logprobs_fallback=True):
+    """Preserve framing; recover explicit unsupported-image or optional-logprobs rejection once."""
     target = backend['url'].rstrip('/') + '/chat/completions'
     payload = {key: value for key, value in body.items() if not key.startswith('runtime_')}
-    payload.update(backend.get('body_defaults', {}))
+    defaults = dict(backend.get('body_defaults', {}))
+    streaming_tools = bool(payload.get('stream')) and bool(payload.get('tools'))
+    if not logprobs_fallback or (
+        streaming_tools
+        and (target, backend['model']) in _NO_STREAM_TOOL_LOGPROBS
+        and 'logprobs' not in body
+        and 'top_logprobs' not in body
+    ):
+        defaults.pop('logprobs', None)
+        defaults.pop('top_logprobs', None)
+    payload.update(defaults)
     payload['model'] = backend['model']
     prefix = body.get('runtime_prefix_messages')
     if backend.get('message_prefix_field') and type(prefix) is int and 0 < prefix < len(payload['messages']):
@@ -166,12 +179,23 @@ async def forward(backend, body, emit, *, image_fallback=True):
                 except Exception:
                     err_json = raw.decode(errors='replace')
                 reason = extract_error_message(err_json).lower()
+                if (
+                    logprobs_fallback
+                    and response.status == 400
+                    and 'logprobs' in reason
+                    and 'logprobs' not in body
+                    and 'top_logprobs' not in body
+                    and ('logprobs' in payload or 'top_logprobs' in payload)
+                ):
+                    if streaming_tools:
+                        _NO_STREAM_TOOL_LOGPROBS.add((target, backend['model']))
+                    return await forward(backend, body, emit, image_fallback=image_fallback, logprobs_fallback=False)
                 if image_fallback and response.status == 400 and any(term in reason for term in (
                         'model does not support image input',
                         'image input requires a matching --mmproj')):
                     sanitized = without_images(body)
                     if sanitized is not None:
-                        return await forward(backend, sanitized, emit, image_fallback=False)
+                        return await forward(backend, sanitized, emit, image_fallback=False, logprobs_fallback=logprobs_fallback)
                 if is_context_error(err_json, response.status):
                     msg = extract_error_message(err_json)
                     raise ContextLengthExceededError(msg, err_json)

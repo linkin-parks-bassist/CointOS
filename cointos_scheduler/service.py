@@ -1515,8 +1515,11 @@ async def inference(request, service):
                         retry_at=time.time() + delay,
                     )
                     store.put(db, 'inference', ident, record)
+                    from . import inference_health as _inference_health
                     store.emit(db, instance['id'], 'inference.error', {
                         'id': ident,
+                        'backend': instance['backend'],
+                        'reason': _inference_health.category(error),
                         'attempt': attempt,
                         'failures': failures,
                         'error': str(error) if privacy.diagnostics(instance) else type(error).__name__,
@@ -1540,9 +1543,15 @@ async def inference(request, service):
                 )
                 if not response.prepared:
                     headers = {'Retry-After': str(max(1, int(round(delay))))} if transient else None
+                    # If a client ignores retryable=false and keeps replaying a
+                    # non-transient refusal, escalate to HTTP 400 to stop the loop.
+                    status_code = 400 if (not transient and failures >= 3) else 502
+                    err_body = {'message': err_message, 'retryable': transient, **({'retry_after': delay} if transient else {})}
+                    if status_code == 400:
+                        err_body.update(type='invalid_request_error', code='provider.invalid-request')
                     return web.json_response(
-                        {'error': {'message': err_message, 'retryable': transient, **({'retry_after': delay} if transient else {})}},
-                        status=502,
+                        {'error': err_body},
+                        status=status_code,
                         headers=headers,
                     )
                 if body.get('stream'):
