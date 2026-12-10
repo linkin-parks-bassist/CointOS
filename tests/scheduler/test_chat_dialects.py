@@ -297,6 +297,10 @@ class ChatDialectTests(unittest.TestCase):
         ])
 
     def test_real_qwen4_text_codec_when_available(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        from cointos_scheduler import native_http
+
         serve_dir = Path("/home/david/Projects/qwen4-serve-control-backend/serve")
         gguf = Path("/home/david/.cache/cointos-speed/models/Qwen4-35B-A3B-Q4_K_M.gguf")
         if not (serve_dir.is_dir() and gguf.is_file()):
@@ -310,10 +314,48 @@ class ChatDialectTests(unittest.TestCase):
         codec = TextCodec(gguf)
         rendered = codec.render(messages=[{"role": "user", "content": "hi"}])
         prompt = rendered["prompt"] if isinstance(rendered, dict) else rendered
-        r = chat.reader({"reasoning_budget": 32}, prompt, codec.tokenize_text)
-        self.assertTrue(r["thinking"])
-        self.assertEqual(r["think_close_marker"], "</think")
-        self.assertEqual(len(codec.tokenize_text("</think")), 1)
+
+        # Verify ordinary data tokenization keeps '</think>' as multi-piece data,
+        # while allow_special=True resolves its single protocol special token.
+        self.assertTrue(prompt.endswith("<|im_start|>assistant\n<think>"))
+        self.assertGreater(len(codec.tokenize_text("</think>", allow_special=False)), 1)
+        special_ids = codec.tokenize_text("</think>", allow_special=True)
+        self.assertEqual(len(special_ids), 1)
+
+        class RealCodecHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length))
+                allow_special = body.get("allow_special", body.get("add_special", False))
+                tokens = codec.tokenize_text(body["content"], allow_special=allow_special)
+                raw = json.dumps({"tokens": tokens}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = HTTPServer(("127.0.0.1", 0), RealCodecHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            cfg = {"url": f"http://127.0.0.1:{port}"}
+            def http_tokenize(text, *, allow_special=False):
+                return native_http.call(
+                    cfg, "tokenize", text=text,
+                    **({"allow_special": True} if allow_special else {}),
+                )["tokens"]
+            r = chat.reader({"reasoning_budget": 32}, prompt, http_tokenize)
+            self.assertTrue(r["thinking"])
+            self.assertEqual(r["think_close_marker"], "</think>")
+            self.assertEqual(r["think_end"], special_ids[0])
+            self.assertEqual(r["think_close"], codec.tokenize_text("\n</think>\n\n", allow_special=True))
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
