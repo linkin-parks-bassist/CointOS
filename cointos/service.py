@@ -2340,6 +2340,12 @@ async def _tool(service, actor, name, body):
                     if not sandbox.peer_allowed(target_station['sandbox'], sender) and not disclosure.public_contact_reply(db, sender, resolved_to, body.get('reply_to')):
                         raise ValueError('recipient is unavailable')
             if resolved_to == 'user':
+                if actor.get('ephemeral'):
+                    parent_ref = identity['id'] if identity else 'your parent identity'
+                    raise ValueError(
+                        f'ephemeral jobs cannot send_message to "user" directly; '
+                        f'send_message to your parent ({parent_ref}) or call complete_job instead'
+                    )
                 stream = 'user.messages'
             elif resolved_to.startswith('mailbox:'):
                 mailbox = resolved_to[8:]

@@ -35,8 +35,9 @@ class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
             })
         self.actor = {'execution': 'exec_1', 'identity': 'coin', 'ephemeral': False}
 
-    async def _fake_runtime(self, _svc, _path, _body=None):
-        return {'instance': {'id': 'exec_1', 'state': 'running'}, 'phase': 'running', 'revision': 1, 'requests': []}
+    async def _fake_runtime(self, _svc, path, _body=None):
+        ident = path.split('/')[1] if path.startswith('instances/') else 'exec_1'
+        return {'instance': {'id': ident, 'state': 'running'}, 'phase': 'running', 'revision': 1, 'requests': []}
 
     def _publish_tg(self, message_id, *, at=1000.0, route='bound', kind='telegram.message'):
         return service.publish(self.svc, {
@@ -135,6 +136,23 @@ class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res['already_handled'], [])
         self.assertIsNone(res['sent'])
         self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=5000.0), [])
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            user_msgs = [e for e in dbs.events(db) if e['stream'] == 'user.messages']
+        self.assertEqual(user_msgs, [])
+
+    async def test_ephemeral_send_message_to_user_is_refused(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'ephemera', 'job_child_1', {
+                'id': 'job_child_1', 'parent': 'coin', 'origin': 'job_child_1',
+                'station': 'st', 'state': 'running', 'options': {'agent_tools': ['*']},
+            })
+            dbs.put(db, 'actors', 'job_child_1', {
+                'execution': 'job_child_1', 'identity': 'coin', 'ephemeral': True,
+            })
+        child_actor = {'execution': 'job_child_1', 'identity': 'coin', 'ephemeral': True}
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            with self.assertRaisesRegex(ValueError, r'ephemeral jobs cannot send_message to "user".*coin.*complete_job'):
+                await service.tool(self.svc, child_actor, 'send_message', {'to': 'user', 'text': 'hello david'})
         with contextlib.closing(dbs.connect(self.root)) as db:
             user_msgs = [e for e in dbs.events(db) if e['stream'] == 'user.messages']
         self.assertEqual(user_msgs, [])
