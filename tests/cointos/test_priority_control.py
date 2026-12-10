@@ -1,0 +1,116 @@
+"""Tests for runtime priority/weight visibility and switchable set_priority control."""
+import tempfile
+import unittest
+from unittest import mock
+from cointos import service, storage as dbs
+
+
+class PriorityControlTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = dbs.initialize(self.temp.name)
+        self.svc = {'root': self.root, 'config': {'allow_agent_priority_control': True}}
+        self.runtime_instances = {
+            'exec_coin': {'id': 'exec_coin', 'state': 'running', 'priority': 0, 'weight': 1000},
+            'job_child': {'id': 'job_child', 'state': 'running', 'priority': 0, 'weight': 10},
+            'job_other': {'id': 'job_other', 'state': 'running', 'priority': 0, 'weight': 10},
+        }
+        self.config_calls = []
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'stations', 'st', {'id': 'st', 'directory': self.temp.name})
+            dbs.put(db, 'identities', 'coin', {
+                'id': 'coin', 'instance': 'exec_coin', 'state': 'active', 'station': 'st',
+                'backend': 'local', 'backend_location': 'local',
+                'definition': {'id': 'coin', 'priority': 0, 'weight': 1000},
+            })
+            dbs.put(db, 'identities', 'other', {
+                'id': 'other', 'instance': 'exec_other', 'state': 'active', 'station': 'st',
+                'backend': 'local', 'backend_location': 'local', 'definition': {'id': 'other'},
+            })
+            dbs.put(db, 'actors', 'exec_coin', {'execution': 'exec_coin', 'identity': 'coin', 'ephemeral': False})
+            dbs.put(db, 'actors', 'job_child', {'execution': 'job_child', 'identity': 'coin', 'ephemeral': True})
+            dbs.put(db, 'ephemera', 'job_child', {
+                'id': 'job_child', 'name': 'Scout', 'parent': 'coin', 'origin': 'job_child',
+                'station': 'st', 'state': 'running', 'backend': 'local',
+                'options': {'priority': 0, 'weight': 10, 'agent_tools': ['*']},
+            })
+            dbs.put(db, 'ephemera', 'job_other', {
+                'id': 'job_other', 'name': 'Foreign', 'parent': 'other', 'origin': 'job_other',
+                'station': 'st', 'state': 'running', 'backend': 'local',
+                'options': {'priority': 0, 'weight': 10, 'agent_tools': ['*']},
+            })
+        self.parent_actor = {'execution': 'exec_coin', 'identity': 'coin', 'ephemeral': False}
+        self.child_actor = {'execution': 'job_child', 'identity': 'coin', 'ephemeral': True}
+
+    async def _fake_runtime(self, _svc, path, body=None):
+        parts = path.split('/')
+        if len(parts) == 3 and parts[0] == 'instances' and parts[2] == 'status':
+            inst = self.runtime_instances[parts[1]]
+            return {'instance': dict(inst), 'phase': inst['state'], 'revision': 1, 'requests': []}
+        if len(parts) == 3 and parts[0] == 'instances' and parts[2] == 'configuration':
+            self.config_calls.append((parts[1], dict(body)))
+            self.runtime_instances[parts[1]].update(body)
+            return {'ok': True}
+        return {}
+
+    async def test_visibility_and_runtime_priority_control_for_self_and_owned_child(self):
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            info = await service.tool(self.svc, self.parent_actor, 'session_info', {})
+            self.assertEqual(info['priority'], 0)
+            self.assertEqual(info['weight'], 1000)
+            self.assertTrue(info['priority_control_enabled'])
+
+            listed = await service.tool(self.svc, self.parent_actor, 'list_ephemera', {})
+            self.assertEqual(len(listed['ephemera']), 1)
+            self.assertEqual(listed['ephemera'][0]['priority'], 0)
+            self.assertEqual(listed['ephemera'][0]['weight'], 10)
+
+            status = await service.tool(self.svc, self.parent_actor, 'ephemeral_status', {'id': 'Scout'})
+            self.assertEqual(status['priority'], 0)
+            self.assertEqual(status['weight'], 10)
+
+            # Parent updates its own child's priority and weight.
+            res = await service.tool(self.svc, self.parent_actor, 'set_priority', {
+                'id': 'Scout', 'priority': 2, 'weight': 250,
+            })
+            self.assertTrue(res['ok'])
+            self.assertEqual(res['id'], 'job_child')
+            self.assertEqual(res['priority'], 2)
+            self.assertEqual(res['weight'], 250.0)
+
+            # Parent updates its own priority.
+            res_self = await service.tool(self.svc, self.parent_actor, 'set_priority', {'priority': 5})
+            self.assertEqual(res_self['id'], 'exec_coin')
+            self.assertEqual(res_self['priority'], 5)
+
+            # Child updates its own weight.
+            res_child = await service.tool(self.svc, self.child_actor, 'set_priority', {'weight': 500})
+            self.assertEqual(res_child['id'], 'job_child')
+            self.assertEqual(res_child['weight'], 500.0)
+
+            # Visibility reflects updated runtime values.
+            status2 = await service.tool(self.svc, self.parent_actor, 'ephemeral_status', {'id': 'job_child'})
+            self.assertEqual(status2['priority'], 2)
+            self.assertEqual(status2['weight'], 500.0)
+
+            # Cannot touch another identity's child.
+            with self.assertRaises(ValueError):
+                await service.tool(self.svc, self.parent_actor, 'set_priority', {'id': 'job_other', 'priority': 1})
+
+    async def test_operator_switch_disables_set_priority_and_hides_from_catalog(self):
+        self.svc['config']['allow_agent_priority_control'] = False
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            info = await service.tool(self.svc, self.parent_actor, 'session_info', {})
+            self.assertFalse(info['priority_control_enabled'])
+            self.assertEqual(info['weight'], 1000)
+
+            catalog = await service.tool(self.svc, self.parent_actor, 'catalog', {})
+            self.assertNotIn('set_priority', {item['name'] for item in catalog})
+
+            with self.assertRaisesRegex(ValueError, 'not granted|disabled'):
+                await service.tool(self.svc, self.parent_actor, 'set_priority', {'priority': 3})
+
+
+if __name__ == '__main__':
+    unittest.main()

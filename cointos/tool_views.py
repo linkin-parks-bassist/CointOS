@@ -15,6 +15,13 @@ def job(record, observed=None, *, requested=None, subscriptions=None, controls=N
     for key in ('name','title','parent','parent_job','request','backend','station','admission','held','completion','parent_knowledge','notify_parent','include_history','error'):
         if key in record and (record[key] is None or type(record[key]) in (str,int,float,bool)):
             view[key]=record[key]
+    options = record.get('options') if isinstance(record.get('options'), dict) else {}
+    priority = instance.get('priority', options.get('priority', 0))
+    weight = instance.get('weight', options.get('weight', 1))
+    if type(priority) is int:
+        view['priority'] = priority
+    if isinstance(weight, (int, float)) and not isinstance(weight, bool):
+        view['weight'] = weight
     if record.get('parent_job'):
         view['parent']=record['parent_job']
     for key in ('last_error','configuration_error'):

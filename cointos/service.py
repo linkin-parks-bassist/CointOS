@@ -5,6 +5,7 @@ import fcntl
 import hmac
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -2052,6 +2053,8 @@ async def _tool(service, actor, name, body):
             return not actor['ephemeral']
         if tool_name == 'complete_job':
             return can_complete
+        if tool_name == 'set_priority' and not bool((service.get('config') or {}).get('allow_agent_priority_control', True)):
+            return False
         if tool_name in ('send_message', 'inbox', 'list_identities'):
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 if disclosure.public_contacts(db):
@@ -2403,10 +2406,73 @@ async def _tool(service, actor, name, body):
                     if ('*' in identity['publish'] or stream['id'] in identity['publish'])
                     and spawning.provider_permitted(location, provider, spawning.effective_allowed_providers(stream))]
     if name == 'session_info':
+        inst = (observed.get('instance') or {}) if isinstance(observed, dict) else {}
+        if actor['ephemeral']:
+            opts = (ephemeral.get('options') or {}) if isinstance(ephemeral, dict) else {}
+            eff_priority = inst.get('priority', opts.get('priority', 0))
+            eff_weight = inst.get('weight', opts.get('weight', 1))
+        else:
+            eff_priority = inst.get('priority', identity['definition'].get('priority', 0))
+            eff_weight = inst.get('weight', priorities.identity(service['config'], identity['definition']))
         return {
             'id': sender, 'identity': identity['id'], 'ephemeral': bool(actor['ephemeral']),
             'station': binding.get('directory'),
+            'priority': eff_priority,
+            'weight': eff_weight,
+            'priority_control_enabled': bool((service.get('config') or {}).get('allow_agent_priority_control', True)),
         }
+    if name == 'set_priority':
+        if not bool((service.get('config') or {}).get('allow_agent_priority_control', True)):
+            raise ValueError('agent priority control is disabled by operator configuration')
+        updates = {}
+        if 'priority' in body and body['priority'] is not None:
+            if type(body['priority']) is not int:
+                raise ValueError('priority must be an integer')
+            updates['priority'] = body['priority']
+        if 'weight' in body and body['weight'] is not None:
+            w = body['weight']
+            if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0:
+                raise ValueError('weight must be a positive finite number')
+            updates['weight'] = float(w)
+        if not updates:
+            raise ValueError('set_priority requires priority and/or weight')
+        target_child = None
+        if body.get('id'):
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                child = _resolve_ephemeral(db, body['id'], actor=actor)
+                target_child = lifecycle.current_job(db, child)
+            if target_child.get('driver') == 'external':
+                raise ValueError('external interactive sessions do not support runtime priority control')
+            target_exec = target_child['id']
+        else:
+            target_exec = actor['execution']
+        await runtime(service, 'instances/' + target_exec + '/configuration', updates)
+        with dbs.transaction(service['root']) as db:
+            if target_child is not None:
+                rec = dbs.require(db, 'ephemera', target_exec)
+                opts = dict(rec.get('options') or {})
+                opts.update(updates)
+                rec['options'] = opts
+                dbs.put(db, 'ephemera', target_exec, rec)
+                eff_priority = opts.get('priority', 0)
+                eff_weight = opts.get('weight', 1)
+            elif actor['ephemeral']:
+                rec = dbs.require(db, 'ephemera', target_exec)
+                opts = dict(rec.get('options') or {})
+                opts.update(updates)
+                rec['options'] = opts
+                dbs.put(db, 'ephemera', target_exec, rec)
+                eff_priority = opts.get('priority', 0)
+                eff_weight = opts.get('weight', 1)
+            else:
+                rec = dbs.require(db, 'identities', identity['id'])
+                defn = dict(rec.get('definition') or {})
+                defn.update(updates)
+                rec['definition'] = defn
+                dbs.put(db, 'identities', identity['id'], rec)
+                eff_priority = defn.get('priority', 0)
+                eff_weight = defn.get('weight', priorities.identity(service['config'], defn))
+        return {'ok': True, 'id': target_exec, 'priority': eff_priority, 'weight': eff_weight}
     if name == 'list_identities':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             public_contacts = disclosure.public_contacts(db)
