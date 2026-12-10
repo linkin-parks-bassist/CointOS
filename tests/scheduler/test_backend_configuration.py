@@ -73,6 +73,36 @@ class BackendConfiguration(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('configuration_error',current)
                 self.assertFalse(any(e['kind']=='instance.configuration_error' for e in store.events(db,'dormant')))
 
+    async def test_changed_backend_is_a_refresh_not_a_configuration_fault(self):
+        """A planned model/backend edit must not raise a failure lifecycle fact."""
+        with tempfile.TemporaryDirectory() as directory:
+            config = {'backends': {'local': {'mode':'request','location':'local','model':'old','url':'http://127.0.0.1:1/v1'}}}
+            svc = service.application(Path(directory)/'state', config, 'http://127.0.0.1:1')['service']
+            with patch.object(service, 'ensure_worker'):
+                service.create(svc, {'id':'live','backend':'local','station':{'directory':directory,'tools':[],'local_only':True}})
+            with contextlib.closing(store.connect(svc['root'])) as db:
+                inst = store.require(db,'instances','live')
+            svc['config']['backends']['local']['model'] = 'new'
+            with patch.object(service,'process_alive',return_value=False):
+                await service.reconcile_backend(svc, inst)
+            with contextlib.closing(store.connect(svc['root'])) as db:
+                kinds = [e['kind'] for e in store.events(db,'live')]
+                self.assertIn('instance.configuration_refresh', kinds)
+                self.assertNotIn('instance.configuration_error', kinds)
+                self.assertIn('instance.configuration_restored', kinds)
+                self.assertNotIn('configuration_error', store.require(db,'instances','live'))
+            # A real unsafe backend still emits the error kind.
+            svc['config']['backends'].pop('local')
+            with contextlib.closing(store.connect(svc['root'])) as db:
+                inst = store.require(db,'instances','live')
+            with patch.object(service,'process_alive',return_value=False):
+                await service.reconcile_backend(svc, inst)
+            with contextlib.closing(store.connect(svc['root'])) as db:
+                kinds = [e['kind'] for e in store.events(db,'live')]
+                self.assertIn('instance.configuration_error', kinds)
+                self.assertEqual(store.require(db,'instances','live')['configuration_error'],
+                                 'configured backend is unavailable')
+
     async def test_changed_backend_reaps_old_worker_before_releasing_gate(self):
         from unittest.mock import MagicMock
         with tempfile.TemporaryDirectory() as directory:

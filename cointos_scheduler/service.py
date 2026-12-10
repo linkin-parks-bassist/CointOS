@@ -1986,7 +1986,13 @@ def _prepare_backend_refresh(service, ident):
         if instance.get('configuration_error') != reason:
             instance['configuration_error'] = reason
             store.put(db, 'instances', ident, instance)
-            store.emit(db, ident, 'instance.configuration_error', {'error': reason})
+            # A compatible backend edit only gates new inference until the old
+            # runner is reaped; it is not a configuration fault. Emitting
+            # instance.configuration_error here made every live instance look
+            # like a recovery failure during a planned backend or model change.
+            store.emit(db, ident,
+                       'instance.configuration_error' if fault else 'instance.configuration_refresh',
+                       {'error': reason})
     return instance,fault,backend,changed
 
 
