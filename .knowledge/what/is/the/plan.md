@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T15:05:16+00:00"
+revised_at: "2026-12-10T23:43:04+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -35,11 +35,11 @@ Complete privileged installation and live verification of the root-owned health 
 
 Verify the remaining clean-break rename paths on the next live session: confirm Codex spawns `cointos.codex_mcp` and a fresh ephemeral runs under `cointos_scheduler.worker`.
 
-Add bounded liveness recovery for a live-but-unresponsive native OpenCode server while preserving sessions and user holds, and add automatic idle reaping (stop, preserving transcripts and state) for `completion:explicit` ephemera that finish turns without calling completion so they do not accumulate RAM and `inotify` instances.
+Add automatic idle reaping (stop, preserving transcripts and state) for `completion:explicit` ephemera that finish turns without calling completion so they do not accumulate RAM and `inotify` instances.
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 
-Qualify representative long-context decode with matched prompts and chunk sizes. Measure speculative round duration, tokens committed per round, prefill and scheduler overhead. Qualify sustained hosted-provider reliability and semantic triggers. Desktop verification remains deferred under the no-computer-use instruction.
+Qualify long-context decode and optional MTP/VMM on [[what/is/the/current/qwen4/native/deployment.md]], measuring round time, committed tokens, prefill and scheduler overhead. Qualify hosted reliability and semantic triggers; desktop checks remain deferred.
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
 
