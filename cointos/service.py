@@ -3401,6 +3401,44 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
     return attempted, failed, respawn_succeeded
 
 
+def _should_nudge_idle_ephemeral(service, ephemeral, observed, request, now):
+    if ephemeral.get('completion') != 'explicit' or ephemeral.get('completion_nudge_sent'):
+        return False
+    if ephemeral.get('condition') or ephemeral.get('start_waiting'):
+        return False
+    if observed.get('phase') != 'idle':
+        return False
+    delay = service.get('config', {}).get('ephemeral_idle_nudge_seconds', 15.0)
+    if delay is None:
+        return False
+    if not isinstance(request, dict) or request.get('state') != 'complete':
+        return False
+    completed_at = request.get('completed_at')
+    if not isinstance(completed_at, (int, float)) or isinstance(completed_at, bool):
+        return False
+    return (now - float(completed_at)) >= float(delay)
+
+
+async def _nudge_idle_ephemeral(service, ephemeral):
+    parent_ref = ephemeral.get('parent_job') or ephemeral.get('parent') or 'your parent'
+    nudge = {
+        'id': 'complete_nudge_' + ephemeral['id'],
+        'mode': 'inject',
+        'text': (
+            'Your turn ended idle without calling complete_job or wait_for_events. '
+            'Prose replies are not delivered to your parent (' + parent_ref + ') and do not finish this job. '
+            'If your task is done, call tools.cointos.complete_job({result: "<your verified answer>"}) inside execute now. '
+            'If you are waiting for an event or parent reply, call tools.cointos.wait_for_events(...) instead.'
+        ),
+    }
+    await runtime(service, 'instances/' + ephemeral['id'] + '/inputs', nudge)
+    with dbs.transaction(service['root']) as db:
+        current = dbs.get(db, 'ephemera', ephemeral['id'])
+        if current is not None:
+            current['completion_nudge_sent'] = True
+            dbs.put(db, 'ephemera', current['id'], current)
+
+
 async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respect_backoff=False, raise_on_observation_error=False):
     service.pop('delivery_retry_at', None)
     if service.get('runtime_synced') is False:
@@ -3468,6 +3506,9 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
             request=next((item for item in observed['requests'] if item['id']==ephemeral['request']),None)
             phase=observed['phase']
             prior=obs_by_id.get(ephemeral['id'])
+            if _should_nudge_idle_ephemeral(service, ephemeral, observed, request, time.time()):
+                await _nudge_idle_ephemeral(service, ephemeral)
+                continue
             if prior and prior['phase']==phase:
                 if ephemeral['id'] in err_ids:
                     with dbs.transaction(service['root']) as db:db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(ephemeral['id'],))
