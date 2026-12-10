@@ -1,0 +1,253 @@
+"""Regression tests for shared chat reader/dialect support (Halogen/Qwen3.8 and Qwen4 bare tags)."""
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+from cointos_scheduler import chat, control_socket
+
+
+def _qwen4_tokenize(text: str) -> list[int]:
+    """Model-specific tokenizer where bare '<think' and '</think' are single special tokens."""
+    tokens = []
+    i = 0
+    specials = {"<think": 151667, "</think": 151668, "\n": 198, ">": 29}
+    while i < len(text):
+        matched = False
+        for tok, tid in specials.items():
+            if text.startswith(tok, i):
+                tokens.append(tid)
+                i += len(tok)
+                matched = True
+                break
+        if not matched:
+            tokens.append(1000 + ord(text[i]))
+            i += 1
+    return tokens
+
+
+def _qwen38_tokenize(text: str) -> list[int]:
+    """Legacy Halogen/Qwen3.8 tokenizer where '<think>' and '</think>' are single special tokens."""
+    tokens = []
+    i = 0
+    specials = {"<think>": 151667, "</think>": 151668, "\n": 198}
+    while i < len(text):
+        matched = False
+        for tok, tid in specials.items():
+            if text.startswith(tok, i):
+                tokens.append(tid)
+                i += len(tok)
+                matched = True
+                break
+        if not matched:
+            tokens.append(1000 + ord(text[i]))
+            i += 1
+    return tokens
+
+
+class ChatDialectTests(unittest.TestCase):
+    def test_qwen38_legacy_angle_bracket_dialect_preserved(self):
+        prompt = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>\n"
+        r = chat.reader({"reasoning_budget": 100}, prompt, _qwen38_tokenize)
+        self.assertTrue(r["thinking"])
+        self.assertEqual(r["think_close_marker"], "</think>")
+        self.assertEqual(r["think_end"], 151668)
+        self.assertEqual(r["think_close_text"], "\n</think>\n\n")
+        self.assertEqual(r["think_close"], _qwen38_tokenize("\n</think>\n\n"))
+
+        p1 = chat.read(r, "plan</thi", final=False)
+        self.assertEqual((p1["reasoning"], p1["content"], p1["phase"]), ("plan", "", "reasoning"))
+        p2 = chat.read(r, "plan</think>\n\nanswer", final=True)
+        self.assertEqual((p2["reasoning"], p2["content"], p2["phase"]), ("plan", "answer", "writing"))
+
+    def test_qwen4_bare_dialect_split_close_optional_angle_and_markdown_quote(self):
+        prompt = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think"
+        r = chat.reader({"reasoning_budget": 64}, prompt, _qwen4_tokenize)
+        self.assertTrue(r["thinking"])
+        self.assertEqual(r["think_close_marker"], "</think")
+        self.assertEqual(r["think_end"], 151668)
+        self.assertEqual(r["think_close_text"], "\n</think\n\n")
+        self.assertEqual(r["think_close"], _qwen4_tokenize("\n</think\n\n"))
+
+        # Split marker withheld while reasoning.
+        s1 = chat.read(r, "step 1</thi", final=False)
+        self.assertEqual((s1["reasoning"], s1["content"], s1["phase"]), ("step 1", "", "reasoning"))
+        # Bare close with no angle yet -> content empty, phase writing.
+        s2 = chat.read(r, "step 1</think", final=False)
+        self.assertEqual((s2["reasoning"], s2["content"], s2["phase"]), ("step 1", "", "writing"))
+        # Optional trailing '>' consumed, while later Markdown blockquote '>' is preserved.
+        s3 = chat.read(r, "step 1</think>\n> quoted line", final=True)
+        self.assertEqual((s3["reasoning"], s3["content"], s3["phase"]), ("step 1", "> quoted line", "writing"))
+        # Without optional trailing '>', Markdown blockquote '>' after newline is NOT stripped.
+        s4 = chat.read(r, "step 1</think\n> quoted line", final=True)
+        self.assertEqual((s4["reasoning"], s4["content"], s4["phase"]), ("step 1", "> quoted line", "writing"))
+
+    def test_reasoning_off_and_resumed_assistant_for_both_dialects(self):
+        # Reasoning off (bare Qwen4 and legacy Qwen3.8).
+        off_q4 = chat.reader({}, "<|im_start|>assistant\n<think</think", _qwen4_tokenize)
+        self.assertFalse(off_q4["thinking"])
+        off_q38 = chat.reader({}, "<|im_start|>assistant\n<think>\n\n</think>\n\n", _qwen38_tokenize)
+        self.assertFalse(off_q38["thinking"])
+
+        # Resumed assistant mid-reasoning computes reasoning_used accurately.
+        resumed_q4 = chat.reader(
+            {"reasoning_budget": 50},
+            "<|im_start|>assistant\n<thinkalready",
+            _qwen4_tokenize,
+        )
+        self.assertTrue(resumed_q4["thinking"])
+        self.assertEqual(resumed_q4["reasoning_used"], len("already"))
+
+    def test_typed_xml_tools_ignored_inside_reasoning_and_parsed_outside(self):
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "ping",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "flag": {"type": "boolean"},
+                        "count": {"type": "integer"},
+                        "label": {"type": "string"},
+                    },
+                },
+            },
+        }]
+        r = chat.reader({"tools": tools}, "<|im_start|>assistant\n<think", _qwen4_tokenize)
+        # Tool call XML inside reasoning stays reasoning text and emits no tool_calls.
+        inside = (
+            "considering <tool_call>\n<function=ping>\n<parameter=flag>\ntrue\n</parameter>\n"
+            "</function>\n</tool_call> first</think>\nfinal text"
+        )
+        p_in = chat.read(r, inside, final=True)
+        self.assertEqual(p_in["tool_calls"], [])
+        self.assertIn("<tool_call>", p_in["reasoning"])
+        self.assertEqual(p_in["content"], "final text")
+
+        # Tool call XML outside reasoning parses typed parameters.
+        outside = (
+            "done thinking</think>\nCalling tool\n<tool_call>\n<function=ping>\n"
+            "<parameter=flag>\nTrue\n</parameter>\n<parameter=count>\n3\n</parameter>\n"
+            "<parameter=label>\n123\n</parameter>\n</function>\n</tool_call>"
+        )
+        p_out = chat.read(r, outside, final=True)
+        self.assertEqual(p_out["reasoning"], "done thinking")
+        self.assertEqual(p_out["content"], "Calling tool")
+        self.assertEqual(len(p_out["tool_calls"]), 1)
+        args = json.loads(p_out["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args, {"flag": True, "count": 3, "label": "123"})
+
+    def test_reasoning_budget_rejects_tokenizer_without_single_close_token(self):
+        with self.assertRaises(ValueError):
+            chat.reader(
+                {"reasoning_budget": 16},
+                "<|im_start|>assistant\n<think",
+                lambda s: [1, 2],  # never a single token
+            )
+
+    def test_control_socket_step_streams_qwen4_bare_dialect_monotonically(self):
+        prompt = "<|im_start|>user\nping<|im_end|>\n<|im_start|>assistant\n<think"
+        prompt_tokens = _qwen4_tokenize(prompt)
+        stream_pieces = [
+            "think ",
+            "hard</thi",
+            "nk",
+            ">\n> quote\n<tool_call>\n<function=ping>\n<parameter=flag>\ntrue\n</parameter>\n</function>\n</tool_call>",
+        ]
+        piece_tokens = {i + 1: piece for i, piece in enumerate(stream_pieces)}
+        held_tokens: list[int] = []
+        step_idx = 0
+
+        def fake_call(_cfg, action, **kwargs):
+            nonlocal held_tokens, step_idx
+            if action == "info":
+                return {"identity": "qwen4-fixture", "resident_switch": True, "owners": []}
+            if action == "render":
+                return {"prompt": prompt, "tokens": list(prompt_tokens)}
+            if action == "tokenize":
+                return {"tokens": _qwen4_tokenize(kwargs["text"])}
+            if action == "select":
+                return {"tokens": list(held_tokens)}
+            if action == "release_residents":
+                held_tokens = []
+                return {}
+            if action == "prefill":
+                held_tokens = list(kwargs["tokens"])
+                return {"prefill_seconds": 0.01, "prefill_tokens": len(held_tokens)}
+            if action == "think":
+                step_idx += 1
+                tok = step_idx
+                held_tokens.append(tok)
+                return {
+                    "tokens": [tok],
+                    "held": len(held_tokens),
+                    "done": step_idx == len(stream_pieces),
+                    "generation_seconds": 0.01,
+                }
+            if action == "text":
+                return {"content": "".join(piece_tokens[t] for t in kwargs["tokens"])}
+            raise AssertionError(f"unexpected action {action}")
+
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "ping",
+                "parameters": {"type": "object", "properties": {"flag": {"type": "boolean"}}},
+            },
+        }]
+        body = {"messages": [{"role": "user", "content": "ping"}], "tools": tools, "stream": True}
+        cfg = {"namespace": "fixture", "model": "Qwen4-35B-A3B-Q4_K_M", "chunk_tokens": 4, "snapshots": False}
+        state = None
+        reasoning_deltas = []
+        content_deltas = []
+        tool_calls = []
+
+        with patch.object(control_socket, "call", side_effect=fake_call):
+            for _ in range(10):
+                res = control_socket.step(cfg, "owner1", body, state)
+                state = res["state"]
+                for raw in res["chunks"]:
+                    payload = raw.strip()
+                    if payload.startswith("data: "):
+                        payload = payload[6:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    chunk = json.loads(payload)
+                    delta = chunk["choices"][0]["delta"]
+                    if delta.get("reasoning_content"):
+                        reasoning_deltas.append(delta["reasoning_content"])
+                    if delta.get("content"):
+                        content_deltas.append(delta["content"])
+                    if delta.get("tool_calls"):
+                        tool_calls.extend(delta["tool_calls"])
+                if res["done"]:
+                    break
+
+        self.assertEqual("".join(reasoning_deltas), "think hard")
+        self.assertEqual("".join(content_deltas), "> quote")
+        self.assertEqual(len(tool_calls), 1)
+        self.assertEqual(json.loads(tool_calls[0]["function"]["arguments"]), {"flag": True})
+
+    def test_real_qwen4_text_codec_when_available(self):
+        serve_dir = Path("/home/david/Projects/qwen4-serve-control-backend/serve")
+        gguf = Path("/home/david/.cache/cointos-speed/models/Qwen4-35B-A3B-Q4_K_M.gguf")
+        if not (serve_dir.is_dir() and gguf.is_file()):
+            self.skipTest("qwen4serve or GGUF not present")
+        try:
+            import tiktoken  # noqa: F401
+        except ImportError:
+            self.skipTest("tiktoken not installed in this venv")
+        sys.path.insert(0, str(serve_dir))
+        from qwen4serve.text import TextCodec
+        codec = TextCodec(gguf)
+        rendered = codec.render(messages=[{"role": "user", "content": "hi"}])
+        prompt = rendered["prompt"] if isinstance(rendered, dict) else rendered
+        r = chat.reader({"reasoning_budget": 32}, prompt, codec.tokenize_text)
+        self.assertTrue(r["thinking"])
+        self.assertEqual(r["think_close_marker"], "</think")
+        self.assertEqual(len(codec.tokenize_text("</think")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

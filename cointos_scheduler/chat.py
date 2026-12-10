@@ -34,31 +34,54 @@ def prepare(conversation: dict) -> dict:
 def reader(conversation: dict, text: str, tokenize) -> dict:
     # A resumed assistant may already contain part of its reasoning. Detect
     # the opening of the current assistant, rather than requiring an empty
-    # think block at the very end of the prompt.
-    opening = "<think>\n"
+    # think block at the very end of the prompt. Supports both angle-bracket
+    # (<think>\n / </think>) and bare Qwen4 (<think / </think) dialects.
     assistant = text.rsplit("<|im_start|>assistant\n", 1)[-1]
-    reader = {"thinking": assistant.startswith(opening) and "</think>" not in assistant,
+    if assistant.startswith("<think>"):
+        opening = "<think>\n" if assistant.startswith("<think>\n") else "<think>"
+        close_marker = "</think>"
+        thinking = "</think>" not in assistant
+    elif assistant.startswith("<think"):
+        opening = "<think\n" if assistant.startswith("<think\n") else "<think"
+        close_marker = "</think"
+        thinking = "</think" not in assistant
+    else:
+        opening = "<think>\n"
+        close_marker = "</think>"
+        thinking = False
+    reader = {"thinking": thinking, "think_close_marker": close_marker,
               "tools": conversation.get("tools") or []}
     if reader["thinking"] and conversation.get("reasoning_budget") is not None:
         # Resolve model-specific tokens; never assume another tokenizer's special IDs.
-        marker = tokenize("</think>")
-        if len(marker) != 1:
+        candidates = (close_marker, "</think>" if close_marker == "</think" else "</think")
+        resolved_close = None
+        marker = None
+        for candidate in candidates:
+            ids = tokenize(candidate)
+            if len(ids) == 1:
+                resolved_close = candidate
+                marker = ids
+                break
+        if marker is None:
             raise ValueError("Reasoning budgets require a single closing-think special token")
+        close_text = f"\n{resolved_close}\n\n"
         reader.update(reasoning_budget=conversation["reasoning_budget"], think_end=marker[0],
-                      think_close=tokenize("\n</think>\n\n"), think_close_text="\n</think>\n\n")
+                      think_close=tokenize(close_text), think_close_text=close_text)
         if assistant != opening:
             reader["reasoning_used"] = max(0, len(tokenize(assistant)) - len(tokenize(opening)))
     return reader
 
 
-MARKERS = ("</think>", "<tool_call>")
+MARKERS = ("</think>", "</think", "<tool_call>")
 END_OF_TURN = ("<|im_end|>", "<|endoftext|>")  # the model's end-of-turn tokens: the format, not the message
 
 
-def _withhold(text: str) -> str:
+def _withhold(text: str, markers=MARKERS) -> str:
     """Drop a trailing partial marker, which the next tokens may complete."""
-    for cut in range(min(len(text), max(map(len, MARKERS)) - 1), 0, -1):
-        if any(marker.startswith(text[-cut:]) for marker in MARKERS):
+    if not markers:
+        return text
+    for cut in range(min(len(text), max(map(len, markers)) - 1), 0, -1):
+        if any(marker.startswith(text[-cut:]) for marker in markers):
             return text[:-cut]
     return text
 
@@ -81,17 +104,22 @@ def read(reader: dict, text: str, final: bool) -> dict:
         text = text.rstrip("\ufffd")  # a UTF-8 fragment must not be streamed as irreversible replacement text
     for end in END_OF_TURN:
         text = text.removesuffix(end)
+    close_marker = reader.get("think_close_marker", "</think>")
     reasoning, rest = "", text
+    closed = False
     if reader["thinking"]:
-        if "</think>" in text:
-            reasoning, rest = text.split("</think>", 1)
+        if close_marker in text:
+            closed = True
+            reasoning, rest = text.split(close_marker, 1)
+            if close_marker == "</think" and rest.startswith(">"):
+                rest = rest[1:]
             rest = rest.lstrip("\n")
         else:
-            reasoning, rest = (text if final else _withhold(text)), ""
+            reasoning, rest = (text if final else _withhold(text, (close_marker,))), ""
     content, calling, calls = rest.partition("<tool_call>") if reader.get("allow_tools", True) else (rest, "", "")
     if not final and not calling:
-        content = _withhold(content)
-    phase = "reasoning" if reader["thinking"] and "</think>" not in text else "writing"
+        content = _withhold(content, ("<tool_call>",))
+    phase = "reasoning" if reader["thinking"] and not closed else "writing"
     thought = {"reasoning": reasoning.strip(), "content": content.rstrip("\n") if calling else content, "tool_calls": [],
                "phase": phase}
     if final and calling:
