@@ -401,6 +401,12 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError) as ctx:
             await service.revive_ephemeral(self.app['service'],'librarian',{'id':revived['id'],'operation':'rev-blocked'})
         self.assertIn('identity hold prevents job revival',str(ctx.exception))
+        # Also verify lifecycle._ephemeral_parent_blocked matches the same contract for exhaustion respawn.
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            ident=storage.require(db,'identities','librarian')
+            self.assertTrue(lifecycle._ephemeral_parent_blocked(db,ident,revived))
+            self.assertFalse(lifecycle._ephemeral_parent_blocked(db,{**ident,'hereditary_pause':False},revived))
+            self.assertTrue(lifecycle._ephemeral_parent_blocked(db,{**ident,'state':'stopped','hereditary_pause':False},revived))
 
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()

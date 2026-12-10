@@ -180,6 +180,26 @@ async def retire(service, ident, api):
             raise
 
 
+def _ephemeral_parent_blocked(db, identity, job):
+    """Target-only pause on a persistent parent permits child continuation; hereditary/stop/delete blocks it."""
+    if identity['state'] != 'paused':
+        return identity['state'] != 'active'
+    if identity.get('hereditary_pause'):
+        return True
+    seen = set()
+    cur_id = job.get('parent_job') if isinstance(job, dict) else None
+    while cur_id and cur_id not in seen:
+        seen.add(cur_id)
+        rec = dbs.get(db, 'ephemera', cur_id)
+        if not rec:
+            break
+        cur = current_job(db, rec)
+        if cur.get('hereditary_pause'):
+            return True
+        cur_id = cur.get('parent_job')
+    return False
+
+
 async def respawn(service, row, event, subscription, api, spawn, binding, execution):
     if event['publisher'] != 'runtime' or event['type'] != 'context.exhausted':
         return settle(service, row, 'undeliverable', 'respawn requires runtime exhaustion')
@@ -191,13 +211,14 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
         identity = dbs.get(db, 'identities', row['target'])
         receipt = dbs.get(db, 'respawns', event['id']) or {}
         job = dbs.get(db, 'ephemera', old) if ephemeral else None
+        parent_blocked = _ephemeral_parent_blocked(db, identity, job) if (ephemeral and identity) else (bool(identity) and identity['state'] != 'active')
     if receipt.get('state') == 'accepted':
         return settle(service, row, 'accepted')
     if not identity or identity['state'] == 'deleted':
         if receipt.get('execution'):
             await retire(service, receipt['execution'], api)
         return settle(service, row, 'cancelled', 'identity deleted')
-    if identity['state'] != 'active':
+    if parent_blocked:
         raise ValueError('identity hold prevents replacement; exhaustion retained')
     if ephemeral and not job:
         return settle(service, row, 'undeliverable', 'ephemeral job not found')
@@ -317,11 +338,12 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
     new = receipt['execution']
     with contextlib.closing(dbs.connect(service['root'])) as db:
         current = dbs.get(db, 'identities', identity['id'])
+        current_blocked = _ephemeral_parent_blocked(db, current, job) if (ephemeral and current) else (bool(current) and current['state'] != 'active')
     if not current or current['state'] == 'deleted':
         await retire(service, new, api)
         await retire(service, old, api)
         return settle(service, row, 'cancelled', 'identity deleted during replacement')
-    if current['state'] != 'active':
+    if current_blocked:
         await api(service, 'instances/' + new + '/pause', {})
         with dbs.transaction(service['root']) as db:
             receipt['paused_for_hold'] = True; dbs.put(db, 'respawns', event['id'], receipt)
