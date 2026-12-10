@@ -179,7 +179,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertIn('explicitly paused',str(ctx.exception))
         await self.post('/tools/send_message',{'to':'librarian','text':'blocked while child paused'},self.child_headers(child),status=400)
 
-    async def test_heritable_pause_and_matching_resume_preserve_independent_holds_and_lineage(self):
+    async def test_hereditary_pause_and_matching_resume_preserve_independent_holds_and_lineage(self):
         # Lineage:
         #   librarian -> branch_a -> grand_a -> great_a
         #   librarian -> branch_b (independently paused before cascade)
@@ -199,9 +199,9 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.instances[branch_b['id']]['state'],'paused')
         self.assertEqual(self.instances[branch_c['id']]['state'],'stopped')
 
-        # 1. Opt-in heritable pause on persistent identity cascades to all active descendants.
-        res=await service.control_identity(self.app['service'],'librarian','pause','op-herit-1',heritable=True)
-        self.assertTrue(res['heritable'])
+        # 1. Opt-in hereditary pause on persistent identity cascades to all active descendants.
+        res=await service.control_identity(self.app['service'],'librarian','pause','op-herit-1',hereditary=True)
+        self.assertTrue(res['hereditary'])
         self.assertEqual(set(res['cascaded']),{branch_a['id'],grand_a['id'],great_a['id']})
         for j in (branch_a,grand_a,great_a,branch_b):
             self.assertEqual(self.instances[j['id']]['state'],'paused')
@@ -214,11 +214,11 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
 
         # 2. Idempotent retry of the same operation ID after a simulated restart succeeds cleanly.
         restarted={**self.app['service'],'spawn_locks':{}}
-        retry=await service.control_identity(restarted,'librarian','pause','op-herit-1',heritable=True)
-        self.assertTrue(retry['heritable'])
+        retry=await service.control_identity(restarted,'librarian','pause','op-herit-1',hereditary=True)
+        self.assertTrue(retry['hereditary'])
         self.assertEqual(self.instances[branch_b['id']]['state'],'paused')
 
-        # 3. Racing child created/admitted during active heritable pause inherits the hold.
+        # 3. Racing child created/admitted during active hereditary pause inherits the hold.
         racing_id='event_racing_during_hold'
         with storage.transaction(self.app['service']['root']) as db:
             storage.put(db,'ephemera',racing_id,{
@@ -246,22 +246,22 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(storage.require(db,'ephemera',great_a['id']).get('inherited_holds'),None)
             self.assertEqual(storage.require(db,'ephemera',racing_id).get('inherited_holds'),None)
 
-    async def test_heritable_pause_on_ephemeral_respects_sibling_boundaries_and_nested_holds(self):
+    async def test_hereditary_pause_on_ephemeral_respects_sibling_boundaries_and_nested_holds(self):
         parent_a=await self.spawn(key='parent-a')
         child_a=await self.spawn(parent_a,'child-a')
         grand_a=await self.spawn(child_a,'grand-a')
         sibling=await self.spawn(key='sibling')
-        # Non-heritable default pause on parent_a does NOT pause child_a or grand_a.
+        # Non-hereditary default pause on parent_a does NOT pause child_a or grand_a.
         await self.post('/tools/control_ephemeral',{'id':parent_a['id'],'action':'pause'},self.actor_headers('librarian'))
         self.assertEqual(self.instances[parent_a['id']].get('state'),'paused')
         self.assertNotEqual(self.instances[child_a['id']].get('state'),'paused')
         self.assertNotEqual(self.instances[grand_a['id']].get('state'),'paused')
         await self.post('/tools/control_ephemeral',{'id':parent_a['id'],'action':'resume'},self.actor_headers('librarian'))
-        # Opt-in heritable pause on parent_a pauses child_a & grand_a, NOT sibling!
+        # Opt-in hereditary pause on parent_a pauses child_a & grand_a, NOT sibling!
         paused=await self.post('/tools/control_ephemeral',
-            {'id':parent_a['id'],'action':'pause','heritable':True,'operation':'ep-herit-1'},
+            {'id':parent_a['id'],'action':'pause','hereditary':True,'operation':'ep-herit-1'},
             self.actor_headers('librarian'))
-        self.assertTrue(paused['heritable'])
+        self.assertTrue(paused['hereditary'])
         self.assertEqual(set(paused['cascaded']),{child_a['id'],grand_a['id']})
         self.assertEqual(self.instances[child_a['id']].get('state'),'paused')
         self.assertEqual(self.instances[grand_a['id']].get('state'),'paused')
@@ -274,7 +274,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.instances[child_a['id']].get('state'),'paused')
         self.assertNotEqual(self.instances[grand_a['id']].get('state'),'paused')
 
-    def test_cli_pause_heritable_and_resume_payloads(self):
+    def test_cli_pause_hereditary_and_resume_payloads(self):
         from unittest.mock import patch
         import tempfile
         from pathlib import Path
@@ -288,16 +288,16 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
             with patch.object(cointos_cli, 'call', side_effect=fake_call):
                 for argv in (
                     ['cointos', 'pause', 'cointelamateur', '--token-file', str(tok)],
-                    ['cointos', 'pause', 'cointelamateur', '--heritable', '--id', 'op1', '--token-file', str(tok)],
-                    ['cointos', 'pause', 'minmek', '--ephemeral', '--heritable', '--token-file', str(tok)],
+                    ['cointos', 'pause', 'cointelamateur', '--hereditary', '--id', 'op1', '--token-file', str(tok)],
+                    ['cointos', 'pause', 'minmek', '--ephemeral', '--hereditary', '--token-file', str(tok)],
                     ['cointos', 'resume', 'cointelamateur', '--token-file', str(tok)],
                 ):
                     with patch('sys.argv', argv):
                         cointos_cli.main()
         self.assertEqual(calls, [
             ('identities/cointelamateur/pause', {}),
-            ('identities/cointelamateur/pause', {'id': 'op1', 'heritable': True}),
-            ('ephemera/minmek/pause', {'heritable': True}),
+            ('identities/cointelamateur/pause', {'id': 'op1', 'hereditary': True}),
+            ('ephemera/minmek/pause', {'hereditary': True}),
             ('identities/cointelamateur/resume', {}),
         ])
 

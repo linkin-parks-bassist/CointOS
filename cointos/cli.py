@@ -29,7 +29,7 @@ def main():
         sub.add_argument('target', help='Identity ID or (with --ephemeral) ephemeral job ID/name.')
         sub.add_argument('--ephemeral', action='store_true', help='Target an ephemeral job instead of a persistent identity.')
         if verb == 'pause':
-            sub.add_argument('--heritable', action='store_true',
+            sub.add_argument('--hereditary', action='store_true',
                              help='Also pause all active descendants until this target resumes (preserves pre-existing independent child holds).')
         sub.add_argument('--id', dest='operation', help='Optional stable operation ID for idempotent retries.')
         sub.add_argument('--url', default='http://127.0.0.1:4222')
@@ -44,8 +44,8 @@ def main():
         payload = {}
         if args.operation:
             payload['id'] = args.operation
-        if args.command == 'pause' and args.heritable:
-            payload['heritable'] = True
+        if args.command == 'pause' and args.hereditary:
+            payload['hereditary'] = True
         print(json.dumps(call(args.url, args.token_file.read_text().strip(),
                               f'{prefix}/{args.target}/{args.command}', payload), indent=2))
     else:

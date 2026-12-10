@@ -1056,7 +1056,7 @@ async def _deliver(service, row):
         if identity['state'] not in ('active', 'paused'):
             raise ValueError('identity admission is still reconciling; delivery retained')
         with contextlib.closing(dbs.connect(service['root'])) as db:
-            if _active_heritable_holds(db, ephemeral['parent'], ephemeral.get('parent_job')):
+            if _active_hereditary_holds(db, ephemeral['parent'], ephemeral.get('parent_job')):
                 raise DeliveryHeld('job is explicitly paused; delivery retained')
     else:
         if identity['state'] in EXPLICIT_HOLD_STATES:
@@ -1912,7 +1912,7 @@ async def _tool(service, actor, name, body):
                 job = _resolve_ephemeral(db, body['id'])
             return await _control_ephemeral_impl(
                 service, job, body['action'], body.get('operation'), '__interactive__',
-                heritable=bool(body.get('heritable')),
+                hereditary=bool(body.get('hereditary')),
             )
         if name == 'send_message':
             if not isinstance(body.get('to'), str) or not body['to']:
@@ -1985,9 +1985,9 @@ async def _tool(service, actor, name, body):
         with contextlib.closing(dbs.connect(service['root'])) as db:
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
             is_evaluator = dbs.get(db, 'evaluations', actor['execution']) is not None
-            heritable_held = bool(_active_heritable_holds(db, ephemeral['parent'], ephemeral.get('parent_job')))
+            hereditary_held = bool(_active_hereditary_holds(db, ephemeral['parent'], ephemeral.get('parent_job')))
         if not catalog_request:
-            if heritable_held and not settling_job:
+            if hereditary_held and not settling_job:
                 raise ValueError('ephemeral execution is not active in runtime')
             observed=await execution_state.snapshot(service,actor['execution'],runtime)
             if execution_state.job_view(ephemeral,observed)['state'] not in ('idle','queued','running','waiting'):
@@ -2501,7 +2501,7 @@ async def _tool(service, actor, name, body):
         if name=='control_ephemeral':
             return await _control_ephemeral_impl(
                 service, child, body.get('action'), body.get('operation'), actor['identity'],
-                heritable=bool(body.get('heritable')),
+                hereditary=bool(body.get('hereditary')),
             )
         observed=await execution_state.snapshot(service,current['id'],runtime)
         with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -3001,17 +3001,17 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
             raise ValueError('parent is ' + parent['state'] + '; job cancelled before admission')
         return None
     with contextlib.closing(dbs.connect(service['root'])) as db:
-        heritable_holds = _active_heritable_holds(db, record['parent'], record.get('parent_job'))
-    if (parent['state'] != 'active' and not (record.get('parent_job') and parent['state'] == 'paused')) or heritable_holds:
+        hereditary_holds = _active_hereditary_holds(db, record['parent'], record.get('parent_job'))
+    if (parent['state'] != 'active' and not (record.get('parent_job') and parent['state'] == 'paused')) or hereditary_holds:
         if record.get('instance_created') and not record.get('held'):
             with contextlib.suppress(Exception):
                 await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
         with dbs.transaction(service['root']) as db:
             current = dbs.require(db, 'ephemera', ident)
             current['held'] = True
-            if heritable_holds:
+            if hereditary_holds:
                 existing_holds = list(current.get('inherited_holds') or [])
-                for hk in heritable_holds:
+                for hk in hereditary_holds:
                     if hk not in existing_holds:
                         existing_holds.append(hk)
                 current['inherited_holds'] = existing_holds
@@ -3085,16 +3085,16 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         record = current
     with contextlib.closing(dbs.connect(service['root'])) as db:
         current_parent, _, _ = parentage.resolve(db, record['parent'], record.get('parent_job'))
-        heritable_holds = _active_heritable_holds(db, record['parent'], record.get('parent_job'))
-    if (current_parent['state'] != 'active' and not (record.get('parent_job') and current_parent['state'] == 'paused')) or heritable_holds:
+        hereditary_holds = _active_hereditary_holds(db, record['parent'], record.get('parent_job'))
+    if (current_parent['state'] != 'active' and not (record.get('parent_job') and current_parent['state'] == 'paused')) or hereditary_holds:
         with contextlib.suppress(Exception):
             await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
         with dbs.transaction(service['root']) as db:
             current = dbs.require(db, 'ephemera', ident)
             current['held'] = True
-            if heritable_holds:
+            if hereditary_holds:
                 existing_holds = list(current.get('inherited_holds') or [])
-                for hk in heritable_holds:
+                for hk in hereditary_holds:
                     if hk not in existing_holds:
                         existing_holds.append(hk)
                 current['inherited_holds'] = existing_holds
@@ -3180,12 +3180,12 @@ def _descendant_ephemera(db, *, identity_id=None, job_origin=None):
     return out
 
 
-def _active_heritable_holds(db, identity_id, parent_job=None):
-    """Return active heritable-pause source keys governing this lineage."""
+def _active_hereditary_holds(db, identity_id, parent_job=None):
+    """Return active hereditary-pause source keys governing this lineage."""
     holds = []
     if identity_id and identity_id != '__interactive__':
         ident = dbs.get(db, 'identities', identity_id)
-        if ident and ident.get('state') == 'paused' and ident.get('heritable_pause'):
+        if ident and ident.get('state') == 'paused' and ident.get('hereditary_pause'):
             holds.append('identity:' + identity_id)
     seen = set()
     cur_id = parent_job
@@ -3196,14 +3196,14 @@ def _active_heritable_holds(db, identity_id, parent_job=None):
             break
         cur = lifecycle.current_job(db, rec)
         origin = cur.get('origin', cur['id'])
-        if cur.get('heritable_pause'):
+        if cur.get('hereditary_pause'):
             holds.append('job:' + origin)
         cur_id = cur.get('parent_job')
     return holds
 
 
 async def _cascade_pause_descendants(service, source_key, operation, actor_identity, *, identity_id=None, job_origin=None):
-    """Pause active descendants under a heritable hold without claiming pre-existing independent holds."""
+    """Pause active descendants under a hereditary hold without claiming pre-existing independent holds."""
     with contextlib.closing(dbs.connect(service['root'])) as db:
         descendants = _descendant_ephemera(db, identity_id=identity_id, job_origin=job_origin)
     affected = []
@@ -3304,36 +3304,36 @@ async def _cascade_resume_descendants(service, source_key, operation, actor_iden
     return resumed
 
 
-async def control_identity(service, ident, action, operation=None, *, heritable=False):
+async def control_identity(service, ident, action, operation=None, *, hereditary=False):
     if action not in ('pause', 'resume', 'stop', 'delete'):
         raise ValueError('unknown identity action')
-    if heritable and action != 'pause':
-        raise ValueError('heritable is only supported for pause')
+    if hereditary and action != 'pause':
+        raise ValueError('hereditary is only supported for pause')
     operation = operation or dbs.identifier('control')
     with dbs.transaction(service['root']) as db:
         identity = dbs.require(db, 'identities', ident)
         old = dbs.get(db, 'control_intents', operation)
         if old:
-            if old.get('identity') != identity['id'] or old['action'] != action or bool(old.get('heritable')) != bool(heritable):
+            if old.get('identity') != identity['id'] or old['action'] != action or bool(old.get('hereditary')) != bool(hereditary):
                 raise ValueError('control operation reused with different command')
             intent = old
         else:
             if identity['state'] == 'deleted' and action != 'delete':
                 raise ValueError('deleted identity cannot be resumed')
             intent = execution_state.stage_control(db, service, identity['instance'], action, operation, identity['id'])
-            if heritable:
-                intent['heritable'] = True
+            if hereditary:
+                intent['hereditary'] = True
                 dbs.put(db, 'control_intents', operation, intent)
             identity['state'] = {'pause': 'paused', 'resume': 'active', 'stop': 'stopped', 'delete': 'deleted'}[action]
-            if action == 'pause' and heritable:
-                identity['heritable_pause'] = True
+            if action == 'pause' and hereditary:
+                identity['hereditary_pause'] = True
             elif action in ('resume', 'stop', 'delete'):
-                identity.pop('heritable_pause', None)
+                identity.pop('hereditary_pause', None)
             dbs.put(db, 'identities', identity['id'], identity)
     observed = await execution_state.control(service, intent['execution'], action, operation, runtime, identity['id'])
     cascaded = []
     source_key = 'identity:' + identity['id']
-    if action == 'pause' and heritable:
+    if action == 'pause' and hereditary:
         cascaded = await _cascade_pause_descendants(service, source_key, operation, identity['id'], identity_id=identity['id'])
     elif action == 'resume':
         cascaded = await _cascade_resume_descendants(service, source_key, operation, identity['id'], identity_id=identity['id'])
@@ -3345,16 +3345,16 @@ async def control_identity(service, ident, action, operation=None, *, heritable=
     return {
         **identity, 'desired_state': identity['state'], 'control': operation,
         'execution_status': observed,
-        **({'heritable': True, 'cascaded': cascaded} if heritable else {}),
+        **({'hereditary': True, 'cascaded': cascaded} if hereditary else {}),
         **({'resumed_descendants': cascaded} if action == 'resume' and cascaded else {}),
     }
 
 
-async def _control_ephemeral_impl(service, job, action, operation, actor_identity, *, heritable=False):
+async def _control_ephemeral_impl(service, job, action, operation, actor_identity, *, hereditary=False):
     if action not in ('pause', 'resume', 'stop', 'delete'):
         raise ValueError('control_ephemeral action must be pause, resume, stop or delete')
-    if heritable and action != 'pause':
-        raise ValueError('heritable is only supported for pause')
+    if hereditary and action != 'pause':
+        raise ValueError('hereditary is only supported for pause')
     with contextlib.closing(dbs.connect(service['root'])) as db:
         current = lifecycle.current_job(db, job)
     if current.get('driver') == 'external':
@@ -3374,14 +3374,14 @@ async def _control_ephemeral_impl(service, job, action, operation, actor_identit
             # clearing any inherited hold provenance so an ancestor's later resume
             # does not override an explicit pause/stop on this child.
             rec.pop('inherited_holds', None)
-            if action == 'pause' and heritable:
-                rec['heritable_pause'] = True
+            if action == 'pause' and hereditary:
+                rec['hereditary_pause'] = True
             elif action in ('resume', 'stop', 'delete'):
-                rec.pop('heritable_pause', None)
+                rec.pop('hereditary_pause', None)
             dbs.put(db, 'ephemera', current['id'], rec)
             current = rec
     cascaded = []
-    if action == 'pause' and heritable:
+    if action == 'pause' and hereditary:
         cascaded = await _cascade_pause_descendants(service, source_key, operation, actor_identity, job_origin=origin)
     elif action == 'resume':
         cascaded = await _cascade_resume_descendants(service, source_key, operation, actor_identity, job_origin=origin)
@@ -3393,8 +3393,8 @@ async def _control_ephemeral_impl(service, job, action, operation, actor_identit
         controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
     from . import tool_views as _tool_views
     view = _tool_views.job(current, observed, requested=job['id'], controls=controls)
-    if heritable:
-        view['heritable'] = True
+    if hereditary:
+        view['hereditary'] = True
         view['cascaded'] = cascaded
     elif action == 'resume' and cascaded:
         view['resumed_descendants'] = cascaded
@@ -3935,16 +3935,16 @@ async def handle(request):
             return web.json_response(scheduler)
         if len(parts)==4 and parts[:2]==['dashboard','control'] and request.method=='POST':
             if parts[3] not in ('pause','resume','stop'):raise ValueError('unsupported dashboard control')
-            await control_identity(service,named(parts[2]),parts[3],body['id'],heritable=bool(body.get('heritable')))
+            await control_identity(service,named(parts[2]),parts[3],body['id'],hereditary=bool(body.get('hereditary')))
             return web.json_response({'id':parts[2],'action':parts[3],'accepted':True})
         if parts in (['dashboard','pause-all'], ['dashboard','resume-all']) and request.method=='POST':
             action = 'pause' if parts[1] == 'pause-all' else 'resume'
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 ids = [item['id'] for item in dbs.objects(db, 'identities') if item.get('state') != 'deleted']
             base_op = str(body.get('id') or dbs.identifier('dash_' + action))
-            heritable = bool(body.get('heritable')) if action == 'pause' else False
+            hereditary = bool(body.get('hereditary')) if action == 'pause' else False
             for ident in ids:
-                await control_identity(service, ident, action, f'{base_op}_{ident}', heritable=heritable)
+                await control_identity(service, ident, action, f'{base_op}_{ident}', hereditary=hereditary)
             return web.json_response({'action': action, 'identities': ids, 'accepted': True})
         if parts==['dashboard','message'] and request.method=='POST':
             to = named(body['to'])
@@ -4275,13 +4275,13 @@ async def handle(request):
             async with service['delivery_lock']:
                 return web.json_response(await change_backend(service,parts[1],body))
         if len(parts) == 3 and parts[0] == 'identities' and request.method == 'POST':
-            return web.json_response(await control_identity(service,parts[1],parts[2],body.get('id'),heritable=bool(body.get('heritable'))))
+            return web.json_response(await control_identity(service,parts[1],parts[2],body.get('id'),hereditary=bool(body.get('hereditary'))))
         if len(parts) == 3 and parts[0] == 'ephemera' and parts[2] in ('pause','resume','stop','delete') and request.method == 'POST':
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 job = _resolve_ephemeral(db, parts[1])
             return web.json_response(await _control_ephemeral_impl(
                 service, job, parts[2], body.get('id') or body.get('operation'), job['parent'],
-                heritable=bool(body.get('heritable')),
+                hereditary=bool(body.get('hereditary')),
             ))
         raise web.HTTPNotFound()
     except PublicationConflict as error:
