@@ -1202,6 +1202,7 @@ def flex_events_pipeline(events_url: str, token: str | None, timeout: float = 5.
 
 
 INTENTIONALLY_HELD_DELIVERY_ERRORS: tuple[str, ...] = (
+    "job is explicitly paused; delivery retained",
     "job is explicitly stopped; delivery retained",
     "identity is inactive; delivery retained",
     "scheduled job is paused; delivery retained",

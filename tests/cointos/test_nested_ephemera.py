@@ -141,6 +141,44 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third['parent_job'],first['id'])
         self.assertEqual(third['parent'],first['id'])
 
+    async def test_paused_parent_identity_allows_active_ephemeral_deliveries_and_tools_while_preserving_child_holds(self):
+        child=await self.spawn(key='hosted-child')
+        # Pause the persistent parent Coin itself.
+        await service.control_identity(self.app['service'],'librarian','pause')
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            self.assertEqual(storage.require(db,'identities','librarian')['state'],'paused')
+        # 1. Parent Coin itself stays paused: its tools are rejected and its deliveries stay held.
+        await self.post('/tools/send_message',{'to':child['id'],'text':'blocked from paused parent'},self.actor_headers('librarian'),status=400)
+        # 2. Active ephemeral child can still call tools (send_message + nested spawn_ephemeral) while parent is paused.
+        sent=await self.post('/tools/send_message',{'to':'librarian','text':'progress update'},self.child_headers(child))
+        self.assertTrue(sent['accepted'])
+        nested=await self.spawn(child,'nested-helper')
+        self.assertEqual(nested['parent_job'],child['id'])
+        # 3. Delivery addressed to the active ephemeral child succeeds while parent is paused,
+        #    whereas delivery addressed to the paused parent Coin itself stays held.
+        ev=service.publish(self.app['service'],{'stream':'agent.messages','type':'message.sent',
+            'payload':{'to':child['id'],'text':'wake hosted child'}},'operator')
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            child_deliveries=[dict(r) for r in db.execute('SELECT * FROM deliveries WHERE event=?',(ev['id'],))]
+            parent_deliveries=[dict(r) for r in db.execute('SELECT * FROM deliveries WHERE event=?',(sent['id'],))]
+        self.assertEqual(len(child_deliveries),1)
+        await service.deliver(self.app['service'],child_deliveries[0])
+        self.assertEqual(len(self.requests[child['id']]),2)
+        self.assertEqual(len(parent_deliveries),1)
+        with self.assertRaises(service.DeliveryHeld):
+            await service.deliver(self.app['service'],parent_deliveries[0])
+        # 4. Real user hold on the child itself (pausing the child) still holds deliveries and blocks its tools.
+        self.instances[child['id']]['state']='paused'
+        ev2=service.publish(self.app['service'],{'stream':'agent.messages','type':'message.sent',
+            'payload':{'to':child['id'],'text':'held while child paused'}},'operator')
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            held_deliveries=[dict(r) for r in db.execute('SELECT * FROM deliveries WHERE event=?',(ev2['id'],))]
+        self.assertEqual(len(held_deliveries),1)
+        with self.assertRaises(service.DeliveryHeld) as ctx:
+            await service.deliver(self.app['service'],held_deliveries[0])
+        self.assertIn('explicitly paused',str(ctx.exception))
+        await self.post('/tools/send_message',{'to':'librarian','text':'blocked while child paused'},self.child_headers(child),status=400)
+
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()
         headers=self.child_headers(first)

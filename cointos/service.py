@@ -1050,9 +1050,16 @@ async def _deliver(service, row):
         initial_observed = held_snapshots[recipient]
     else:
         initial_observed = await execution_state.snapshot(service, recipient, runtime) if ephemeral else None
-    if identity['state'] in EXPLICIT_HOLD_STATES:
-        raise DeliveryHeld('identity is inactive; delivery retained')
-    if identity['state'] != 'active':raise ValueError('identity admission is still reconciling; delivery retained')
+    if ephemeral:
+        if identity['state'] in ('stopped', 'deleted'):
+            raise DeliveryHeld('identity is inactive; delivery retained')
+        if identity['state'] not in ('active', 'paused'):
+            raise ValueError('identity admission is still reconciling; delivery retained')
+    else:
+        if identity['state'] in EXPLICIT_HOLD_STATES:
+            raise DeliveryHeld('identity is inactive; delivery retained')
+        if identity['state'] != 'active':
+            raise ValueError('identity admission is still reconciling; delivery retained')
     with contextlib.closing(dbs.connect(service['root'])) as db:
         target = identity if standalone_target else dbs.require(db,'identities',identity['id'])
         target_location=disclosure.execution_location(db,target,recipient if ephemeral else None)
@@ -1092,10 +1099,10 @@ async def _deliver(service, row):
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
             return
-        if ephemeral_phase=='stopped':
+        if ephemeral_phase in ('paused', 'stopped'):
             if held_snapshots is not None:
                 held_snapshots[recipient] = observed
-            raise DeliveryHeld('job is explicitly stopped; delivery retained')
+            raise DeliveryHeld(f'job is explicitly {ephemeral_phase}; delivery retained')
         if ephemeral_phase in TERMINAL_JOB_PHASES:
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='undeliverable',error='ephemeral has ended' WHERE id=?",(row['id'],))
@@ -1211,7 +1218,11 @@ async def _deliver(service, row):
             current=db.execute('SELECT status,request FROM deliveries WHERE id=?',(row['id'],)).fetchone()
             if current['status'] not in ('pending', 'admitting'):return
             current_identity = identity if standalone_target else dbs.require(db,'identities',identity['id'])
-            if current_identity['state'] in EXPLICIT_HOLD_STATES:
+            parent_blocked = (
+                current_identity['state'] in ('stopped', 'deleted')
+                if ephemeral else current_identity['state'] in EXPLICIT_HOLD_STATES
+            )
+            if parent_blocked:
                 raise DeliveryHeld('identity is inactive; delivery retained')
             if ephemeral:
                 ephemeral = lifecycle.current_job(db, dbs.require(db, 'ephemera', recipient))
@@ -1981,7 +1992,8 @@ async def _tool(service, actor, name, body):
     # Native MCP discovery runs during creation/rebinding and must not depend on
     # the worker whose startup it is enabling. Calls still honor runtime holds.
     settling_job = actor['ephemeral'] and name == 'complete_job'
-    if identity['state']=='deleted' or (not catalog_request and identity['state']!='active' and not settling_job):
+    parent_paused_ephemeral = actor['ephemeral'] and identity['state'] == 'paused'
+    if identity['state']=='deleted' or (not catalog_request and identity['state']!='active' and not settling_job and not parent_paused_ephemeral):
         raise ValueError('identity is inactive')
     if not actor['ephemeral'] and identity['instance'] != actor['execution']:
         with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -3010,7 +3022,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         if fail_on_hold:
             raise ValueError('parent is ' + parent['state'] + '; job cancelled before admission')
         return None
-    if parent['state'] != 'active':
+    if parent['state'] != 'active' and not (record.get('parent_job') and parent['state'] == 'paused'):
         if record.get('instance_created') and not record.get('held'):
             with contextlib.suppress(Exception):
                 await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
@@ -3087,7 +3099,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         record = current
     with contextlib.closing(dbs.connect(service['root'])) as db:
         current_parent, _, _ = parentage.resolve(db, record['parent'], record.get('parent_job'))
-    if current_parent['state'] != 'active':
+    if current_parent['state'] != 'active' and not (record.get('parent_job') and current_parent['state'] == 'paused'):
         with contextlib.suppress(Exception):
             await execution_state.control(service,ident,'pause','admission:'+ident+':pause',runtime)
         with dbs.transaction(service['root']) as db:
