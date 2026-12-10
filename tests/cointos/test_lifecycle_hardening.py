@@ -350,9 +350,10 @@ class LifecycleHardeningTests(unittest.IsolatedAsyncioTestCase):
                 dbs.put(db, 'ephemera', new_id, {
                     'id': new_id, 'origin': 'job_1', 'parent': identity, 'previous': 'job_1', 'state': 'running',
                 })
-                # Simulate operator pausing parent RIGHT AFTER spawn returns
+                # Simulate operator applying hereditary pause to parent RIGHT AFTER spawn returns
                 parent = dbs.require(db, 'identities', identity)
                 parent['state'] = 'paused'
+                parent['hereditary_pause'] = True
                 dbs.put(db, 'identities', identity, parent)
             return {'id': new_id}
 
@@ -366,10 +367,11 @@ class LifecycleHardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(receipt['paused_for_hold'])
         self.assertEqual(self.rt.instances[new_id]['state'], 'paused')
 
-        # Operator resumes parent identity (which in service.py only resumes parent's instance, NOT child)
+        # Operator resumes parent identity
         with dbs.transaction(self.svc['root']) as db:
             parent = dbs.require(db, 'identities', 'alice')
             parent['state'] = 'active'
+            parent.pop('hereditary_pause', None)
             dbs.put(db, 'identities', 'alice', parent)
 
         # Next tick retries respawn -> MUST resume the paused child and complete!
