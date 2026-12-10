@@ -166,3 +166,69 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
             settle.assert_awaited_once()
             with self.assertRaisesRegex(ValueError, 'inactive'):
                 await service.tool(self.svc, actor, 'send_message', {'to': 'coin', 'text': 'more work'})
+
+    async def test_local_persistent_identity_defaults_to_no_compaction_and_refresh_warning(self):
+        async def api(svc, path, body=None):
+            if path == 'capabilities':
+                return {
+                    'execution_protocol': 2,
+                    'input_modes': ['inject', 'queue'],
+                    'execution_status_versions': [1],
+                    'control_protocol': 1,
+                }
+            if path == 'health':
+                return {'ok': True}
+            if path == 'backends':
+                return {
+                    'local': {'location': 'local', 'context': 131072, 'output': 8192},
+                    'hosted': {'location': 'hosted', 'provider': 'github-copilot', 'context': 131072, 'output': 8192},
+                }
+            if path == 'instances':
+                self.instances.setdefault(body['id'], {**body, 'state': 'idle'})
+                return self.instances[body['id']]
+            if path == 'telemetry':
+                return {'instances': {iid: {'prompt_tokens': 106000, 'active': True} for iid in self.instances}}
+            if path.endswith('/status'):
+                ident = path.split('/')[1]
+                if ident not in self.instances:
+                    raise ValueError('HTTP 404: not found')
+                return {'instance': self.instances[ident], 'revision': 1, 'phase': 'running', 'requests': []}
+            if path.endswith('/inputs'):
+                self.inputs.setdefault(path, {}).setdefault(body['id'], body)
+            return {}
+
+        self.svc['token'] = 'generated-token'
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'stations', 'hosted_desk', {
+                'id': 'hosted_desk', 'directory': self.temp.name, 'allowed_providers': ['local', 'github-copilot'],
+            })
+        with patch.object(service, 'runtime', api):
+            local_ident = await service.identity_create(self.svc, {
+                'id': 'fresh_local', 'station': 'desk', 'backend': 'local', 'context': 'Local agent.',
+            })
+            hosted_ident = await service.identity_create(self.svc, {
+                'id': 'fresh_hosted', 'station': 'hosted_desk', 'backend': 'hosted', 'context': 'Hosted agent.',
+            })
+            explicit_local = await service.identity_create(self.svc, {
+                'id': 'explicit_local', 'station': 'desk', 'backend': 'local',
+                'compaction': True, 'context': 'Explicit compacting local agent.',
+            })
+        self.assertFalse(local_ident['compaction'])
+        self.assertEqual(local_ident['definition']['context_reset_threshold'], 0.80)
+        local_cfg = json.loads((self.root / 'identities' / 'fresh_local' / 'agent.json').read_text())
+        self.assertFalse(local_cfg['compaction'])
+        self.assertEqual(local_cfg['context_reset_threshold'], 0.80)
+
+        self.assertTrue(hosted_ident['compaction'])
+        self.assertNotIn('context_reset_threshold', hosted_ident['definition'])
+        self.assertTrue(explicit_local['compaction'])
+        self.assertNotIn('context_reset_threshold', explicit_local['definition'])
+
+        # Periodic pressure sweep injects the save/refresh warning automatically with zero per-agent config.
+        await control.advance(
+            self.svc, local_ident['instance'], 'pressure', api,
+            lambda _s, st, *_a, **_kw: dict(st), lambda *_a: 'next',
+        )
+        admitted = list(self.inputs['instances/' + local_ident['instance'] + '/inputs'].values())
+        self.assertEqual(len(admitted), 1)
+        self.assertIn('refresh_context', admitted[0]['text'])

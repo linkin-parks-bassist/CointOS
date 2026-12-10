@@ -444,11 +444,24 @@ async def identity_create(service, body):
     declared_providers = body.pop('allowed_providers', None)
     if 'personal_directory' in body:
         body['personal_directory'] = _personal_directory(body['personal_directory'])
-    compaction = event_context.validate_compaction(body.get('compaction', True))
+    raw_body = dict(body)
+    backends = await runtime(service, 'backends')
+    if body['backend'] not in backends:
+        raise ValueError('unknown backend')
+    backend_location = backends[body['backend']]['location']
+    if 'compaction' not in body or body['compaction'] is None:
+        compaction = backend_location != 'local'
+        body['compaction'] = compaction
+    else:
+        compaction = event_context.validate_compaction(body['compaction'])
+    if not compaction and backend_location != 'local':
+        raise ValueError('only local agents may disable compaction')
+    if not compaction and body.get('context_reset_threshold') is None:
+        body['context_reset_threshold'] = _context_guard_threshold(service)
     with contextlib.closing(dbs.connect(service['root'])) as db:
         old = dbs.get(db, 'identities', ident)
         if old:
-            if old['definition'] != body:
+            if old['definition'] != body and old['definition'] != raw_body:
                 raise ValueError('identity already has different settings')
             if old['state'] == 'active':
                 return old
@@ -461,11 +474,6 @@ async def identity_create(service, body):
             if not lifecycle.not_found(error):raise
         else:
             return await _activate_identity(service,old)
-    backends = await runtime(service, 'backends')
-    if body['backend'] not in backends:
-        raise ValueError('unknown backend')
-    if not compaction and backends[body['backend']]['location'] != 'local':
-        raise ValueError('only local agents may disable compaction')
     with contextlib.closing(dbs.connect(service['root'])) as db:
         station = dbs.require(db, 'stations', body['station'])
     station_ap = declared_providers if has_provider_declaration else spawning.intersect_allowed_providers(station)

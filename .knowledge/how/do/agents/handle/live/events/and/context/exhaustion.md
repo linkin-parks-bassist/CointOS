@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T13:38:56+00:00"
+revised_at: "2026-12-10T11:37:41+00:00"
 ---
 
 Managed OpenCode live-event handling defaults to inject into the retained session; queue is an explicit alternative. Resolution order is subscription delivery_mode, agent.json stream_event_delivery[stream], stream delivery_mode, agent event_delivery, then inject. Messages use this same event pipeline and generic runtime inputs endpoint.
@@ -11,7 +11,7 @@ External Codex sessions use strict active-turn steering without a conversation-q
 
 Local streaming inference yields during reasoning or ordinary output when a newly admitted input is observed. Partial assistant content is retained and event text is inserted without an extra task-switch directive. Tool-call fragments and their output protocol are protected. Native steer supplies safe admission; runtime stream yielding adds the immediate local interruption. Hosted requests wait for the provider response boundary. Compaction generation is atomic. Generated native tests establish local text/reasoning interruption before natural completion, partial-trace retention, protected tool fragments and hosted boundary behavior; dedicated GPU latency/performance remains unqualified.
 
-Native compaction defaults on for both locations; OpenCode's `agents.compaction.model` is pinned to `runtime/compaction` (local proxy) for local agents or the same `model_ref` for hosted backends, never an external free model. Only local agents may disable compaction (`compaction: false`). `agent.json` compaction changes update the desired runtime setting at a quiet boundary without cutting active tools.
+New local persistent identities default to `compaction: false` with `context_reset_threshold` defaulting to `context_guard_threshold` (0.80), so the save/refresh warning and `refresh_context` rollover fire without per-agent configuration; explicit `compaction: true` remains supported. Hosted persistent identities and ephemera default to `compaction: true`, and only local agents may disable compaction. When compaction is enabled, OpenCode's `agents.compaction.model` is pinned to `runtime/compaction` (local proxy) for local agents or the same `model_ref` for hosted backends, never an external free model. `agent.json` compaction changes update the desired runtime setting at a quiet boundary without cutting active tools.
 
 ![[how/does/proactive/context/rollover/work.md]]
 
@@ -23,4 +23,4 @@ Respawn is an ordinary subscription action. It requires the matching retired exe
 
 Delivery packets and modes are frozen before admission; admitting receipts retry the same deterministic input after lost acknowledgements or controller restart. Subscription removal cancels pending deliveries, while already in-flight admission cannot be retracted. Runtime owns actual execution state; upper eligibility and control intents are separate policy.
 
-Evidence: `tests/test_event_lifecycle.py`, `tests/cointos/test_context_rollover.py`, `cointos/lifecycle.py`, `cointos_scheduler/worker.py`.
+Evidence: `tests/test_event_lifecycle.py`, `tests/cointos/test_context_control.py`, `tests/cointos/test_context_rollover.py`, `cointos/lifecycle.py`, `cointos_scheduler/worker.py`.
