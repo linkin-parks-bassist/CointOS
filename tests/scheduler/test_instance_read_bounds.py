@@ -59,7 +59,9 @@ class InstanceReadBounds(unittest.IsolatedAsyncioTestCase):
                 await service.inference(request, self.svc)
 
     async def test_backend_refresh_reloads_seed_before_mutating_instance(self):
-        self.seed()
+        # A dormant instance is skipped before backend reconciliation, so refresh
+        # a resumable one to exercise the seed-preserving mutation path.
+        self.seed(state='idle')
         self.svc['config']['backends']['fixture']['model'] = 'fixture-updated'
         prepared = service._prepare_backend_refresh(self.svc, 'job')
         self.assertIsNotNone(prepared)
