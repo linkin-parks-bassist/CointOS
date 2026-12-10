@@ -1045,6 +1045,9 @@ async def _deliver(service, row):
         if ephemeral:
             ephemeral = lifecycle.current_job(db, ephemeral)
             recipient = ephemeral['id']
+            ephemeral_hereditary_held = bool(_active_hereditary_holds(db, ephemeral['parent'], ephemeral.get('parent_job')))
+        else:
+            ephemeral_hereditary_held = False
     held_snapshots = service.get('_batch_held_snapshots') if not prior_request else None
     if ephemeral and held_snapshots is not None and recipient in held_snapshots:
         initial_observed = held_snapshots[recipient]
@@ -1055,9 +1058,8 @@ async def _deliver(service, row):
             raise DeliveryHeld('identity is inactive; delivery retained')
         if identity['state'] not in ('active', 'paused'):
             raise ValueError('identity admission is still reconciling; delivery retained')
-        with contextlib.closing(dbs.connect(service['root'])) as db:
-            if _active_hereditary_holds(db, ephemeral['parent'], ephemeral.get('parent_job')):
-                raise DeliveryHeld('job is explicitly paused; delivery retained')
+        if ephemeral_hereditary_held:
+            raise DeliveryHeld('job is explicitly paused; delivery retained')
     else:
         if identity['state'] in EXPLICIT_HOLD_STATES:
             raise DeliveryHeld('identity is inactive; delivery retained')
@@ -2391,8 +2393,19 @@ async def _tool(service, actor, name, body):
             raise ValueError('after must be a non-negative integer')
         with contextlib.closing(dbs.connect(service['root'])) as db:
             location=disclosure.execution_location(db,identity,actor['execution'] if actor['ephemeral'] else None)
+            if actor['ephemeral']:
+                origin = ephemeral.get('origin', sender)
+                recipients = {
+                    row[0] for row in db.execute(
+                        "SELECT id FROM objects WHERE kind='ephemera' "
+                        "AND COALESCE(json_extract(body, '$.origin'), id) = ?",
+                        (origin,),
+                    )
+                } or {sender}
+            else:
+                recipients = {sender}
             return [event for event in dbs.events(db, 'agent.messages', after)
-                    if disclosure.readable(db,event,location) and event['payload'].get('to') in ({item['id'] for item in dbs.objects(db,'ephemera') if item.get('origin',item['id'])==ephemeral.get('origin',sender)} if actor['ephemeral'] else {sender})]
+                    if event['payload'].get('to') in recipients and disclosure.readable(db,event,location)]
     if name == 'list_streams':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             location = disclosure.execution_location(db, identity, actor['execution'] if actor['ephemeral'] else None)
@@ -3143,40 +3156,49 @@ async def reconcile_creating_ephemera(service):
 
 def _descendant_ephemera(db, *, identity_id=None, job_origin=None):
     """Return current non-external ephemera strictly inside the target's lineage (BFS)."""
-    all_jobs = dbs.objects(db, 'ephemera')
-    by_id = {j['id']: j for j in all_jobs}
-    current_jobs = [
-        j for j in all_jobs
-        if not j.get('superseded_by') and j.get('driver') != 'external'
-    ]
-    def _parent_origin(job):
-        pj = job.get('parent_job')
-        if not pj:
-            return None
-        p = by_id.get(pj)
-        return p.get('origin', p['id']) if p else pj
-
     if identity_id is not None:
-        return [j for j in current_jobs if j.get('parent') == identity_id]
+        rows = db.execute(
+            "SELECT body FROM objects WHERE kind='ephemera' "
+            "AND json_extract(body, '$.parent') = ? "
+            "AND json_extract(body, '$.superseded_by') IS NULL "
+            "AND COALESCE(json_extract(body, '$.driver'), '') != 'external'",
+            (identity_id,),
+        )
+        return [json.loads(row['body']) for row in rows]
     if job_origin is None:
         return []
+    origin_by_id = {}
+    current_edges = []
+    for row in db.execute(
+        "SELECT id, COALESCE(json_extract(body, '$.origin'), id) AS origin, "
+        "json_extract(body, '$.parent_job') AS parent_job, "
+        "json_extract(body, '$.superseded_by') AS superseded_by, "
+        "COALESCE(json_extract(body, '$.driver'), '') AS driver "
+        "FROM objects WHERE kind='ephemera'"
+    ):
+        origin_by_id[row['id']] = row['origin']
+        if row['superseded_by'] is None and row['driver'] != 'external' and row['parent_job'] is not None:
+            current_edges.append((row['id'], row['origin'], row['parent_job']))
     children_by_parent = {}
-    for j in current_jobs:
-        po = _parent_origin(j)
-        if po is not None:
-            children_by_parent.setdefault(po, []).append(j)
-    out = []
+    for cid, origin, pj in current_edges:
+        po = origin_by_id.get(pj, pj)
+        children_by_parent.setdefault(po, []).append((cid, origin))
+    matched_ids = []
     seen = {job_origin}
     queue = [job_origin]
     while queue:
         cur = queue.pop(0)
-        for child in children_by_parent.get(cur, ()):
-            origin = child.get('origin', child['id'])
+        for cid, origin in children_by_parent.get(cur, ()):
             if origin in seen:
                 continue
             seen.add(origin)
-            out.append(child)
+            matched_ids.append(cid)
             queue.append(origin)
+    out = []
+    for cid in matched_ids:
+        rec = dbs.get(db, 'ephemera', cid)
+        if rec is not None:
+            out.append(rec)
     return out
 
 

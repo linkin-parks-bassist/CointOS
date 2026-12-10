@@ -301,6 +301,25 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
             ('identities/cointelamateur/resume', {}),
         ])
 
+    async def test_ephemeral_inbox_avoids_per_event_ephemera_table_scan(self):
+        from unittest.mock import patch
+        child=await self.spawn(key='inbox-child')
+        service.publish(self.app['service'],{'stream':'agent.messages','type':'message.sent',
+            'payload':{'to':child['id'],'text':'hello child'}},'operator')
+        service.publish(self.app['service'],{'stream':'agent.messages','type':'message.sent',
+            'payload':{'to':'librarian','text':'other message'}},'operator')
+        orig_objects = storage.objects
+        ephemera_scans = []
+        def guarded_objects(db, kind):
+            if kind == 'ephemera':
+                ephemera_scans.append(kind)
+            return orig_objects(db, kind)
+        with patch.object(storage, 'objects', side_effect=guarded_objects):
+            msgs = await self.post('/tools/inbox', {'after': 0}, self.child_headers(child))
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]['payload']['text'], 'hello child')
+        self.assertEqual(ephemera_scans, [])
+
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()
         headers=self.child_headers(first)
