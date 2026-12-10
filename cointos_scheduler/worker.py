@@ -1376,6 +1376,7 @@ def work(root, ident):
                     elif state == 'interrupted':
                         with store.transaction(root) as db:
                             current = store.require(db, 'requests', request['id'])
+                            interrupted_reason = current.get('inference_failure')
                             if current['state'] != 'cancelled':
                                 attempts = int(current.get('attempts', 0)) + 1
                                 delay = retry_delay(attempts, poll_seconds, max_retry_seconds)
@@ -1385,9 +1386,8 @@ def work(root, ident):
                                     retrying=False if (router_exhausted or stall_terminal) else None)
                                 # Report a deliberate cancellation as such, never as the
                                 # stale backend failure that preceded it.
-                                interrupted_reason=('interrupted' if inference_health.category(
-                                    last_error or 'turn interrupted') == 'interrupted'
-                                    else current.get('inference_failure'))
+                                if inference_health.category(last_error or 'turn interrupted') == 'interrupted':
+                                    interrupted_reason = 'interrupted'
                                 current.update(state='failed' if terminal_failure else 'interrupted', recovery=True, attempts=attempts,
                                                last_error=last_error or 'turn interrupted',
                                                retry_at=time.time() + delay)
