@@ -229,6 +229,73 @@ class ChatDialectTests(unittest.TestCase):
         self.assertEqual(len(tool_calls), 1)
         self.assertEqual(json.loads(tool_calls[0]["function"]["arguments"]), {"flag": True})
 
+    def test_native_http_tokenize_sends_allow_special_only_for_markers_never_bos_or_data(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        from cointos_scheduler import native_http
+
+        received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length))
+                received.append((self.path, body))
+                text = body["content"]
+                allow_special = body.get("allow_special", body.get("add_special", False))
+                if allow_special:
+                    tokens = _qwen4_tokenize(text)
+                else:
+                    # Without allow_special, '</think' is ordinary multi-piece data, never a special ID.
+                    tokens = [2000 + ord(ch) for ch in text]
+                raw = json.dumps({"tokens": tokens}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            cfg = {"url": f"http://127.0.0.1:{port}"}
+            def http_tokenize(text, *, allow_special=False):
+                return native_http.call(
+                    cfg, "tokenize", text=text,
+                    **({"allow_special": True} if allow_special else {}),
+                )["tokens"]
+
+            # Ordinary data call omits allow_special and keeps add_special=False.
+            data_tokens = http_tokenize("</think")
+            self.assertGreater(len(data_tokens), 1)
+
+            # Budget reader over real HTTP transport requests allow_special=True for markers
+            # (with add_special=False so no BOS/EOS) and allow_special=False for resumed data.
+            r = chat.reader(
+                {"reasoning_budget": 32},
+                "<|im_start|>assistant\n<thinkpartial",
+                http_tokenize,
+            )
+            self.assertTrue(r["thinking"])
+            self.assertEqual(r["think_end"], 151668)
+            self.assertEqual(r["think_close"], _qwen4_tokenize("\n</think\n\n"))
+            self.assertEqual(r["reasoning_used"], len("partial"))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # Verify exact wire payloads: add_special is ALWAYS False; allow_special=True ONLY on markers.
+        self.assertEqual(received, [
+            ("/tokenize", {"content": "</think", "add_special": False}),
+            ("/tokenize", {"content": "</think", "add_special": False, "allow_special": True}),
+            ("/tokenize", {"content": "\n</think\n\n", "add_special": False, "allow_special": True}),
+            ("/tokenize", {"content": "partial", "add_special": False}),
+        ])
+
     def test_real_qwen4_text_codec_when_available(self):
         serve_dir = Path("/home/david/Projects/qwen4-serve-control-backend/serve")
         gguf = Path("/home/david/.cache/cointos-speed/models/Qwen4-35B-A3B-Q4_K_M.gguf")

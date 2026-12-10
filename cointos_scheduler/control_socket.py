@@ -164,7 +164,8 @@ def step(config, ident, body, state):
         if capacity is not None and len(rendered['tokens']) > capacity:
             from .model import ContextLengthExceededError
             raise ContextLengthExceededError(f'rendered prompt has {len(rendered["tokens"])} tokens; context limit is {capacity}')
-        tokenize = lambda text: call(config, 'tokenize', text=text)['tokens']
+        def tokenize(text, *, allow_special=False):
+            return call(config, 'tokenize', text=text, **({'allow_special': True} if allow_special else {}))['tokens']
         shared = 0
         system = []
         for message in conversation['messages']:

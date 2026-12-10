@@ -31,6 +31,15 @@ def prepare(conversation: dict) -> dict:
     return body
 
 
+def _tokenize(tokenize, text: str, *, allow_special: bool = False):
+    if allow_special:
+        try:
+            return tokenize(text, allow_special=True)
+        except TypeError:
+            pass
+    return tokenize(text)
+
+
 def reader(conversation: dict, text: str, tokenize) -> dict:
     # A resumed assistant may already contain part of its reasoning. Detect
     # the opening of the current assistant, rather than requiring an empty
@@ -53,11 +62,13 @@ def reader(conversation: dict, text: str, tokenize) -> dict:
               "tools": conversation.get("tools") or []}
     if reader["thinking"] and conversation.get("reasoning_budget") is not None:
         # Resolve model-specific tokens; never assume another tokenizer's special IDs.
+        # Protocol markers explicitly request special recognition without BOS/EOS;
+        # resumed reasoning data stays on ordinary allow_special=False tokenization.
         candidates = (close_marker, "</think>" if close_marker == "</think" else "</think")
         resolved_close = None
         marker = None
         for candidate in candidates:
-            ids = tokenize(candidate)
+            ids = _tokenize(tokenize, candidate, allow_special=True)
             if len(ids) == 1:
                 resolved_close = candidate
                 marker = ids
@@ -66,9 +77,9 @@ def reader(conversation: dict, text: str, tokenize) -> dict:
             raise ValueError("Reasoning budgets require a single closing-think special token")
         close_text = f"\n{resolved_close}\n\n"
         reader.update(reasoning_budget=conversation["reasoning_budget"], think_end=marker[0],
-                      think_close=tokenize(close_text), think_close_text=close_text)
+                      think_close=_tokenize(tokenize, close_text, allow_special=True), think_close_text=close_text)
         if assistant != opening:
-            reader["reasoning_used"] = max(0, len(tokenize(assistant)) - len(tokenize(opening)))
+            reader["reasoning_used"] = max(0, len(_tokenize(tokenize, assistant[len(opening):], allow_special=False)))
     return reader
 
 

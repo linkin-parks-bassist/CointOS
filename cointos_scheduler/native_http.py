@@ -39,7 +39,11 @@ def _request(config, path, body):
 
 
 def call(config, op, **body):
-    if op=='tokenize':return _request(config,'/tokenize',{'content':body['text'],'add_special':False})
+    if op=='tokenize':
+        payload={'content':body['text'],'add_special':False}
+        if body.get('allow_special'):
+            payload['allow_special']=True
+        return _request(config,'/tokenize',payload)
     if op=='text':return _request(config,'/detokenize',{'tokens':body['tokens']})
     if op=='residents':op='info'
     if op=='render':
