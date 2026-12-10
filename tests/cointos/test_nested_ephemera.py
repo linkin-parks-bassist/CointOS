@@ -179,6 +179,128 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertIn('explicitly paused',str(ctx.exception))
         await self.post('/tools/send_message',{'to':'librarian','text':'blocked while child paused'},self.child_headers(child),status=400)
 
+    async def test_heritable_pause_and_matching_resume_preserve_independent_holds_and_lineage(self):
+        # Lineage:
+        #   librarian -> branch_a -> grand_a -> great_a
+        #   librarian -> branch_b (independently paused before cascade)
+        #   librarian -> branch_c (independently stopped before cascade)
+        branch_a=await self.spawn(key='branch-a')
+        grand_a=await self.spawn(branch_a,'grand-a')
+        great_a=await self.spawn(grand_a,'great-a')
+        branch_b=await self.spawn(key='branch-b')
+        branch_c=await self.spawn(key='branch-c')
+        # Set branch_a running and grand_a idle to exercise both active phases.
+        self.instances[branch_a['id']]['state']='running'
+        self.instances[grand_a['id']]['state']='idle'
+        self.instances[great_a['id']]['state']='running'
+        # Pre-existing independent holds on branch_b (paused) and branch_c (stopped).
+        await self.post('/tools/control_ephemeral',{'id':branch_b['id'],'action':'pause'},self.actor_headers('librarian'))
+        await self.post('/tools/control_ephemeral',{'id':branch_c['id'],'action':'stop'},self.actor_headers('librarian'))
+        self.assertEqual(self.instances[branch_b['id']]['state'],'paused')
+        self.assertEqual(self.instances[branch_c['id']]['state'],'stopped')
+
+        # 1. Opt-in heritable pause on persistent identity cascades to all active descendants.
+        res=await service.control_identity(self.app['service'],'librarian','pause','op-herit-1',heritable=True)
+        self.assertTrue(res['heritable'])
+        self.assertEqual(set(res['cascaded']),{branch_a['id'],grand_a['id'],great_a['id']})
+        for j in (branch_a,grand_a,great_a,branch_b):
+            self.assertEqual(self.instances[j['id']]['state'],'paused')
+        self.assertEqual(self.instances[branch_c['id']]['state'],'stopped')
+        # Independent holds were NOT claimed by the cascade.
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            self.assertEqual(storage.require(db,'ephemera',branch_b['id']).get('inherited_holds'),None)
+            self.assertEqual(storage.require(db,'ephemera',branch_c['id']).get('inherited_holds'),None)
+            self.assertEqual(storage.require(db,'ephemera',great_a['id']).get('inherited_holds'),['identity:librarian'])
+
+        # 2. Idempotent retry of the same operation ID after a simulated restart succeeds cleanly.
+        restarted={**self.app['service'],'spawn_locks':{}}
+        retry=await service.control_identity(restarted,'librarian','pause','op-herit-1',heritable=True)
+        self.assertTrue(retry['heritable'])
+        self.assertEqual(self.instances[branch_b['id']]['state'],'paused')
+
+        # 3. Racing child created/admitted during active heritable pause inherits the hold.
+        racing_id='event_racing_during_hold'
+        with storage.transaction(self.app['service']['root']) as db:
+            storage.put(db,'ephemera',racing_id,{
+                'id':racing_id,'origin':racing_id,'parent':'librarian','parent_job':branch_a['id'],
+                'state':'active','admission':'pending','request':'req_race','compaction':True,
+                'station':'home','backend':'local','options':{'station':{'id':'home'},'priority':1},
+            })
+        admitted=await service._admit_ephemeral(self.app['service'],racing_id,fail_on_hold=False)
+        self.assertIsNone(admitted)
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            rrec=storage.require(db,'ephemera',racing_id)
+            self.assertTrue(rrec.get('held'))
+            self.assertIn('identity:librarian',rrec.get('inherited_holds') or ())
+
+        # 4. Matching resume releases ONLY cascaded descendants; independent pause & stop remain held!
+        resumed=await service.control_identity(restarted,'librarian','resume','op-resume-1')
+        self.assertIn(branch_a['id'],resumed['resumed_descendants'])
+        self.assertIn(grand_a['id'],resumed['resumed_descendants'])
+        self.assertIn(great_a['id'],resumed['resumed_descendants'])
+        for j in (branch_a,grand_a,great_a):
+            self.assertNotEqual(self.instances[j['id']]['state'],'paused')
+        self.assertEqual(self.instances[branch_b['id']]['state'],'paused')
+        self.assertEqual(self.instances[branch_c['id']]['state'],'stopped')
+        with contextlib.closing(storage.connect(self.app['service']['root'])) as db:
+            self.assertEqual(storage.require(db,'ephemera',great_a['id']).get('inherited_holds'),None)
+            self.assertEqual(storage.require(db,'ephemera',racing_id).get('inherited_holds'),None)
+
+    async def test_heritable_pause_on_ephemeral_respects_sibling_boundaries_and_nested_holds(self):
+        parent_a=await self.spawn(key='parent-a')
+        child_a=await self.spawn(parent_a,'child-a')
+        grand_a=await self.spawn(child_a,'grand-a')
+        sibling=await self.spawn(key='sibling')
+        # Non-heritable default pause on parent_a does NOT pause child_a or grand_a.
+        await self.post('/tools/control_ephemeral',{'id':parent_a['id'],'action':'pause'},self.actor_headers('librarian'))
+        self.assertEqual(self.instances[parent_a['id']].get('state'),'paused')
+        self.assertNotEqual(self.instances[child_a['id']].get('state'),'paused')
+        self.assertNotEqual(self.instances[grand_a['id']].get('state'),'paused')
+        await self.post('/tools/control_ephemeral',{'id':parent_a['id'],'action':'resume'},self.actor_headers('librarian'))
+        # Opt-in heritable pause on parent_a pauses child_a & grand_a, NOT sibling!
+        paused=await self.post('/tools/control_ephemeral',
+            {'id':parent_a['id'],'action':'pause','heritable':True,'operation':'ep-herit-1'},
+            self.actor_headers('librarian'))
+        self.assertTrue(paused['heritable'])
+        self.assertEqual(set(paused['cascaded']),{child_a['id'],grand_a['id']})
+        self.assertEqual(self.instances[child_a['id']].get('state'),'paused')
+        self.assertEqual(self.instances[grand_a['id']].get('state'),'paused')
+        self.assertNotEqual(self.instances[sibling['id']].get('state'),'paused')
+        # Resuming parent_a releases child_a & grand_a cleanly.
+        resumed=await self.post('/tools/control_ephemeral',
+            {'id':parent_a['id'],'action':'resume','operation':'ep-resume-1'},
+            self.actor_headers('librarian'))
+        self.assertEqual(set(resumed['resumed_descendants']),{child_a['id'],grand_a['id']})
+        self.assertNotEqual(self.instances[child_a['id']].get('state'),'paused')
+        self.assertNotEqual(self.instances[grand_a['id']].get('state'),'paused')
+
+    def test_cli_pause_heritable_and_resume_payloads(self):
+        from unittest.mock import patch
+        import tempfile
+        from pathlib import Path
+        from cointos import cli as cointos_cli
+        calls=[]
+        def fake_call(url, token, path, payload=None):
+            calls.append((path, payload))
+            return {'ok': True}
+        with tempfile.TemporaryDirectory() as tmp:
+            tok=Path(tmp)/'token'; tok.write_text('secret')
+            with patch.object(cointos_cli, 'call', side_effect=fake_call):
+                for argv in (
+                    ['cointos', 'pause', 'cointelamateur', '--token-file', str(tok)],
+                    ['cointos', 'pause', 'cointelamateur', '--heritable', '--id', 'op1', '--token-file', str(tok)],
+                    ['cointos', 'pause', 'minmek', '--ephemeral', '--heritable', '--token-file', str(tok)],
+                    ['cointos', 'resume', 'cointelamateur', '--token-file', str(tok)],
+                ):
+                    with patch('sys.argv', argv):
+                        cointos_cli.main()
+        self.assertEqual(calls, [
+            ('identities/cointelamateur/pause', {}),
+            ('identities/cointelamateur/pause', {'id': 'op1', 'heritable': True}),
+            ('ephemera/minmek/pause', {'heritable': True}),
+            ('identities/cointelamateur/resume', {}),
+        ])
+
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()
         headers=self.child_headers(first)
