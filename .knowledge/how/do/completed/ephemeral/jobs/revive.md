@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T03:12:30+00:00"
+revised_at: "2026-12-10T20:03:08+00:00"
 ---
 
 Revival creates a new incarnation of a retained logical job. It does not undo the predecessor's completion or mutate its result. The origin handle and job knowledge tree stay stable; current_job follows successor links to the current execution. Old logical addresses and new execution addresses both remain valid message targets without duplicate delivery.
@@ -11,7 +11,7 @@ Sending an addressed message to a completed/failed retained job also requests re
 
 The controller validates parent ownership, current parent holds, station/tool ceilings, model locality and predecessor status. It imports retained opencode.projected.v1 history through the public scheduler create API, reuses frozen spawn admission and atomically reserves/binds the successor through shared lifecycle machinery. Failed predecessors are retired before replacement. A removed automatically selected backend is reselected through `cointos_router` from permitted backends; an explicitly chosen backend is not silently replaced. Retried superseded replacements cannot overwrite a newer binding. Existing inbox delivery settings survive reconciliation, while deleted jobs do not regain enabled inboxes. Pending admission converges through the existing spawn reconciler; there is no separate revival scheduler.
 
-Deleted tombstones and explicit paused/stopped work are not revived. A genuinely unavailable/pruned native transcript or job tree refuses a blank fresh replacement; addressed delivery records an undeliverable reason. Temporary runtime failures retain the accepted event for retry. Artifact retention is a separate policy and determines how long revival remains possible.
+Deleted tombstones, explicit holds on the child itself (`paused`/`stopped`), `stopped`/`deleted` parents, and `--hereditary` parent pauses block revival; a target-only pause on a persistent parent permits reviving its completed/failed child on delivery without waking the parent. A genuinely unavailable/pruned native transcript or job tree refuses a blank fresh replacement; addressed delivery records an undeliverable reason. Temporary runtime failures retain the accepted event for retry. Artifact retention is a separate policy and determines how long revival remains possible.
 
 Mandatory current job guidance is added to projected instructions when absent, preserving the existing personal tree/persona. Parent and job-private data stays within authorized task/lineage boundaries; importing history does not grant an unrelated sender access to it. Completed external effects and the immutable old result remain evidence.
 
