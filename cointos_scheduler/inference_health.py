@@ -14,6 +14,13 @@ def category(error):
         'model is not available', 'model_not_supported', 'model is not supported',
     )):
         return 'model_unavailable'
+    # CointOS rejects requests to a paused/stopped instance with this exact
+    # 403. It is lifecycle enforcement from the scheduler, not an expired
+    # provider login, so it must not mark the shared backend unavailable or
+    # turn the retained request into a terminal failure. The pause is
+    # preserved and the worker resumes the request after an explicit resume.
+    if 'instance is unavailable' in text:
+        return 'instance_unavailable'
     if any(term in text for term in ('provider.auth', 'unauthorized', 'authentication', 'invalid_api_key', 'invalid api key', 'permission denied', 'access denied',
                                      'sign-in has expired', 'sign in has expired', 'sign-in was revoked',
                                      'invalid_grant', 'refresh_token_reused', 'refresh token has already been used')):
@@ -41,8 +48,9 @@ def failure(db, instance, request, error, *, retrying=None):
     reason = category(error)
     backend = instance['backend']
     now = time.time()
-    if reason == 'interrupted':
-        # Deliberate cancellation: the worker owns resume and no backend failed.
+    if reason in ('interrupted', 'instance_unavailable'):
+        # Deliberate cancellation or instance lifecycle gate: the worker owns
+        # resume and no backend failed.
         return False
     retrying = reason == 'inference_error' if retrying is None else retrying
     # Every error is observable, even if the native worker retries it. Coalesce

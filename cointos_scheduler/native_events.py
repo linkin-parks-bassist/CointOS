@@ -53,7 +53,7 @@ def failure(db, instance, error, *, request=None, native_type='native.error', me
     instance = store.require(db, 'instances', instance['id'])
     serialized = store.canonical(error)
     reason = 'context_limit' if model.is_context_error(error) or model.is_context_error(serialized) else inference_health.category(serialized)
-    if reason == 'interrupted':return False
+    if reason in ('interrupted', 'instance_unavailable'):return False
     if terminal and reason == 'context_limit' and instance.get('exhausted'):return False
     if (terminal and reason == 'access_refused' and instance.get('credential_lease')
             and request and request == instance.get('active_request')

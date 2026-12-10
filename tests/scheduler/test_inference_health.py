@@ -283,6 +283,24 @@ def test_deliberate_native_abort_is_not_a_backend_failure():
     assert health.category('connection reset by peer') == 'inference_error'
 
 
+def test_paused_instance_unavailable_is_lifecycle_not_backend_failure():
+    errors = [
+        "{'type': 'provider.auth', 'message': 'Provider request failed with HTTP 403: instance is unavailable', 'status': 403, 'response': {'body': 'instance is unavailable'}}",
+        'Provider request failed with HTTP 403: instance is unavailable',
+    ]
+    for error in errors:
+        assert health.category(error) == 'instance_unavailable'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(tmp)
+            with store.transaction(root) as db:
+                assert health.failure(db, {'id': 'job', 'backend': 'local'}, {'id': 'input'}, error) is False
+                assert store.events(db, owner='job') == []
+            with contextlib.closing(store.connect(root)) as db:
+                assert store.get(db, 'backend_health', 'local') is None
+    # A real provider authentication refusal still marks the backend unavailable.
+    assert health.category('Provider request failed with HTTP 401: invalid_api_key') == 'access_refused'
+
+
 def test_integrator_model_unavailability_overrides_invalid_request_wrapper():
     errors = [
         {

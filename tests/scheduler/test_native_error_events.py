@@ -147,6 +147,22 @@ def test_deliberate_abort_is_not_promoted_to_inference_failure(tmp_path):
   assert store.get(db,'backend_health','local') is None
 
 
+@pytest.mark.parametrize('state',['running','paused'])
+def test_lifecycle_instance_unavailable_is_not_promoted(tmp_path,state):
+ root,inst=setup(tmp_path,state=state,active_request='input')
+ with store.transaction(root) as db:
+  store.put(db,'requests','input',{'id':'input','instance':'coin','state':'interrupted','retry_at':123})
+  assert native_events.failure(db,inst,{'type':'provider.auth','status':403,
+    'message':'Provider request failed with HTTP 403: instance is unavailable'},request='input') is False
+  current=store.require(db,'instances','coin')
+  assert not current.get('inference_blocked')
+  assert current['state']==state
+  pending=store.require(db,'requests','input')
+  assert pending['state']=='interrupted' and pending.get('retry_at')==123
+  assert not any(e['kind'] in ('native.error','inference.failed') for e in store.events(db,'coin'))
+  assert store.get(db,'backend_health','local') is None
+
+
 def test_tool_failure_is_ignored_by_retained_drain(tmp_path):
  root,inst=setup(tmp_path)
  event={'id':'tool-1','type':'session.tool.failed','data':{'sessionID':'ses_1','error':{'message':'No tool named "tools" is currently available.','type':'tool.execution'}}}
