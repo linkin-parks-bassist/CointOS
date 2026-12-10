@@ -25,6 +25,8 @@ def category(error):
     # replaying the same history cannot help and must not loop.
     if any(term in text for term in ('does not support image input', 'does not accept image input')):
         return 'invalid_request'
+    if 'stall_timeout' in text:
+        return 'stall_timeout'
     # An OpenCode abort is a deliberate cancellation (session revert, operator
     # stop), not evidence that the backend failed. It must not mark the model
     # unavailable or raise an inference failure.
@@ -112,13 +114,15 @@ def stream_progress(db, instance, request):
 
 
 class ProgressWatchdog:
-    """Report a silent native wait once per progress interval; never cancel work."""
-    def __init__(self, seconds=300, now=None):
+    """Track silent native waits: report once at seconds, and abort once at abort_seconds."""
+    def __init__(self, seconds=300, *, abort_seconds=None, now=None):
         self.seconds = max(1, float(seconds))
+        self.abort_seconds = None if abort_seconds is None else max(self.seconds, float(abort_seconds))
         self.changed_at = time.monotonic() if now is None else now
         self.signature = None
         self.progress = None
         self.reported = False
+        self.aborted = False
 
     def observe(self, signature, *, progress=None, waiting=False, now=None):
         now = time.monotonic() if now is None else now
@@ -126,8 +130,17 @@ class ProgressWatchdog:
         if progress is not None:
             self.progress = progress
         if waiting or signature != self.signature or advanced:
-            self.signature, self.changed_at, self.reported = signature, now, False
+            self.signature, self.changed_at, self.reported, self.aborted = signature, now, False, False
         if not waiting and not self.reported and now - self.changed_at >= self.seconds:
             self.reported = True
+            return True
+        return False
+
+    def should_abort(self, *, waiting=False, now=None):
+        if self.abort_seconds is None or waiting or self.aborted:
+            return False
+        now = time.monotonic() if now is None else now
+        if now - self.changed_at >= self.abort_seconds:
+            self.aborted = True
             return True
         return False

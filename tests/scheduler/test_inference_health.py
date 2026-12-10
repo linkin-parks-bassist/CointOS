@@ -112,6 +112,84 @@ def test_item_level_reasoning_advances_receipt_without_storing_encrypted_content
             assert health.stream_progress(db, instance, request) == 'item-1'
 
 
+def test_watchdog_should_abort_fires_once_at_hard_limit_and_resets_on_progress():
+    watchdog = health.ProgressWatchdog(seconds=10, abort_seconds=25, now=0)
+    assert not watchdog.observe('a', now=0)
+    assert watchdog.observe('a', now=10)
+    assert not watchdog.should_abort(now=24)
+    assert watchdog.should_abort(now=25)
+    assert not watchdog.should_abort(now=30)
+    # Progress resets both reported and aborted flags.
+    assert not watchdog.observe('b', now=31)
+    assert not watchdog.should_abort(now=55)
+    assert watchdog.should_abort(now=56)
+    # Waiting/paused suppresses abort.
+    assert not watchdog.observe('b', waiting=True, now=57)
+    assert not watchdog.should_abort(waiting=True, now=100)
+
+
+def test_stall_timeout_recovery_bounds_and_terminal_classification():
+    from cointos_scheduler import worker
+    assert health.category('stall_timeout: exceeded hard limit') == 'stall_timeout'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = store.initialize(tmp)
+        inst = {'id': 'job1', 'backend': 'local'}
+        req = {'id': 'req1', 'state': 'running'}
+        with store.transaction(root) as db:
+            store.put(db, 'instances', 'job1', inst)
+            store.put(db, 'requests', 'req1', req)
+        # First two aborts permit automatic recovery.
+        term1, err1 = worker._record_stall_abort(root, 'job1', 'req1', 600, 2)
+        assert not term1 and 'recovery 1/2' in err1
+        term2, err2 = worker._record_stall_abort(root, 'job1', 'req1', 600, 2)
+        assert not term2 and 'recovery 2/2' in err2
+        # Third abort exceeds hard limit and marks terminal stall_timeout.
+        term3, err3 = worker._record_stall_abort(root, 'job1', 'req1', 600, 2)
+        assert term3 and err3.startswith('stall_timeout:')
+        with store.transaction(root) as db:
+            current = store.require(db, 'requests', 'req1')
+            assert health.failure(db, inst, current, err3, retrying=False) is True
+            assert current['inference_failure'] == 'stall_timeout'
+
+
+def test_abort_stalled_native_terminates_wedged_process_when_abort_does_not_unwind():
+    import threading
+    from cointos_scheduler import worker
+
+    abort_calls = []
+    release = threading.Event()
+    waiter = threading.Thread(target=release.wait, daemon=True)
+    waiter.start()
+
+    class FakeProcess:
+        def __init__(self):
+            self.terminated = False
+            self.killed = False
+            self.code = None
+        def poll(self):
+            return self.code
+        def terminate(self):
+            self.terminated = True
+            self.code = -15
+            release.set()
+        def kill(self):
+            self.killed = True
+            self.code = -9
+            release.set()
+        def wait(self, timeout=None):
+            return self.code
+
+    proc = FakeProcess()
+    worker._abort_stalled_native(
+        'http://127.0.0.1:1', 'pw', 'ses_1', waiter, proc,
+        abort_fn=lambda url, pw, ses: abort_calls.append(ses),
+        grace_seconds=0.01,
+    )
+    assert abort_calls == ['ses_1']
+    assert proc.terminated is True
+    assert not waiter.is_alive()
+
+
 def test_expired_subscription_signin_is_terminal_access_refusal():
     errors = [
         'This ChatGPT sign-in has expired or was revoked. Connect again.',

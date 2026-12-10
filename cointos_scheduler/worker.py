@@ -601,6 +601,42 @@ def cancel_unattended_forms(url, password, session):
     return cancelled
 
 
+def _abort_stalled_native(server_url, password, session, waiter, process, *, abort_fn=None, grace_seconds=5.0):
+    """Unwind a wedged native session via abort first, then terminate the daemon if still stuck."""
+    try:
+        if abort_fn is not None:
+            abort_fn(server_url, password, session)
+        else:
+            native(server_url, password, 'session/' + session + '/abort', {}, timeout=DEFAULT_CONTROL_TIMEOUT)
+    except Exception:
+        pass
+    if waiter is not None:
+        waiter.join(grace_seconds)
+    if (waiter is not None and waiter.is_alive()) and process is not None and process.poll() is None:
+        with contextlib.suppress(OSError):
+            process.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            process.wait(timeout=3)
+        if process.poll() is None:
+            with contextlib.suppress(OSError):
+                process.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                process.wait(timeout=3)
+        waiter.join(2.0)
+
+
+def _record_stall_abort(root, ident, request_id, abort_seconds, max_recoveries):
+    """Increment durable stall_recoveries and return (terminal, error_message)."""
+    with store.transaction(root) as db:
+        current = store.require(db, 'requests', request_id)
+        recoveries = int(current.get('stall_recoveries', 0)) + 1
+        current['stall_recoveries'] = recoveries
+        store.put(db, 'requests', request_id, current)
+    if recoveries <= max_recoveries:
+        return False, f'native session stalled without progress for {int(abort_seconds)}s (recovery {recoveries}/{max_recoveries})'
+    return True, f'stall_timeout: native session stalled without progress past hard limit ({int(abort_seconds)}s x {recoveries})'
+
+
 def recover(url, password, session):
     retained = history(url,password,session)
     if not interrupted(retained):
@@ -1135,6 +1171,7 @@ def work(root, ident):
                     active_injected = []
                     last_error = None
                     router_exhausted = False
+                    stall_terminal = False
                     try:
                         need_wait = True
                         if request.get('recovery'):
@@ -1175,7 +1212,12 @@ def work(root, ident):
                             waited_injections = 0
                             next_form_check = 0
                             next_progress_check = 0
-                            watchdog = inference_health.ProgressWatchdog(config.get("inference_stall_seconds", 300))
+                            stall_seconds = config.get("inference_stall_seconds", 300)
+                            abort_seconds = config.get("inference_stall_abort_seconds", max(float(stall_seconds) * 2, 600))
+                            max_stall_recoveries = int(config.get("inference_stall_max_recoveries", 2))
+                            watchdog = inference_health.ProgressWatchdog(stall_seconds, abort_seconds=abort_seconds)
+                            stalled_abort = False
+                            stall_terminal = False
                             while process.poll() is None:
                                 while waiter.is_alive() and process.poll() is None:
                                     if time.monotonic()>=next_form_check:
@@ -1198,8 +1240,18 @@ def work(root, ident):
                                                 store.emit(db, ident, 'inference.stalled', {
                                                     'id': request['id'], 'backend': instance['backend'],
                                                     'reason': 'no_native_progress', 'seconds': watchdog.seconds})
+                                        if watchdog.should_abort(waiting=waiting):
+                                            with store.transaction(root) as db:
+                                                store.emit(db, ident, 'inference.stall_abort', {
+                                                    'id': request['id'], 'backend': instance['backend'],
+                                                    'reason': 'no_native_progress', 'seconds': watchdog.abort_seconds})
+                                            _abort_stalled_native(server_url, password, instance['session'], waiter, process)
+                                            stalled_abort = True
+                                            break
                                     admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
                                     waiter.join(poll_seconds)
+                                if stalled_abort:
+                                    break
                                 admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
                                 if len(active_injected) > waited_injections:
                                     waited_injections = len(active_injected)
@@ -1208,24 +1260,31 @@ def work(root, ident):
                                     waiter.start()
                                     continue
                                 break
-                            if not completed or isinstance(completed[0], Exception):
-                                cause = completed[0] if completed and isinstance(completed[0], Exception) else 'native execution wait interrupted'
-                                raise RuntimeError(str(cause))
-                            final = history(server_url, password, instance['session'])
-                            last_user = max((i for i, item in enumerate(final) if item.get('type') == 'user'), default=-1)
-                            output({'type': 'session.result', 'session': instance['session'], 'messages': final[last_user + 1:]})
-
-                            assistants = [item for item in final[last_user + 1:] if item.get('type') == 'assistant']
-                            last_assistant = assistants[-1] if assistants else None
-                            scoped, _ = reconcile_native_request(final, request)
-                            injected_outcomes = {key: reconcile_native_request(final, {'id': key})[0] for key in active_injected}
-                            if scoped == 'exhausted' or 'exhausted' in injected_outcomes.values() or is_terminal_context_exhausted(last_assistant):
-                                state = 'exhausted'
-                            elif scoped == 'interrupted' or interrupted(final):
+                            if stalled_abort:
+                                stall_terminal, last_error = _record_stall_abort(
+                                    root, ident, request['id'], watchdog.abort_seconds, max_stall_recoveries)
                                 state = 'interrupted'
-                                last_error = str(native_turn_error(final[last_user + 1:]) or 'turn interrupted before completion')
+                                if process.poll() is not None and not stall_terminal:
+                                    relaunch = True
                             else:
-                                state = 'complete'
+                                if not completed or isinstance(completed[0], Exception):
+                                    cause = completed[0] if completed and isinstance(completed[0], Exception) else 'native execution wait interrupted'
+                                    raise RuntimeError(str(cause))
+                                final = history(server_url, password, instance['session'])
+                                last_user = max((i for i, item in enumerate(final) if item.get('type') == 'user'), default=-1)
+                                output({'type': 'session.result', 'session': instance['session'], 'messages': final[last_user + 1:]})
+
+                                assistants = [item for item in final[last_user + 1:] if item.get('type') == 'assistant']
+                                last_assistant = assistants[-1] if assistants else None
+                                scoped, _ = reconcile_native_request(final, request)
+                                injected_outcomes = {key: reconcile_native_request(final, {'id': key})[0] for key in active_injected}
+                                if scoped == 'exhausted' or 'exhausted' in injected_outcomes.values() or is_terminal_context_exhausted(last_assistant):
+                                    state = 'exhausted'
+                                elif scoped == 'interrupted' or interrupted(final):
+                                    state = 'interrupted'
+                                    last_error = str(native_turn_error(final[last_user + 1:]) or 'turn interrupted before completion')
+                                else:
+                                    state = 'complete'
                     except Exception as error:
                         state = 'exhausted' if model.is_context_error(str(error)) else 'interrupted'
                         last_error = type(error).__name__ + ': ' + str(error)
@@ -1298,7 +1357,7 @@ def work(root, ident):
                                 if current.get('inference_failure') in ('access_refused', 'model_unavailable', 'invalid_request'):
                                     last_error = current.get('last_error') or last_error
                                 terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted',
-                                    retrying=False if router_exhausted else None)
+                                    retrying=False if (router_exhausted or stall_terminal) else None)
                                 current.update(state='failed' if terminal_failure else 'interrupted', recovery=True, attempts=attempts,
                                                last_error=last_error or 'turn interrupted',
                                                retry_at=time.time() + delay)
