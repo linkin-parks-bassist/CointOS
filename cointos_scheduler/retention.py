@@ -92,9 +92,13 @@ def prune_terminal_workspaces(root, *, now=None, grace_seconds=DEFAULT_GRACE_SEC
         return summary
     for instance in _instances(root):
         ident = instance.get('id')
-        if not ident or instance.get('state') not in TERMINAL_STATES:
+        if not ident:
             continue
-        if instance.get('pid') or instance.get('exhausted') or instance.get('inference_blocked'):
+        # A recorded pid is the last worker's, not proof of a live worker; the
+        # owner lock below is the authoritative liveness guard.
+        if instance.get('state') not in TERMINAL_STATES and not instance.get('exhausted'):
+            continue
+        if instance.get('inference_blocked'):
             continue
         directory = instances_root / ident
         if directory.is_symlink() or not directory.is_dir():

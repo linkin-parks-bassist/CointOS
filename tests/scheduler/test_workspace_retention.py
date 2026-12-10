@@ -76,6 +76,20 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
         finally:
             handle.close()
 
+    def test_stale_worker_pid_does_not_block_pruning(self):
+        directory = self.instance('stale', 'complete', pid=424242)
+        summary = self.prune()
+        self.assertEqual([item['id'] for item in summary['pruned']], ['stale'])
+        self.assertFalse((directory / 'tmp').exists())
+
+    def test_exhausted_instance_is_pruned_but_inference_blocked_is_not(self):
+        done = self.instance('exhausted', 'idle', exhausted=True)
+        held = self.instance('blocked', 'failed', inference_blocked=True)
+        summary = self.prune()
+        self.assertEqual([item['id'] for item in summary['pruned']], ['exhausted'])
+        self.assertFalse((done / 'tmp').exists())
+        self.assertTrue((held / 'tmp').is_dir())
+
     def test_dry_run_reports_without_removing(self):
         directory = self.instance('dry', 'deleted')
         summary = self.prune(apply=False)
