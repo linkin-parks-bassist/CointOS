@@ -1610,6 +1610,42 @@ def check_hanging_requests(
     recent_inf_chunks: dict[str, float] | None = None
     recent_completed_metrics: dict[str, float] | None = None
     waiting_baselines: dict[str, list] = {}
+
+    def instance_progress_since(instance: str, since: float) -> bool:
+        """Whether `instance` produced non-output evidence of progress since `since`."""
+        nonlocal recent_inf_chunks, recent_completed_metrics
+        # Check inference-owned `chunk` events (e.g. during compaction or
+        # prefill/decode turns that stream chunks before emitting instance output).
+        if recent_inf_chunks is None:
+            recent_inf_chunks = _recent_inference_chunks_by_instance(
+                conn, cutoff=ts_now - max_age_seconds, until=ts_now
+            )
+        chunk_at = recent_inf_chunks.get(instance)
+        if chunk_at is not None and chunk_at >= since and (ts_now - chunk_at) < max_age_seconds:
+            return True
+        # Check content-free completed inference metrics so private instances
+        # with diagnostics disabled still register turn progress.
+        if recent_completed_metrics is None:
+            recent_completed_metrics = _recent_completed_metrics_by_instance(
+                conn, cutoff=ts_now - max_age_seconds, until=ts_now
+            )
+        metric_at = recent_completed_metrics.get(instance)
+        if metric_at is not None and metric_at >= since and (ts_now - metric_at) < max_age_seconds:
+            return True
+        # A tool call that is still running is worker activity, not a silent
+        # request. Honour only the timeout the caller declared, within a bounded
+        # scan window, so a wedged tool still alerts.
+        open_call = _open_tool_call(
+            conn, instance,
+            since=ts_now - max_age_seconds - 600.0,
+            until=ts_now,
+        )
+        if open_call is not None:
+            call_at, call_timeout = open_call
+            if call_timeout is not None and (ts_now - call_at) < call_timeout:
+                return True
+        return False
+
     try:
         conn = sqlite3.connect(f"file:{runtime_db}?mode=ro", uri=True, timeout=5)
         try:
@@ -1681,35 +1717,45 @@ def check_hanging_requests(
                         if idle < max_age_seconds:
                             continue
                         idle_seconds = round(idle, 1)
-                    # Check inference-owned `chunk` events (e.g. during compaction or
-                    # prefill/decode turns that stream chunks before emitting instance output).
-                    if recent_inf_chunks is None:
-                        recent_inf_chunks = _recent_inference_chunks_by_instance(
-                            conn, cutoff=ts_now - max_age_seconds, until=ts_now
-                        )
-                    chunk_at = recent_inf_chunks.get(instance)
-                    if chunk_at is not None and chunk_at >= started_f and (ts_now - chunk_at) < max_age_seconds:
+                    if instance_progress_since(instance, started_f):
                         continue
-                    # Check content-free completed inference metrics so private
-                    # instances with diagnostics disabled still register turn progress.
-                    if recent_completed_metrics is None:
-                        recent_completed_metrics = _recent_completed_metrics_by_instance(
-                            conn, cutoff=ts_now - max_age_seconds, until=ts_now
-                        )
-                    metric_at = recent_completed_metrics.get(instance)
-                    if metric_at is not None and metric_at >= started_f and (ts_now - metric_at) < max_age_seconds:
-                        continue
-                    # A tool call that is still running is worker activity, not a
-                    # silent request. Honour only the timeout the caller declared,
-                    # within a bounded scan window, so a wedged tool still alerts.
-                    open_call = _open_tool_call(
-                        conn, instance,
-                        since=ts_now - max_age_seconds - 600.0,
-                        until=ts_now,
-                    )
-                    if open_call is not None:
-                        call_at, call_timeout = open_call
-                        if call_timeout is not None and (ts_now - call_at) < call_timeout:
+                elif state == "queued" and isinstance(instance, str) and instance:
+                    # A queued request cannot execute until its instance's earlier
+                    # turn finishes. When that sibling is itself running and
+                    # producing output/chunks (or has an open tool call), the wait
+                    # is queue latency; the sibling's own silence is what would
+                    # indicate a wedge. A queued request on an instance with no
+                    # active sibling, or behind a silent one, still alerts.
+                    sibling = conn.execute(
+                        "SELECT CASE "
+                        "WHEN json_type(body, '$.started_at') IN ('integer', 'real') "
+                        "THEN json_extract(body, '$.started_at') "
+                        "WHEN json_type(body, '$.admitted_at') IN ('integer', 'real') "
+                        "THEN json_extract(body, '$.admitted_at') "
+                        "WHEN json_type(body, '$.created_at') IN ('integer', 'real') "
+                        "THEN json_extract(body, '$.created_at') END "
+                        "FROM records WHERE kind='requests' AND id<>? "
+                        "AND json_valid(body) AND json_type(body) = 'object' "
+                        "AND json_extract(body, '$.instance')=? "
+                        "AND json_extract(body, '$.state')='running' LIMIT 1",
+                        (req_id, instance),
+                    ).fetchone()
+                    if sibling and isinstance(sibling[0], (int, float)) and not isinstance(sibling[0], bool):
+                        sibling_started = float(sibling[0])
+                        try:
+                            # Unary + on +kind forces SQLite to use events_owner(owner, seq).
+                            sib_ev = conn.execute(
+                                "SELECT at FROM events WHERE owner=? AND +kind IN ('output', 'chunk') "
+                                "AND at<=? ORDER BY seq DESC LIMIT 1",
+                                (instance, ts_now),
+                            ).fetchone()
+                        except sqlite3.OperationalError:
+                            sib_ev = None
+                        if sib_ev and isinstance(sib_ev[0], (int, float)) and not isinstance(sib_ev[0], bool):
+                            sib_at = float(sib_ev[0])
+                            if sib_at >= sibling_started and (ts_now - sib_at) < max_age_seconds:
+                                continue
+                        if instance_progress_since(instance, sibling_started):
                             continue
                 entry = {
                     "request_id": req_id,

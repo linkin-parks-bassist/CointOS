@@ -1075,10 +1075,16 @@ class HealthSidecarTests(unittest.TestCase):
                 'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
                 ('inst_err', 'mcp.health', '{}', 2595.0),
             )
-            # 5. Queued request >= 15 min -> IS hanging even if instance recently streamed output
+            # 5. Queued request behind an actively streaming sibling -> NOT hanging:
+            # an instance executes one turn at a time, so this is queue latency.
             conn.execute(
                 'INSERT INTO records VALUES (?, ?, ?)',
                 ('requests', 'req_queued_old', json.dumps({'instance': 'inst_out', 'state': 'queued', 'created_at': 1000.0})),
+            )
+            # 6. Queued request behind a silent sibling -> IS hanging.
+            conn.execute(
+                'INSERT INTO records VALUES (?, ?, ?)',
+                ('requests', 'req_queued_stalled', json.dumps({'instance': 'inst_stalled', 'state': 'queued', 'created_at': 1000.0})),
             )
             conn.commit()
             conn.close()
@@ -1087,12 +1093,12 @@ class HealthSidecarTests(unittest.TestCase):
             by_id = {h['request_id']: h for h in hanging}
             self.assertEqual(
                 set(by_id.keys()),
-                {'req_stalled', 'req_stalled_chunk', 'req_errors_only', 'req_queued_old'},
+                {'req_stalled', 'req_stalled_chunk', 'req_errors_only', 'req_queued_stalled'},
             )
             self.assertEqual(by_id['req_stalled']['idle_seconds'], 1100.0)
             self.assertNotIn('idle_seconds', by_id['req_stalled_chunk'])
             self.assertNotIn('idle_seconds', by_id['req_errors_only'])
-            self.assertNotIn('idle_seconds', by_id['req_queued_old'])
+            self.assertNotIn('idle_seconds', by_id['req_queued_stalled'])
 
     def test_hanging_requests_excludes_open_tool_call_up_to_declared_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1980,9 +1986,14 @@ class HealthSidecarTests(unittest.TestCase):
                     ('metrics', 'inf_priv_complete', json.dumps({
                         'instance': 'inst_priv_active', 'state': 'complete', 'recorded_at': 1550.0,
                     })),
-                    # 2. Queued request on that same active private instance -> IS hanging.
+                    # 2. Queued request behind that actively completing private turn -> NOT
+                    # hanging: the instance is progressing, so the wait is queue latency.
                     ('requests', 'req_priv_queued', json.dumps({
                         'instance': 'inst_priv_active', 'state': 'queued', 'created_at': 1000.0,
+                    })),
+                    # 2b. Queued request behind a silent sibling -> IS hanging.
+                    ('requests', 'req_priv_queued_stalled', json.dumps({
+                        'instance': 'inst_priv_failed', 'state': 'queued', 'created_at': 1000.0,
                     })),
                     # 3. Private instance whose only recent metrics failed or were uncertain -> IS hanging.
                     ('requests', 'req_priv_failed', json.dumps({
@@ -2018,7 +2029,7 @@ class HealthSidecarTests(unittest.TestCase):
             hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1600.0)
             self.assertEqual(
                 {item['request_id'] for item in hanging},
-                {'req_priv_queued', 'req_priv_failed', 'req_priv_stale', 'req_priv_predated'},
+                {'req_priv_queued_stalled', 'req_priv_failed', 'req_priv_stale', 'req_priv_predated'},
             )
 
     def test_find_scheduler_started_at_matches_runtime_root_and_falls_back_to_btime(self):
