@@ -239,6 +239,22 @@ class Events(unittest.IsolatedAsyncioTestCase):
         with contextlib.closing(dbs.connect(root)) as db:
             self.assertFalse(dbs.require(db,'subscriptions',canonical).get('require_ack'))
 
+    async def test_wildcard_subscribe_reuses_existing_filtered_inbox_subscription(self):
+        headers=self.actor_headers('librarian')
+        root=self.app['service']['root']
+        with dbs.transaction(root) as db:
+            dbs.put(db,'streams','telegram.librarian.inbox',{'id':'telegram.librarian.inbox'})
+            dbs.put(db,'subscriptions','librarian.inbox',{
+                'id':'librarian.inbox','stream':'telegram.librarian.inbox','target':'librarian',
+                'equals':{'payload.route':'bound'},'enabled':True,
+            })
+        result=await self.post('/tools/subscribe_events',{'streams':['telegram.librarian.inbox']},headers)
+        self.assertEqual([s['id'] for s in result['subscriptions']],['librarian.inbox'])
+        with contextlib.closing(dbs.connect(root)) as db:
+            subs=[s for s in dbs.objects(db,'subscriptions') if s.get('stream')=='telegram.librarian.inbox']
+            self.assertEqual([s['id'] for s in subs],['librarian.inbox'])
+            self.assertEqual(subs[0]['equals'],{'payload.route':'bound'})
+
     async def test_public_contacts_roundtrip_restricted_senders_and_preserve_other_data(self):
         from cointos import disclosure, external_sessions
         self.backends['hosted'] = {'location': 'hosted', 'provider': 'openai'}

@@ -1447,6 +1447,13 @@ def event_subscriptions(service, actor, body, *, remove=False):
                 and not row.get('action')),None)
             if equivalent:
                 equivalent.update(enabled=True,**options);prepared.append(equivalent);continue
+            if event_type is None and not filters and not semantic:
+                existing_stream=next((row for row in existing if owned(row) and row['stream']==stream
+                    and row.get('enabled',True) and not row.get('condition') and not row.get('action')
+                    and not row.get('sink')
+                    and bool(row.get('require_ack'))==bool(options.get('require_ack'))),None)
+                if existing_stream:
+                    existing_stream.update(enabled=True,**options);prepared.append(existing_stream);continue
             mandatory=next((row for row in existing if row['id']=='messages.'+actor['execution']),None)
             if actor['ephemeral'] and stream=='agent.messages' and not semantic and event_type in (None,'message.sent') and equals==forced and mandatory:
                 mandatory.update(options);prepared.append(mandatory);continue
