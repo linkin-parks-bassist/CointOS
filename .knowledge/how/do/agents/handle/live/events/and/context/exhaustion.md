@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T11:37:41+00:00"
+revised_at: "2026-12-10T20:07:30+00:00"
 ---
 
 Managed OpenCode live-event handling defaults to inject into the retained session; queue is an explicit alternative. Resolution order is subscription delivery_mode, agent.json stream_event_delivery[stream], stream delivery_mode, agent event_delivery, then inject. Messages use this same event pipeline and generic runtime inputs endpoint.
@@ -19,8 +19,8 @@ Native recovery subscribes explicitly to OpenCode `session.error` and `session.e
 
 Terminal exhaustion always emits durable context.exhausted, independently of subscribers. agent.lifecycle receives it with identity/job, execution and transcript availability. Each identity/job gets a removable default respawn subscription installed once; deleting it does not suppress event creation or recreate the subscription.
 
-Respawn is an ordinary subscription action. It requires the matching retired execution and available predecessor transcript, preserves identity/job origin, private knowledge, explicit holds and completed-effect evidence, and creates a new execution/session. read_previous_transcript exposes selected predecessor turns only to its owner/replacement; an explicit index or half-open span is mandatory in every format, and unfinished-input receipts contain metadata rather than implicit instruction bodies. Retired actors are refused. Ephemera retain their original job address and private job tree without acquiring a persistent identity. Per-job lifecycle streams notify the parent of exhaustion independently of whether respawn is subscribed; the spawn owner governs those ordinary subscriptions.
+Respawn is an ordinary subscription action. It requires the matching retired execution and available predecessor transcript, preserves identity/job origin, private knowledge, explicit holds and completed-effect evidence, and creates a new execution/session. read_previous_transcript exposes selected predecessor turns only to its owner/replacement; an explicit index or half-open span is mandatory in every format, and unfinished-input receipts contain metadata rather than implicit instruction bodies. Retired actors are refused. Ephemera keep their job address and private tree; target-only parent pause permits active-child exhaustion replacement, while `--hereditary` pauses, `stopped`/`deleted` parents, and explicit child holds remain preserved. Per-job lifecycle streams notify the parent independently of respawn.
 
 Delivery packets and modes are frozen before admission; admitting receipts retry the same deterministic input after lost acknowledgements or controller restart. Subscription removal cancels pending deliveries, while already in-flight admission cannot be retracted. Runtime owns actual execution state; upper eligibility and control intents are separate policy.
 
-Evidence: `tests/test_event_lifecycle.py`, `tests/cointos/test_context_control.py`, `tests/cointos/test_context_rollover.py`, `cointos/lifecycle.py`, `cointos_scheduler/worker.py`.
+Evidence: `test_event_lifecycle.py`, `test_lifecycle_hardening.py`, `test_nested_ephemera.py`, `test_context_control.py`, `test_context_rollover.py`, `cointos/lifecycle.py`, `cointos_scheduler/worker.py`.
