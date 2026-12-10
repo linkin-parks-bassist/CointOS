@@ -3355,14 +3355,14 @@ class HealthSidecar:
                 and engine_busy_for_another_owner(
                     DEFAULT_RUNTIME_URL, _read_token(DEFAULT_RUNTIME_TOKEN_FILE), owner)
             )
-            if kind == "request.failed" and data.get("retrying") is False and not self.dry_run:
-                # This is the final worker decision after bounded recovery/fallback,
-                # unlike the earlier native.error observation. No model is needed
-                # to notify the operator when every model path has failed.
-                send_telegram(
-                    f"Agent {owner} could not continue after its available retries/fallbacks.\n"
-                    f"Reason: {reason}. Backend: {str(data.get('backend', 'unknown'))[:120]}.\n"
-                    f"Input: {str(data.get('id', 'unknown'))[:120]}.")
+            if kind == "request.failed" and data.get("retrying") is False:
+                # The final worker decision after bounded recovery/fallback.
+                # Do not send a canned Telegram template: the operator accepts
+                # only agent-written reports, and the diagnostic responder
+                # below already receives this as an inference.failure event.
+                LOG.info("Terminal request failure for %s (%s, backend=%s); "
+                         "deferring notification to the diagnostic responder.",
+                         owner, reason, data.get('backend', 'unknown'))
             # One terminal failure publishes several lifecycle facts (native.error,
             # inference.failed, context.exhausted). Alert once per instance+reason
             # so a single exhaustion does not spawn several diagnostic agents.

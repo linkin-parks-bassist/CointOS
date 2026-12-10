@@ -70,31 +70,30 @@ def test_native_failure_sse_uses_supported_endpoint_and_durable_cursor(tmp_path)
 
 
 @pytest.mark.parametrize('reason',['access_refused','invalid_request'])
-def test_final_failure_notifies_without_a_model_and_replay_is_suppressed(tmp_path,reason):
+def test_final_failure_defers_to_diagnostic_responder_without_a_template(tmp_path,reason):
  agent=sidecar(tmp_path)
  early={'seq':1,'kind':'native.error','owner':'child','data':{'reason':reason}}
  final={'seq':2,'kind':'request.failed','owner':'child','data':{
    'id':'input','reason':reason,'backend':'openai/fixture','retrying':False,'error':'PRIVATE-CANARY'}}
- with patch.object(agent,'emit'),patch.object(health,'send_telegram',return_value={'ok':True}) as notify:
+ with patch.object(agent,'emit') as emit,patch.object(health,'send_telegram') as notify:
   agent.handle_runtime_event(early)
+  agent.handle_runtime_event(final)
+  agent.handle_runtime_event(final)
+  # The operator accepts only agent-written reports: the sidecar emits the
+  # durable failure fact exactly once and never sends a canned template.
+  emit.assert_called_once()
   notify.assert_not_called()
-  agent.handle_runtime_event(final)
-  agent.handle_runtime_event(final)
-  notify.assert_called_once()
-  text=notify.call_args.args[0]
-  assert 'child' in text and reason in text and 'openai/fixture' in text
-  assert 'PRIVATE-CANARY' not in text
+  assert 'PRIVATE-CANARY' not in repr(emit.call_args)
  assert agent._state['runtime_cursor']==2
 
 
-def test_failed_notification_keeps_event_eligible_for_replay(tmp_path):
+def test_terminal_failure_cursor_advances_without_a_template_send(tmp_path):
  agent=sidecar(tmp_path)
  final={'seq':2,'kind':'request.failed','owner':'child','data':{'reason':'access_refused','retrying':False}}
- with patch.object(agent,'emit'),patch.object(health,'send_telegram',side_effect=[RuntimeError('offline'),{'ok':True}]) as notify:
-  with pytest.raises(RuntimeError):agent.handle_runtime_event(final)
-  assert agent._state.get('runtime_cursor',0)<2
+ with patch.object(agent,'emit'),patch.object(health,'send_telegram') as notify:
   agent.handle_runtime_event(final)
-  assert notify.call_count==2
+  agent.handle_runtime_event(final)
+  notify.assert_not_called()
  assert agent._state['runtime_cursor']==2
 
 
