@@ -61,7 +61,7 @@ TOOLS = [
          {'id': {'type': 'string'}, 'format': {'type': 'string', 'enum': ['text', 'markdown', 'json', 'log']},
           'index': {'type': 'integer'}, 'span': {'type': 'object', 'properties': {'start': {'type': 'integer'}, 'end': {'type': 'integer'}}, 'required': ['start','end'], 'additionalProperties': False}}, ('id',)),
     tool('control_ephemeral','Control one of your jobs (by id or generated name) through the authoritative runtime; reuse operation on retry.',{'id':{'type':'string'},'action':{'type':'string','enum':['pause','resume','stop','delete']},'operation':{'type':'string'}},('id','action')),
-    tool('set_priority', 'Change runtime local-inference scheduling priority and/or weight for yourself (omit id) or an owned ephemeral child (pass id or generated name). Relevant to local inference; switchable via operator config.',
+    tool('set_priority', 'Change runtime local-inference scheduling weight and/or priority for yourself (omit id) or an owned ephemeral child (pass id or generated name). Adjust weight to change local lottery share (class defaults: identities 1000, interactive 100, ephemera 2); priority is compatibility-only for lottery selection and applies only to admission slot ordering. Switchable via operator config.',
          {'id': {'type': 'string', 'description': 'Optional owned child job ID or generated name; omit to update your own execution.'},
           'priority': {'type': 'integer'},
           'weight': {'type': 'number', 'exclusiveMinimum': 0}}, ()),
