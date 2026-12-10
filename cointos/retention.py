@@ -160,7 +160,16 @@ def _vacuum_and_checkpoint(root):
 def _connect_readonly(root):
     """Open the events database for reads without taking the write lock."""
     path = (Path(root) / 'events.sqlite3').resolve()
-    db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
+    db = None
+    try:
+        db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
+        db.execute('PRAGMA schema_version').fetchone()
+    except sqlite3.Error:
+        # A WAL database whose -shm cannot be created refuses read-only mode.
+        if db is not None:
+            db.close()
+        db = sqlite3.connect(path, timeout=5)
+        db.execute('PRAGMA query_only=ON')
     db.row_factory = sqlite3.Row
     return db
 
