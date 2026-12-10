@@ -151,12 +151,13 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         with dbs.connect(self.root) as db:
             self.assertIsNone(dbs.get(db, 'context_resets', 'coin'))
 
-    async def test_child_can_settle_under_parent_pause_but_cannot_do_other_work(self):
+    async def test_child_can_settle_under_parent_pause_and_still_call_tools(self):
         actor = {'execution': 'child', 'identity': 'coin', 'ephemeral': True}
         with dbs.transaction(self.root) as db:
             dbs.put(db, 'identities', 'coin', {**self.identity, 'state': 'paused'})
             dbs.put(db, 'ephemera', 'child', {'id': 'child', 'parent': 'coin', 'station': 'desk',
                     'state': 'running', 'completion': 'explicit', 'options': {}})
+            dbs.put(db, 'streams', 'agent.messages', {'id': 'agent.messages'})
         self.instances['child'] = {'id': 'child', 'state': 'idle'}
         from unittest.mock import AsyncMock
         with patch.object(service, 'runtime', self.api), patch.object(
@@ -164,8 +165,10 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
             receipt = await service.tool(self.svc, actor, 'complete_job', {'result': 'Generated finished result.'})
             self.assertEqual(receipt['state'], 'complete')
             settle.assert_awaited_once()
-            with self.assertRaisesRegex(ValueError, 'inactive'):
-                await service.tool(self.svc, actor, 'send_message', {'to': 'coin', 'text': 'more work'})
+            # Commit 93079865 deliberately keeps an active child's tools available
+            # while its parent Coin is paused; only settlement was previously allowed.
+            sent = await service.tool(self.svc, actor, 'send_message', {'to': 'coin', 'text': 'more work'})
+            self.assertTrue(sent['accepted'])
 
     async def test_local_persistent_identity_defaults_to_no_compaction_and_refresh_warning(self):
         async def api(svc, path, body=None):
