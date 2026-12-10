@@ -1,8 +1,9 @@
 """Tests for runtime priority/weight visibility and switchable set_priority control."""
+import json
 import tempfile
 import unittest
 from unittest import mock
-from cointos import service, storage as dbs
+from cointos import context, service, storage as dbs
 
 
 class PriorityControlTests(unittest.IsolatedAsyncioTestCase):
@@ -42,6 +43,12 @@ class PriorityControlTests(unittest.IsolatedAsyncioTestCase):
             })
         self.parent_actor = {'execution': 'exec_coin', 'identity': 'coin', 'ephemeral': False}
         self.child_actor = {'execution': 'job_child', 'identity': 'coin', 'ephemeral': True}
+
+    def _materialize(self, identity_id, config):
+        folder = self.root / 'identities' / identity_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'agent.json').write_text(json.dumps(config, indent=2) + '\n')
+        return folder / 'agent.json'
 
     async def _fake_runtime(self, _svc, path, body=None):
         parts = path.split('/')
@@ -97,6 +104,22 @@ class PriorityControlTests(unittest.IsolatedAsyncioTestCase):
             # Cannot touch another identity's child.
             with self.assertRaises(ValueError):
                 await service.tool(self.svc, self.parent_actor, 'set_priority', {'id': 'job_other', 'priority': 1})
+
+    async def test_persistent_priority_change_materializes_the_binding(self):
+        # A durable definition change must also reach agent.json, because
+        # context.packet refuses delivery whenever the two disagree.
+        binding = {'id': 'coin', 'priority': 0, 'weight': 1000}
+        path = self._materialize('coin', binding)
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            await service.tool(self.svc, self.parent_actor, 'set_priority', {'priority': 5, 'weight': 2000})
+        config = json.loads(path.read_text())
+        self.assertEqual(config['priority'], 5)
+        self.assertEqual(config['weight'], 2000.0)
+        excluded = set(context.POLICY_FIELDS) | set(context.NON_DURABLE_FIELDS)
+        expected = {key: value for key, value in binding.items() if key not in excluded}
+        expected.update(priority=5, weight=2000.0)
+        actual = {key: value for key, value in config.items() if key not in excluded}
+        self.assertEqual(actual, expected)
 
     async def test_operator_switch_disables_set_priority_and_hides_from_catalog(self):
         self.svc['config']['allow_agent_priority_control'] = False

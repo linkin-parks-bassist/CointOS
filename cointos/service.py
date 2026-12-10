@@ -2470,6 +2470,14 @@ async def _tool(service, actor, name, body):
                 defn.update(updates)
                 rec['definition'] = defn
                 dbs.put(db, 'identities', identity['id'], rec)
+                # Delivery compares the recorded definition with agent.json, so a
+                # durable priority change must reach the materialized binding too;
+                # otherwise every later delivery is refused as a stale binding.
+                config_path = event_context.identity_directory(service['root'], rec) / 'agent.json'
+                if config_path.is_file():
+                    config = json.loads(config_path.read_text())
+                    config.update(updates)
+                    event_context.atomic(config_path, json.dumps(config, indent=2) + '\n')
                 eff_priority = defn.get('priority', 0)
                 eff_weight = defn.get('weight', priorities.identity(service['config'], defn))
         return {'ok': True, 'id': target_exec, 'priority': eff_priority, 'weight': eff_weight}
