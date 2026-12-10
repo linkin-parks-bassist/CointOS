@@ -133,6 +133,44 @@ def _repetition_loop_detected(tokens, text=''):
     return False
 
 
+import sys
+
+OPTIONAL_SAMPLING_KEYS = (
+    'temperature', 'top_p', 'top_k', 'min_p', 'seed',
+    'presence_penalty', 'frequency_penalty', 'repeat_penalty',
+)
+OPTIONAL_SAMPLING_FALLBACKS = {
+    'presence_penalty': 0.0,
+    'frequency_penalty': 0.0,
+    'repeat_penalty': 1.0,
+    'min_p': None,
+    'top_k': None,
+    'seed': None,
+    'top_p': None,
+}
+_UNSUPPORTED_SAMPLING: dict[str, dict[str, object]] = {}
+
+
+def _rejected_optional_settings(error_message: str, sampling: dict) -> list[str]:
+    low = str(error_message).lower()
+    matched = []
+    for key, fallback in OPTIONAL_SAMPLING_FALLBACKS.items():
+        if key not in sampling:
+            continue
+        if fallback is not None and sampling[key] == fallback:
+            continue
+        if key in low:
+            matched.append(key)
+    return matched
+
+
+def _apply_sampling_fallback(sampling: dict, key: str, fallback: object) -> None:
+    if fallback is None:
+        sampling.pop(key, None)
+    else:
+        sampling[key] = fallback
+
+
 def step(config, ident, body, state):
     lane = config.get('lane', 0)
     info = call(config, 'info')
@@ -248,19 +286,52 @@ def step(config, ident, body, state):
         return {'state': state, 'done': False, 'chunks': [],'native_metrics':progress}
     limit = body.get('max_completion_tokens', body.get('max_tokens', config.get('output', 32768)))
     remaining = limit - len(state['generated'])
+    adjustments = []
     if remaining <= 0:
         result = {'tokens': [], 'done': True}
     else:
-        try:
-            result = call(config, 'think', lane=lane, tokens=tokens, held=len(held),
-                max_new=min(config.get('chunk_tokens', 32), remaining),
-                sampling={key: body[key] for key in ('temperature', 'top_p','top_k','min_p','seed','presence_penalty','frequency_penalty','repeat_penalty') if key in body},
-                max_input_tokens=config.get('read_chunk_tokens', 1024), stream=True)
-        except RuntimeError as error:
-            from .native_http import CacheLost
-            if not isinstance(error,CacheLost):raise
-            release(config,ident)
-            return {'state':state,'done':False,'chunks':[],'cache_reset':True}
+        sampling = {key: body[key] for key in OPTIONAL_SAMPLING_KEYS if key in body}
+        engine_id = state.get('engine_identity') or info.get('identity') or ''
+        known_unsupported = _UNSUPPORTED_SAMPLING.get(engine_id) or {}
+        reported = set(state.get('adjustments_reported') or ())
+        for key, fallback in known_unsupported.items():
+            if key in sampling and (fallback is None or sampling[key] != fallback):
+                requested = sampling[key]
+                _apply_sampling_fallback(sampling, key, fallback)
+                if key not in reported:
+                    reported.add(key)
+                    adjustments.append({
+                        'setting': key, 'requested': requested, 'applied': fallback,
+                        'reason': 'cached unsupported optional setting on engine ' + engine_id,
+                    })
+        for _ in range(len(OPTIONAL_SAMPLING_FALLBACKS) + 1):
+            try:
+                result = call(config, 'think', lane=lane, tokens=tokens, held=len(held),
+                    max_new=min(config.get('chunk_tokens', 32), remaining),
+                    sampling=sampling,
+                    max_input_tokens=config.get('read_chunk_tokens', 1024), stream=True)
+                break
+            except RuntimeError as error:
+                from .native_http import CacheLost
+                if isinstance(error, CacheLost):
+                    release(config, ident)
+                    return {'state': state, 'done': False, 'chunks': [], 'cache_reset': True}
+                rejected = _rejected_optional_settings(str(error), sampling)
+                if not rejected:
+                    raise
+                cache = _UNSUPPORTED_SAMPLING.setdefault(engine_id, {})
+                for key in rejected:
+                    fallback = OPTIONAL_SAMPLING_FALLBACKS[key]
+                    requested = sampling[key]
+                    _apply_sampling_fallback(sampling, key, fallback)
+                    cache[key] = fallback
+                    reported.add(key)
+                    adj = {'setting': key, 'requested': requested, 'applied': fallback, 'reason': str(error)}
+                    adjustments.append(adj)
+                    print(f"cointos_scheduler.control_socket: optional setting {key}={requested!r} rejected by {engine_id}; "
+                          f"falling back to {fallback!r} ({error})", file=sys.stderr)
+        if reported:
+            state['adjustments_reported'] = sorted(reported)
         new = verify(result.get('tokens'))
         if len(new) > min(config.get('chunk_tokens', 32), remaining):
             raise RuntimeError('native step exceeded its requested token boundary')
@@ -307,7 +378,10 @@ def step(config, ident, body, state):
             'index': 0, 'message': {'role': 'assistant', 'content': parsed.get('content', ''),
                 **({'reasoning_content':parsed['reasoning']} if parsed.get('reasoning') else {}),
                 **({'tool_calls': calls} if calls else {})}, 'finish_reason': finish}]})] if done else []
-    return {'state': state, 'done': done, 'chunks': chunks,'native_metrics':result}
+    return {
+        'state': state, 'done': done, 'chunks': chunks, 'native_metrics': result,
+        **({'adjustments': adjustments} if adjustments else {}),
+    }
 
 
 def release(config, ident):

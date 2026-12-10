@@ -357,6 +357,104 @@ class ChatDialectTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_control_socket_optional_sampling_fallback_emits_visible_receipt_and_preserves_kv(self):
+        control_socket._UNSUPPORTED_SAMPLING.clear()
+        prompt = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>"
+        prompt_tokens = _qwen38_tokenize(prompt)
+        held_tokens: list[int] = []
+        think_samplings = []
+        releases = []
+
+        def fake_call(_cfg, action, **kwargs):
+            nonlocal held_tokens
+            if action == "info":
+                return {"identity": "qwen4-nopenalty-v1", "resident_switch": True, "owners": []}
+            if action == "render":
+                return {"prompt": prompt, "tokens": list(prompt_tokens)}
+            if action == "tokenize":
+                return {"tokens": _qwen38_tokenize(kwargs["text"])}
+            if action == "select":
+                return {"tokens": list(held_tokens)}
+            if action == "release_residents":
+                releases.append(kwargs.get("owners"))
+                held_tokens = []
+                return {}
+            if action == "prefill":
+                held_tokens = list(kwargs["tokens"])
+                return {"prefill_seconds": 0.01, "prefill_tokens": len(held_tokens)}
+            if action == "think":
+                samp = dict(kwargs.get("sampling") or {})
+                think_samplings.append(samp)
+                if samp.get("presence_penalty", 0.0) != 0.0:
+                    raise RuntimeError("HTTP 400: presence_penalty must be 0.0 on this backend")
+                if "min_p" in samp:
+                    raise RuntimeError("HTTP 400: unsupported sampling option min_p")
+                held_tokens.append(1)
+                return {"tokens": [1], "held": len(held_tokens), "done": True, "generation_seconds": 0.01}
+            if action == "text":
+                return {"content": "</think>\nhello"}
+            raise AssertionError(f"unexpected action {action}")
+
+        body = {
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "temperature": 0.6,
+            "presence_penalty": 0.5,
+            "min_p": 0.05,
+        }
+        cfg = {"namespace": "fixture", "model": "Qwen4", "chunk_tokens": 4, "snapshots": False}
+        with patch.object(control_socket, "call", side_effect=fake_call):
+            s1 = control_socket.step(cfg, "owner1", body, None)
+            self.assertFalse(s1["done"])
+            s2 = control_socket.step(cfg, "owner1", body, s1["state"])
+            self.assertTrue(s2["done"])
+            self.assertEqual(releases, [])
+            self.assertEqual(len(think_samplings), 3)
+            self.assertEqual(think_samplings[0]["presence_penalty"], 0.5)
+            self.assertEqual(think_samplings[1]["presence_penalty"], 0.0)
+            self.assertIn("min_p", think_samplings[1])
+            self.assertEqual(think_samplings[2]["presence_penalty"], 0.0)
+            self.assertNotIn("min_p", think_samplings[2])
+            self.assertEqual(think_samplings[2]["temperature"], 0.6)
+            adj_by_key = {a["setting"]: a for a in s2["adjustments"]}
+            self.assertEqual(adj_by_key["presence_penalty"]["requested"], 0.5)
+            self.assertEqual(adj_by_key["presence_penalty"]["applied"], 0.0)
+            self.assertEqual(adj_by_key["min_p"]["requested"], 0.05)
+            self.assertIsNone(adj_by_key["min_p"]["applied"])
+
+            think_samplings.clear()
+            s3 = control_socket.step(cfg, "owner1", body, None)
+            s4 = control_socket.step(cfg, "owner1", body, s3["state"])
+            self.assertTrue(s4["done"])
+            self.assertEqual(len(think_samplings), 1)
+            self.assertEqual(think_samplings[0]["presence_penalty"], 0.0)
+            self.assertNotIn("min_p", think_samplings[0])
+            self.assertEqual({a["setting"] for a in s4["adjustments"]}, {"presence_penalty", "min_p"})
+
+    def test_control_socket_unrelated_error_is_never_swallowed_by_optional_fallback(self):
+        control_socket._UNSUPPORTED_SAMPLING.clear()
+        prompt = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>"
+        prompt_tokens = _qwen38_tokenize(prompt)
+        held_tokens = list(prompt_tokens)
+
+        def fake_call(_cfg, action, **kwargs):
+            if action == "info":
+                return {"identity": "qwen4-err-v1", "resident_switch": True, "owners": []}
+            if action == "render":
+                return {"prompt": prompt, "tokens": list(prompt_tokens)}
+            if action == "select":
+                return {"tokens": list(held_tokens)}
+            if action == "think":
+                raise RuntimeError("HTTP 500: GPU device lost")
+            raise AssertionError(f"unexpected action {action}")
+
+        body = {"messages": [{"role": "user", "content": "hi"}], "stream": True, "presence_penalty": 0.5}
+        cfg = {"namespace": "fixture", "model": "Qwen4", "chunk_tokens": 4, "snapshots": False}
+        with patch.object(control_socket, "call", side_effect=fake_call):
+            with self.assertRaises(RuntimeError) as ctx:
+                control_socket.step(cfg, "owner1", body, None)
+        self.assertIn("GPU device lost", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

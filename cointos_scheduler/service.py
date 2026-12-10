@@ -991,6 +991,12 @@ async def dispatch_pool(service, name):
                     if not (selected_instance.get('driver')=='external' and not privacy.diagnostics(selected_instance)):
                         record['native'] = job['native']
                     store.put(db, 'inference', job['id'], record)
+                    if result.get('adjustments'):
+                        store.emit(db, job['owner'], 'inference.setting_adjusted', {
+                            'id': job['id'],
+                            'backend': selected_instance.get('backend'),
+                            'adjustments': result['adjustments'],
+                        })
                 done = result['done']
             else:
                 if job.get('request_metrics') is not None:

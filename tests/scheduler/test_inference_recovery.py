@@ -467,6 +467,46 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
         self.assertEqual(len(seen_payloads), 4)
         self.assertTrue(seen_payloads[3].get('logprobs'))
 
+    async def test_optional_sampling_setting_400_falls_back_to_neutral_and_caches(self):
+        from cointos_scheduler import model as sched_model
+        sched_model._UNSUPPORTED_FORWARD_SETTINGS.clear()
+        seen_payloads = []
+
+        async def upstream(request):
+            body = await request.json()
+            seen_payloads.append(body)
+            if body.get('presence_penalty', 0.0) != 0.0:
+                return web.json_response(
+                    {'error': {'message': 'presence_penalty is not supported on this backend'}},
+                    status=400,
+                )
+            return web.Response(
+                body=_sse_chunk('fallback-ok') + _sse_chunk(finish='stop') + b'data: [DONE]\n\n',
+                content_type='text/event-stream',
+            )
+
+        provider = web.Application()
+        provider.router.add_post('/v1/chat/completions', upstream)
+        pr, pu = await start(provider)
+        self.addAsyncCleanup(pr.cleanup)
+        app, _, url = await self.start_runtime(pu, location='local')
+        self._create_instance(app)
+
+        payload = {'stream': True, 'presence_penalty': 0.5, 'messages': [{'role': 'user', 'content': 'first'}]}
+        async with self.http.post(url + '/v1/chat/completions', json=payload, headers=self._auth(app)) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn('fallback-ok', await resp.text())
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertEqual(seen_payloads[0]['presence_penalty'], 0.5)
+        self.assertEqual(seen_payloads[1]['presence_penalty'], 0.0)
+
+        # Second request uses cached fallback on the first attempt.
+        payload2 = {'stream': True, 'presence_penalty': 0.5, 'messages': [{'role': 'user', 'content': 'second'}]}
+        async with self.http.post(url + '/v1/chat/completions', json=payload2, headers=self._auth(app)) as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(len(seen_payloads), 3)
+        self.assertEqual(seen_payloads[2]['presence_penalty'], 0.0)
+
     async def test_repeated_non_transient_refusal_escalates_to_400_and_emits_lifecycle_error(self):
         async def upstream(request):
             await request.json()

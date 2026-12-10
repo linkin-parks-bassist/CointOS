@@ -143,18 +143,30 @@ def without_images(body):
     return result if removed else None
 
 
+import sys
+
 _NO_STREAM_TOOL_LOGPROBS: set[tuple[str, str]] = set()
+_OPTIONAL_SETTING_FALLBACKS = {
+    'presence_penalty': 0.0,
+    'frequency_penalty': 0.0,
+    'repeat_penalty': 1.0,
+    'min_p': None,
+    'top_k': None,
+    'seed': None,
+}
+_UNSUPPORTED_FORWARD_SETTINGS: dict[tuple[str, str], dict[str, object]] = {}
 
 
-async def forward(backend, body, emit, *, image_fallback=True, logprobs_fallback=True):
-    """Preserve framing; recover explicit unsupported-image or optional-logprobs rejection once."""
+async def forward(backend, body, emit, *, image_fallback=True, logprobs_fallback=True, adjusted_settings=None):
+    """Preserve framing; recover explicit unsupported-image or optional-setting rejections once per setting."""
     target = backend['url'].rstrip('/') + '/chat/completions'
+    endpoint_key = (target, backend['model'])
     payload = {key: value for key, value in body.items() if not key.startswith('runtime_')}
     defaults = dict(backend.get('body_defaults', {}))
     streaming_tools = bool(payload.get('stream')) and bool(payload.get('tools'))
     if not logprobs_fallback or (
         streaming_tools
-        and (target, backend['model']) in _NO_STREAM_TOOL_LOGPROBS
+        and endpoint_key in _NO_STREAM_TOOL_LOGPROBS
         and 'logprobs' not in body
         and 'top_logprobs' not in body
     ):
@@ -162,6 +174,12 @@ async def forward(backend, body, emit, *, image_fallback=True, logprobs_fallback
         defaults.pop('top_logprobs', None)
     payload.update(defaults)
     payload['model'] = backend['model']
+    for key, fallback in (_UNSUPPORTED_FORWARD_SETTINGS.get(endpoint_key) or {}).items():
+        if key in payload and (fallback is None or payload[key] != fallback):
+            if fallback is None:
+                payload.pop(key, None)
+            else:
+                payload[key] = fallback
     prefix = body.get('runtime_prefix_messages')
     if backend.get('message_prefix_field') and type(prefix) is int and 0 < prefix < len(payload['messages']):
         payload[backend['message_prefix_field']] = prefix
@@ -188,14 +206,35 @@ async def forward(backend, body, emit, *, image_fallback=True, logprobs_fallback
                     and ('logprobs' in payload or 'top_logprobs' in payload)
                 ):
                     if streaming_tools:
-                        _NO_STREAM_TOOL_LOGPROBS.add((target, backend['model']))
-                    return await forward(backend, body, emit, image_fallback=image_fallback, logprobs_fallback=False)
+                        _NO_STREAM_TOOL_LOGPROBS.add(endpoint_key)
+                    return await forward(backend, body, emit, image_fallback=image_fallback, logprobs_fallback=False, adjusted_settings=adjusted_settings)
+                if response.status == 400:
+                    already = set(adjusted_settings or ())
+                    rejected = [
+                        key for key, fallback in _OPTIONAL_SETTING_FALLBACKS.items()
+                        if key not in already and key in payload
+                        and (fallback is None or payload[key] != fallback)
+                        and key in reason
+                    ]
+                    if rejected:
+                        cache = _UNSUPPORTED_FORWARD_SETTINGS.setdefault(endpoint_key, {})
+                        for key in rejected:
+                            fallback = _OPTIONAL_SETTING_FALLBACKS[key]
+                            cache[key] = fallback
+                            print(f"cointos_scheduler.model: optional setting {key}={payload[key]!r} rejected by {backend['model']}; "
+                                  f"falling back to {fallback!r} ({extract_error_message(err_json)})", file=sys.stderr)
+                        return await forward(
+                            backend, body, emit,
+                            image_fallback=image_fallback,
+                            logprobs_fallback=logprobs_fallback,
+                            adjusted_settings=already | set(rejected),
+                        )
                 if image_fallback and response.status == 400 and any(term in reason for term in (
                         'model does not support image input',
                         'image input requires a matching --mmproj')):
                     sanitized = without_images(body)
                     if sanitized is not None:
-                        return await forward(backend, sanitized, emit, image_fallback=False, logprobs_fallback=logprobs_fallback)
+                        return await forward(backend, sanitized, emit, image_fallback=False, logprobs_fallback=logprobs_fallback, adjusted_settings=adjusted_settings)
                 if is_context_error(err_json, response.status):
                     msg = extract_error_message(err_json)
                     raise ContextLengthExceededError(msg, err_json)
