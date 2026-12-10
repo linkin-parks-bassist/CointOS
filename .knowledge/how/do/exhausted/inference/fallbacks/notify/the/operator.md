@@ -1,17 +1,14 @@
 ---
 status: green
-revised_at: "2026-12-05T05:41:03+00:00"
+revised_at: "2026-12-10T15:03:42+00:00"
 ---
 
-The independent health sidecar sends a Telegram notification directly through the existing messenger when it receives a final request.failed event with retrying:false. This happens after the worker’s bounded credential recovery and permitted fallback sequence; no diagnostic model is needed to deliver the notification.
+The independent health sidecar consumes every non-success scheduler/worker/transport error in `RUNTIME_ERROR_KINDS` (`native.error`, `inference.error`, `inference.failed`, `inference.stalled`, `inference.stall_abort`, `request.failed`, `request.interrupted`, `daemon.failed`, `daemon.crash_loop`, `daemon.died`, `instance.configuration_error`, `credential.renewal_needed`, `credential.retry`, `context.exhausted`) via `LIFECYCLE_KINDS`, which stays in exact parity with `cointos_scheduler.lifecycle_push.LIFECYCLE_KINDS`. Any novel provider reason string is preserved without an allowlist.
 
-The message contains the execution ID, input ID, backend and bounded failure category. Raw provider errors, credentials, prompts and transcripts are excluded. Earlier native.error/inference.failed observations do not send this final-failure notification. Existing diagnostics and parent lifecycle delivery continue separately.
+Non-retryable failures wake diagnostics immediately (`NON_RETRYABLE_ERROR_THRESHOLD = 1`). Retryable loops (`inference.error` with `transient != False`, `request.interrupted`, `daemon.failed`, `credential.retry`) wake at `RETRYABLE_LOOP_ALERT_THRESHOLD = 5` and reset on `request.complete`, `daemon.ready`, or `instance.configuration_restored`. Diagnostic wake and operator notification stay separate: no canned Telegram message is sent per failure, and diagnostic agents remain silent under `HEALTH_REPAIR_POLICY` when a condition is benign or resolved.
 
-The scheduler SSE cursor advances after handling. If delivery raises an error, the event remains eligible for replay; the messenger also retains its existing durable outbound spool. A repeated event at or below the saved cursor does not notify again. Dry-run mode sends no Telegram message.
+Runtime diagnostic facts coalesce by execution owner and bounded reason for 60 seconds. Earlier `native.error`, `inference.failed` and later terminal failures share diagnostic admission, and the durable scheduler SSE cursor prevents duplicate replay. Dry-run mode sends no Telegram message. Diagnostic execution, parent lifecycle delivery, and scheduler retry authority remain separate.
 
-GitHub Copilot is excluded outside the real ~/Work subtree by both router filtering and scheduler backend admission, so it is unavailable as a personal-project fallback.
+GitHub Copilot remains excluded outside the real `~/Work` subtree by router filtering and scheduler backend admission.
 
-Evidence: cointos/health_sidecar.py handle_runtime_event/send_telegram; cointos_scheduler/worker.py final request.failed fields; tests/cointos/test_native_error_sidecar.py covers notification, private-error exclusion, replay suppression and retry after delivery failure. tests/scheduler/test_native_credential_retry.py covers credential retry and fallback order.
-
-
-Live delivery through send_telegram and the configured messenger returned ok:true with spooled:false after service activation on 3 December 2026. This verifies the outbound notification transport; the terminal-event trigger is covered by the generated sidecar tests.
+Evidence: `cointos_scheduler/lifecycle_push.py`, `cointos/health_sidecar.py:HealthSidecar.handle_runtime_event`, `HEALTH_REPAIR_POLICY`, `tests/scheduler/test_lifecycle_push.py`, and `tests/cointos/test_native_error_sidecar.py`.

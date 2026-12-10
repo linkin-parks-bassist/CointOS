@@ -118,27 +118,54 @@ def test_crash_loop_reaches_sidecar_once_with_retry_counts(tmp_path):
 
 def test_inference_error_alerts_on_non_transient_or_repeated_retries_only(tmp_path):
  agent=sidecar(tmp_path)
- # Early transient retries (failures 1 and 2) stay silent so normal recovery completes quietly.
- t1={'seq':40,'kind':'inference.error','owner':'amateur','data':{
-  'backend':'local','reason':'inference_error','transient':True,'retrying':True,'failures':1}}
- t2={'seq':41,'kind':'inference.error','owner':'amateur','data':{
-  'backend':'local','reason':'inference_error','transient':True,'retrying':True,'failures':2}}
- # Sustained transient retry loop (failures >= 3) alerts.
- t3={'seq':42,'kind':'inference.error','owner':'amateur','data':{
-  'backend':'local','reason':'inference_error','transient':True,'retrying':False,'failures':3}}
- # Any non-transient refusal alerts immediately on failure 1 regardless of wording.
- nt={'seq':43,'kind':'inference.error','owner':'other','data':{
-  'backend':'local','reason':'invalid_request','transient':False,'retrying':False,'failures':1}}
+ threshold=health.RETRYABLE_LOOP_ALERT_THRESHOLD
+ assert threshold > health.NON_RETRYABLE_ERROR_THRESHOLD == 1
  with patch.object(agent,'emit') as emit:
-  agent.handle_runtime_event(t1)
-  agent.handle_runtime_event(t2)
+  # Transient retries below threshold stay quiet so normal recovery completes silently.
+  for i in range(1, threshold):
+   agent.handle_runtime_event({'seq':40+i,'kind':'inference.error','owner':'amateur','data':{
+    'backend':'local','reason':'inference_error','transient':True,'retrying':True,'failures':i}})
   emit.assert_not_called()
-  agent.handle_runtime_event(t3)
+  # Hitting the bounded retryable loop cap wakes diagnostics.
+  agent.handle_runtime_event({'seq':40+threshold,'kind':'inference.error','owner':'amateur','data':{
+   'backend':'local','reason':'inference_error','transient':True,'retrying':True,'failures':threshold}})
   assert emit.call_count == 1
   assert emit.call_args.args[1] == 'amateur'
   assert emit.call_args.args[4]['kind'] == 'inference.error'
-  agent.handle_runtime_event(nt)
+  # A successful completion resets the retry loop counter for that owner.
+  agent.handle_runtime_event({'seq':50,'kind':'request.complete','owner':'amateur','data':{'id':'r1'}})
+  agent.handle_runtime_event({'seq':51,'kind':'inference.error','owner':'amateur','data':{
+   'backend':'local','reason':'inference_error','transient':True,'retrying':True,'failures':1}})
+  assert emit.call_count == 1
+  # Any non-transient refusal alerts immediately on failure 1 regardless of wording.
+  agent.handle_runtime_event({'seq':52,'kind':'inference.error','owner':'other','data':{
+   'backend':'local','reason':'brand_new_provider_quirk','transient':False,'retrying':False,'failures':1}})
   assert emit.call_count == 2
   assert emit.call_args.args[1] == 'other'
-  assert emit.call_args.args[4]['reason'] == 'invalid_request'
- assert agent._state['runtime_cursor'] == 43
+  assert emit.call_args.args[4]['reason'] == 'brand_new_provider_quirk'
+ assert agent._state['runtime_cursor'] == 52
+
+
+def test_all_runtime_error_kinds_and_lifecycle_mirror_reach_diagnostics(tmp_path):
+ from cointos_scheduler import lifecycle_push
+ assert health.LIFECYCLE_KINDS == lifecycle_push.LIFECYCLE_KINDS
+ assert health.RUNTIME_ERROR_KINDS <= health.LIFECYCLE_KINDS
+ agent=sidecar(tmp_path)
+ seq=100
+ with patch.object(agent,'emit') as emit:
+  # Non-retryable error kinds wake diagnostics on first occurrence, even with novel reason wording.
+  for kind in sorted(health.RUNTIME_ERROR_KINDS - health.RETRYABLE_LOOP_KINDS):
+   seq += 1
+   agent.handle_runtime_event({'seq':seq,'kind':kind,'owner':f'inst-{kind}','data':{'reason':'novel_unlisted_reason'}})
+  assert emit.call_count == len(health.RUNTIME_ERROR_KINDS - health.RETRYABLE_LOOP_KINDS)
+  # Retryable loop kinds (request.interrupted, daemon.failed, credential.retry) wake at the bounded loop cap.
+  for kind in ('request.interrupted', 'daemon.failed', 'credential.retry'):
+   before = emit.call_count
+   for attempt in range(1, health.RETRYABLE_LOOP_ALERT_THRESHOLD):
+    seq += 1
+    agent.handle_runtime_event({'seq':seq,'kind':kind,'owner':f'loop-{kind}','data':{'retrying':True,'attempts':attempt}})
+   assert emit.call_count == before
+   seq += 1
+   agent.handle_runtime_event({'seq':seq,'kind':kind,'owner':f'loop-{kind}','data':{'retrying':True,'attempts':health.RETRYABLE_LOOP_ALERT_THRESHOLD}})
+   assert emit.call_count == before + 1
+   assert emit.call_args.args[4]['kind'] == kind

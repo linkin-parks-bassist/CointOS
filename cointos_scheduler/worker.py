@@ -1383,6 +1383,7 @@ def work(root, ident):
                                     'id': request['id'], 'error': current['last_error'],
                                     'backend': instance['backend'],
                                     'reason': current.get('inference_failure'),
+                                    'attempts': attempts,
                                     'retrying': not terminal_failure, 'retry_in': delay
                                 })
                             else:
@@ -1400,6 +1401,7 @@ def work(root, ident):
                                     store.emit(db, ident, 'request.failed' if inj_req['state'] == 'failed' else 'request.interrupted', {
                                         'id': inj_id, 'error': inj_req['last_error'],
                                         'backend': instance['backend'], 'reason': current.get('inference_failure'),
+                                        'attempts': inj_attempts,
                                         'retrying': inj_req['state'] != 'failed', 'retry_in': delay
                                     })
                             inst = store.require(db, 'instances', ident)

@@ -195,12 +195,16 @@ CRITICAL_CRASH_FLOOR_SECONDS = 30.0
 # (native.error, inference.failed, context.exhausted). Alert once per
 # instance+reason inside this window instead of spawning per fact.
 RUNTIME_FAILURE_SUPPRESS_SECONDS = 60.0
+NON_RETRYABLE_ERROR_THRESHOLD = 1
+RETRYABLE_LOOP_ALERT_THRESHOLD = 5
 
 # Mirror of cointos_scheduler.lifecycle_push.LIFECYCLE_KINDS. Kept local so the
 # sidecar stays deployable without importing the scheduler package.
 LIFECYCLE_KINDS = frozenset({
     "native.turn.complete",
-    "native.error", "inference.error", "inference.failed", "inference.stalled", "request.failed",
+    "native.error", "inference.error", "inference.failed", "inference.stalled", "inference.stall_abort",
+    "request.failed", "instance.configuration_error", "instance.configuration_restored",
+    "credential.renewal_needed", "credential.retry",
     "request.accepted",
     "request.running",
     "request.complete",
@@ -215,12 +219,22 @@ LIFECYCLE_KINDS = frozenset({
     "instance.wait",
     "instance.configuration",
     "instance.backend",
+    "backend.fallback",
     "session.rotated",
     "daemon.failed", "daemon.crash_loop",
     "daemon.died",
     "daemon.ready",
     "context.exhausted",
 })
+
+RUNTIME_ERROR_KINDS = frozenset({
+    "native.error", "inference.error", "inference.failed", "inference.stalled", "inference.stall_abort",
+    "request.failed", "request.interrupted",
+    "daemon.failed", "daemon.crash_loop", "daemon.died",
+    "instance.configuration_error", "credential.renewal_needed", "credential.retry",
+    "context.exhausted",
+})
+RETRYABLE_LOOP_KINDS = frozenset({"inference.error", "request.interrupted", "daemon.failed", "credential.retry"})
 
 JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
     (
@@ -3325,24 +3339,50 @@ class HealthSidecar:
         if type(seq) is not int or seq <= int(self._state.get("runtime_cursor", 0)):
             return
         kind = payload.get("kind")
+        owner = str(payload.get("owner", "unknown"))
         if kind == "request.complete":
             self.check_kv_misses_now()
-        if kind in {"native.error", "inference.error", "inference.failed", "inference.stalled", "request.failed", "daemon.failed", "daemon.crash_loop", "context.exhausted"}:
+        if kind in {"request.complete", "daemon.ready", "instance.configuration_restored"}:
+            with self._lock:
+                counts = getattr(self, "_retry_counts", None)
+                if isinstance(counts, dict):
+                    for key in [k for k in counts if k[0] == owner]:
+                        counts.pop(key, None)
+        if kind in RUNTIME_ERROR_KINDS:
             data = payload.get("data") or {}
             if not isinstance(data, dict):data = {}
-            if kind == "inference.error":
-                # Preserve normal transient retries (attempts 1-2); alert on any
-                # non-transient refusal or sustained retry loop (>= 3 failures).
-                failures = int(data.get("failures") or 0) if isinstance(data.get("failures"), (int, float)) else 0
-                if data.get("transient") is not False and failures < 3:
+            # Non-retryable errors wake diagnostics immediately (threshold 1).
+            # Retryable loops have a more generous but bounded threshold so
+            # normal transient recovery stays quiet while stuck loops surface.
+            is_retryable = (
+                (kind == "inference.error" and data.get("transient") is not False)
+                or (kind in {"request.interrupted", "daemon.failed", "credential.retry"} and data.get("retrying") is not False)
+            )
+            if is_retryable:
+                reported = next(
+                    (data[k] for k in ("failures", "attempts", "attempt")
+                     if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool)),
+                    0,
+                )
+                reported_count = int(reported)
+                with self._lock:
+                    counts = getattr(self, "_retry_counts", None)
+                    if not isinstance(counts, dict):
+                        counts = {}
+                        self._retry_counts = counts
+                    key = (owner, kind)
+                    count = max(counts.get(key, 0) + 1, reported_count)
+                    counts[key] = count
+                if count < RETRYABLE_LOOP_ALERT_THRESHOLD:
                     with self._lock:
                         self._state["runtime_cursor"] = seq
                         self._save_state()
                     return
-            reason = data.get("reason")
-            if reason not in {"context_limit", "model_unavailable", "access_refused", "invalid_request", "inference_error", "no_native_progress", "worker_crash_loop", "stall_timeout"}:
-                reason = "inference_error" if kind == "inference.error" else "native_failure"
-            owner = str(payload.get("owner", "unknown"))
+            raw_reason = data.get("reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                reason = raw_reason.strip()[:64]
+            else:
+                reason = kind
             # The worker watchdog cannot see that a long declared tool call is
             # still executing; treat its bounded silence as activity, not a wedge.
             suppress_tool_call = (
@@ -3396,7 +3436,7 @@ class HealthSidecar:
                           f"Native execution needs recovery ({kind}, {reason})",
                           {"runtime_revision": seq, "kind": kind, "reason": reason,
                            **({'backend':data['backend']} if data.get('backend') else {}),
-                           **({k:data[k] for k in ('failures','limit') if type(data.get(k)) is int} if kind=='daemon.crash_loop' else {})})
+                           **({k:data[k] for k in ('failures','attempts','limit') if type(data.get(k)) is int})})
         # Persist only after handling: a failed dispatch is replayed on reconnect.
         with self._lock:
             self._state["runtime_cursor"] = seq

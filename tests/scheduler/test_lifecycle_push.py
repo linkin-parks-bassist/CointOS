@@ -130,7 +130,9 @@ class LifecyclePushTest(unittest.IsolatedAsyncioTestCase):
         included = sorted(lifecycle_push.LIFECYCLE_KINDS)
         expected_kinds = {
             'native.turn.complete',
-            'native.error', 'inference.error', 'inference.failed', 'inference.stalled', 'request.failed', 'backend.fallback',
+            'native.error', 'inference.error', 'inference.failed', 'inference.stalled', 'inference.stall_abort',
+            'request.failed', 'instance.configuration_error', 'instance.configuration_restored',
+            'credential.renewal_needed', 'credential.retry', 'backend.fallback',
             'request.accepted', 'request.running', 'session.rotated', 'instance.backend',
             'request.complete',
             'request.interrupted',
