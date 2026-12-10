@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T22:29:49+00:00"
+revised_at: "2026-12-10T22:36:31+00:00"
 ---
 
 cointos-scheduler owns local scheduling directly. A step backend uses `adapter:cointos_scheduler.control_socket` with a compatible UNIX control socket or HTTP URL; `native_http.py` transports the same token/cache operations over `/control`. There is no CointOS import, gateway, daemon or fallback. Arbitrary OpenAI-compatible endpoints retain request mode; safe preemption requires the native step protocol. See [[why/does/qwen4/decode/slow/down/during/long/prefill.md]] for the observed effect on concurrent requests.
@@ -13,4 +13,4 @@ Authenticated `/scheduler` controls persist positive chunk/slice settings withou
 
 Terminal controls record pending native-cache retirement and acknowledge without waiting for backend cleanup. Maintenance retries retirement across controller replacement, rechecking terminal generation/backend ownership under the pool lock. Thread settlement precedes lock release, unsupported adapters are skipped, and private external retirement disables snapshots. `test_retire_responsiveness.py` qualifies these invariants; [native retention bounds](how/is/native/owner/cache/retention/bounded.md) owns capacity and eviction.
 
-`chat.py` (used by `control_socket`) supports both angle-bracket (`<think>\n`/`</think>`) and bare Qwen4 (`<think`/`</think` with optional trailing `>`, preserving later Markdown `>`) reasoning dialects, model-specific budget close tokens, split-marker withholding, and typed XML tools (`tests/scheduler/test_chat_dialects.py`). HTTP/guard tests cover bounded steps, KEEP/KEEPEND, exact reuse, cache-loss recovery and isolated releases. [Native inference qualification](what/is/the/native/inference/qualification.md) owns hardware measurements: the matched 37k visible-code fixture exceeds 100 tokens/s, while reasoning was slower. Prefix reuse alone is not general performance acceptance.
+`chat.py` (`control_socket`/`native_http`) handles `<think>` with or without newline (pinned Qwen4 renders `<think>` without newline and resolves `</think>` token `248069` via `allow_special=True`, `add_special=False`), bare `<think`/`</think` compatibility, split-marker withholding, and typed XML tools (`test_chat_dialects.py`, verified on real `TextCodec`). HTTP/guard tests cover bounded steps, KEEP/KEEPEND, exact reuse, cache-loss recovery and isolated releases. [Native inference qualification](what/is/the/native/inference/qualification.md) owns hardware measurements: the matched 37k visible-code fixture exceeds 100 tokens/s, while reasoning was slower. Prefix reuse alone is not general performance acceptance.

@@ -43,8 +43,9 @@ def _tokenize(tokenize, text: str, *, allow_special: bool = False):
 def reader(conversation: dict, text: str, tokenize) -> dict:
     # A resumed assistant may already contain part of its reasoning. Detect
     # the opening of the current assistant, rather than requiring an empty
-    # think block at the very end of the prompt. Supports both angle-bracket
-    # (<think>\n / </think>) and bare Qwen4 (<think / </think) dialects.
+    # think block at the very end of the prompt. Supports `<think>` (with or
+    # without trailing newline, e.g. pinned Qwen4 `<think>`/`</think>` and
+    # Halogen `<think>\n`/`</think>`) plus bare `<think`/`</think` compatibility.
     assistant = text.rsplit("<|im_start|>assistant\n", 1)[-1]
     if assistant.startswith("<think>"):
         opening = "<think>\n" if assistant.startswith("<think>\n") else "<think>"
