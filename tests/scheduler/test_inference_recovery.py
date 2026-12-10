@@ -9,6 +9,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from aiohttp import ClientSession, web
 from cointos_scheduler import service, store
 from tests.scheduler.test_runtime import start
@@ -301,6 +303,7 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
             self.assertIn('[DONE]', text)
         self.assertEqual(calls, 1)
 
+    @pytest.mark.slow  # six sequential provider round trips exceed the 0.1s quick limit
     async def test_extended_outage_paces_retries_without_retry_count_deadend(self):
         calls = 0
 
