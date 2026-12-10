@@ -1941,6 +1941,16 @@ def backend_signature(backend):
     return store.digest({key: backend.get(key) for key in ('mode', 'location', 'url', 'model', 'socket', 'identity', 'adapter', 'namespace')})
 
 
+def is_terminal_metadata(instance):
+    """Dormant instances do not need a backend refresh or a configuration alert.
+
+    A stopped/complete instance is not running inference, so a removed backend
+    is not an active fault and must not raise a recovery alert. Resume and the
+    maintain loop reconcile the backend again once the instance is active.
+    """
+    return instance.get('state') in ('stopped', 'deleted', 'exhausted', 'complete') or bool(instance.get('exhausted'))
+
+
 def backend_error(service, instance):
     backend = service['config']['backends'].get(instance['backend'])
     if backend is None:
@@ -1956,7 +1966,7 @@ def backend_error(service, instance):
 def _prepare_backend_refresh(service, ident):
     with contextlib.closing(store.connect(service['root'])) as db:
         instance = store.require_instance_metadata(db, ident)
-        if instance['state'] == 'deleted':
+        if is_terminal_metadata(instance):
             return
         fault = backend_error(service, instance)
         backend = service['config']['backends'].get(instance['backend'])
@@ -1965,7 +1975,7 @@ def _prepare_backend_refresh(service, ident):
             return
     with store.transaction(service['root']) as db:
         instance = store.require(db, 'instances', ident)
-        if instance['state'] == 'deleted':
+        if is_terminal_metadata(instance):
             return
         fault = backend_error(service, instance)
         backend = service['config']['backends'].get(instance['backend'])

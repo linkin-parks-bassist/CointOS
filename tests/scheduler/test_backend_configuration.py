@@ -54,6 +54,25 @@ class BackendConfiguration(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(store.require(db,'requests','pending')['state'],'interrupted')
                     self.assertEqual(store.require(db,'instances','unrelated')['generation'],0)
 
+    async def test_terminal_instance_does_not_raise_configuration_alert(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = {'backends': {'local': {'mode':'request','location':'local','model':'old','url':'http://127.0.0.1:1/v1'}}}
+            svc = service.application(Path(directory)/'state', config, 'http://127.0.0.1:1')['service']
+            with patch.object(service, 'ensure_worker'):
+                service.create(svc, {'id':'dormant','backend':'local','station':{'directory':directory,'tools':[],'local_only':True}})
+            with store.transaction(svc['root']) as db:
+                inst = store.require(db,'instances','dormant'); inst['state']='stopped'; store.put(db,'instances','dormant',inst)
+            svc['config']['backends'].pop('local')
+            with contextlib.closing(store.connect(svc['root'])) as db:
+                inst = store.require(db,'instances','dormant')
+            with patch.object(service,'process_alive',return_value=False):
+                await service.reconcile_backend(svc, inst)
+            with contextlib.closing(store.connect(svc['root'])) as db:
+                current = store.require(db,'instances','dormant')
+                self.assertEqual(current['state'],'stopped')
+                self.assertNotIn('configuration_error',current)
+                self.assertFalse(any(e['kind']=='instance.configuration_error' for e in store.events(db,'dormant')))
+
     async def test_changed_backend_reaps_old_worker_before_releasing_gate(self):
         from unittest.mock import MagicMock
         with tempfile.TemporaryDirectory() as directory:
