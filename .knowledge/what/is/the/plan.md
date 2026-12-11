@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T00:07:02+00:00"
+revised_at: "2026-12-11T00:15:00+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -39,7 +39,7 @@ Add automatic idle reaping (stop, preserving transcripts and state) for `complet
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 
-Before another native cutover, qualify actual client settings, coherent context limits, long-context throughput and competing Coins against restored Vulkan; see [[what/is/the/current/qwen4/native/deployment.md]]. Keep native staged; optional MTP/VMM follows ordinary readiness. Qualify hosted reliability and semantic triggers; desktop checks remain deferred.
+DeepSeeks Skaupym/Pelpaen audit native context sizing/QSA decode in isolated CPU worktrees. Keep Vulkan serving; before cutover qualify real settings, long contexts and competing Coins; see [[what/is/the/current/qwen4/native/deployment.md]]. MTP/VMM follows ordinary readiness. Qualify hosted reliability and semantic triggers; desktop checks remain deferred.
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
 
