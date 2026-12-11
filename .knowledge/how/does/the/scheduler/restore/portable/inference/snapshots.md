@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T22:35:32+00:00"
+revised_at: "2026-12-11T22:37:34+00:00"
 ---
 
 The standalone scheduler treats snapshots as opaque complete inference state. `control_socket.py` uses the same `save`/`restore` contract for conventional KV caches and hybrid/recurrent engines; it never branches on model names or assumes truncating KV restores recurrent state. The engine owns layout, compatibility, storage and physical restoration. Manifests bind an exact token prefix to engine identity and a namespaced handle.
@@ -11,6 +11,6 @@ Resident rewind checkpoints and complete snapshots have different lifetimes. Qwe
 
 The Qwen4 bridge's complete snapshots include attention, recurrent/PLE, draft and continuation state, so they can restore after owner eviction. Non-VMM snapshots use engine-owned files; VMM snapshots use shared immutable pages and copied registers and remain trunk-only. Both return opaque handles with accounted storage bytes. The bridge bounds its LRU by 64 handles and 8 GiB by default; `QWEN4_SNAPSHOT_MAX_BYTES` changes the budget and `QWEN4_SNAPSHOT_DIRECTORY` selects a locked durable file store whose atomic handle index survives engine replacement. Unconfigured stores and VMM handles remain process-local. A competing process uses its own ephemeral directory. Missing or incompatible files fall back to ordinary prefix recovery. Complete captures require `snapshots: true`; resident guards do not. Named checkouts supersede the same owner's previous slot; initial/shared slots receive eviction preference. Actual resident history can be adopted after frontend replacement through the optional `resident_history` capability. Graceful resident persistence remains separate from complete snapshot storage.
 
-[[what/is/required/for/idle/snapshots/and/interruption/recovery.md]] owns idle, interruption and private-cache requirements.
+[[how/does/the/scheduler/snapshot/idle/agents/and/interrupted/generation.md]] owns idle capture, cancellation settlement, initial checkouts and pressure recovery; [[what/is/required/for/idle/snapshots/and/interruption/recovery.md]] owns requirements.
 
 Evidence: `tests/scheduler/test_snapshot_portability.py` checks both representations, stronger-prefix restoration, cross-owner reuse, resident decode, stale identities, divergent tokens and failed-restore cursor cleanup. Qwen4 `serve/tests/test_control_backend.py` exercises real transport/adapter dispatch and post-eviction generation from restored logits; `native/checkpoint_policy_test.cpp` checks ring ownership and persistence. [[what/is/the/current/qwen4/native/deployment.md]] records bounded hardware replay with zero restoration prefill. These checks do not establish general long-context throughput or VMM numerical parity.

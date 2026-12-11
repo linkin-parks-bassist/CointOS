@@ -1152,6 +1152,16 @@ async def dispatch_pool(service, name):
                 await model.forward(job['backend'], job['body'], job['emit'])
                 done = True
             if done:
+                # External native clients have no worker completion event.
+                # Their last completed inference is the local cache boundary.
+                if not any(other['owner'] == job['owner'] and other['id'] != selected and not other['future'].done()
+                           for other in queue.values()):
+                    with store.transaction(service['root']) as db:
+                        current = cache_snapshots.instance_metadata(db, job['owner'])
+                        if (current and current.get('driver') == 'external'
+                                and cache_snapshots.supported(service, current) and cache_snapshots.eligible(db, current)):
+                            cache_snapshots.request(db, current, 'inference:' + job['id'])
+                    _notify_maintain(service)
                 if not job['future'].done():
                     job['future'].set_result(None)
                 _dequeue_job(service, name, selected)

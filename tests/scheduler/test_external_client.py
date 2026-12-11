@@ -46,7 +46,7 @@ class ExternalClient(unittest.IsolatedAsyncioTestCase):
         with patch.object(service.subprocess,'Popen',side_effect=AssertionError('external must not spawn')):
             binding=await self.create();self.assertNotIn('session',binding)
         payload={'messages':[{'role':'user','content':'GENERATED-PRIVATE-CANARY'}]}
-        with patch.object(service.model,'step',side_effect=step):
+        with patch.object(service.model,'step',side_effect=step), patch.object(control_socket, 'capture_residents', return_value=[]):
             task=asyncio.create_task(self.post('/v1/chat/completions',payload,{**self.bound_headers,'X-Agent-Client':'first-window'}))
             await asyncio.wait_for(entered.wait(),1)
             self.assert_no_canary()
@@ -54,7 +54,10 @@ class ExternalClient(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status,200,value)
             status,_=await self.post('/v1/chat/completions',payload,{**self.bound_headers,'X-Agent-Client':'second-window'})
             self.assertEqual(status,200)
-        self.assertFalse(any(snapshot for _,snapshot in calls))
+            with contextlib.closing(store.connect(self.app['service']['root'])) as db:
+                receipt = store.get(db, 'idle_snapshots', 'external')
+                self.assertTrue(receipt['boundary'].startswith('inference:'))
+        self.assertTrue(all(snapshot for _,snapshot in calls))
         self.assertNotEqual(calls[0][0],calls[-1][0])
         self.assert_no_canary()
         with contextlib.closing(store.connect(self.app['service']['root'])) as db:
@@ -87,7 +90,7 @@ class ExternalClient(unittest.IsolatedAsyncioTestCase):
                     if binding['state']=='deleted':break
                     await asyncio.sleep(.01)
                 while not retire.called:await asyncio.sleep(.01)
-            self.assertFalse(retire.call_args.args[0]['snapshots'])
+            self.assertTrue(retire.call_args.args[0]['snapshots'])
             with contextlib.closing(store.connect(self.app['service']['root'])) as db:
                 self.assertEqual(sum(e['kind']=='instance.delete' for e in store.events(db,'external')),1)
 

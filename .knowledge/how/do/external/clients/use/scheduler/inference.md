@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-01T16:55:23+11:00"
+revised_at: "2026-12-11T22:39:02+00:00"
 ---
 
 Create an instance with driver:"external", backend and station, then send OpenAI-compatible requests directly to /v1/chat/completions using its instance-bound HMAC credential. External clients own their conversation/history; the controller starts no OpenCode worker or native session and accepts no /inputs for that driver. Managed instances retain their existing input/native-session contract. Local-only bindings refuse hosted backends.
 
 External calls are fresh inference by default. Idempotency-Key explicitly identifies a retry; changed request arguments produce a different fingerprint. X-Agent-Client supplies a stable per-native-client scheduler/cache identity under the credential-bound instance. It conveys no authority or filesystem grants. Controller lifecycle state still gates all inference. Static bindings remain configured until explicitly controlled; optional client_pid/client_started/client_boot binds a transient launcher to its actual OS process. Maintenance routes creator death or boot replacement through ordinary canonical delete control, including native cache retirement. It never creates another agent-state authority.
 
-With diagnostics:false, prompts, response chunks and native token arrays remain in memory, and native disk snapshots are disabled for these external calls and retirement. Durable receipts contain hashes, operational IDs, numeric metrics and sanitized error classes. The native application determines its own transcript retention; this driver cannot make an ordinary OpenCode database private.
+With diagnostics:false, diagnostic prompt, response-chunk and native-array copies are suppressed. Retained clients may keep local operational snapshots during inference, idle capture and retirement; token IDs and model state encode prompt information. Explicit completed-turn discard disables completed cache snapshots. Durable control receipts contain hashes, operational IDs, numeric metrics and sanitized error classes; native cache manifests separately retain exact token prefixes locally. The native application determines its own transcript retention; this driver cannot make an ordinary OpenCode database private.
 
 python -m cointos_scheduler.local_client --root STATE_ROOT --url URL --config OPENCODE_JSON configures an ordinary V2 provider without touching its session database, other providers or selected default. --provider can retain an existing provider ID during migration. Its native plugin assigns a stable random client header per process. No runtime connection is required when launching an unrelated hosted session.
 
