@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T03:31:56+00:00"
+revised_at: "2026-12-11T03:55:19+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -23,7 +23,7 @@ Accept `backend="auto"` in `schedule_event` spawns; omitted backend uses the loc
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports the remaining timing-budget offenders, including hosted recovery, health and event delivery scenarios. Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 
-Replace CointOS polling with event-driven waits: the scheduler's 1 s `maintain` pass, `suspended_tool`'s 0.5 s disconnect poll, the dispatch-pool idle `poll_seconds` sleep, active-turn input admission, and the dashboard's 3 s snapshot (push agent activity on the tracker's `changed` event, as throughput already is). Use pidfd, SQLite commit notification, waiter events and `call_later` deadlines; multiplex commits, native completion and process exits, injecting incoming events at safe native boundaries.
+Replace CointOS polling with event-driven waits. Start with the scheduler’s full instance scan, then `suspended_tool` disconnect checks, dispatch-pool idle sleeps, active-turn admission and dashboard snapshots. Multiplex pidfds, SQLite commit notifications, the activity tracker’s `changed` event and `call_later` deadlines. Deliver incoming events at safe native boundaries.
 
 Make kt cheaper in `~/Projects/knowledgetrees` (it costs about 0.3–0.4 s CPU per call against real trees, mostly repeated root resolution). Memoise within a command and let `kt-mcp` call an already-loaded kt instead of spawning one per tool call.
 
