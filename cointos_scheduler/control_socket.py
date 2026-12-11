@@ -84,15 +84,16 @@ def checkpoint(config, lane, tokens, kind):
         'identity': config.get('cache_identity', config.get('identity')), 'kind': kind, 'receipt': result})
 
 
-def restore_prefix(config, lane, desired, native_owner):
+def restore_prefix(config, lane, desired, native_owner, held=0, info=None):
     choices = []
+    reset = False
     for path in manifest(config).glob('*.json'):
         try:
             entry = json.loads(path.read_text())
             tokens = verify(entry['tokens'])
         except (OSError, ValueError, KeyError, RuntimeError):
             continue
-        if entry.get('identity') == config.get('cache_identity', config.get('identity')) and len(tokens) <= len(desired) and desired[:len(tokens)] == tokens:
+        if entry.get('identity') == config.get('cache_identity', config.get('identity')) and held < len(tokens) <= len(desired) and desired[:len(tokens)] == tokens:
             choices.append(entry)
     for entry in sorted(choices, key=lambda item: len(item['tokens']), reverse=True):
         try:
@@ -100,16 +101,24 @@ def restore_prefix(config, lane, desired, native_owner):
                 memory, disk = snapshot_paths(config, entry['name'])
                 if not memory.exists() and disk.exists():
                     unspill(config, entry['name'])
-            result = call(config, 'restore', lane=lane, name=entry['name'])
+            result = call(config, 'restore', lane=lane, name=entry['name'],
+                          **({'owner':native_owner} if (info or {}).get('snapshot_restore_owner') else {}))
             if result.get('restored') is False:
                 continue
             # Native selection is the final authority, not a manifest claiming restoration.
         except (OSError, ValueError, RuntimeError):
             call(config, 'release_residents', owners=[native_owner])
             call(config, 'select', lane=lane, owner=native_owner)
+            reset = True
             continue
+        # A backend snapshot is opaque complete inference state. Re-select the
+        # exact token prefix so recurrent and KV engines share one validation.
+        actual = verify(call(config, 'select', lane=lane, owner=native_owner,
+                             **({'tokens':desired} if config.get('prefix_selection') else {}))['tokens'])
+        if actual != entry['tokens']:
+            raise RuntimeError('restored cache disagrees with its token identity')
         return entry
-    return None
+    return {'tokens': []} if reset else None
 
 
 def _repetition_loop_detected(tokens, text=''):
@@ -316,12 +325,10 @@ def step(config, ident, body, state):
         # A changed prompt selects a fresh owner state; no token-count-only continuation.
         call(config, 'release_residents', owners=[native_owner])
         held = verify(call(config, 'select', lane=lane, owner=native_owner)['tokens'])
-    if not held and config.get('snapshots', False):
-        restored = restore_prefix(config, lane, tokens, owner(config, ident))
+    if config.get('snapshots', False) and (not held or info.get('snapshot_restore_owner')):
+        restored = restore_prefix(config, lane, tokens, native_owner, len(held), info)
         if restored:
-            held = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
-            if held != restored['tokens']:
-                raise RuntimeError('restored cache disagrees with its token identity')
+            held = restored['tokens']
     reading = len(held) < len(tokens)
     if reading:
         chunk = _prefill_chunk(config, state)
