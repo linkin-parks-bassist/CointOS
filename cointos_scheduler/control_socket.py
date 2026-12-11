@@ -249,7 +249,8 @@ def step(config, ident, body, state):
     existing = None
     if type(need) is int and need > 0:
         existing = call(config, 'residents').get('owners', [])
-        room=available_bytes()-config.get('weights_bytes',0)-config.get('reserve_bytes',0)
+        unloaded_weights=0 if info.get('weights_resident') is True else config.get('weights_bytes',0)
+        room=available_bytes()-unloaded_weights-config.get('reserve_bytes',0)
         if owner(config, ident) not in existing and room < need:
             return {'state': state, 'done': False, 'chunks': [], 'blocked': 'waiting for physical resident memory'}
     if state is None:
