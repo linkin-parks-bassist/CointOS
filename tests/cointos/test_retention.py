@@ -411,5 +411,53 @@ class RetentionTests(unittest.TestCase):
         vacuum_mock.assert_not_called()
 
 
+    def test_compaction_is_idempotent(self):
+        job = {
+            'id': 'job_once',
+            'state': 'complete',
+            'result': {
+                'status': {
+                    'phase': 'done',
+                    'revision': 2,
+                    'requests': [{'state': 'complete'}, {'state': 'failed'}],
+                    'instance': {'id': 'exec', 'state': 'done'},
+                },
+                'request': {
+                    'id': 'req', 'state': 'done', 'created_at': 1,
+                    'completed_at': 2, 'error': None, 'extra': 'trim',
+                },
+            },
+        }
+        self.assertTrue(retention._compact_ephemera(job))
+        compacted = json.loads(json.dumps(job))
+        self.assertFalse(retention._compact_ephemera(job))
+        self.assertEqual(job, compacted)
+
+    def test_plan_streams_ephemera_without_materializing_every_body(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alice', _make_identity('alice', diagnostics=False))
+            dbs.put(db, 'ephemera', 'job_live', {
+                'id': 'job_live', 'state': 'running', 'parent': 'alice',
+                'origin': 'job_live', 'history': {'data': 'x' * 2_000_000},
+            })
+            dbs.put(db, 'ephemera', 'job_done', {
+                'id': 'job_done', 'state': 'complete', 'parent': 'alice',
+                'origin': 'job_done', 'history': {'data': 'y' * 2_000_000},
+                'result': {'output': {'type': 'session.result', 'text': 'short'}},
+            })
+
+        real_objects = dbs.objects
+
+        def guarded(db_, kind):
+            self.assertNotEqual(kind, 'ephemera', 'plan must not materialize every ephemera body')
+            return real_objects(db_, kind)
+
+        with mock.patch.object(dbs, 'objects', side_effect=guarded):
+            plan = retention._plan(self.root, set())
+
+        self.assertEqual(plan['ephemera_updates'], [])
+        self.assertEqual(plan['event_tombstones'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

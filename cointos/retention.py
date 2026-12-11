@@ -195,7 +195,7 @@ def _compact_ephemera(job):
     res = job.get('result')
     if not isinstance(res, dict):
         return False
-    changed = False
+    before = dbs.canonical(res)
     st = res.get('status')
     if isinstance(st, dict) and 'requests' in st:
         req_list = st.get('requests') if isinstance(st.get('requests'), list) else []
@@ -210,11 +210,9 @@ def _compact_ephemera(job):
             'instance': {k: inst[k] for k in ('id', 'state', 'exhausted', 'result', 'last_error', 'configuration_error') if k in inst},
         }
         res['input_counts'] = compact_counts
-        changed = True
     req_obj = res.get('request')
     if isinstance(req_obj, dict) and len(req_obj) > 6:
         res['request'] = {k: req_obj[k] for k in ('id', 'state', 'created_at', 'completed_at', 'error') if k in req_obj}
-        changed = True
     out_obj = res.get('output')
     if out_obj is not None:
         raw_out = dbs.canonical(out_obj)
@@ -227,8 +225,12 @@ def _compact_ephemera(job):
                     res['output'] = {'type': out_obj.get('type', 'session.result'), 'summary': raw_out[:8192], 'truncated': True}
             else:
                 res['output'] = raw_out[:8192]
-            changed = True
-    return changed
+    return dbs.canonical(res) != before
+
+
+def _plan_origin(item):
+    """Resolve one ephemera job's origin the way ``job.get('origin', job['id'])`` did."""
+    return item['id'] if item['origin_missing'] else item['origin']
 
 
 def _plan(root, completed):
@@ -247,7 +249,25 @@ def _plan(root, completed):
 
             private_ids = set(private_identities)
             actors = dbs.objects(db, 'actors')
-            ephemera = dbs.objects(db, 'ephemera')
+            # Projection only: full ephemera bodies can total hundreds of MiB and
+            # are streamed later for the few compaction candidates. Parsing all of
+            # them here made every 60s prune pass peak with the retained DB size.
+            ephemera = [
+                {
+                    'id': item_id,
+                    'parent': parent,
+                    'origin': origin,
+                    'origin_missing': origin_type is None,
+                    'successor': successor,
+                    'state': state,
+                }
+                for item_id, parent, origin, origin_type, successor, state in db.execute(
+                    "SELECT id, json_extract(body, '$.parent'), json_extract(body, '$.origin'),"
+                    " json_type(body, '$.origin'), json_extract(body, '$.successor'),"
+                    " json_extract(body, '$.state')"
+                    " FROM objects WHERE kind='ephemera' AND json_valid(body)"
+                )
+            ]
             subscriptions = dbs.objects(db, 'subscriptions')
             obligations = dbs.objects(db, 'obligations')
             sources = dbs.objects(db, 'sources')
@@ -305,7 +325,7 @@ def _plan(root, completed):
             for keep_ids in window_by_identity.values():
                 global_keep_events.update(keep_ids)
             active_origins = {
-                job.get('origin', job['id'])
+                _plan_origin(job)
                 for job in ephemera
                 if not job.get('successor') and job.get('state') != 'deleted'
             }
@@ -318,7 +338,7 @@ def _plan(root, completed):
             for ident_id, identity in private_identities.items():
                 ephemera_ids = {job['id'] for job in ephemera if job.get('parent') == ident_id}
                 ephemera_origins = {
-                    job.get('origin', job['id']) for job in ephemera if job.get('parent') == ident_id
+                    _plan_origin(job) for job in ephemera if job.get('parent') == ident_id
                 }
                 executions = {
                     *(item['execution'] for item in actors if item.get('identity') == ident_id),
@@ -399,16 +419,23 @@ def _plan(root, completed):
                 source_scrubs.append(source['id'])
 
             ephemera_updates = []
-            for job in ephemera:
+            for (raw_body,) in db.execute(
+                "SELECT body FROM objects WHERE kind='ephemera' AND json_valid(body)"
+            ):
+                try:
+                    job = json.loads(raw_body)
+                except ValueError:
+                    continue
                 if job.get('state') not in ('complete', 'failed', 'deleted', 'cancelled', 'stopped'):
                     continue
                 if not isinstance(job.get('result'), dict):
                     continue
-                old_body = dbs.canonical(job)
                 if _compact_ephemera(job):
-                    ephemera_updates.append({
-                        'id': job['id'], 'old': old_body, 'new': dbs.canonical(job),
-                    })
+                    new_body = dbs.canonical(job)
+                    if new_body != raw_body:
+                        ephemera_updates.append({
+                            'id': job['id'], 'old': raw_body, 'new': new_body,
+                        })
 
             file_keep_by_identity = {
                 ident_id: window_by_identity.get(ident_id, set()) | active_delivery_events
