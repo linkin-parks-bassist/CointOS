@@ -81,6 +81,18 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.record()['state'], 'draining')
         self.assertEqual(self.record()['used'], 90000)
 
+    async def test_held_control_refreshes_usage_without_reopening(self):
+        held = await control.assess(self.svc, self.identity, 'old', .65, self.api)
+        await control.notify(self.svc, held, self.api)
+        self.used = 125000  # The save turn keeps growing under the committed hold.
+        again = await control.assess(self.svc, self.identity, 'old', .65, self.api)
+        self.assertEqual(again['state'], 'draining')
+        self.assertEqual(self.record()['used'], 125000)
+        self.assertAlmostEqual(self.record()['ratio'], 125000 / 131072)
+        self.assertTrue(self.record()['near_ceiling'])
+        await control.notify(self.svc, again, self.api)
+        self.assertEqual(len([path for path, _ in self.calls if path.endswith('/inputs')]), 1)
+
     async def test_refresh_waits_for_active_turn_and_continues_without_external_event(self):
         receipt = control.request(self.svc, 'coin', 'old', 'Read what/is/the/plan.md; verify step 2.', 'handoff-1')
         self.assertTrue(receipt['accepted'])

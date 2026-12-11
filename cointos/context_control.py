@@ -37,10 +37,9 @@ async def assess(service, subject, owner, threshold, api):
     """Latch pressure until replacement; short auxiliary requests cannot reopen delivery."""
     with dbs.transaction(service['root']) as db:
         record = current(db, subject, owner)
-    if record['state'] in HELD:
-        return record
+    held = record['state'] in HELD
     if service.get('config', {}).get('context_guard_enabled', True) is False:
-        return None
+        return record if held else None
     try:
         telemetry = await api(service, 'telemetry') or {}
         native = ((telemetry.get('instances') or {}).get(owner) or {})
@@ -53,17 +52,20 @@ async def assess(service, subject, owner, threshold, api):
         backends = await api(service, 'backends') or {}
         backend = backends.get(subject.get('backend')) or {}
     except Exception:
-        return None
+        return record if held else None
     limit = backend.get('context') or 131072
     used = max(record['used'], used)
     ratio = used / float(limit)
     near_ceiling = used + 4096 >= limit - (backend.get('output') or 0)
     with dbs.transaction(service['root']) as db:
         record = current(db, subject, owner)
-        if record['state'] in HELD:
-            return record
+        # Keep observations current under a committed hold: a later diagnostic must not
+        # read the pressure at notice time while the real prompt approaches the ceiling.
         record.update(used=max(record['used'], used), limit=limit, ratio=ratio, threshold=threshold,
                       near_ceiling=near_ceiling)
+        if record['state'] in HELD:
+            dbs.put(db, 'context_controls', record['id'], record)
+            return record
         if ratio >= threshold or near_ceiling:
             record.update(state='draining', at=time.time())
         dbs.put(db, 'context_controls', record['id'], record)
