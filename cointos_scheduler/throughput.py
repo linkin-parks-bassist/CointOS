@@ -23,8 +23,10 @@ _sink = contextvars.ContextVar('cointos_scheduler_token_sink', default=None)
 
 class Meter:
     def __init__(self, tau_seconds=DEFAULT_TAU_SECONDS, clock=time.time):
-        if not (isinstance(tau_seconds, (int, float)) and math.isfinite(tau_seconds) and tau_seconds > 0):
-            raise ValueError('throughput tau_seconds must be a positive number')
+        if not (isinstance(tau_seconds, (int, float)) and not isinstance(tau_seconds, bool) and math.isfinite(tau_seconds) and tau_seconds > 0):
+            import sys
+            print(f'cointos_scheduler.throughput: ignoring unusable tau_seconds={tau_seconds!r}; using default {DEFAULT_TAU_SECONDS}', file=sys.stderr)
+            tau_seconds = DEFAULT_TAU_SECONDS
         self.tau = float(tau_seconds)
         self.clock = clock
         self._lock = threading.Lock()

@@ -71,10 +71,15 @@ class MeterTests(unittest.TestCase):
         meter.record('a', True)
         self.assertEqual(meter.state()['instances'], {'a': {'tokens': 10.0, 'at': 1000.0}})
 
-    def test_invalid_tau_is_rejected(self):
+    def test_invalid_tau_warns_and_retains_default(self):
+        import io
+        from contextlib import redirect_stderr
         for tau in (0, -1, float('nan'), 'x'):
-            with self.assertRaises(ValueError):
-                throughput.Meter(tau)
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                meter = throughput.Meter(tau)
+            self.assertEqual(meter.tau, throughput.DEFAULT_TAU_SECONDS)
+            self.assertIn('ignoring unusable tau_seconds', buf.getvalue())
 
 
 class SinkTests(unittest.IsolatedAsyncioTestCase):

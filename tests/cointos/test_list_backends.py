@@ -313,8 +313,9 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         for item in result:
             self.assertFalse(FORBIDDEN_FIELDS & set(item))
 
-        # Unexpected arguments are rejected.
-        await self.post('/tools/list_backends', {'unexpected': True}, open_headers, status=400)
+        # Unexpected optional arguments warn and are ignored, returning the same sanitized catalog.
+        tolerant = await self.post('/tools/list_backends', {'unexpected': True}, open_headers)
+        self.assertEqual([item['id'] for item in tolerant], ['hosted-primary', 'local-minimal', 'local-step'])
 
         # 2. local_only station identity sees only local backends.
         local_headers = self.actor_headers('local-agent')

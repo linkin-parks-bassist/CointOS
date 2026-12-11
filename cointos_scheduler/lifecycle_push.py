@@ -251,9 +251,15 @@ async def stream_events(request, service, *, heartbeat_seconds=None, kinds=LIFEC
     after = _parse_after(request)
     owner = request.query.get('owner') or None
     if heartbeat_seconds is None:
-        heartbeat_seconds = float(service.get('config', {}).get('heartbeat_seconds', 15.0))
-    if heartbeat_seconds <= 0:
-        raise ValueError('heartbeat_seconds must be positive')
+        raw_hb = service.get('config', {}).get('heartbeat_seconds', 15.0)
+        try:
+            heartbeat_seconds = float(raw_hb)
+        except (TypeError, ValueError):
+            heartbeat_seconds = 15.0
+    if not isinstance(heartbeat_seconds, (int, float)) or isinstance(heartbeat_seconds, bool) or heartbeat_seconds <= 0:
+        import sys
+        print(f'cointos_scheduler.lifecycle_push: ignoring non-positive heartbeat_seconds={heartbeat_seconds!r}; using default 15.0', file=sys.stderr)
+        heartbeat_seconds = 15.0
 
     watcher = get_watcher(service)
     response = web.StreamResponse(headers={

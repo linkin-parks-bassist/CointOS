@@ -408,6 +408,35 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(lifecycle._ephemeral_parent_blocked(db,{**ident,'hereditary_pause':False},revived))
             self.assertTrue(lifecycle._ephemeral_parent_blocked(db,{**ident,'state':'stopped','hereditary_pause':False},revived))
 
+    async def test_optional_and_unknown_parameters_warn_and_retain_defaults(self):
+        import io
+        from contextlib import redirect_stderr
+        from cointos_scheduler import throughput as sched_throughput
+        # 1. throughput.Meter retains DEFAULT_TAU_SECONDS and warns on unusable tau_seconds.
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            meter = sched_throughput.Meter(tau_seconds=-5)
+        self.assertEqual(meter.tau, sched_throughput.DEFAULT_TAU_SECONDS)
+        self.assertIn('ignoring unusable tau_seconds', buf.getvalue())
+        # 2. inbox with unusable optional after=-5 warns and defaults to 0, returning messages.
+        child = await self.spawn(key='defaults-child')
+        service.publish(self.app['service'], {'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': child['id'], 'text': 'hello default'}}, 'operator')
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            msgs = await self.post('/tools/inbox', {'after': -5}, self.child_headers(child))
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]['payload']['text'], 'hello default')
+        self.assertIn('ignoring unusable inbox after', buf.getvalue())
+        # 3. list_backends ignores unknown extra keys and unusable optional flags instead of failing.
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            backends = await self.post('/tools/list_backends',
+                {'extra_hint': 'ignored', 'compaction': 'not-a-bool', 'budget': 'nope'},
+                self.actor_headers('librarian'))
+        self.assertIsInstance(backends, list)
+        self.assertIn('ignoring unknown backend lookup argument', buf.getvalue())
+
     async def test_semantic_subscription_and_delivery_mode_updates_use_one_event_path(self):
         first=await self.spawn()
         headers=self.child_headers(first)

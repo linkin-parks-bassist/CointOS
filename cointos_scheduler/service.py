@@ -435,17 +435,30 @@ async def submit_input_async(service, instance_id, body):
 submit = submit_input
 
 def configure(service, ident, body):
-    if not isinstance(body,dict) or not body or set(body)-{'compaction','priority'}:
-        raise ValueError('configuration accepts compaction and priority')
-    if 'compaction' in body and type(body['compaction']) is not bool:
-        raise ValueError('compaction must be a boolean')
+    if not isinstance(body, dict):
+        raise ValueError('configuration body must be a JSON object')
+    allowed = ('compaction', 'priority')
+    unknown = sorted(set(body) - set(allowed))
+    if unknown:
+        print(f'cointos_scheduler.service: ignoring unknown optional configuration keys {unknown}', file=sys.stderr)
+    updates = {}
+    if 'compaction' in body:
+        if type(body['compaction']) is bool:
+            updates['compaction'] = body['compaction']
+        else:
+            print(f"cointos_scheduler.service: ignoring unusable compaction={body['compaction']!r}; retaining existing value", file=sys.stderr)
+    if 'priority' in body:
+        try:
+            scheduler.validate(body['priority'])
+            updates['priority'] = body['priority']
+        except ValueError as error:
+            print(f"cointos_scheduler.service: ignoring unusable priority={body['priority']!r} ({error}); retaining existing value", file=sys.stderr)
     with store.transaction(service['root']) as db:
         instance=store.require(db,'instances',ident)
         if instance['state']=='deleted':raise ValueError('instance is deleted')
-        if body.get('compaction') is False and service['config']['backends'][instance['backend']]['location']!='local':
+        if updates.get('compaction') is False and service['config']['backends'][instance['backend']]['location']!='local':
             raise ValueError('only local agents may disable compaction')
-        scheduler.validate(body.get('priority',instance.get('priority',1)))
-        changed={key:value for key,value in body.items()
+        changed={key:value for key,value in updates.items()
                  if instance.get(key,{'compaction':True,'priority':1}[key])!=value}
         if changed:
             instance.update(changed)

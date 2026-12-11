@@ -167,9 +167,13 @@ class ReasoningTests(unittest.TestCase):
         self.assertEqual(reasoning.resolve_cap('640'), 640)
         self.assertIsNone(reasoning.resolve_cap(None))
 
+        import io
+        from contextlib import redirect_stderr
         for bad in (0, -10, True, 'unknown'):
-            with self.assertRaises(ValueError):
-                reasoning.resolve_cap(bad)
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                self.assertIsNone(reasoning.resolve_cap(bad))
+            self.assertIn('ignoring', buf.getvalue())
 
     def test_apply_reasoning_cap_does_not_mutate_input(self):
         original = {'model': 'qwen', 'messages': [{'role': 'user', 'content': 'hi'}]}

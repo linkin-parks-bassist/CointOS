@@ -1,5 +1,6 @@
 """Reasoning-effort token caps and incomplete-response detection."""
 from __future__ import annotations
+import sys
 
 EFFORT_CAPS: dict[str, int] = {
     'low': 256,
@@ -10,15 +11,21 @@ EFFORT_CAPS: dict[str, int] = {
 
 
 def resolve_cap(effort_or_int: str | int | None) -> int | None:
-    """Resolve a named reasoning effort or positive integer into a token cap."""
+    """Resolve a named reasoning effort or positive integer into a token cap.
+
+    Defaults-first: invalid or unknown optional values emit a warning and
+    retain the default (None / uncapped) rather than failing the request.
+    """
     if effort_or_int is None:
         return None
     if isinstance(effort_or_int, bool):
-        raise ValueError(f'Invalid reasoning cap: {effort_or_int!r}')
+        print(f'cointos_scheduler.reasoning: ignoring invalid reasoning cap {effort_or_int!r}; using default None', file=sys.stderr)
+        return None
     if isinstance(effort_or_int, int):
-        if effort_or_int <= 0:
-            raise ValueError(f'Reasoning cap must be positive, got {effort_or_int}')
-        return effort_or_int
+        if effort_or_int > 0:
+            return effort_or_int
+        print(f'cointos_scheduler.reasoning: ignoring non-positive reasoning cap {effort_or_int!r}; using default None', file=sys.stderr)
+        return None
     if isinstance(effort_or_int, str):
         key = effort_or_int.strip().lower()
         if key in EFFORT_CAPS:
@@ -27,8 +34,10 @@ def resolve_cap(effort_or_int: str | int | None) -> int | None:
             value = int(key)
             if value > 0:
                 return value
-        raise ValueError(f'Unknown reasoning effort: {effort_or_int!r}')
-    raise ValueError(f'Unsupported reasoning effort type: {type(effort_or_int).__name__}')
+        print(f'cointos_scheduler.reasoning: ignoring unknown reasoning effort {effort_or_int!r}; using default None', file=sys.stderr)
+        return None
+    print(f'cointos_scheduler.reasoning: ignoring unsupported reasoning effort type {type(effort_or_int).__name__}; using default None', file=sys.stderr)
+    return None
 
 
 def apply_reasoning_cap(
