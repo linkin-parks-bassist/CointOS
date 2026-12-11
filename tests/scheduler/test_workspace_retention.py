@@ -107,6 +107,83 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
             store.put(db, 'instances', 'gone', {'id': 'gone', 'state': 'deleted', 'created_at': 1.0})
         self.assertEqual(self.prune()['pruned'], [])
 
+    def test_active_instance_metadata_and_events_owner_kind_seq_avoid_temp_btree_and_full_scans(self):
+        with store.transaction(self.root) as db:
+            for i in range(5):
+                store.put(db, 'instances', f'done_{i}', {'id': f'done_{i}', 'state': 'complete', 'history': {'big': 'x' * 500}})
+            store.put(db, 'instances', 'del_1', {'id': 'del_1', 'state': 'deleted'})
+            store.put(db, 'instances', 'fail_1', {'id': 'fail_1', 'state': 'failed'})
+            store.put(db, 'instances', 'live_1', {'id': 'live_1', 'state': 'running'})
+            store.put(db, 'instances', 'paused_1', {'id': 'paused_1', 'state': 'paused'})
+            store.put(db, 'instances', 'retiring_1', {'id': 'retiring_1', 'state': 'complete', 'retire_pending': 'gen1'})
+
+        with store.connect(self.root) as db:
+            active_ids = {item['id'] for item in store.active_instance_metadata(db)}
+            self.assertEqual(active_ids, {'live_1', 'paused_1', 'retiring_1'})
+            plan_active = ' '.join(
+                row[3] for row in db.execute(
+                    "EXPLAIN QUERY PLAN SELECT json_remove(body, '$.history') FROM records "
+                    "WHERE kind='instances' AND ("
+                    "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed')"
+                    "  OR json_extract(body,'$.pid') IS NOT NULL"
+                    "  OR json_extract(body,'$.retire_pending') IS NOT NULL)"
+                )
+            )
+            self.assertIn('instances_active_maintenance', plan_active)
+            self.assertNotIn('TEMP B-TREE', plan_active)
+
+            plan_all = ' '.join(
+                row[3] for row in db.execute(
+                    "EXPLAIN QUERY PLAN SELECT json_remove(body, '$.history') FROM records WHERE kind='instances'"
+                )
+            )
+            self.assertNotIn('TEMP B-TREE', plan_all)
+
+            plan_sidecar = ' '.join(
+                row[3] for row in db.execute(
+                    "EXPLAIN QUERY PLAN SELECT at FROM events "
+                    "WHERE owner=? AND kind='output' AND at>=? ORDER BY seq DESC LIMIT 4000",
+                    ('live_1', 0.0),
+                )
+            )
+            self.assertIn('events_owner_kind_seq', plan_sidecar)
+            self.assertNotIn('TEMP B-TREE', plan_sidecar)
+
+    def test_prune_scheduler_db_reclaims_aged_disposable_rows_preserving_live_and_lifecycle(self):
+        now = 200000.0
+        with store.transaction(self.root) as db:
+            # Aged vs fresh events
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('a', 'chunk', '{}', now - 7200))
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('a', 'chunk', '{}', now - 60))
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('a', 'output', '{}', now - 90000))
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('a', 'output', '{}', now - 60))
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('a', 'request.complete', '{}', now - 90000))
+            # Aged completed vs active inference
+            store.put(db, 'inference', 'inf_old', {'id': 'inf_old', 'state': 'complete', 'completed_at': now - 90000})
+            store.put(db, 'inference', 'inf_new', {'id': 'inf_new', 'state': 'complete', 'completed_at': now - 60})
+            store.put(db, 'inference', 'inf_run', {'id': 'inf_run', 'state': 'running', 'started_at': now - 90000})
+            # Excess native_events
+            for i in range(5):
+                store.put(db, 'native_events', f'evt_{i:04d}', {'seen': True})
+            # Protected records
+            store.put(db, 'instances', 'inst_1', {'id': 'inst_1', 'state': 'complete'})
+            store.put(db, 'requests', 'req_1', {'id': 'req_1', 'instance': 'inst_1', 'state': 'complete'})
+            store.put(db, 'transcripts', 'tr_1', {'id': 'tr_1', 'messages': []})
+
+        summary = retention.prune_scheduler_db(self.root, now=now, max_native_events=2)
+        self.assertEqual(summary, {'chunks': 1, 'outputs': 1, 'inference': 1, 'native_events': 3})
+        with store.connect(self.root) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='chunk'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='output'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='request.complete'").fetchone()[0], 1)
+            self.assertIsNone(store.get(db, 'inference', 'inf_old'))
+            self.assertIsNotNone(store.get(db, 'inference', 'inf_new'))
+            self.assertIsNotNone(store.get(db, 'inference', 'inf_run'))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM records WHERE kind='native_events'").fetchone()[0], 2)
+            self.assertIsNotNone(store.get(db, 'instances', 'inst_1'))
+            self.assertIsNotNone(store.get(db, 'requests', 'req_1'))
+            self.assertIsNotNone(store.get(db, 'transcripts', 'tr_1'))
+
 
 if __name__ == '__main__':
     unittest.main()
