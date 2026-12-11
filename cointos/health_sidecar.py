@@ -3427,14 +3427,17 @@ class HealthSidecar:
                 reason = raw_reason.strip()[:64]
             else:
                 reason = kind
-            if kind == "request.interrupted" and reason == "interrupted":
+            if kind == "request.interrupted" and reason in {"interrupted", "worker-restart"}:
                 # Deliberate cancellation (session revert or operator stop) is
                 # retained work, not an inference failure: the worker owns
                 # resume, and a real wedge still surfaces as inference.stalled
-                # or request.failed. One cancellation can interrupt several
-                # queued deliveries at once, so counting them as a retry loop
-                # would wake diagnostics for a normal operator action.
-                LOG.info("Ignoring deliberate interruption for %s.", owner)
+                # or request.failed. A worker-restart marker is the same kind of
+                # burst: one scheduler or worker start interrupts every running
+                # delivery of an instance at once. Counting those per delivery
+                # would trip the retry-loop cap on a single planned restart, and
+                # an actual worker crash already surfaces as daemon.died and
+                # daemon.failed.
+                LOG.info("Ignoring %s interruption for %s.", reason, owner)
                 with self._lock:
                     self._state["runtime_cursor"] = seq
                     self._save_state()

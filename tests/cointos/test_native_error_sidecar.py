@@ -166,6 +166,26 @@ def test_deliberate_interruption_burst_never_wakes_diagnostics(tmp_path):
   assert emit.call_args.args[4]['kind']=='request.interrupted'
 
 
+def test_worker_restart_burst_never_wakes_diagnostics(tmp_path):
+ agent=sidecar(tmp_path)
+ # One worker or scheduler start marks every running delivery of an instance
+ # interrupted at the same instant; that is retained work for the worker to
+ # retry, not a retry loop against a failing backend.
+ with patch.object(agent,'emit') as emit:
+  for i in range(1, health.RETRYABLE_LOOP_ALERT_THRESHOLD*3):
+   agent.handle_runtime_event({'seq':500+i,'kind':'request.interrupted','owner':'inst','data':{
+    'id':f'delivery_{i}','reason':'worker-restart'}})
+  emit.assert_not_called()
+ assert agent._state['runtime_cursor']==500+health.RETRYABLE_LOOP_ALERT_THRESHOLD*3-1
+ # Unexpected worker death still reaches diagnostics at the cap.
+ with patch.object(agent,'emit') as emit:
+  for i in range(1, health.RETRYABLE_LOOP_ALERT_THRESHOLD+1):
+   agent.handle_runtime_event({'seq':600+i,'kind':'request.interrupted','owner':'other','data':{
+    'reason':'worker-exit','retrying':True,'attempts':i}})
+  emit.assert_called_once()
+  assert emit.call_args.args[4]['kind']=='request.interrupted'
+
+
 def test_all_runtime_error_kinds_and_lifecycle_mirror_reach_diagnostics(tmp_path):
  from cointos_scheduler import lifecycle_push
  assert health.LIFECYCLE_KINDS == lifecycle_push.LIFECYCLE_KINDS
