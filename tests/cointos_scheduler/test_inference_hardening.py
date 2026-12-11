@@ -18,6 +18,18 @@ class InferenceHardeningTests(unittest.TestCase):
         self.assertTrue(model.is_context_error({'response': {'body': msg}}))
         self.assertFalse(model.is_context_error('upstream refused request (HTTP 400): credential invalid'))
 
+    def test_qwen4serve_native_batch_context_refusal_is_context_error(self):
+        # qwen4_serve validate_batch: tokens.size() > opt.context - next
+        msg = 'native control: qwen4_serve: native batch tokens or context'
+        self.assertTrue(model.is_context_error(msg))
+        # The worker sees it wrapped in the scheduler's inference failure envelope.
+        wrapped = {'message': 'inference failed (' + msg + ')', 'type': 'provider.unknown'}
+        self.assertTrue(model.is_context_error(wrapped))
+        self.assertTrue(model.is_context_error(
+            {'message': 'inference failed (' + msg + ')',
+             'response': {'body': '{"error": {"message": "' + msg + '"}}'}}))
+        self.assertFalse(model.is_context_error('native control: qwen4_serve: backend busy'))
+
     def test_repetition_loop_detector_catches_token_and_alternating_line_loops(self):
         # Exact repeating token cycle (period 10 repeated 10 times)
         unit = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010]

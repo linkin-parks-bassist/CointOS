@@ -7,6 +7,21 @@ from . import context, disclosure, storage as dbs, priorities
 CONTINUE = ('Continue unfinished work from your knowledge tree and recent events. '
             'Read your current plan and verify completed effects before continuing.')
 HELD = frozenset({'draining', 'requested', 'creating', 'bound'})
+# A refresh notice is itself an outstanding request, so its own completion
+# cannot be the condition for completing it. Once the runtime has failed that
+# turn twice and the committed history has stopped growing for this long, the
+# execution can no longer yield and the committed handoff must take over.
+ROLLOVER_STALL_SECONDS = 60.0
+
+
+def _cannot_yield(record, request, *, now=None, stall=None):
+    """True when waiting for the refresh notice's own turn to end cannot help."""
+    if int((request or {}).get('attempts') or 0) < 2:
+        return False
+    observed = record.get('observed') or {}
+    last = float(observed.get('at') or record.get('at') or 0)
+    return (time.time() if now is None else now) - last >= (
+        ROLLOVER_STALL_SECONDS if stall is None else stall)
 
 
 def key(subject, owner):
@@ -67,8 +82,15 @@ async def assess(service, subject, owner, threshold, api):
         record = current(db, subject, owner)
         # Keep observations current under a committed hold: a later diagnostic must not
         # read the pressure at notice time while the real prompt approaches the ceiling.
-        record.update(used=max(record['used'], used), limit=limit, ratio=ratio, threshold=threshold,
-                      near_ceiling=near_ceiling)
+        used = max(record['used'], used)
+        observed = record.get('observed') or {'tokens': int(record.get('used') or 0),
+                                              'at': record.get('at') or time.time()}
+        # Measured growth resets the stall clock that lets a committed refresh
+        # advance when the execution can no longer yield (see advance()).
+        if used > int(observed.get('tokens') or 0):
+            observed = {'tokens': used, 'at': time.time()}
+        record.update(used=used, limit=limit, ratio=ratio, threshold=threshold,
+                      near_ceiling=near_ceiling, observed=observed)
         if record['state'] in HELD:
             dbs.put(db, 'context_controls', record['id'], record)
             return record
@@ -90,7 +112,10 @@ async def notify(service, record, api, *, busy=True):
                     'New events are held until your context refresh completes. '
                     'Finish the current step and save durable facts and the remaining plan to your knowledge tree. '
                     'Then call refresh_context with a handoff containing the next step and relevant tree addresses, '
-                    'and end this turn. The fresh context will receive your handoff and continue automatically.')
+                    'and end this turn. refresh_context is served by the cointos MCP server; if it is not in '
+                    'your direct tool list, call it through Code Mode (tools.cointos.refresh_context) instead '
+                    'of searching for another tool. '
+                    'The fresh context will receive your handoff and continue automatically.')
             if record.get('near_ceiling'):
                 text = 'Close to the hard limit. Do not start another tool call except saving and refresh_context. ' + text
             record['notice'] = {'id': 'ctxrefresh_' + dbs.digest(record['instance'])[:24],
@@ -139,9 +164,13 @@ async def advance(service, owner, request_id, api, binding, execution):
     with dbs.transaction(service['root']) as db:
         record = current(db, identity, owner)
     threshold = config.get('context_reset_threshold')
-    if record['state'] not in HELD:
-        if threshold is None:
-            return None
+    if record['state'] not in HELD and threshold is None:
+        return None
+    # Observe pressure under a committed hold too. Freezing `used`, `ratio` and
+    # `near_ceiling` at notice time hid the approach to the engine window and
+    # left the ceiling branch below unable to fire. assess() keeps a held record
+    # held, so this refreshes the observation without reopening delivery.
+    if threshold is not None:
         record = await assess(service, identity, owner, threshold, api)
         if record is None:
             return None
@@ -152,8 +181,26 @@ async def advance(service, owner, request_id, api, binding, execution):
                 or status.get('instance', {}).get('state') in ('paused', 'stopped', 'deleted')):
             return None
         telemetry = await api(service, 'telemetry') or {}
-        busy = (any(r.get('state') in ('queued', 'running') for r in status.get('requests', []))
-                or bool(((telemetry.get('instances') or {}).get(old) or {}).get('active')))
+        native = ((telemetry.get('instances') or {}).get(old) or {})
+        requests = status.get('requests', [])
+        notice = (record.get('notice') or {}).get('id')
+        refresh = next((item for item in requests if notice and item.get('id') == notice), None)
+        # Any live engine job or any other outstanding request is work that a
+        # rollover would interrupt. The refresh notice is excluded: it is only
+        # completed when its own turn ends, so waiting for it to settle is not
+        # a safety property.
+        busy = (bool(native.get('active') or native.get('running'))
+                or any(item.get('state') in ('queued', 'running')
+                       and (notice is None or item.get('id') != notice)
+                       for item in requests))
+        if not busy and refresh and refresh.get('state') in ('queued', 'running'):
+            # Keep waiting unless that turn has already failed repeatedly while
+            # the committed history stopped growing: then the execution cannot
+            # yield and the handoff it already has must take over.
+            busy = not _cannot_yield(
+                record, refresh,
+                stall=float((service.get('config') or {}).get(
+                    'context_rollover_stall_seconds', ROLLOVER_STALL_SECONDS)))
         if record['state'] == 'draining' and not record.get('notice_admitted'):
             if busy or not record.get('near_ceiling'):
                 return await notify(service, record, api, busy=busy)

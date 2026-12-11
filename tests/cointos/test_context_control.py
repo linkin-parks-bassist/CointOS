@@ -2,6 +2,7 @@
 import asyncio
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,11 +34,31 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.used = 90000
         self.busy = True
+        self.requests = None
         self.fail = None
 
     def record(self):
         with dbs.connect(self.root) as db:
             return dbs.get(db, 'context_controls', 'coin')
+
+    def backdate(self, seconds=3600):
+        """Move the hold and its last measured progress into the past."""
+        with dbs.transaction(self.root) as db:
+            record = dbs.require(db, 'context_controls', 'coin')
+            record['at'] = time.time() - seconds
+            record['observed'] = {'tokens': int(record.get('used') or 0),
+                                  'at': time.time() - seconds}
+            dbs.put(db, 'context_controls', 'coin', record)
+
+    def notice(self):
+        return 'ctxrefresh_' + dbs.digest('old')[:24]
+
+    def outstanding(self, ident):
+        if ident != 'old':
+            return []
+        if self.requests is not None:
+            return self.requests
+        return [{'id': 'work', 'state': 'running'}] if self.busy else []
 
     async def api(self, svc, path, body=None):
         self.calls.append((path, body))
@@ -53,7 +74,7 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
                 raise ValueError('HTTP 404: not found')
             return {'instance': self.instances[ident], 'revision': 1,
                     'phase': 'running' if ident == 'old' and self.busy else self.instances[ident]['state'],
-                    'requests': [{'id': 'work', 'state': 'running'}] if ident == 'old' and self.busy else []}
+                    'requests': self.outstanding(ident)}
         elif path.endswith('/inputs'):
             self.inputs.setdefault(path, {}).setdefault(body['id'], body)
         elif path.endswith('/stop'):
@@ -92,6 +113,65 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.record()['near_ceiling'])
         await control.notify(self.svc, again, self.api)
         self.assertEqual(len([path for path, _ in self.calls if path.endswith('/inputs')]), 1)
+
+    async def test_requested_hold_observes_growth_without_reopening(self):
+        held = await control.assess(self.svc, self.identity, 'old', .65, self.api)
+        await control.notify(self.svc, held, self.api)
+        control.request(self.svc, 'coin', 'old', 'Continue generated work.', 'handoff')
+        # The save turn keeps growing while the committed refresh waits: a
+        # diagnostic must see the real pressure, not the notice-time value.
+        self.used = 125000
+        self.assertIsNone(await self.advance())
+        record = self.record()
+        self.assertEqual(record['state'], 'requested')
+        self.assertEqual(record['used'], 125000)
+        self.assertAlmostEqual(record['ratio'], 125000 / 131072)
+        self.assertTrue(record['near_ceiling'])
+
+    async def test_requested_refresh_advances_when_the_execution_cannot_yield(self):
+        held = await control.assess(self.svc, self.identity, 'old', .65, self.api)
+        await control.notify(self.svc, held, self.api)
+        control.request(self.svc, 'coin', 'old', 'Continue generated work.', 'handoff')
+        self.backdate()
+        self.busy = False
+        # The only outstanding request is the refresh notice itself, and the
+        # engine has already refused that turn repeatedly with no token growth.
+        self.requests = [{'id': self.notice(), 'state': 'running', 'attempts': 3,
+                          'inference_failure': 'inference_error'}]
+        result = await self.advance()
+        self.assertEqual(result['execution'], 'new')
+        self.assertEqual(self.instances['old']['state'], 'stopped')
+        self.assertEqual(len(self.inputs['instances/new/inputs']), 1)
+        self.assertIn('Continue generated work.', list(self.inputs['instances/new/inputs'].values())[0]['text'])
+        self.assertEqual(self.record()['state'], 'complete')
+
+    async def test_requested_refresh_waits_for_measured_progress(self):
+        held = await control.assess(self.svc, self.identity, 'old', .65, self.api)
+        await control.notify(self.svc, held, self.api)
+        control.request(self.svc, 'coin', 'old', 'Continue generated work.', 'handoff')
+        self.backdate()
+        self.requests = [{'id': self.notice(), 'state': 'running', 'attempts': 3}]
+        # A live engine job is work, however long it has been running.
+        self.busy = True
+        self.assertIsNone(await self.advance())
+        # Committed growth also resets the stall clock while the engine is idle.
+        self.busy = False
+        self.used = 100000
+        self.assertIsNone(await self.advance())
+        self.assertNotIn('new', self.instances)
+
+    async def test_requested_refresh_waits_for_repeated_failure_and_other_work(self):
+        held = await control.assess(self.svc, self.identity, 'old', .65, self.api)
+        await control.notify(self.svc, held, self.api)
+        control.request(self.svc, 'coin', 'old', 'Continue generated work.', 'handoff')
+        self.backdate()
+        self.busy = False
+        self.requests = [{'id': self.notice(), 'state': 'running', 'attempts': 1}]
+        self.assertIsNone(await self.advance())
+        self.requests = [{'id': self.notice(), 'state': 'running', 'attempts': 3},
+                         {'id': 'work', 'state': 'queued'}]
+        self.assertIsNone(await self.advance())
+        self.assertNotIn('new', self.instances)
 
     async def test_refresh_waits_for_active_turn_and_continues_without_external_event(self):
         receipt = control.request(self.svc, 'coin', 'old', 'Read what/is/the/plan.md; verify step 2.', 'handoff-1')
@@ -273,3 +353,4 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         admitted = list(self.inputs['instances/' + local_ident['instance'] + '/inputs'].values())
         self.assertEqual(len(admitted), 1)
         self.assertIn('refresh_context', admitted[0]['text'])
+        self.assertIn('Code Mode', admitted[0]['text'])

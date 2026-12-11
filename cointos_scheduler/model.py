@@ -45,7 +45,12 @@ def is_context_error(data, status=None, _depth=0):
         return True
     markers = ('context_length_exceeded','context exhausted','prompt is too long','prompt too long',
                'prompt longer than the context','longer than the context',
-               'maximum context length','too many tokens','exceeds the available context size')
+               'maximum context length','too many tokens','exceeds the available context size',
+               # qwen4serve's native validate_batch refuses an append that overruns the
+               # remaining context with this exact wording. Unmatched, the refusal is
+               # retryable and the turn replays an impossible prompt forever instead of
+               # exhausting the execution so context control can bind a successor.
+               'native batch tokens or context')
     if any(marker in msg for marker in markers):return True
     return any(noun in msg for noun in ('context length','context window','context limit','context size')) and any(
         qualifier in msg for qualifier in ('exceed','exhaust','too large','too long','overflow'))
