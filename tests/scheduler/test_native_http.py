@@ -127,3 +127,67 @@ class NativeHttp(unittest.TestCase):
             self.assertEqual(released,['test:one'])
             self.assertEqual(prompt_at_first_prefill,[[]])
             self.assertEqual(owners['test:one']['prompt'],[])
+
+    def test_json_think_records_wall_timing_and_observes_throughput_without_prefill_or_double_count(self):
+        import base64
+        from unittest.mock import patch
+        from cointos_scheduler import native_http, throughput
+
+        mode = {'response': 'json_no_timing'}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                op = body['op']
+                if op == 'prefill':
+                    raw = json.dumps({'result': {'held': 10, 'prefill_tokens': 10, 'prefill_seconds': 0.02}}).encode()
+                    self.send_response(200); self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+                    return
+                if mode['response'] == 'ndjson':
+                    lines = [
+                        json.dumps({'stream': {'tokens': [1, 2], 'pieces': base64.b64encode(b'ab').decode()}}) + '\n',
+                        json.dumps({'stream': {'tokens': [3], 'pieces': base64.b64encode(b'c').decode()}}) + '\n',
+                        json.dumps({'result': {'tokens': [1, 2, 3], 'held': 13, 'done': True, 'generation_seconds': 0.05}}) + '\n',
+                    ]
+                    raw = ''.join(lines).encode()
+                    self.send_response(200); self.send_header('Content-Type', 'application/x-ndjson')
+                    self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+                    return
+                res = {'tokens': [10, 11, 12, 13], 'held': 14, 'done': False}
+                if mode['response'] == 'json_with_timing':
+                    res['generation_seconds'] = 0.25
+                raw = json.dumps({'result': res}).encode()
+                self.send_response(200); self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        cfg = {'url': 'http://127.0.0.1:' + str(server.server_port)}
+
+        observed = []
+        with patch.object(throughput, 'observe', side_effect=lambda n: observed.append(n)):
+            # 1. Prefill must never observe decode throughput or synthesize generation_seconds.
+            pre = native_http.call(cfg, 'prefill', tokens=[1]*10, held=0)
+            self.assertNotIn('generation_seconds', pre)
+            self.assertEqual(observed, [])
+
+            # 2. JSON think without generation_seconds gets wall-clock timing & observes once.
+            mode['response'] = 'json_no_timing'
+            r1 = native_http.call(cfg, 'think', tokens=[1]*10, held=10, max_new=4)
+            self.assertGreater(r1.get('generation_seconds', 0), 0)
+            self.assertEqual(observed, [4])
+
+            # 3. JSON think with explicit backend generation_seconds preserves it & observes once.
+            mode['response'] = 'json_with_timing'
+            r2 = native_http.call(cfg, 'think', tokens=[1]*10, held=10, max_new=4)
+            self.assertEqual(r2['generation_seconds'], 0.25)
+            self.assertEqual(observed, [4, 4])
+
+            # 4. NDJSON think observes via frames only (no double-count on terminal receipt).
+            mode['response'] = 'ndjson'
+            r3 = native_http.call(cfg, 'think', tokens=[1]*10, held=10, max_new=3)
+            self.assertEqual(r3['generation_seconds'], 0.05)
+            self.assertEqual(observed, [4, 4, 2, 1])

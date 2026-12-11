@@ -1,6 +1,7 @@
 """HTTP transport for the native bounded-token control protocol."""
 import base64
 import json
+import time
 import urllib.request
 import urllib.error
 
@@ -34,6 +35,8 @@ def _request(config, path, body):
             else:raise RuntimeError('native stream ended without its terminal receipt')
             if streamed and event.get('result',{}).get('tokens')!=streamed:
                 raise RuntimeError('native streamed tokens disagree with terminal receipt')
+            if streamed:
+                event={**event,'_streamed_tokens':True}
             return event
         return json.load(response)
 
@@ -63,6 +66,7 @@ def call(config, op, **body):
                     {'type':'text','text':'[Non-text input omitted: this model receives text only.]'} for part in message['content']]
             messages.append(message)
         body={**body,'messages':messages}
+    started = time.monotonic() if op == 'think' else None
     event=_request(config,config.get('control_path','/control'),{'op':op,**body})
     if event.get('error'):
         from .model import is_context_error,ContextLengthExceededError
@@ -70,6 +74,19 @@ def call(config, op, **body):
         if event['error'].startswith('lost:'):raise CacheLost(event['error'])
         raise RuntimeError('native control: '+event['error'])
     result=event['result']
+    if op == 'think' and isinstance(result, dict):
+        tokens = result.get('tokens')
+        if isinstance(tokens, list) and tokens:
+            if not event.get('_streamed_tokens'):
+                throughput.observe(len(tokens))
+            gen_sec = result.get('generation_seconds')
+            if not isinstance(gen_sec, (int, float)) or isinstance(gen_sec, bool) or gen_sec <= 0:
+                elapsed = max(0.0, time.monotonic() - started)
+                prefill_sec = result.get('prefill_seconds')
+                if isinstance(prefill_sec, (int, float)) and not isinstance(prefill_sec, bool) and 0 < prefill_sec < elapsed:
+                    elapsed -= prefill_sec
+                if elapsed > 0:
+                    result = {**result, 'generation_seconds': elapsed}
     if op=='info':
         result={**result,'identity':str(result.get('epoch','')),
                 'resident_switch':result.get('experimental_cache_switch') is True}
