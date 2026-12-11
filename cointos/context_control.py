@@ -16,7 +16,13 @@ def key(subject, owner):
 def current(db, subject, owner):
     ident = key(subject, owner)
     record = dbs.get(db, 'context_controls', ident)
-    if record and (record['instance'] == owner or record['state'] in HELD):
+    # A committed transition stays authoritative only for the execution it names.
+    # `advance()` keeps `instance` on the predecessor while `execution` names the
+    # successor it is creating, so both must be honoured. A hold left on a
+    # retired execution (for example after an exhaustion respawn replaced it
+    # outside this authority) must not keep the replacement's deliveries held.
+    if record and (record['instance'] == owner or (
+            record['state'] in HELD and record.get('execution') == owner)):
         return record
     # Import old rollover state once. An already admitted warning must never be
     # reissued just because the controller was upgraded or restarted.

@@ -142,6 +142,32 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('instances/new/inputs', self.inputs)
         self.assertEqual(self.instances['new']['state'], 'paused')
 
+    async def test_retired_execution_hold_reopens_for_its_successor(self):
+        control.request(self.svc, 'coin', 'old', 'Continue generated work.', 'handoff')
+        self.assertEqual(self.record()['state'], 'requested')
+        # An exhaustion respawn rebinds the identity outside this authority; the
+        # committed hold still names the retired execution.
+        successor = {**self.identity, 'instance': 'new'}
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'coin', successor)
+            dbs.put(db, 'actors', 'new', {'execution': 'new', 'identity': 'coin', 'ephemeral': False})
+        self.instances['new'] = {'id': 'new', 'state': 'idle'}
+        with dbs.connect(self.root) as db:
+            self.assertEqual(control.current(db, successor, 'new')['state'], 'open')
+        held = await control.assess(self.svc, successor, 'new', .65, self.api)
+        self.assertIsNone(held)
+        self.assertIsNone(await control.advance(self.svc, 'new', 'completion', self.api,
+                                                lambda _s, st, *_a, **_kw: dict(st), lambda *_a: 'later'))
+
+    async def test_successor_transition_stays_held_for_the_execution_it_creates(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'context_controls', 'coin', {
+                'id': 'coin', 'instance': 'old', 'execution': 'new', 'state': 'creating', 'used': 0})
+        with dbs.connect(self.root) as db:
+            self.assertEqual(control.current(db, self.identity, 'new')['state'], 'creating')
+            self.assertEqual(control.current(db, self.identity, 'old')['state'], 'creating')
+            self.assertEqual(control.current(db, self.identity, 'later')['state'], 'open')
+
     async def test_tool_is_caller_bound_and_handoff_replay_is_immutable(self):
         actor = {'execution': 'old', 'identity': 'coin', 'ephemeral': False}
         with patch.object(service, 'runtime', self.api):
