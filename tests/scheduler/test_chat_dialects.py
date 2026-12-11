@@ -301,7 +301,7 @@ class ChatDialectTests(unittest.TestCase):
         import threading
         from cointos_scheduler import native_http
 
-        serve_dir = Path("/home/david/Projects/qwen4-serve-canary/serve")
+        serve_dir = Path("/home/david/Projects/qwen4-moe-dispatch/serve")
         gguf = Path("/home/david/.cache/cointos-speed/models/Qwen4-35B-A3B-Q4_K_M.gguf")
         if not (serve_dir.is_dir() and gguf.is_file()):
             self.skipTest("qwen4serve or GGUF not present")
