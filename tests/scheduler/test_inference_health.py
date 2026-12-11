@@ -65,6 +65,34 @@ def test_streamed_reasoning_resets_frozen_history_but_missing_receipts_do_not():
     assert watchdog.observe('unchanged export', progress='delta-3', now=60)
 
 
+def test_active_prefill_advance_is_progress_not_a_silent_wait():
+    # A long prompt can prefill for minutes with no history or stream delta.
+    watchdog = health.ProgressWatchdog(seconds=300, abort_seconds=600, now=0)
+    assert not watchdog.observe('unchanged export', progress=(None, 1024), now=0)
+    assert not watchdog.observe('unchanged export', progress=(None, 8192), now=250)
+    assert not watchdog.observe('unchanged export', progress=(None, 24576), now=500)
+    assert not watchdog.should_abort(now=1099)
+    # A genuinely frozen cursor still reports and aborts.
+    assert watchdog.observe('unchanged export', progress=(None, 24576), now=1100)
+
+
+def test_prefill_progress_reads_only_the_owner_cursor_while_it_is_active():
+    def telemetry(read, decode, position):
+        return lambda url, token, timeout: {
+            'instances': {'job': {'reading': read, 'executing': read, 'decoding': decode,
+                                  'prefill_position': position}}}
+
+    assert health.native_prefill_progress(
+        'http://127.0.0.1:4212', 'tok', 'job', fetcher=telemetry(1, 0, 46568)) == 46568
+    assert health.native_prefill_progress(
+        'http://127.0.0.1:4212', 'tok', 'job', fetcher=telemetry(0, 1, 46568)) is None
+    assert health.native_prefill_progress(
+        'http://127.0.0.1:4212', 'tok', 'other', fetcher=telemetry(1, 0, 46568)) is None
+    assert health.native_prefill_progress(
+        'http://127.0.0.1:4212', 'tok', 'job', fetcher=telemetry(1, 0, 0)) is None
+    assert health.native_prefill_progress('', 'tok', 'job', fetcher=telemetry(1, 0, 46568)) is None
+
+
 def test_stream_receipts_are_content_free_and_scoped_to_session_and_request():
     with tempfile.TemporaryDirectory() as tmp:
         root = store.initialize(tmp)

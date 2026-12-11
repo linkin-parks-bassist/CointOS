@@ -161,6 +161,36 @@ def queued_behind_local_job(scheduler_url, token, owner, *, timeout=2.0, fetcher
     return owner_queued and not owner_active and other_active
 
 
+def native_prefill_progress(scheduler_url, token, owner, *, timeout=2.0, fetcher=None):
+    """Return the owner's prefill cursor while the engine is actively prefilling it.
+
+    Long prompts spend minutes processing prompt tokens without emitting any
+    session history or stream delta. That is real forward progress, not a
+    silent wait, so the watchdog must see the cursor advance instead of
+    mistaking healthy prefill for a native wedge.
+    """
+    if not scheduler_url or not owner:
+        return None
+    url = scheduler_url.rstrip('/') + '/telemetry'
+    try:
+        if fetcher is not None:
+            data = fetcher(url, token, timeout)
+        else:
+            headers = {'Authorization': f'Bearer {token}'} if token else {}
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+                data = json.loads(resp.read().decode('utf-8', errors='replace'))
+    except Exception:
+        return None
+    instances = data.get('instances') if isinstance(data, dict) else None
+    item = instances.get(owner) if isinstance(instances, dict) else None
+    if not isinstance(item, dict) or not (item.get('reading') or item.get('executing')):
+        return None
+    position = item.get('prefill_position')
+    if isinstance(position, bool) or not isinstance(position, int) or position <= 0:
+        return None
+    return position
+
+
 class ProgressWatchdog:
     """Track silent native waits: report once at seconds, and abort once at abort_seconds."""
     def __init__(self, seconds=300, *, abort_seconds=None, now=None):

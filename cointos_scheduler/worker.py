@@ -1292,11 +1292,16 @@ def work(root, ident):
                                                 streamed = inference_health.stream_progress(db, live, request)
                                             waiting = live.get('awaiting_event') or live['state'] == 'paused'
                                             try:
+                                                sched_token = (root / 'token').read_text().strip()
+                                            except OSError:
+                                                sched_token = None
+                                            prefilled = inference_health.native_prefill_progress(url, sched_token, ident)
+                                            try:
                                                 progress = history(server_url, password, instance['session'])
                                                 signature = store.digest(progress)
                                             except Exception:
                                                 signature = watchdog.signature
-                                            if watchdog.observe(signature, progress=streamed, waiting=waiting):
+                                            if watchdog.observe(signature, progress=(streamed, prefilled), waiting=waiting):
                                                 try:
                                                     sched_token = (root / 'token').read_text().strip()
                                                 except OSError:
