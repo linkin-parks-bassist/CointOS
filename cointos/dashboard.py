@@ -423,6 +423,25 @@ async def stream(service, request):
     current = asyncio.current_task()
     if current is not None:
         service.setdefault('stream_tasks', set()).add(current)
+    write_lock = asyncio.Lock()
+    async def send_raw(chunk: bytes):
+        async with write_lock:
+            await response.write(chunk)
+
+    host_interval = float((service.get('config') or {}).get('dashboard_host_interval', 0.25))
+    async def push_host():
+        while not service.get('closing'):
+            await asyncio.sleep(host_interval)
+            if service.get('closing'):
+                return
+            try:
+                sample = telemetry.host()
+            except Exception:
+                continue
+            if sample:
+                await send_raw(('event: host\ndata: ' + json.dumps(sample) + '\n\n').encode())
+
+    host_task = asyncio.create_task(push_host()) if host_interval > 0 else None
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             while not service.get('closing'):
@@ -433,17 +452,21 @@ async def stream(service, request):
                             async for line in upstream.content:
                                 if line.startswith(b'data: '):
                                     view = _throughput_view(json.loads(line[6:]))
-                                    await response.write(('data: ' + json.dumps(view) + '\n\n').encode())
+                                    await send_raw(('data: ' + json.dumps(view) + '\n\n').encode())
                                 elif line.startswith(b':'):
-                                    await response.write(b': keepalive\n\n')
+                                    await send_raw(b': keepalive\n\n')
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
                     pass
-                await response.write(b'event: offline\ndata: {}\n\n')
+                await send_raw(b'event: offline\ndata: {}\n\n')
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, _STREAM_RETRY_MAX)
     except (ConnectionError, asyncio.CancelledError):
         pass  # the browser went away
     finally:
+        if host_task is not None:
+            host_task.cancel()
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await host_task
         if current is not None:
             service.setdefault('stream_tasks', set()).discard(current)
     return response
@@ -595,7 +618,7 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .gauge-top .link{font-size:12.5px;flex:none;}
 .gauge-v{font-weight:650;text-align:right;}
 .bar{height:6px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden;}
-.bar > i{display:block;height:100%;width:0;background:var(--ink-2);border-radius:3px;transition:width .3s;}
+.bar > i{display:block;height:100%;width:0;background:var(--ink-2);border-radius:3px;transition:width .22s linear;}
 .bar.warn > i{background:var(--warn);}
 .bar.fault > i{background:var(--fault);}
 .gauge-sub{height:18px;font-size:12.5px;color:var(--ink-3);margin-top:4px;}
@@ -1254,6 +1277,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     stream = new EventSource('/dashboard/stream');
     stream.onopen = () => { live.resync = true; };
     stream.addEventListener('offline', () => { live.connected = false; live.resync = true; setStreamState(); });
+    stream.addEventListener('host', (ev) => {
+      try { renderHostGauges(JSON.parse(ev.data)); } catch (err) {}
+    });
     stream.onerror = () => { live.connected = false; live.resync = true; setStreamState(); };
     stream.onmessage = (ev) => {
       let d;
@@ -1389,6 +1415,30 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
 
   /* ---------- local inference ---------- */
+  function renderHostGauges(host) {
+    if (!host) return;
+    const busy = isNum(host.gpu_busy_percent) ? host.gpu_busy_percent : null;
+    $('gpu-v').textContent = busy === null ? 'unavailable' : fmtPct(busy) + ' busy';
+    $('gpu-bar').firstElementChild.style.width = (busy || 0) + '%';
+    $('gpu-bar').className = 'bar' + (isNum(host.gpu_temp_c) && host.gpu_temp_c >= 90 ? ' warn' : '');
+    const g = [];
+    if (isNum(host.gpu_temp_c)) g.push(host.gpu_temp_c.toFixed(0) + '°C');
+    if (isNum(host.gpu_power_w)) g.push(host.gpu_power_w.toFixed(0) + ' W' + (host.power_sensor_label === 'PPT' ? ' package' : ''));
+    if (isNum(host.gpu_clock_mhz)) g.push(Math.round(host.gpu_clock_mhz) + ' MHz');
+    $('gpu-sub').textContent = g.join(' · ');
+
+    if (isNum(host.ram_used_bytes) && isNum(host.ram_total_bytes) && host.ram_total_bytes > 0) {
+      const frac = host.ram_used_bytes / host.ram_total_bytes;
+      $('mem-v').textContent = fmtBytes(host.ram_used_bytes) + ' of ' + fmtBytes(host.ram_total_bytes);
+      $('mem-bar').firstElementChild.style.width = Math.min(100, frac * 100).toFixed(1) + '%';
+      $('mem-bar').className = 'bar' + (frac > .95 ? ' fault' : frac > .85 ? ' warn' : '');
+      $('mem-sub').textContent = fmtBytes(host.ram_available_bytes) + ' available to the OS';
+    } else {
+      $('mem-v').textContent = 'unavailable';
+      $('mem-bar').firstElementChild.style.width = '0%';
+      $('mem-sub').textContent = '';
+    }
+  }
   function renderEngine(data) {
     const tel = data.telemetry || {};
     const host = tel.host || {};
@@ -1417,28 +1467,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       sub = latest ? ago(latest.ref.last_active, '', 'Idle · last local activity ', ' ago · ' + latest.name) : t('div', '', 'Idle · no local requests in progress');
     }
     swap($('eng-sub'), [sub]);
-
-    const busy = isNum(host.gpu_busy_percent) ? host.gpu_busy_percent : null;
-    $('gpu-v').textContent = busy === null ? 'unavailable' : fmtPct(busy) + ' busy';
-    $('gpu-bar').firstElementChild.style.width = (busy || 0) + '%';
-    $('gpu-bar').className = 'bar' + (isNum(host.gpu_temp_c) && host.gpu_temp_c >= 90 ? ' warn' : '');
-    const g = [];
-    if (isNum(host.gpu_temp_c)) g.push(host.gpu_temp_c.toFixed(0) + '°C');
-    if (isNum(host.gpu_power_w)) g.push(host.gpu_power_w.toFixed(0) + ' W' + (host.power_sensor_label === 'PPT' ? ' package' : ''));
-    if (isNum(host.gpu_clock_mhz)) g.push(Math.round(host.gpu_clock_mhz) + ' MHz');
-    $('gpu-sub').textContent = g.join(' · ');
-
-    if (isNum(host.ram_used_bytes) && isNum(host.ram_total_bytes) && host.ram_total_bytes > 0) {
-      const frac = host.ram_used_bytes / host.ram_total_bytes;
-      $('mem-v').textContent = fmtBytes(host.ram_used_bytes) + ' of ' + fmtBytes(host.ram_total_bytes);
-      $('mem-bar').firstElementChild.style.width = Math.min(100, frac * 100).toFixed(1) + '%';
-      $('mem-bar').className = 'bar' + (frac > .95 ? ' fault' : frac > .85 ? ' warn' : '');
-      $('mem-sub').textContent = fmtBytes(host.ram_available_bytes) + ' available to the OS';
-    } else {
-      $('mem-v').textContent = 'unavailable';
-      $('mem-bar').firstElementChild.style.width = '0%';
-      $('mem-sub').textContent = '';
-    }
+    renderHostGauges(host);
     const hr = $('headroom-v');
     hr.textContent = mem.available ? fmtBytes(mem.headroom_bytes) : 'unavailable';
     hr.className = 't' + (isNum(mem.headroom_bytes) && mem.headroom_bytes < 0 ? ' fault' : isNum(mem.headroom_bytes) && mem.headroom_bytes < 4 * 1024 ** 3 ? ' warn' : '');

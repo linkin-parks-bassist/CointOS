@@ -228,7 +228,25 @@ def snapshot(service):
                           'updated_at':max((j['updated_at'] for j in owner_jobs if j.get('updated_at') is not None),
                                            default=_num(perf.get('updated_at')))}
     local_backends = {b['model']:b for b in service['config']['backends'].values() if b['location']=='local'}
-    weights={name:b.get('weights_bytes') for name,b in local_backends.items() if b['mode']=='step'}
+    from . import control_socket as _control_socket
+    weights={}
+    unloaded_weights={}
+    resident_models={}
+    for name,b in local_backends.items():
+        if b['mode']!='step':continue
+        w=b.get('weights_bytes')
+        weights[name]=w
+        is_resident=b.get('weights_resident') is True or _control_socket._WEIGHTS_RESIDENT.get(name) is True
+        if not is_resident and name not in _control_socket._WEIGHTS_RESIDENT and b.get('url'):
+            try:
+                info=_control_socket.call({**b,'timeout':1},'info')
+                is_resident=bool(info.get('weights_resident') is True)
+                _control_socket._WEIGHTS_RESIDENT[name]=is_resident
+            except Exception:
+                pass
+        resident_models[name]=is_resident
+        if not is_resident:
+            unloaded_weights[name]=w
     reserved=max((b.get('reserve_bytes',0) for b in service['config']['backends'].values() if b['location']=='local'),default=0)
     available=None
     try:
@@ -252,10 +270,10 @@ def snapshot(service):
             'running':sum(j.get('executing',bool(j['prompt_tokens'])) for j in jobs),
             'prompt_tokens':_sum_opt(j['prompt_tokens'] for j in jobs),
             'generated_tokens':_sum_opt(j['generated_tokens'] for j in jobs)},
-        'memory':{'available':available is not None,'headroom_bytes':None if available is None else available-sum(v or 0 for v in weights.values())-reserved,
+        'memory':{'available':available is not None,'headroom_bytes':None if available is None else available-sum(v or 0 for v in unloaded_weights.values())-reserved,
             'server_used_bytes':None,'server_limit_bytes':None,
             'models':[{'id':name,'weights_bytes':weights.get(name),'memory_bytes':None,
-                       'weights_reclaimable':True if b['mode']=='step' else None,
+                       'weights_reclaimable':(False if resident_models.get(name) else True) if b['mode']=='step' else None,
                        'source':'native' if b['mode']=='step' else 'configured'} for name,b in local_backends.items()],
-            'accounting':'OS MemAvailable minus configured file-backed model weights and host reserve; VRAM counters exclude shared/SVM memory.'},
+            'accounting':'OS MemAvailable minus unloaded model weights and host reserve; resident weights are already reflected in MemAvailable.'},
         'requests':jobs}

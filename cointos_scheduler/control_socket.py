@@ -150,6 +150,7 @@ OPTIONAL_SAMPLING_FALLBACKS = {
     'top_p': None,
 }
 _UNSUPPORTED_SAMPLING: dict[str, dict[str, object]] = {}
+_WEIGHTS_RESIDENT: dict[str, bool] = {}
 
 
 def _is_finite_number(value) -> bool:
@@ -243,6 +244,8 @@ def step(config, ident, body, state):
     if not info.get('identity'):
         raise RuntimeError('native engine did not advertise its identity')
     config = {**config, 'cache_identity': info['identity']}
+    if config.get('model') and info.get('weights_resident') is True:
+        _WEIGHTS_RESIDENT[config['model']] = True
     if state is not None and state.get('engine_identity') != info['identity']:
         raise RuntimeError('native engine changed during a retained request')
     need = info.get('resident_state_bytes')
