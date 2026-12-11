@@ -254,9 +254,15 @@ def create(service, body):
             raise ValueError('fallback backend is unavailable or exceeds station grants')
         if not compaction and candidate['location'] != 'local':
             raise ValueError('fallback cannot use hosted inference with compaction disabled')
-    if body.get('lifetime','persistent') not in ('persistent','job'):
+    lifetime = body.get('lifetime', 'persistent')
+    if isinstance(lifetime, str) and lifetime.strip().lower() in ('persistent', 'job'):
+        lifetime = lifetime.strip().lower()
+    if lifetime not in ('persistent', 'job'):
         raise ValueError('lifetime must be persistent or job')
-    if body.get('completion', 'turn') not in ('turn', 'explicit'):
+    completion = body.get('completion', 'turn')
+    if isinstance(completion, str) and completion.strip().lower() in ('turn', 'explicit'):
+        completion = completion.strip().lower()
+    if completion not in ('turn', 'explicit'):
         raise ValueError('completion must be turn or explicit')
     if 'privacy' in body:privacy.policy(body['privacy'])
     if 'history' in body:
@@ -264,7 +270,7 @@ def create(service, body):
     if 'weight' in body:
         raise ValueError('weight is no longer supported; use priority')
     scheduler.validate(body.get('priority', 1))
-    request = {**body, 'station': station, 'id': ident}
+    request = {**body, 'lifetime': lifetime, 'completion': completion, 'station': station, 'id': ident}
     with store.transaction(service['root']) as db:
         old = store.replay(db, 'instances', ident, request)
         if old:
@@ -328,6 +334,8 @@ def _persist_input(service, instance_id, body):
         if store.require(db,'instances',instance_id).get('driver')=='external':
             raise ValueError('external clients submit chat/completions directly')
     mode = body.get('mode', 'inject')
+    if isinstance(mode, str) and mode.strip().lower() in ('inject', 'queue'):
+        mode = mode.strip().lower()
     if mode not in ('inject', 'queue'):
         raise ValueError('mode must be inject or queue')
     ident = body.get('id') or store.identifier('req')

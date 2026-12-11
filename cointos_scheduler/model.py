@@ -67,8 +67,16 @@ def extract_error_message(data):
 
 
 def validate(backend):
+    if isinstance(backend.get('mode'), str):
+        normalized_mode = backend['mode'].strip().lower()
+        if normalized_mode in ('request', 'step', 'opencode'):
+            backend['mode'] = normalized_mode
     if backend.get('mode') not in ('request', 'step', 'opencode'):
         raise ValueError('backend mode must be request, step or opencode')
+    if isinstance(backend.get('location'), str):
+        normalized_loc = backend['location'].strip().lower()
+        if normalized_loc in ('local', 'hosted'):
+            backend['location'] = normalized_loc
     if backend.get('location') not in ('local', 'hosted'):
         raise ValueError('backend location must be explicit: local or hosted')
     if type(backend.get('upstream_scheduler',False)) is not bool:raise ValueError('upstream_scheduler must be boolean')

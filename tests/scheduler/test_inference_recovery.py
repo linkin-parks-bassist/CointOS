@@ -507,6 +507,17 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
         self.assertEqual(len(seen_payloads), 3)
         self.assertEqual(seen_payloads[2]['presence_penalty'], 0.0)
 
+    async def test_model_validate_and_service_enum_case_normalization(self):
+        from cointos_scheduler import model as sched_model
+        step_backend = {'mode': 'STEP', 'location': 'LOCAL', 'adapter': 'cointos_scheduler.control_socket', 'model': 'Qwen4'}
+        sched_model.validate(step_backend)
+        self.assertEqual((step_backend['mode'], step_backend['location']), ('step', 'local'))
+        req_backend = {'mode': 'Request', 'location': 'Hosted', 'url': 'https://example.invalid/v1', 'model': 'm1'}
+        sched_model.validate(req_backend)
+        self.assertEqual((req_backend['mode'], req_backend['location']), ('request', 'hosted'))
+        with self.assertRaises(ValueError):
+            sched_model.validate({'mode': 'bogus', 'location': 'local', 'model': 'm1'})
+
     async def test_repeated_non_transient_refusal_escalates_to_400_and_emits_lifecycle_error(self):
         async def upstream(request):
             await request.json()

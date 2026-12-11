@@ -3332,6 +3332,8 @@ async def _cascade_resume_descendants(service, source_key, operation, actor_iden
 
 
 async def control_identity(service, ident, action, operation=None, *, hereditary=False):
+    if isinstance(action, str) and action.strip().lower() in ('pause', 'resume', 'stop', 'delete'):
+        action = action.strip().lower()
     if action not in ('pause', 'resume', 'stop', 'delete'):
         raise ValueError('unknown identity action')
     if hereditary and action != 'pause':
@@ -3378,6 +3380,8 @@ async def control_identity(service, ident, action, operation=None, *, hereditary
 
 
 async def _control_ephemeral_impl(service, job, action, operation, actor_identity, *, hereditary=False):
+    if isinstance(action, str) and action.strip().lower() in ('pause', 'resume', 'stop', 'delete'):
+        action = action.strip().lower()
     if action not in ('pause', 'resume', 'stop', 'delete'):
         raise ValueError('control_ephemeral action must be pause, resume, stop or delete')
     if hereditary and action != 'pause':

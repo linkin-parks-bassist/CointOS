@@ -133,6 +133,7 @@ def _repetition_loop_detected(tokens, text=''):
     return False
 
 
+import math
 import sys
 
 OPTIONAL_SAMPLING_KEYS = (
@@ -149,6 +150,67 @@ OPTIONAL_SAMPLING_FALLBACKS = {
     'top_p': None,
 }
 _UNSUPPORTED_SAMPLING: dict[str, dict[str, object]] = {}
+
+
+def _is_finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def normalize_sampling(body: dict) -> tuple[dict, list[dict]]:
+    """Defaults-first optional sampling normalizer: usable overrides apply; unusable values warn and stay default."""
+    sampling = {}
+    adjustments = []
+    validators = {
+        'temperature': lambda v: _is_finite_number(v) and v >= 0.0,
+        'top_p': lambda v: _is_finite_number(v) and 0.0 < v <= 1.0,
+        'min_p': lambda v: _is_finite_number(v) and 0.0 <= v <= 1.0,
+        'top_k': lambda v: type(v) is int and v >= 0,
+        'seed': lambda v: type(v) is int,
+        'presence_penalty': lambda v: _is_finite_number(v),
+        'frequency_penalty': lambda v: _is_finite_number(v),
+        'repeat_penalty': lambda v: _is_finite_number(v) and v > 0.0,
+    }
+    for key in OPTIONAL_SAMPLING_KEYS:
+        if key not in body or body[key] is None:
+            continue
+        raw = body[key]
+        if validators[key](raw):
+            sampling[key] = raw
+        else:
+            fallback = OPTIONAL_SAMPLING_FALLBACKS.get(key)
+            if fallback is not None:
+                sampling[key] = fallback
+            adj = {
+                'setting': key,
+                'requested': repr(raw),
+                'applied': fallback,
+                'reason': f'unusable optional sampling value for {key}; retained default',
+            }
+            adjustments.append(adj)
+            print(f"cointos_scheduler.control_socket: ignoring unusable optional setting {key}={raw!r}; "
+                  f"retaining default {fallback!r}", file=sys.stderr)
+    return sampling, adjustments
+
+
+def _resolve_output_limit(body: dict, config: dict) -> tuple[int, list[dict]]:
+    default_limit = config.get('output', 32768)
+    if type(default_limit) is not int or default_limit <= 0:
+        default_limit = 32768
+    for key in ('max_completion_tokens', 'max_tokens'):
+        if key in body and body[key] is not None:
+            val = body[key]
+            if type(val) is int and val > 0:
+                return val, []
+            adj = {
+                'setting': key,
+                'requested': repr(val),
+                'applied': default_limit,
+                'reason': f'unusable optional {key}; retained default {default_limit}',
+            }
+            print(f"cointos_scheduler.control_socket: ignoring unusable optional {key}={val!r}; "
+                  f"retaining default {default_limit}", file=sys.stderr)
+            return default_limit, [adj]
+    return default_limit, []
 
 
 def _rejected_optional_settings(error_message: str, sampling: dict) -> list[str]:
@@ -284,16 +346,24 @@ def step(config, ident, body, state):
             except (OSError, ValueError, RuntimeError) as error:
                 state['cache_error'] = str(error)
         return {'state': state, 'done': False, 'chunks': [],'native_metrics':progress}
-    limit = body.get('max_completion_tokens', body.get('max_tokens', config.get('output', 32768)))
+    limit, limit_adjustments = _resolve_output_limit(body, config)
     remaining = limit - len(state['generated'])
+    reported = set(state.get('adjustments_reported') or ())
     adjustments = []
+    for adj in limit_adjustments:
+        if adj['setting'] not in reported:
+            reported.add(adj['setting'])
+            adjustments.append(adj)
     if remaining <= 0:
         result = {'tokens': [], 'done': True}
     else:
-        sampling = {key: body[key] for key in OPTIONAL_SAMPLING_KEYS if key in body}
+        sampling, norm_adjustments = normalize_sampling(body)
+        for adj in norm_adjustments:
+            if adj['setting'] not in reported:
+                reported.add(adj['setting'])
+                adjustments.append(adj)
         engine_id = state.get('engine_identity') or info.get('identity') or ''
         known_unsupported = _UNSUPPORTED_SAMPLING.get(engine_id) or {}
-        reported = set(state.get('adjustments_reported') or ())
         for key, fallback in known_unsupported.items():
             if key in sampling and (fallback is None or sampling[key] != fallback):
                 requested = sampling[key]

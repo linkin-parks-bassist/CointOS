@@ -455,6 +455,54 @@ class ChatDialectTests(unittest.TestCase):
                 control_socket.step(cfg, "owner1", body, None)
         self.assertIn("GPU device lost", str(ctx.exception))
 
+    def test_control_socket_completes_with_unusable_optional_settings(self):
+        # Defaults-first: usable optional settings override, unusable ones warn + retain defaults
+        # and the completion succeeds cleanly without raising.
+        control_socket._UNSUPPORTED_SAMPLING.clear()
+        prompt = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>"
+        prompt_tokens = _qwen38_tokenize(prompt)
+        held_tokens: list[int] = []
+        seen_sampling = []
+
+        def fake_call(_cfg, action, **kwargs):
+            nonlocal held_tokens
+            if action == "info":
+                return {"identity": "qwen4-norm-v1", "resident_switch": True, "owners": []}
+            if action == "render":
+                return {"prompt": prompt, "tokens": list(prompt_tokens)}
+            if action == "select":
+                return {"tokens": list(held_tokens)}
+            if action == "prefill":
+                held_tokens = list(kwargs["tokens"])
+                return {"prefill_seconds": 0.01, "prefill_tokens": len(held_tokens)}
+            if action == "think":
+                seen_sampling.append(dict(kwargs.get("sampling") or {}))
+                held_tokens.append(1)
+                return {"tokens": [1], "held": len(held_tokens), "done": True, "generation_seconds": 0.01}
+            if action == "text":
+                return {"content": "</think>\ncompleted ok"}
+            raise AssertionError(f"unexpected action {action}")
+
+        body = {
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "temperature": "warm",
+            "top_p": 1.5,
+            "top_k": "ten",
+            "repeat_penalty": -1.0,
+            "seed": 42,
+            "max_tokens": -5,
+        }
+        cfg = {"namespace": "fixture", "model": "Qwen4", "chunk_tokens": 4, "snapshots": False}
+        with patch.object(control_socket, "call", side_effect=fake_call):
+            s1 = control_socket.step(cfg, "owner1", body, None)
+            s2 = control_socket.step(cfg, "owner1", body, s1["state"])
+        self.assertTrue(s2["done"])
+        self.assertEqual(seen_sampling, [{"repeat_penalty": 1.0, "seed": 42}])
+        adjusted_keys = {a["setting"] for a in s2["adjustments"]}
+        self.assertEqual(adjusted_keys, {"temperature", "top_p", "top_k", "repeat_penalty", "max_tokens"})
+        self.assertTrue(any("completed ok" in c for c in s2["chunks"]))
+
 
 if __name__ == "__main__":
     unittest.main()
