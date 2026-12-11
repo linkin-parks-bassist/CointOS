@@ -410,6 +410,93 @@ class RetentionTests(unittest.TestCase):
         self.assertFalse(result['vacuumed'])
         vacuum_mock.assert_not_called()
 
+    def test_prunes_orphaned_ephemeral_sources_subscriptions_and_old_finished_timers(self):
+        import time
+        now = time.time()
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alice', _make_identity('alice', diagnostics=True))
+            dbs.put(db, 'ephemera', 'eph_stopped', {'id': 'eph_stopped', 'state': 'stopped'})
+            dbs.put(db, 'ephemera', 'eph_done', {'id': 'eph_done', 'state': 'complete'})
+
+            # 1. Recurring timer owned by stopped ephemeral -> disabled & its pending delivery cancelled.
+            dbs.put(db, 'streams', 'wake.stopped', {'id': 'wake.stopped'})
+            dbs.put(db, 'sources', 'wake_stopped', {
+                'id': 'wake_stopped', 'kind': 'timer', 'every_seconds': 600,
+                'owner': 'eph_stopped', 'stream': 'wake.stopped', 'enabled': True,
+            })
+            dbs.put(db, 'subscriptions', 'sub_wake_stopped', {
+                'id': 'sub_wake_stopped', 'stream': 'wake.stopped', 'target': 'eph_stopped', 'enabled': True,
+            })
+            ev_wake = svc.publish_tx(
+                db, 'wake.stopped', 'timer.due', {'instruction': 'wake'}, 'source:wake_stopped', 'op-wake', at=now - 10,
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('del_wake', ev_wake['id'], 'eph_stopped', 'sub_wake_stopped', 'pending', None,
+                 'job is explicitly stopped; delivery retained'),
+            )
+            # Human message to stopped ephemeral remains pending in case it is resumed.
+            ev_msg = svc.publish_tx(
+                db, 'agent.messages', 'message.sent', {'to': 'eph_stopped', 'text': 'hi'}, 'alice', 'op-msg', at=now - 5,
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('del_msg', ev_msg['id'], 'eph_stopped', 'messages.eph_stopped', 'pending', None,
+                 'job is explicitly stopped; delivery retained'),
+            )
+
+            # 2. Source owned by stopped ephemeral whose stream has a live subscriber -> kept enabled.
+            dbs.put(db, 'sources', 'shared_src', {
+                'id': 'shared_src', 'kind': 'timer', 'every_seconds': 600,
+                'owner': 'eph_stopped', 'stream': 'shared.stream', 'enabled': True,
+            })
+            dbs.put(db, 'subscriptions', 'sub_shared_alice', {
+                'id': 'sub_shared_alice', 'stream': 'shared.stream', 'target': 'alice', 'enabled': True,
+            })
+
+            # 3. Subscription for irreversibly complete ephemeral -> disabled & pending delivery cancelled.
+            dbs.put(db, 'subscriptions', 'sub_done', {
+                'id': 'sub_done', 'stream': 'agent.messages', 'target': 'eph_done', 'enabled': True,
+            })
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('del_done', ev_msg['id'], 'eph_done', 'sub_done', 'pending', None, None),
+            )
+
+            # 4. Old finished one-shot timer (> 24h) -> disabled; recent finished one-shot timer (< 24h) -> kept.
+            dbs.put(db, 'sources', 'old_oneshot', {
+                'id': 'old_oneshot', 'kind': 'timer', 'at': '2026-12-01T00:00:00+00:00',
+                'stream': 's.old', 'enabled': True,
+            })
+            dbs.put(db, 'cursors', 'old_oneshot', {'finished': True, 'next': now - 90000.0})
+            dbs.put(db, 'sources', 'fresh_oneshot', {
+                'id': 'fresh_oneshot', 'kind': 'timer', 'at': '2026-12-11T00:00:00+00:00',
+                'stream': 's.fresh', 'enabled': True,
+            })
+            dbs.put(db, 'cursors', 'fresh_oneshot', {'finished': True, 'next': now - 600.0})
+
+        result = retention.prune(self.service, completed_requests=set())
+
+        self.assertEqual(result['orphan_sources_disabled'], 2)
+        self.assertEqual(result['orphan_subscriptions_disabled'], 1)
+        self.assertGreaterEqual(result['orphan_deliveries_cancelled'], 2)
+
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            self.assertFalse(dbs.get(db, 'sources', 'wake_stopped')['enabled'])
+            self.assertTrue(dbs.get(db, 'sources', 'shared_src')['enabled'])
+            self.assertFalse(dbs.get(db, 'sources', 'old_oneshot')['enabled'])
+            self.assertTrue(dbs.get(db, 'sources', 'fresh_oneshot')['enabled'])
+            self.assertFalse(dbs.get(db, 'subscriptions', 'sub_done')['enabled'])
+            self.assertEqual(
+                db.execute("SELECT status FROM deliveries WHERE id='del_wake'").fetchone()[0], 'cancelled',
+            )
+            self.assertEqual(
+                db.execute("SELECT status FROM deliveries WHERE id='del_done'").fetchone()[0], 'cancelled',
+            )
+            self.assertEqual(
+                db.execute("SELECT status FROM deliveries WHERE id='del_msg'").fetchone()[0], 'pending',
+            )
+
 
     def test_compaction_is_idempotent(self):
         job = {

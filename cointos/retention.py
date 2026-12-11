@@ -13,6 +13,9 @@ FINISHED_OBLIGATION_STATES = frozenset({
     'cancelled', 'canceled', 'closed', 'expired', 'failed', 'retired',
 })
 RECURRING_TIMER_KEYS = ('every_seconds', 'cron', 'daily')
+TERMINAL_EPHEMERAL_STATES = frozenset({'complete', 'failed', 'deleted', 'cancelled', 'stopped'})
+IRREVERSIBLE_EPHEMERAL_STATES = frozenset({'complete', 'failed', 'deleted', 'cancelled'})
+FINISHED_TIMER_GRACE_SECONDS = 86400.0
 
 
 def _is_private(identity):
@@ -450,6 +453,48 @@ def _plan(root, completed):
                 )
             ]
 
+            now = time.time()
+            terminal_ephemera = {
+                job['id'] for job in ephemera if job.get('state') in TERMINAL_EPHEMERAL_STATES
+            }
+            irreversible_ephemera = {
+                job['id'] for job in ephemera if job.get('state') in IRREVERSIBLE_EPHEMERAL_STATES
+            }
+            live_subscribed_streams = {
+                sub.get('stream')
+                for sub in subscriptions
+                if sub.get('enabled', True)
+                and sub.get('target') not in terminal_ephemera
+                and sub.get('stream')
+            }
+            orphan_subscription_disables = [
+                sub['id']
+                for sub in subscriptions
+                if sub.get('enabled', True) and sub.get('target') in irreversible_ephemera
+            ]
+            cursors = {
+                row[0]: json.loads(row[1])
+                for row in db.execute("SELECT id, body FROM objects WHERE kind='cursors' AND json_valid(body)")
+            }
+            orphan_source_disables = []
+            finished_timer_disables = []
+            for src in sources:
+                if not src.get('enabled', True):
+                    continue
+                owner = src.get('owner') or src.get('created_by')
+                if owner in terminal_ephemera and src.get('stream') not in live_subscribed_streams:
+                    orphan_source_disables.append(src['id'])
+                    continue
+                if src.get('kind') == 'timer' and not any(k in src for k in RECURRING_TIMER_KEYS):
+                    cur = cursors.get(src['id'])
+                    if (
+                        isinstance(cur, dict)
+                        and cur.get('finished') is True
+                        and isinstance(cur.get('next'), (int, float))
+                        and (now - float(cur['next'])) >= FINISHED_TIMER_GRACE_SECONDS
+                    ):
+                        finished_timer_disables.append(src['id'])
+
             file_keep_by_identity = {
                 ident_id: window_by_identity.get(ident_id, set()) | active_delivery_events
                 for ident_id in private_ids
@@ -465,6 +510,9 @@ def _plan(root, completed):
                 'ephemera_updates': ephemera_updates,
                 'ephemera_history_scrubs': ephemera_history_scrubs,
                 'probe_delete_seqs': probe_delete_seqs,
+                'orphan_subscription_disables': orphan_subscription_disables,
+                'orphan_source_disables': orphan_source_disables,
+                'finished_timer_disables': finished_timer_disables,
                 'file_keep_by_identity': file_keep_by_identity,
             }
         finally:
@@ -666,6 +714,89 @@ def _apply(root, plan, completed):
                 deleted_probes += max(cur.rowcount, 0)
             counts['health_probes_pruned'] = deleted_probes
 
+        orphan_subs = plan.get('orphan_subscription_disables') or []
+        orphan_srcs = plan.get('orphan_source_disables') or []
+        finished_timers = plan.get('finished_timer_disables') or []
+        if orphan_subs or orphan_srcs or finished_timers:
+            def _ephemeral_state(eid):
+                if not eid:
+                    return None
+                row = db.execute(
+                    "SELECT json_extract(body, '$.state') FROM objects WHERE kind='ephemera' AND id=?",
+                    (eid,),
+                ).fetchone()
+                return row[0] if row else None
+
+            disabled_subs = 0
+            cancelled_deliveries = 0
+            for sub_id in orphan_subs:
+                sub = dbs.get(db, 'subscriptions', sub_id)
+                if not sub or not sub.get('enabled', True):
+                    continue
+                if _ephemeral_state(sub.get('target')) not in IRREVERSIBLE_EPHEMERAL_STATES:
+                    continue
+                sub['enabled'] = False
+                dbs.put(db, 'subscriptions', sub_id, sub)
+                disabled_subs += 1
+                cur = db.execute(
+                    "UPDATE deliveries SET status='cancelled', error='pruned: terminal ephemeral subscription' "
+                    "WHERE subscription=? AND status='pending'",
+                    (sub_id,),
+                )
+                cancelled_deliveries += max(cur.rowcount, 0)
+
+            disabled_sources = 0
+            if orphan_srcs:
+                live_streams = set()
+                for sub in dbs.objects(db, 'subscriptions'):
+                    if not sub.get('enabled', True) or not sub.get('stream'):
+                        continue
+                    if _ephemeral_state(sub.get('target')) not in TERMINAL_EPHEMERAL_STATES:
+                        live_streams.add(sub['stream'])
+                for src_id in orphan_srcs:
+                    src = dbs.get(db, 'sources', src_id)
+                    if not src or not src.get('enabled', True):
+                        continue
+                    owner = src.get('owner') or src.get('created_by')
+                    if _ephemeral_state(owner) not in TERMINAL_EPHEMERAL_STATES:
+                        continue
+                    if src.get('stream') in live_streams:
+                        continue
+                    src['enabled'] = False
+                    dbs.put(db, 'sources', src_id, src)
+                    disabled_sources += 1
+                    cur = db.execute(
+                        "UPDATE deliveries SET status='cancelled', error='pruned: orphaned source for terminal ephemeral' "
+                        "WHERE status='pending' AND event IN (SELECT id FROM events WHERE publisher=?)",
+                        ('source:' + src_id,),
+                    )
+                    cancelled_deliveries += max(cur.rowcount, 0)
+
+            now = time.time()
+            for src_id in finished_timers:
+                src = dbs.get(db, 'sources', src_id)
+                if not src or not src.get('enabled', True):
+                    continue
+                if src.get('kind') != 'timer' or any(k in src for k in RECURRING_TIMER_KEYS):
+                    continue
+                cur_obj = dbs.get(db, 'cursors', src_id)
+                if (
+                    isinstance(cur_obj, dict)
+                    and cur_obj.get('finished') is True
+                    and isinstance(cur_obj.get('next'), (int, float))
+                    and (now - float(cur_obj['next'])) >= FINISHED_TIMER_GRACE_SECONDS
+                ):
+                    src['enabled'] = False
+                    dbs.put(db, 'sources', src_id, src)
+                    disabled_sources += 1
+
+            if disabled_subs:
+                counts['orphan_subscriptions_disabled'] = disabled_subs
+            if disabled_sources:
+                counts['orphan_sources_disabled'] = disabled_sources
+            if cancelled_deliveries:
+                counts['orphan_deliveries_cancelled'] = cancelled_deliveries
+
     if counts['events_tombstoned'] + counts['obligations_scrubbed'] + counts['sources_scrubbed'] > 0:
         private_modified = True
     return counts, private_modified, private_ids, active_events
@@ -741,5 +872,8 @@ def prune(service, completed_requests=None):
     }
     if counts.get('health_probes_pruned'):
         result['health_probes_pruned'] = counts['health_probes_pruned']
+    for key in ('orphan_sources_disabled', 'orphan_subscriptions_disabled', 'orphan_deliveries_cancelled'):
+        if counts.get(key):
+            result[key] = counts[key]
     return result
 
