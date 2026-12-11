@@ -78,7 +78,7 @@ def step(state, event, now):
 def _targets(root):
     """Running native instances worth following: id -> (server URL, session)."""
     with contextlib.closing(store.connect(root)) as db:
-        instances = store.instance_metadata(db)
+        instances = store.active_instance_metadata(db)
     targets = {}
     for inst in instances:
         if inst.get('driver') == 'external' or inst.get('state') in _NOT_FOLLOWED:

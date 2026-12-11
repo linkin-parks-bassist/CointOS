@@ -244,9 +244,6 @@ def _plan(root, completed):
         try:
             identities = dbs.objects(db, 'identities')
             private_identities = {item['id']: item for item in identities if _is_private(item)}
-            if not private_identities:
-                return None
-
             private_ids = set(private_identities)
             actors = dbs.objects(db, 'actors')
             # Projection only: full ephemera bodies can total hundreds of MiB and
@@ -420,15 +417,13 @@ def _plan(root, completed):
 
             ephemera_updates = []
             for (raw_body,) in db.execute(
-                "SELECT body FROM objects WHERE kind='ephemera' AND json_valid(body)"
+                "SELECT body FROM objects WHERE kind='ephemera' AND json_valid(body) "
+                "AND json_extract(body,'$.state') IN ('complete','failed','deleted','cancelled','stopped') "
+                "AND json_type(body,'$.result')='object'"
             ):
                 try:
                     job = json.loads(raw_body)
                 except ValueError:
-                    continue
-                if job.get('state') not in ('complete', 'failed', 'deleted', 'cancelled', 'stopped'):
-                    continue
-                if not isinstance(job.get('result'), dict):
                     continue
                 if _compact_ephemera(job):
                     new_body = dbs.canonical(job)
@@ -436,6 +431,24 @@ def _plan(root, completed):
                         ephemera_updates.append({
                             'id': job['id'], 'old': raw_body, 'new': new_body,
                         })
+
+            ephemera_history_scrubs = [
+                row[0] for row in db.execute(
+                    "SELECT id FROM objects WHERE kind='ephemera' AND json_valid(body) "
+                    "AND json_type(body,'$.history') IS NOT NULL "
+                    "AND (json_extract(body,'$.instance_created')=1 "
+                    "  OR json_extract(body,'$.state') IN ('complete','failed','deleted','cancelled','stopped'))"
+                )
+            ]
+
+            probe_cutoff = time.time() - 86400.0
+            probe_delete_seqs = [
+                row[0] for row in db.execute(
+                    "SELECT seq FROM events WHERE stream='system.health.probe' AND type='health.probe' "
+                    "AND at<? ORDER BY seq LIMIT 2000",
+                    (probe_cutoff,),
+                )
+            ]
 
             file_keep_by_identity = {
                 ident_id: window_by_identity.get(ident_id, set()) | active_delivery_events
@@ -450,6 +463,8 @@ def _plan(root, completed):
                 'obligation_scrubs': obligation_scrubs,
                 'source_scrubs': source_scrubs,
                 'ephemera_updates': ephemera_updates,
+                'ephemera_history_scrubs': ephemera_history_scrubs,
+                'probe_delete_seqs': probe_delete_seqs,
                 'file_keep_by_identity': file_keep_by_identity,
             }
         finally:
@@ -628,6 +643,29 @@ def _apply(root, plan, completed):
             )
             counts['ephemera_compacted'] = max(cursor.rowcount, 0)
 
+        history_scrubs = plan.get('ephemera_history_scrubs') or []
+        if history_scrubs:
+            scrubbed_hist = 0
+            for chunk in _chunks(history_scrubs):
+                placeholders = ','.join('?' * len(chunk))
+                cur = db.execute(
+                    f"UPDATE objects SET body=json_remove(body,'$.history') "
+                    f"WHERE kind='ephemera' AND id IN ({placeholders}) "
+                    f"AND json_type(body,'$.history') IS NOT NULL",
+                    chunk,
+                )
+                scrubbed_hist += max(cur.rowcount, 0)
+            counts['ephemera_compacted'] = counts.get('ephemera_compacted', 0) + scrubbed_hist
+
+        probe_seqs = plan.get('probe_delete_seqs') or []
+        if probe_seqs:
+            deleted_probes = 0
+            for chunk in _chunks(probe_seqs):
+                placeholders = ','.join('?' * len(chunk))
+                cur = db.execute(f'DELETE FROM events WHERE seq IN ({placeholders})', chunk)
+                deleted_probes += max(cur.rowcount, 0)
+            counts['health_probes_pruned'] = deleted_probes
+
     if counts['events_tombstoned'] + counts['obligations_scrubbed'] + counts['sources_scrubbed'] > 0:
         private_modified = True
     return counts, private_modified, private_ids, active_events
@@ -692,7 +730,7 @@ def prune(service, completed_requests=None):
         import ctypes as _ctypes
         _ctypes.CDLL('libc.so.6').malloc_trim(0)
 
-    return {
+    result = {
         'events_tombstoned': counts['events_tombstoned'],
         'delivery_requests_scrubbed': counts['delivery_requests_scrubbed'],
         'ephemera_compacted': counts['ephemera_compacted'],
@@ -701,4 +739,7 @@ def prune(service, completed_requests=None):
         'sources_scrubbed': counts['sources_scrubbed'],
         'vacuumed': vacuumed,
     }
+    if counts.get('health_probes_pruned'):
+        result['health_probes_pruned'] = counts['health_probes_pruned']
+    return result
 

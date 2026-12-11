@@ -1,4 +1,5 @@
 """Promote native failures to content-free durable lifecycle and recovery facts."""
+import contextlib
 from . import store, model, inference_health, client
 
 
@@ -125,10 +126,15 @@ def failure(db, instance, error, *, request=None, native_type='native.error', me
 
 def drain(service, after, limit=256):
     """Promote outputs from retained older workers without restarting them."""
+    with contextlib.closing(store.connect(service['root'])) as db:
+        rows = db.execute(
+            "SELECT seq,owner,kind,body FROM events WHERE kind='output' AND seq>? ORDER BY seq LIMIT ?",
+            (after, limit),
+        ).fetchall()
+    if not rows:
+        return after, 0
     with store.transaction(service['root']) as db:
-        rows = db.execute('SELECT seq,owner,kind,body FROM events WHERE seq>? ORDER BY seq LIMIT ?', (after,limit)).fetchall()
         for row in rows:
-            if row['kind'] != 'output':continue
             import json
             event = json.loads(row['body']).get('output', {})
             if not isinstance(event,dict):continue
@@ -140,9 +146,8 @@ def drain(service, after, limit=256):
             elif current and session == current.get('session'):
                 inbox_delivered(db,current,event)
                 turn_complete(db,current,event)
-        if rows:
-            after=rows[-1]['seq']
-            store.put(db,'native_event_cursor','push',{'after':after})
+        after=rows[-1]['seq']
+        store.put(db,'native_event_cursor','push',{'after':after})
     return after,len(rows)
 
 

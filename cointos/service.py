@@ -3099,6 +3099,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
     with dbs.transaction(service['root']) as db:
         current = dbs.require(db, 'ephemera', ident)
         current['instance_created'] = True
+        current.pop('history', None)
         dbs.put(db, 'ephemera', ident, current)
         record = current
     with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -4486,48 +4487,94 @@ def application(root, config, url):
             try:await asyncio.wait_for(service['wake'].wait(),timeout=idle_timeout)
             except asyncio.TimeoutError:pass
     async def source_loop(ident):
-        while not service['closing']:
-            delay=service['config']['poll_seconds']
-            src_gen = service.get('source_gen', 0)
-            try:
-                with contextlib.closing(dbs.connect(root)) as db:
-                    source=dbs.get(db,'sources',ident)
-                    if source is None:return
-                    cursor=dbs.get(db,'cursors',ident)
-                enabled = source.get('enabled', True)
-                kind = source.get('kind')
-                if enabled:
-                    await poll_source(service, source)
+        file_watcher = None
+        watched_signature = None
+        loop = asyncio.get_running_loop()
+        try:
+            while not service['closing']:
+                delay = service['config']['poll_seconds']
+                src_gen = service.get('source_gen', 0)
+                use_file_watch = False
+                try:
                     with contextlib.closing(dbs.connect(root)) as db:
-                        cursor=dbs.get(db,'cursors',ident)
-                if not enabled:
-                    delay = 300.0
-                elif kind == 'startup' and isinstance(cursor, dict) and cursor.get('fired'):
-                    delay = 3600.0
-                elif kind == 'timer':
-                    if isinstance(cursor, dict) and cursor.get('finished'):
-                        delay = 3600.0
-                    elif isinstance(cursor, dict) and isinstance(cursor.get('next'), (int, float)):
-                        delay = max(0.1, min(300.0, float(cursor['next']) - time.time()))
+                        source = dbs.get(db, 'sources', ident)
+                        if source is None:
+                            return
+                        cursor = dbs.get(db, 'cursors', ident)
+                    enabled = source.get('enabled', True)
+                    kind = source.get('kind')
+                    if kind == 'files' and enabled:
+                        sig = (source.get('path'), source.get('glob'), source.get('file'),
+                               tuple(source.get('read_roots') or ()), tuple(source.get('forbidden_roots') or ()))
+                        if file_watcher is None or watched_signature != sig:
+                            if file_watcher is not None:
+                                file_watcher.close()
+                            file_watcher = sources.FileWatcher(source)
+                            watched_signature = sig
+                        # Arm/refresh kernel inotify watches BEFORE scanning so no edit is missed.
+                        if file_watcher.refresh():
+                            file_watcher.drain()
+                            use_file_watch = True
+                    elif file_watcher is not None:
+                        file_watcher.close()
+                        file_watcher = None
+                        watched_signature = None
+                    if enabled:
+                        await poll_source(service, source)
+                        with contextlib.closing(dbs.connect(root)) as db:
+                            cursor = dbs.get(db, 'cursors', ident)
+                    if not enabled:
+                        delay = None
+                    elif kind == 'startup' and isinstance(cursor, dict) and cursor.get('fired'):
+                        delay = None
+                    elif kind == 'timer':
+                        if isinstance(cursor, dict) and cursor.get('finished'):
+                            delay = None
+                        elif isinstance(cursor, dict) and isinstance(cursor.get('next'), (int, float)):
+                            delay = max(0.05, min(3600.0, float(cursor['next']) - time.time()))
+                        else:
+                            delay = source.get('poll_seconds', delay)
+                    elif use_file_watch:
+                        # Complete inotify coverage needs no periodic polling; partial coverage
+                        # (e.g. >256 recursive subdirs) keeps a coarse safety resync.
+                        delay = None if file_watcher.complete else max(30.0, float(source.get('poll_seconds', delay)))
                     else:
                         delay = source.get('poll_seconds', delay)
-                else:
-                    delay = source.get('poll_seconds', delay)
-            except asyncio.CancelledError:raise
-            except Exception as error:
-                with dbs.transaction(root) as db:dbs.put(db,'source_status',ident,{'ok':False,'error':str(error),'at':time.time()})
-            if service.get('source_gen', 0) == src_gen and not service['closing']:
-                waiter = asyncio.Event()
-                waiters = service.setdefault('source_waiters', set())
-                waiters.add(waiter)
-                try:
-                    if service.get('source_gen', 0) == src_gen and not service['closing']:
-                        try:
-                            await asyncio.wait_for(waiter.wait(), timeout=delay)
-                        except asyncio.TimeoutError:
-                            pass
-                finally:
-                    waiters.discard(waiter)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    with dbs.transaction(root) as db:
+                        dbs.put(db, 'source_status', ident, {'ok': False, 'error': str(error), 'at': time.time()})
+                if service.get('source_gen', 0) == src_gen and not service['closing']:
+                    waiter = asyncio.Event()
+                    waiters = service.setdefault('source_waiters', set())
+                    waiters.add(waiter)
+                    fd_added = False
+                    if use_file_watch and file_watcher is not None and file_watcher.fd >= 0:
+                        if file_watcher.drain():
+                            waiter.set()
+                        else:
+                            def _on_fs_event(w=waiter, fw=file_watcher):
+                                fw.drain()
+                                w.set()
+                            loop.add_reader(file_watcher.fd, _on_fs_event)
+                            fd_added = True
+                    try:
+                        if service.get('source_gen', 0) == src_gen and not service['closing'] and not waiter.is_set():
+                            if delay is None:
+                                await waiter.wait()
+                            else:
+                                try:
+                                    await asyncio.wait_for(waiter.wait(), timeout=delay)
+                                except asyncio.TimeoutError:
+                                    pass
+                    finally:
+                        if fd_added and file_watcher is not None and file_watcher.fd >= 0:
+                            loop.remove_reader(file_watcher.fd)
+                        waiters.discard(waiter)
+        finally:
+            if file_watcher is not None:
+                file_watcher.close()
     async def work_loop(config):
         adapter=importlib.import_module(config['module'])
         base_delay = float(config.get('poll_seconds', 5))
@@ -4559,6 +4606,7 @@ def application(root, config, url):
             identities = [item for item in dbs.objects(db, 'identities')
                           if item.get('state') == 'active' and item.get('instance')]
         actions = []
+        monitoring_needed = False
         for identity in identities:
             owner = identity['instance']
             folder = event_context.identity_directory(root, identity)
@@ -4573,6 +4621,7 @@ def application(root, config, url):
                     configured.get('compaction', identity.get('compaction', True))
                     or configured.get('context_reset_threshold') is None):
                 continue
+            monitoring_needed = True
             lock = service.setdefault('context_rollover_locks', {}).setdefault(identity['id'], asyncio.Lock())
             async with lock:
                 try:
@@ -4592,19 +4641,32 @@ def application(root, config, url):
             with dbs.transaction(root) as db:
                 dbs.put(db, 'service_status', 'context_pressure', {
                     'ok': True, 'actions': actions, 'at': time.time()})
+        return monitoring_needed
 
     async def context_pressure_loop():
         interval = max(5.0, float(service['config'].get('context_pressure_seconds', 15.0)))
+        wake = service.setdefault('context_pressure_wake', asyncio.Event())
         while not service['closing']:
+            wake.clear()
+            needed = False
             try:
-                await context_pressure_sweep()
+                needed = await context_pressure_sweep()
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 with dbs.transaction(root) as db:
                     dbs.put(db, 'service_status', 'context_pressure', {
                         'ok': False, 'error': type(error).__name__, 'at': time.time()})
-            await asyncio.sleep(interval)
+            if service['closing']:
+                break
+            try:
+                if needed:
+                    await asyncio.wait_for(wake.wait(), timeout=interval)
+                else:
+                    # No active non-compacting/held identities: sleep until a lifecycle event or config change wakes us.
+                    await wake.wait()
+            except asyncio.TimeoutError:
+                pass
 
     async def push_loop():
         while not service['closing']:
@@ -4621,6 +4683,10 @@ def application(root, config, url):
                         # Observe jobs before committing the cursor, so a failed observation replays.
                         await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},respect_backoff=True,raise_on_observation_error=True)
                         lifecycle.consume(service,record,publish_tx)
+                        if record.get('kind') in ('request.complete', 'native.turn.complete', 'request.running'):
+                            cp_wake = service.get('context_pressure_wake')
+                            if cp_wake is not None:
+                                cp_wake.set()
                         if record.get('kind') in ('request.complete', 'native.turn.complete'):
                             with contextlib.closing(dbs.connect(root)) as db:
                                 actor_identity = (dbs.get(db, 'actors', record['owner']) or {}).get('identity', record['owner'])
@@ -4661,6 +4727,11 @@ def application(root, config, url):
         start_push()
     async def cleanup(app):
         service['closing'] = True
+        cp_wake = service.get('context_pressure_wake')
+        if cp_wake is not None:
+            cp_wake.set()
+        for waiter in list(service.get('source_waiters') or ()):
+            waiter.set()
         tasks = [service['task'], *service.get('viewer_tasks',{}).values(), *service.get('work_tasks',[]), *service['source_tasks'].values(), *([service['push_task']] if service.get('push_task') else []), *([service['context_pressure_task']] if service.get('context_pressure_task') else [])]
         for task in tasks:
             task.cancel()

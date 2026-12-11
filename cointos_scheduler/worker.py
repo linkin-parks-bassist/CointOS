@@ -4,6 +4,7 @@ OpenCode owns the authoritative transcript/tool records. This process owns its
 private server, request admission and durable execution receipts.
 """
 import argparse
+from collections import OrderedDict
 import contextlib
 import threading
 import urllib.error
@@ -60,15 +61,39 @@ def retry_delay(attempts, poll_seconds, max_retry_seconds=30.0):
 def _sleep_paced(root, ident, delay, poll_seconds):
     deadline = time.monotonic() + max(0.0, delay)
     step = max(0.01, float(poll_seconds))
-    while True:
-        with contextlib.closing(store.connect(root)) as db:
-            current = store.require(db, 'instances', ident)
-            if is_terminal_instance(current):
-                return False
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return True
-        time.sleep(min(step, remaining))
+    wake_fd, wake_db, wake_version = -1, None, None
+    try:
+        libc = lifecycle_push._libc()
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd >= 0:
+            if libc.inotify_add_watch(fd, os.fsencode(Path(root).expanduser().resolve()), lifecycle_push._WATCH_MASK) >= 0:
+                wake_fd = fd
+                wake_db = sqlite3.connect((Path(root) / 'state.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
+                wake_version = wake_db.execute('PRAGMA data_version').fetchone()[0]
+            else:
+                os.close(fd)
+    except OSError:
+        pass
+    try:
+        while True:
+            with contextlib.closing(store.connect(root)) as db:
+                current = store.require(db, 'instances', ident)
+                if is_terminal_instance(current):
+                    return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            if wake_fd >= 0:
+                wake_version = _wait_for_commit(wake_fd, wake_db, wake_version, remaining)
+            else:
+                time.sleep(min(step, remaining))
+    finally:
+        if wake_db is not None:
+            with contextlib.suppress(Exception):
+                wake_db.close()
+        if wake_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(wake_fd)
 
 
 def _wait_for_commit(fd, database, version, timeout, process_fd=-1):
@@ -671,6 +696,23 @@ def recover(url, password, session):
     raise RuntimeError('native recovery connection ended before completion')
 
 
+_SEEN_NATIVE_EVENTS = OrderedDict()
+_SEEN_NATIVE_EVENTS_MAX = 4096
+_SEEN_NATIVE_LOCK = threading.Lock()
+
+
+def _mark_native_event_seen(cache_key):
+    """In-memory bounded dedup so native SSE deltas never write millions of SQLite rows."""
+    with _SEEN_NATIVE_LOCK:
+        if cache_key in _SEEN_NATIVE_EVENTS:
+            _SEEN_NATIVE_EVENTS.move_to_end(cache_key)
+            return True
+        _SEEN_NATIVE_EVENTS[cache_key] = True
+        while len(_SEEN_NATIVE_EVENTS) > _SEEN_NATIVE_EVENTS_MAX:
+            _SEEN_NATIVE_EVENTS.popitem(last=False)
+        return False
+
+
 def apply_native_event(root, ident, session, event):
     """Persist one observed native event; return 'stop' when the worker is gone.
 
@@ -684,6 +726,9 @@ def apply_native_event(root, ident, session, event):
     event_session, native_error = native_events.event_failure(event)
     if not event_session:
         return 'ok'
+    key = event.get('id')
+    if key and _mark_native_event_seen((str(root), ident, key)):
+        return 'ok'
     for attempt in range(3):
         try:
             with store.transaction(root) as db:
@@ -692,11 +737,6 @@ def apply_native_event(root, ident, session, event):
                     return 'stop'
                 if event_session != (current.get('session') or session):
                     return 'ok'
-                key = event.get('id')
-                if key and store.get(db, 'native_events', key):
-                    return 'ok'
-                if key:
-                    store.put(db, 'native_events', key, {'seen': True})
                 inference_health.record_stream_progress(db, current, event)
                 if native_error:
                     native_events.failure(db, current, native_error, request=current.get('active_request'),
@@ -842,6 +882,7 @@ def _setup_native_session(root, ident, instance, server_url, password, config=No
         with store.transaction(root) as db:
             current = store.require(db, 'instances', ident)
             current['history_imported'] = store.digest(instance['history'])
+            current.pop('history', None)
             store.put(db, 'instances', ident, current)
     target_model = session_model(config, instance) if config is not None else {'providerID': 'runtime', 'id': 'default'}
     native(server_url, password, 'session/' + instance['session'] + '/model', {
@@ -1211,13 +1252,21 @@ def work(root, ident):
                         if need_wait:
                             # The waiter runs separately so inbox admission remains independent of inference/tools.
                             completed = []
-                            def wait():
-                                try:
-                                    completed.append(native(server_url, password, 'experimental/session/' + instance['session'] + '/wait', {}))
-                                except Exception as error:
-                                    completed.append(error)
-                            waiter = threading.Thread(target=wait, daemon=True)
-                            waiter.start()
+                            done_r, done_w = os.pipe()
+                            os.set_blocking(done_r, False)
+                            def _start_waiter():
+                                def wait():
+                                    try:
+                                        completed.append(native(server_url, password, 'experimental/session/' + instance['session'] + '/wait', {}))
+                                    except Exception as error:
+                                        completed.append(error)
+                                    finally:
+                                        with contextlib.suppress(OSError):
+                                            os.write(done_w, b'1')
+                                t = threading.Thread(target=wait, daemon=True)
+                                t.start()
+                                return t
+                            waiter = _start_waiter()
                             waited_injections = 0
                             next_form_check = 0
                             next_progress_check = 0
@@ -1227,64 +1276,92 @@ def work(root, ident):
                             watchdog = inference_health.ProgressWatchdog(stall_seconds, abort_seconds=abort_seconds)
                             stalled_abort = False
                             stall_terminal = False
-                            while process.poll() is None:
-                                while waiter.is_alive() and process.poll() is None:
-                                    if time.monotonic()>=next_form_check:
-                                        next_form_check=time.monotonic()+1
-                                        with contextlib.suppress(OSError,ValueError,KeyError):
-                                            cancel_unattended_forms(server_url,password,instance['session'])
-                                    if time.monotonic() >= next_progress_check:
-                                        next_progress_check = time.monotonic() + 15
-                                        with contextlib.closing(store.connect(root)) as db:
-                                            live = store.require(db, 'instances', ident)
-                                            streamed = inference_health.stream_progress(db, live, request)
-                                        waiting = live.get('awaiting_event') or live['state'] == 'paused'
-                                        try:
-                                            progress = history(server_url, password, instance['session'])
-                                            signature = store.digest(progress)
-                                        except Exception:
-                                            signature = watchdog.signature
-                                        if watchdog.observe(signature, progress=streamed, waiting=waiting):
-                                            try:
-                                                sched_token = (root / 'token').read_text().strip()
-                                            except OSError:
-                                                sched_token = None
-                                            queued_local = inference_health.queued_behind_local_job(url, sched_token, ident)
-                                            with store.transaction(root) as db:
-                                                store.emit(db, ident, 'inference.stalled', {
-                                                    'id': request['id'], 'backend': instance['backend'],
-                                                    'reason': 'no_native_progress', 'seconds': watchdog.seconds,
-                                                    'classification': 'queued_behind_local_job' if queued_local else 'native_wedge'})
-                                        if not waiting and watchdog.abort_seconds is not None and not watchdog.aborted:
-                                            try:
-                                                sched_token = (root / 'token').read_text().strip()
-                                            except OSError:
-                                                sched_token = None
-                                            queued_local = inference_health.queued_behind_local_job(url, sched_token, ident)
-                                            if queued_local:
-                                                # Legitimate local GPU queue wait: never abort or kill healthy work.
-                                                watchdog.changed_at = time.monotonic()
-                                            elif watchdog.should_abort(waiting=waiting):
-                                                with store.transaction(root) as db:
-                                                    store.emit(db, ident, 'inference.stall_abort', {
-                                                        'id': request['id'], 'backend': instance['backend'],
-                                                        'reason': 'no_native_progress', 'seconds': watchdog.abort_seconds,
-                                                        'classification': 'native_wedge'})
-                                                _abort_stalled_native(server_url, password, instance['session'], waiter, process)
-                                                stalled_abort = True
-                                                break
+                            try:
+                                while process.poll() is None:
                                     admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
-                                    waiter.join(poll_seconds)
-                                if stalled_abort:
+                                    while waiter.is_alive() and process.poll() is None:
+                                        now_mono = time.monotonic()
+                                        if now_mono>=next_form_check:
+                                            next_form_check=now_mono+1
+                                            with contextlib.suppress(OSError,ValueError,KeyError):
+                                                cancel_unattended_forms(server_url,password,instance['session'])
+                                        if now_mono >= next_progress_check:
+                                            next_progress_check = now_mono + 15
+                                            with contextlib.closing(store.connect(root)) as db:
+                                                live = store.require(db, 'instances', ident)
+                                                streamed = inference_health.stream_progress(db, live, request)
+                                            waiting = live.get('awaiting_event') or live['state'] == 'paused'
+                                            try:
+                                                progress = history(server_url, password, instance['session'])
+                                                signature = store.digest(progress)
+                                            except Exception:
+                                                signature = watchdog.signature
+                                            if watchdog.observe(signature, progress=streamed, waiting=waiting):
+                                                try:
+                                                    sched_token = (root / 'token').read_text().strip()
+                                                except OSError:
+                                                    sched_token = None
+                                                queued_local = inference_health.queued_behind_local_job(url, sched_token, ident)
+                                                with store.transaction(root) as db:
+                                                    store.emit(db, ident, 'inference.stalled', {
+                                                        'id': request['id'], 'backend': instance['backend'],
+                                                        'reason': 'no_native_progress', 'seconds': watchdog.seconds,
+                                                        'classification': 'queued_behind_local_job' if queued_local else 'native_wedge'})
+                                            if not waiting and watchdog.abort_seconds is not None and not watchdog.aborted:
+                                                try:
+                                                    sched_token = (root / 'token').read_text().strip()
+                                                except OSError:
+                                                    sched_token = None
+                                                queued_local = inference_health.queued_behind_local_job(url, sched_token, ident)
+                                                if queued_local:
+                                                    # Legitimate local GPU queue wait: never abort or kill healthy work.
+                                                    watchdog.changed_at = time.monotonic()
+                                                elif watchdog.should_abort(waiting=waiting):
+                                                    with store.transaction(root) as db:
+                                                        store.emit(db, ident, 'inference.stall_abort', {
+                                                            'id': request['id'], 'backend': instance['backend'],
+                                                            'reason': 'no_native_progress', 'seconds': watchdog.abort_seconds,
+                                                            'classification': 'native_wedge'})
+                                                    _abort_stalled_native(server_url, password, instance['session'], waiter, process)
+                                                    stalled_abort = True
+                                                    break
+                                        if wake_fd >= 0:
+                                            now_mono = time.monotonic()
+                                            wait_for = max(0.01, min(next_form_check - now_mono, next_progress_check - now_mono))
+                                            fds = [done_r, wake_fd] + ([process_fd] if process_fd >= 0 else [])
+                                            ready = select.select(fds, [], [], wait_for)[0]
+                                            if done_r in ready:
+                                                with contextlib.suppress(BlockingIOError):
+                                                    while os.read(done_r, 1024):
+                                                        pass
+                                            if wake_fd in ready:
+                                                with contextlib.suppress(BlockingIOError):
+                                                    while os.read(wake_fd, 65536):
+                                                        pass
+                                                current_ver = wake_database.execute('PRAGMA data_version').fetchone()[0]
+                                                if current_ver != wake_version:
+                                                    wake_version = current_ver
+                                                    admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
+                                        else:
+                                            admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
+                                            waiter.join(poll_seconds)
+                                    if stalled_abort:
+                                        break
+                                    admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
+                                    if len(active_injected) > waited_injections:
+                                        waited_injections = len(active_injected)
+                                        completed.clear()
+                                        with contextlib.suppress(BlockingIOError):
+                                            while os.read(done_r, 1024):
+                                                pass
+                                        waiter = _start_waiter()
+                                        continue
                                     break
-                                admit_and_inject(root, ident, server_url, password, instance['session'], active_injected)
-                                if len(active_injected) > waited_injections:
-                                    waited_injections = len(active_injected)
-                                    completed.clear()
-                                    waiter = threading.Thread(target=wait, daemon=True)
-                                    waiter.start()
-                                    continue
-                                break
+                            finally:
+                                with contextlib.suppress(OSError):
+                                    os.close(done_r)
+                                with contextlib.suppress(OSError):
+                                    os.close(done_w)
                             if stalled_abort:
                                 stall_terminal, last_error = _record_stall_abort(
                                     root, ident, request['id'], watchdog.abort_seconds, max_stall_recoveries)

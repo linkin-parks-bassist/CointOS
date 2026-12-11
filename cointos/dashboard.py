@@ -257,13 +257,15 @@ def _turn_triggers(service, running):
     return triggers
 
 
-async def _build_snapshot(service, runtime):
-    """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+def _read_snapshot_db(root):
+    with contextlib.closing(dbs.connect(root)) as db:
         identities = dbs.objects(db, 'identities')
         stations = {station['id']: station for station in dbs.objects(db, 'stations')}
         jobs = []
-        for row in db.execute("SELECT id, body FROM objects WHERE kind='ephemera'"):
+        for row in db.execute(
+            "SELECT id, json_remove(body, '$.history', '$.input') AS body "
+            "FROM objects WHERE kind='ephemera'"
+        ):
             item = json.loads(row['body'])
             res = item.get('result') if isinstance(item.get('result'), dict) else None
             st = res.get('status') if isinstance(res, dict) and isinstance(res.get('status'), dict) else None
@@ -286,13 +288,21 @@ async def _build_snapshot(service, runtime):
         cursors = {row['id']: json.loads(row['body'])
                    for row in db.execute("SELECT id, body FROM objects WHERE kind='cursors'")}
         # Only the subject id is read from payloads, to time each agent's and job's latest activity.
-        tail = list(db.execute(
+        tail = [dict(row) for row in db.execute(
             "SELECT id, type, at, publisher, CASE WHEN json_valid(payload) THEN "
             "COALESCE(json_extract(payload, '$.job'), json_extract(payload, '$.identity')) END AS subject, "
             "CASE WHEN json_valid(payload) THEN json_extract(payload, '$.execution') END AS execution "
-            "FROM events ORDER BY seq DESC LIMIT ?", (_EVENT_TAIL,)))
-        delivery_rows = list(db.execute('SELECT target, status, COUNT(*) AS n FROM deliveries GROUP BY target, status'))
+            "FROM events ORDER BY seq DESC LIMIT ?", (_EVENT_TAIL,))]
+        delivery_rows = [dict(row) for row in db.execute('SELECT target, status, COUNT(*) AS n FROM deliveries GROUP BY target, status')]
         scheduled_jobs = dbs.objects(db, 'scheduled_jobs')
+    return identities, stations, jobs, controls, sources, source_status, cursors, tail, delivery_rows, scheduled_jobs
+
+
+async def _build_snapshot(service, runtime):
+    """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
+    identities, stations, jobs, controls, sources, source_status, cursors, tail, delivery_rows, scheduled_jobs = (
+        await asyncio.to_thread(_read_snapshot_db, service['root'])
+    )
 
     recent, last_probe, last_active, alerts = _event_views(tail, time.time())
     backends = await _runtime_get(service, runtime, 'backends') or {}

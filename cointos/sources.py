@@ -1,4 +1,6 @@
 """Replaceable source polling functions over explicit durable cursors."""
+import contextlib
+import ctypes
 import fnmatch
 import hashlib
 import importlib
@@ -125,6 +127,146 @@ def files(config, cursor, now):
     for path in sorted(previous.keys() - snapshot.keys()):
         output.append(observation('file.deleted', {'path': path, 'previous': previous[path]}, f'{revision}:{path}'))
     return output, {'files': snapshot, 'revision': revision, **({'file': True} if single else {})}
+
+
+_IN_MODIFY = 0x00000002
+_IN_ATTRIB = 0x00000004
+_IN_CLOSE_WRITE = 0x00000008
+_IN_MOVED_FROM = 0x00000040
+_IN_MOVED_TO = 0x00000080
+_IN_CREATE = 0x00000100
+_IN_DELETE = 0x00000200
+_IN_DELETE_SELF = 0x00000400
+_IN_MOVE_SELF = 0x00000800
+_FILE_WATCH_MASK = (
+    _IN_MODIFY | _IN_ATTRIB | _IN_CLOSE_WRITE | _IN_MOVED_FROM | _IN_MOVED_TO
+    | _IN_CREATE | _IN_DELETE | _IN_DELETE_SELF | _IN_MOVE_SELF
+)
+_INOTIFY_LIBC = None
+
+
+def _inotify_libc():
+    global _INOTIFY_LIBC
+    if _INOTIFY_LIBC is None:
+        libc = ctypes.CDLL('libc.so.6', use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        libc.inotify_rm_watch.argtypes = [ctypes.c_int, ctypes.c_int]
+        libc.inotify_rm_watch.restype = ctypes.c_int
+        _INOTIFY_LIBC = libc
+    return _INOTIFY_LIBC
+
+
+class FileWatcher:
+    """Linux inotify watcher for filesystem sources so idle watches never poll."""
+
+    def __init__(self, config, max_watches=256):
+        self.config = config
+        self.max_watches = max_watches
+        self.fd = -1
+        self._watched = {}
+        self.complete = False
+
+    def _watch_dirs(self):
+        root = Path(self.config['path']).expanduser().resolve()
+        roots = self.config.get('read_roots')
+        forbidden = [Path(item).expanduser().resolve() for item in self.config.get('forbidden_roots', [])]
+        if roots is not None and not any(root.is_relative_to(Path(item)) for item in roots):
+            return [], False
+        if forbidden and any(root.is_relative_to(item) for item in forbidden):
+            return [], False
+        pattern = self.config.get('glob', '*')
+        if Path(pattern).is_absolute() or '..' in Path(pattern).parts:
+            return [], False
+        if self.config.get('file', False) or root.is_file() or not root.exists():
+            parent = root.parent
+            if parent.is_dir():
+                return [parent], True
+            return [], False
+        if not root.is_dir():
+            return [], False
+        dirs = [root]
+        recursive = '**' in Path(pattern).parts or len(Path(pattern).parts) > 1
+        if not recursive:
+            return dirs, True
+        queue = [root]
+        while queue:
+            current = queue.pop(0)
+            try:
+                entries = list(os.scandir(current))
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                child = Path(entry.path)
+                try:
+                    resolved = child.resolve()
+                except OSError:
+                    continue
+                if forbidden and any(resolved.is_relative_to(item) for item in forbidden):
+                    continue
+                if len(dirs) >= self.max_watches:
+                    return dirs, False
+                dirs.append(child)
+                queue.append(child)
+        return dirs, True
+
+    def refresh(self):
+        try:
+            libc = _inotify_libc()
+            if self.fd < 0:
+                fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+                if fd < 0:
+                    return False
+                self.fd = fd
+            dirs, complete = self._watch_dirs()
+            if not dirs:
+                self.complete = False
+                return False
+            wanted = {str(d) for d in dirs}
+            for old_path in list(self._watched):
+                if old_path not in wanted:
+                    wd = self._watched.pop(old_path)
+                    libc.inotify_rm_watch(self.fd, wd)
+            for path in wanted:
+                if path not in self._watched:
+                    wd = libc.inotify_add_watch(self.fd, os.fsencode(path), _FILE_WATCH_MASK)
+                    if wd < 0:
+                        complete = False
+                    else:
+                        self._watched[path] = wd
+            self.complete = complete and bool(self._watched)
+            return bool(self._watched)
+        except OSError:
+            self.complete = False
+            return False
+
+    def drain(self):
+        if self.fd < 0:
+            return False
+        got = False
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            if not data:
+                break
+            got = True
+        return got
+
+    def close(self):
+        if self.fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.fd = -1
+        self._watched.clear()
+        self.complete = False
 
 
 def parse_at(value, zone=None):

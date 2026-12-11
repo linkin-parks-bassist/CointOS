@@ -72,19 +72,53 @@ def _instance_unavailable(service, ident):
     )
 
 
+def _pool_wake(service, name):
+    wakes = service.setdefault('pool_wakes', {})
+    event = wakes.get(name)
+    if event is None:
+        event = asyncio.Event()
+        wakes[name] = event
+    return event
+
+
+def _notify_pool(service, name):
+    wakes = service.get('pool_wakes')
+    if wakes and name in wakes:
+        wakes[name].set()
+
+
+def _notify_all_pools(service):
+    for event in (service.get('pool_wakes') or {}).values():
+        event.set()
+
+
+def _notify_maintain(service):
+    wake = service.get('maintain_wake')
+    if wake is not None:
+        wake.set()
+
+
 async def _sleep_paced(service, ident, request, delay):
     deadline = time.monotonic() + delay
-    step = min(0.05, max(0.01, float(service['config'].get('poll_seconds', 0.1))))
-    while not service['closing']:
-        if request.transport is None or request.transport.is_closing():
-            return False
-        if _instance_unavailable(service, ident):
-            return False
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return True
-        await asyncio.sleep(min(step, remaining))
-    return False
+    watcher = lifecycle_push.get_watcher(service)
+    dirty = watcher.subscribe()
+    try:
+        while not service['closing']:
+            dirty.clear()
+            if request.transport is None or request.transport.is_closing():
+                return False
+            if _instance_unavailable(service, ident):
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            try:
+                await asyncio.wait_for(dirty.wait(), timeout=min(1.0, remaining))
+            except asyncio.TimeoutError:
+                pass
+        return False
+    finally:
+        watcher.unsubscribe(dirty)
 
 
 def _replay_chunks(db, ident, record):
@@ -290,7 +324,7 @@ def first_response_fallback(root, ident, config, request_id, error):
     from . import inference_health
     with store.transaction(root) as db:
         instance = store.require(db, 'instances', ident)
-        if instance['state'] in ('paused', 'stopped', 'deleted', 'complete') or instance.get('lifetime') != 'job' or instance.get('history'):
+        if instance['state'] in ('paused', 'stopped', 'deleted', 'complete') or instance.get('lifetime') != 'job' or instance.get('history') or instance.get('history_imported'):
             return False
         requests = store.instance_requests(db, ident)
         if len(requests) != 1 or requests[0]['id'] != request_id or requests[0]['state'] in ('complete', 'cancelled'):
@@ -842,10 +876,36 @@ async def _release_evicted_resident(service, pool, job):
         pass
 
 
+async def _wait_pool_signal(wake, dirty, timeout=None):
+    """Wait until either the pool's in-memory wake or a SQLite commit fires, or timeout elapses."""
+    if wake.is_set() or (dirty is not None and dirty.is_set()):
+        return
+    tasks = [asyncio.create_task(wake.wait())]
+    if dirty is not None:
+        tasks.append(asyncio.create_task(dirty.wait()))
+    try:
+        done, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 async def dispatch_pool(service, name):
     holder, since = None, 0
     queue = service['pools'][name]
-    while not service['closing']:
+    wake = _pool_wake(service, name)
+    watcher = lifecycle_push.get_watcher(service)
+    dirty = watcher.subscribe()
+    try:
+      while not service['closing']:
+        wake.clear()
+        dirty.clear()
         for stale_id in [key for key, item in list(queue.items()) if item['future'].done()]:
             _dequeue_job(service, name, stale_id)
             if holder == stale_id:
@@ -864,7 +924,8 @@ async def dispatch_pool(service, name):
                     if holder == tracked_id:
                         holder = None
         if not live_items:
-            await asyncio.sleep(service['config']['poll_seconds'])
+            # Zero polling when the pool is idle: wait until a job is enqueued or service closes.
+            await wake.wait()
             continue
         try:
             with contextlib.closing(store.connect(service['root'])) as db:
@@ -888,7 +949,7 @@ async def dispatch_pool(service, name):
                         and not (item.get('native') or {}).get('generated'))
         except Exception as error:
             service['last_pool_error'] = str(error)
-            await asyncio.sleep(service['config']['poll_seconds'])
+            await _wait_pool_signal(wake, dirty, timeout=service['config']['poll_seconds'])
             continue
         if any(_is_local_job(item) for item in live_items) or name in service.get('admission_pools', {}):
             admission_pool = _admission_pool(service, name)
@@ -961,11 +1022,13 @@ async def dispatch_pool(service, name):
             and (not _is_local_job(item) or (admission_pool is not None and admission_pool.is_active(item['id'])))
         ]
         if not candidates:
-            await asyncio.sleep(service['config']['poll_seconds'])
+            next_retry = min((item.get('retry_at', 0) for item in live_items if item.get('retry_at', 0) > now), default=None)
+            wait_timeout = max(0.005, next_retry - now) if next_retry is not None else None
+            await _wait_pool_signal(wake, dirty, timeout=wait_timeout)
             continue
         selected = scheduler.pick(candidates, time.monotonic(), service['config']['slice_seconds'], holder, since)
         if selected is None:
-            await asyncio.sleep(service['config']['poll_seconds'])
+            await _wait_pool_signal(wake, dirty, timeout=None)
             continue
         if selected != holder:
             holder, since = selected, time.monotonic()
@@ -1021,6 +1084,8 @@ async def dispatch_pool(service, name):
                 job['future'].set_exception(error)
             _dequeue_job(service, name, selected)
             holder = None
+    finally:
+        watcher.unsubscribe(dirty)
 
 
 def _persist_chunks(root, ident, chunks):
@@ -1230,9 +1295,16 @@ async def _await_generation(future, request):
 
 async def inference(request, service):
     supplied = request.headers.get('Authorization', '').removeprefix('Bearer ')
-    with store.transaction(service['root']) as db:
-        ident = next((row[0] for row in db.execute("SELECT id FROM records WHERE kind='instances' ORDER BY rowid")
-                      if hmac.compare_digest(supplied, instance_token(service, row[0]))), None)
+    token_cache = service.setdefault('token_cache', {})
+    with contextlib.closing(store.connect(service['root'])) as db:
+        cached_ident = token_cache.get(supplied)
+        if cached_ident is not None and hmac.compare_digest(supplied, instance_token(service, cached_ident)):
+            ident = cached_ident
+        else:
+            ident = next((row[0] for row in db.execute("SELECT id FROM records WHERE kind='instances'")
+                          if hmac.compare_digest(supplied, instance_token(service, row[0]))), None)
+            if ident is not None:
+                token_cache[supplied] = ident
         instance = store.require(db, 'instances', ident) if ident is not None else None
         if instance is None or instance['state'] in ('deleted', 'stopped', 'paused', 'exhausted', 'complete') or instance.get('exhausted'):
             raise web.HTTPForbidden(text='instance is unavailable')
@@ -1300,16 +1372,20 @@ async def inference(request, service):
     replay_key=request.headers.get('Idempotency-Key') or store.identifier('inference') if external else None
     ident = store.digest([instance['id'], instance.get('active_request'), instance['generation'], body,*([replay_key] if external else [])])
     inflight = service.setdefault('inflight', {})
-    while ident in inflight:
-        waiter = inflight[ident]
-        if service['closing'] or request.transport is None or request.transport.is_closing():
-            return web.json_response({'error': {'message': 'inference interrupted while waiting for in-flight attempt'}}, status=503)
-        if _instance_unavailable(service, instance['id']):
-            raise web.HTTPForbidden(text='instance is unavailable')
+    if ident in inflight:
+        watcher = lifecycle_push.get_watcher(service)
+        dirty = watcher.subscribe()
         try:
-            await asyncio.wait_for(waiter.wait(), timeout=min(0.1, float(service['config'].get('poll_seconds', 0.1))))
-        except asyncio.TimeoutError:
-            continue
+            while ident in inflight:
+                dirty.clear()
+                waiter = inflight[ident]
+                if service['closing'] or request.transport is None or request.transport.is_closing():
+                    return web.json_response({'error': {'message': 'inference interrupted while waiting for in-flight attempt'}}, status=503)
+                if _instance_unavailable(service, instance['id']):
+                    raise web.HTTPForbidden(text='instance is unavailable')
+                await _wait_pool_signal(waiter, dirty, timeout=1.0)
+        finally:
+            watcher.unsubscribe(dirty)
     response = web.StreamResponse(headers={'Content-Type': 'text/event-stream' if body.get('stream') else 'application/json'})
     retry_delay = 0.0
     with store.transaction(service['root']) as db:
@@ -1404,6 +1480,7 @@ async def inference(request, service):
                         service['pools'][pool] = {}
                         service['pool_tasks'].append(asyncio.create_task(dispatch_pool(service, pool)))
                     future = asyncio.get_running_loop().create_future()
+                    future.add_done_callback(lambda _f, p=pool: _notify_pool(service, p))
                     active_pool, active_future = pool, future
                     service['pools'][pool][ident] = {'id': ident, 'owner': instance['id'], 'backend': backend, 'body': body,
                         'queued_at': time.time(),
@@ -1417,12 +1494,14 @@ async def inference(request, service):
                         'request_metrics': telemetry if request_metrics else None,
                         **scheduling_tier(service, instance),
                         'future': future, 'emit': emit, 'yield_check': yield_check, 'native': None}
+                    _notify_pool(service, pool)
                     await _await_generation(future, request)
                     active_pool, active_future = None, None
                 if receipts:await receipts.flush()
                 with store.transaction(service['root']) as db:
                     record = store.require(db, 'inference', ident)
-                    record.update(state='complete', attempt=attempt, failures=0)
+                    record.update(state='complete', attempt=attempt, failures=0, completed_at=time.time())
+                    record.pop('native', None)
                     record.pop('retry_at', None)
                     record.pop('last_error', None)
                     store.put(db, 'inference', ident, record)
@@ -1446,7 +1525,8 @@ async def inference(request, service):
                     if privacy.diagnostics(instance):
                         store.emit(db, ident, 'chunk', {'attempt': attempt, 'chunk': ending.decode()})
                     record = store.require(db, 'inference', ident)
-                    record.update(state='complete', attempt=attempt, failures=0, yielded_for=error.args[0])
+                    record.update(state='complete', attempt=attempt, failures=0, completed_at=time.time(), yielded_for=error.args[0])
+                    record.pop('native', None)
                     record.pop('retry_at', None)
                     record.pop('last_error', None)
                     store.put(db, 'inference', ident, record)
@@ -1459,6 +1539,7 @@ async def inference(request, service):
                 with store.transaction(service['root']) as db:
                     record = store.require(db, 'inference', ident)
                     record.update(state='failed', last_error=str(error) if privacy.diagnostics(instance) else type(error).__name__, last_error_at=time.time())
+                    record.pop('native', None)
                     store.put(db, 'inference', ident, record)
                     from . import native_events
                     native_events.failure(db, instance, {'code': 'context_length_exceeded'},
@@ -1488,8 +1569,8 @@ async def inference(request, service):
                 if isinstance(error, ConnectionError) and phase['delivered_terminal']:
                     with store.transaction(service['root']) as db:
                         record = store.require(db, 'inference', ident)
-                        record.update(state='complete', attempt=attempt, failures=0)
-                        for key in ('retry_at', 'last_error'):record.pop(key, None)
+                        record.update(state='complete', attempt=attempt, failures=0, completed_at=time.time())
+                        for key in ('native', 'retry_at', 'last_error'):record.pop(key, None)
                         store.put(db, 'inference', ident, record)
                         if compacting and active and active.get('context'):
                             store.put(db, 'compactions', compaction_key, {'request': active['id'], 'accepted_at': time.time()})
@@ -1772,18 +1853,26 @@ async def handle(request):
             if parts[2] == 'events':
                 after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))
                 if request.query.get('follow') == '1':
-                    response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+                    response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'})
                     await response.prepare(request)
+                    watcher = lifecycle_push.get_watcher(service)
+                    dirty = watcher.subscribe()
                     try:
                         while not service['closing'] and request.transport is not None and not request.transport.is_closing():
+                            dirty.clear()
                             with contextlib.closing(store.connect(service['root'])) as db:
                                 events = store.events(db, ident, after)
                             for event in events:
                                 await response.write(('id: ' + str(event['seq']) + '\ndata: ' + json.dumps(event) + '\n\n').encode())
                                 after = event['seq']
-                            await asyncio.sleep(service['config']['poll_seconds'])
+                            try:
+                                await asyncio.wait_for(dirty.wait(), timeout=15.0)
+                            except asyncio.TimeoutError:
+                                await response.write(b': keepalive\n\n')
                     except (ConnectionError, asyncio.CancelledError):
                         pass
+                    finally:
+                        watcher.unsubscribe(dirty)
                     return response
                 with contextlib.closing(store.connect(service['root'])) as db:
                     return web.json_response(store.events(db, ident, after))
@@ -1917,10 +2006,15 @@ async def reconcile_death(service,ident,pid):
 
 
 async def maintain(service):
+    wake = service.setdefault('maintain_wake', asyncio.Event())
     while not service['closing']:
+        wake.clear()
+        next_deadline = None
+        now_mono = time.monotonic()
+        now_wall = time.time()
         try:
             with contextlib.closing(store.connect(service['root'])) as db:
-                instances = store.instance_metadata(db)
+                instances = store.active_instance_metadata(db)
             for instance in instances:
                 if instance.get('state') in ('deleted', 'complete', 'failed') and not instance.get('pid') and not instance.get('retire_pending'):
                     continue
@@ -1940,15 +2034,33 @@ async def maintain(service):
                     if instance.get('retire_pending'):
                         _schedule_retire(service, instance['id'], instance.get('retire_pending'))
                     ensure_worker(service, instance)
+                    recovery_retry = (instance.get('worker_recovery') or {}).get('retry_at')
+                    if isinstance(recovery_retry, (int, float)) and recovery_retry > now_wall:
+                        delta = recovery_retry - now_wall
+                        next_deadline = delta if next_deadline is None else min(next_deadline, delta)
                 except Exception as error:
                     service['last_maintain_error'] = str(error)
+            for entry in (service.get('retire_backoff') or {}).values():
+                backoff_until = entry.get('retry_at') if isinstance(entry, dict) else entry
+                if isinstance(backoff_until, (int, float)):
+                    delta = max(0.05, backoff_until - now_mono)
+                    next_deadline = delta if next_deadline is None else min(next_deadline, delta)
             try:
-                retention.maintain(service['root'], state=service.setdefault('retention_state', {}))
+                await asyncio.to_thread(
+                    retention.maintain,
+                    service['root'],
+                    state=service.setdefault('retention_state', {}),
+                )
             except Exception as error:
                 service['last_retention_error'] = str(error)
         except Exception as error:
             service['last_maintain_error'] = str(error)
-        await asyncio.sleep(max(1.0, service['config']['poll_seconds']))
+        base_interval = float(service['config'].get('maintain_seconds', 30.0))
+        timeout = base_interval if next_deadline is None else max(0.05, min(base_interval, next_deadline))
+        try:
+            await asyncio.wait_for(wake.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
 
 
 def backend_signature(backend):
@@ -2160,6 +2272,8 @@ def application(root, config, url):
         service['maintenance'] = asyncio.create_task(maintain(service))
     async def cleanup(app):
         service['closing'] = True
+        _notify_all_pools(service)
+        _notify_maintain(service)
         lifecycle_push.close_watcher(service)
         for pid,fd in service.get('worker_watchers',{}).values():
             asyncio.get_running_loop().remove_reader(fd);os.close(fd)

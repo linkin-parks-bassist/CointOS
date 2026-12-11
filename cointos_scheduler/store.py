@@ -33,10 +33,20 @@ def initialize(root):
         CREATE TABLE IF NOT EXISTS records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id));
         CREATE INDEX IF NOT EXISTS requests_admission ON records(
           json_extract(body,'$.instance'),json_extract(body,'$.state')) WHERE kind='requests';
+        CREATE INDEX IF NOT EXISTS inference_state ON records(
+          json_extract(body,'$.state')) WHERE kind='inference';
+        CREATE INDEX IF NOT EXISTS instances_active_maintenance ON records(id)
+          WHERE kind='instances' AND (
+            COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed')
+            OR json_extract(body,'$.pid') IS NOT NULL
+            OR json_extract(body,'$.retire_pending') IS NOT NULL
+          );
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
           kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS events_owner ON events(owner,seq);
         CREATE INDEX IF NOT EXISTS events_kind ON events(kind,seq);
+        CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind,at);
+        CREATE INDEX IF NOT EXISTS events_owner_kind_seq ON events(owner,kind,seq);
         ''')
     os.chmod(root / 'state.sqlite3', 0o600)
     return root
@@ -96,7 +106,20 @@ def instance_metadata(db, ident=None):
     if ident is not None:
         sql += ' AND id=?'
         args = (ident,)
-    return [json.loads(row[0]) for row in db.execute(sql + ' ORDER BY rowid', args)]
+    return [json.loads(row[0]) for row in db.execute(sql, args)]
+
+
+def active_instance_metadata(db):
+    """Maintenance projection: skips dormant terminal instances via partial index without sorting."""
+    rows = db.execute(
+        "SELECT json_remove(body, '$.history') FROM records "
+        "WHERE kind='instances' AND ("
+        "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed')"
+        "  OR json_extract(body,'$.pid') IS NOT NULL"
+        "  OR json_extract(body,'$.retire_pending') IS NOT NULL"
+        ")"
+    )
+    return [json.loads(row[0]) for row in rows]
 
 
 def require_instance_metadata(db, ident):

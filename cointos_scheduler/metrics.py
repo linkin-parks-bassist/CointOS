@@ -227,20 +227,76 @@ def _aggregate(items):
     }
 
 
+_SNAPSHOT_CACHE = {}
+
+
+def _stat_key(path):
+    try:
+        st = path.stat()
+        wal = path.with_name(path.name + '-wal')
+        wst = wal.stat() if wal.exists() else None
+        return (st.st_ino, st.st_mtime_ns, st.st_size,
+                (wst.st_mtime_ns, wst.st_size) if wst else None)
+    except OSError:
+        return None
+
+
 def snapshot(root):
-    """Read metric records only; transcripts, inputs and raw output events are never queried."""
+    """Read metric records incrementally; transcripts, inputs and raw output events are never queried."""
+    db_path = Path(root).expanduser() / 'state.sqlite3'
     records = []
-    if (Path(root).expanduser() / 'state.sqlite3').is_file():
+    if db_path.is_file():
+        cache_key = str(db_path.resolve())
+        stat_key = _stat_key(db_path)
+        cached = _SNAPSHOT_CACHE.get(cache_key)
+        if cached is not None and stat_key is not None and cached['stat'] == stat_key:
+            return cached['result']
         with contextlib.closing(store.connect(root)) as db:
-            records = [_summary(raw) for raw in store.all_records(db, 'metrics') if isinstance(raw, dict)]
-    groups = defaultdict(list)
-    for item in records:
-        groups[item['instance'] or 'unknown'].append(item)
+            count, max_rowid = db.execute(
+                "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM records WHERE kind='metrics'"
+            ).fetchone()
+            if (cached is not None and cached['ino'] == (stat_key[0] if stat_key else None)
+                    and count == cached['count'] and max_rowid == cached['max_rowid']):
+                cached['stat'] = stat_key
+                return cached['result']
+            if (cached is not None and cached['ino'] == (stat_key[0] if stat_key else None)
+                    and count > cached['count'] and max_rowid > cached['max_rowid']):
+                rows = db.execute(
+                    "SELECT body FROM records WHERE kind='metrics' AND rowid > ? ORDER BY rowid",
+                    (cached['max_rowid'],),
+                )
+                import json as _json
+                new_records = []
+                for row in rows:
+                    raw = _json.loads(row['body'])
+                    if isinstance(raw, dict):
+                        new_records.append(_summary(raw))
+                records = cached['records'] + new_records
+            else:
+                records = [_summary(raw) for raw in store.all_records(db, 'metrics') if isinstance(raw, dict)]
+        groups = defaultdict(list)
+        for item in records:
+            groups[item['instance'] or 'unknown'].append(item)
+        totals = _aggregate(records)
+        totals.pop('backend')
+        totals.pop('location')
+        for key in ('prefill_tps_ewma', 'generation_tps_ewma', 'generation_tps_avg'):
+            totals.pop(key)
+        result = {'totals': totals, 'instances': {
+            ident: {'instance': ident, **_aggregate(items)} for ident, items in sorted(groups.items())}}
+        _SNAPSHOT_CACHE[cache_key] = {
+            'stat': stat_key,
+            'ino': stat_key[0] if stat_key else None,
+            'count': count,
+            'max_rowid': max_rowid,
+            'records': records,
+            'result': result,
+        }
+        return result
     totals = _aggregate(records)
     totals.pop('backend')
     totals.pop('location')
     # A speed averaged across local and hosted agents means nothing; speed is reported per agent.
     for key in ('prefill_tps_ewma', 'generation_tps_ewma', 'generation_tps_avg'):
         totals.pop(key)
-    return {'totals': totals, 'instances': {
-        ident: {'instance': ident, **_aggregate(items)} for ident, items in sorted(groups.items())}}
+    return {'totals': totals, 'instances': {}}

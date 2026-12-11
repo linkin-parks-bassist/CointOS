@@ -22,9 +22,11 @@ def main():
     attach = sub.add_parser('attach', help='open the existing native session in this terminal')
     attach.add_argument('instance')
     attach.add_argument('--root', type=Path, required=True)
-    prune = sub.add_parser('prune', help='reclaim terminal instance scratch')
+    prune = sub.add_parser('prune', help='reclaim terminal instance scratch and/or disposable scheduler DB rows')
     prune.add_argument('--root', type=Path, required=True)
     prune.add_argument('--grace-seconds', type=float, default=retention.DEFAULT_GRACE_SECONDS)
+    prune.add_argument('--db', action='store_true', help='also prune disposable rows from state.sqlite3')
+    prune.add_argument('--vacuum', action='store_true', help='VACUUM and truncate WAL after --db pruning')
     prune.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     if args.command == 'serve':
@@ -35,8 +37,15 @@ def main():
         from .viewer import attach
         attach(args.root, args.instance)
     elif args.command == 'prune':
-        print(json.dumps(retention.prune_terminal_workspaces(
-            args.root, grace_seconds=args.grace_seconds, apply=not args.dry_run), indent=2))
+        out = retention.prune_terminal_workspaces(
+            args.root, grace_seconds=args.grace_seconds, apply=not args.dry_run)
+        if args.db:
+            out = {
+                'workspaces': out,
+                'db': retention.prune_scheduler_db_all(
+                    args.root, apply=not args.dry_run, vacuum=args.vacuum),
+            }
+        print(json.dumps(out, indent=2))
     else:
         result = client.call(args.url, args.token_file.read_text().strip(), args.action, json.loads(args.json) if args.json else None)
         print(json.dumps(result, indent=2))
