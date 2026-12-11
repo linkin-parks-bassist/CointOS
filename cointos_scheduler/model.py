@@ -66,13 +66,35 @@ def extract_error_message(data):
     return 'Context length exceeded'
 
 
+MODE_ALIASES = {
+    'whole-turn': 'request',
+    'whole_turn': 'request',
+    'whole turn': 'request',
+    'chunked': 'step',
+}
+MODE_LABELS = {
+    'request': 'whole-turn',
+    'step': 'chunked',
+    'opencode': 'opencode',
+}
+
+
+def mode_label(mode):
+    if isinstance(mode, str):
+        low = mode.strip().lower()
+        canonical = MODE_ALIASES.get(low, low)
+        return MODE_LABELS.get(canonical, mode)
+    return str(mode) if mode is not None else 'unknown'
+
+
 def validate(backend):
     if isinstance(backend.get('mode'), str):
         normalized_mode = backend['mode'].strip().lower()
+        normalized_mode = MODE_ALIASES.get(normalized_mode, normalized_mode)
         if normalized_mode in ('request', 'step', 'opencode'):
             backend['mode'] = normalized_mode
     if backend.get('mode') not in ('request', 'step', 'opencode'):
-        raise ValueError('backend mode must be request, step or opencode')
+        raise ValueError('backend mode must be whole-turn (request), chunked (step), or opencode')
     if isinstance(backend.get('location'), str):
         normalized_loc = backend['location'].strip().lower()
         if normalized_loc in ('local', 'hosted'):
@@ -80,13 +102,13 @@ def validate(backend):
     if backend.get('location') not in ('local', 'hosted'):
         raise ValueError('backend location must be explicit: local or hosted')
     if type(backend.get('upstream_scheduler',False)) is not bool:raise ValueError('upstream_scheduler must be boolean')
-    if backend.get('upstream_scheduler') and backend['mode']!='request':raise ValueError('upstream_scheduler requires request mode')
+    if backend.get('upstream_scheduler') and backend['mode']!='request':raise ValueError('upstream_scheduler requires whole-turn (request) mode')
     if backend['mode'] == 'request':
         parsed = urlparse(backend.get('url', ''))
         if parsed.scheme not in ('http', 'https') or parsed.username or parsed.password:
             raise ValueError('backend URL must be HTTP(S)')
     elif backend['mode'] == 'step' and not backend.get('adapter'):
-        raise ValueError('step mode requires a native adapter module')
+        raise ValueError('chunked (step) mode requires a native adapter module')
     elif backend['mode'] == 'opencode' and not backend.get('provider'):
         raise ValueError('opencode mode requires a provider')
     if not isinstance(backend.get('body_defaults', {}), dict) or {'messages','tools','model','stream'} & backend.get('body_defaults', {}).keys():

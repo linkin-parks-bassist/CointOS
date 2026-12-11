@@ -509,12 +509,25 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
 
     async def test_model_validate_and_service_enum_case_normalization(self):
         from cointos_scheduler import model as sched_model
+        from cointos import dashboard as cointos_dashboard
         step_backend = {'mode': 'STEP', 'location': 'LOCAL', 'adapter': 'cointos_scheduler.control_socket', 'model': 'Qwen4'}
         sched_model.validate(step_backend)
         self.assertEqual((step_backend['mode'], step_backend['location']), ('step', 'local'))
+        chunked_backend = {'mode': 'CHUNKED', 'location': 'local', 'adapter': 'cointos_scheduler.control_socket', 'model': 'Qwen4'}
+        sched_model.validate(chunked_backend)
+        self.assertEqual(chunked_backend['mode'], 'step')
         req_backend = {'mode': 'Request', 'location': 'Hosted', 'url': 'https://example.invalid/v1', 'model': 'm1'}
         sched_model.validate(req_backend)
         self.assertEqual((req_backend['mode'], req_backend['location']), ('request', 'hosted'))
+        whole_backend = {'mode': 'Whole-Turn', 'location': 'local', 'url': 'http://127.0.0.1:8731/v1', 'model': 'Qwen4'}
+        sched_model.validate(whole_backend)
+        self.assertEqual(whole_backend['mode'], 'request')
+        self.assertEqual(sched_model.mode_label('request'), 'whole-turn')
+        self.assertEqual(sched_model.mode_label('step'), 'chunked')
+        self.assertEqual(sched_model.mode_label('WHOLE_TURN'), 'whole-turn')
+        self.assertEqual(sched_model.mode_label('opencode'), 'opencode')
+        self.assertIn('Online · whole-turn', cointos_dashboard._HTML)
+        self.assertNotIn('Online · request mode', cointos_dashboard._HTML)
         with self.assertRaises(ValueError):
             sched_model.validate({'mode': 'bogus', 'location': 'local', 'model': 'm1'})
 

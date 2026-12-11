@@ -1322,7 +1322,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     });
     swap($('models'), models.length ? models : [t('div', 'kv muted', 'No resident model reported')]);
 
-    $('sched-v').textContent = sched.available && !sched.can_control ? 'Online · request mode' : sched.available
+    $('sched-v').textContent = sched.available && !sched.can_control ? 'Online · whole-turn' : sched.available
       ? 'decode chunk ' + fmtInt(sched.chunk_tokens) + ' · prefill batch ' + fmtInt(sched.read_chunk_tokens) + ' · slice ' + (isNum(sched.slice_seconds) ? sched.slice_seconds + ' s' : 'unavailable')
       : 'unavailable';
     $('sched-edit').style.visibility = canControl && sched.available && sched.can_control === true ? 'visible' : 'hidden';
