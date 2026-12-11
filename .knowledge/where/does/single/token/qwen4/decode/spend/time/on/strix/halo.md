@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T03:09:52+00:00"
+revised_at: "2026-12-11T03:18:27+00:00"
 ---
 
 CointOS's target-only baseline counts one freshly computed greedy output per single-sequence model step. With the production compute flags, Qwen4-35B-A3B-Q4_K_M, 262144 capacity and two warm-up tokens, sixteen uninstrumented steps took 342.83 ms at a 256-token prefix (46.67 tokens/s) and 366.23 ms at a 4,343-token public review prefix (43.69 tokens/s). Each step includes the full vocabulary output and host greedy selection. Prompt ingestion and scheduler time are excluded. Neither history proposals nor a draft model participate.
@@ -13,6 +13,6 @@ One step references 2.737 GB of encoded weights. Eight selected experts per laye
 
 [[does/sharing/attention/keys/across/query/heads/speed/up/qwen4/decode/on/strix/halo.md]] owns the exact attention speedup through the real scheduler. [[does/gufo/q8/speed/up/the/qwen4/layer/mixers/on/strix/halo.md]] owns the Q8 trade-off for the shared layer weights.
 
-At the review checkpoint, capturing static layer sections in HIP graphs gave 43.75 versus 43.71 tok/s. Four independent projection waves per workgroup or two output rows per wave gave no measurable gain; four rows per wave regressed. Gufo quantized projection substitutions reached 44.41 versus 43.40 tok/s and changed free-running output. Evidence is in `graph-review.log`, `reuse-review.log` and `projection-review.log` alongside the baseline.
+At the review checkpoint, capturing static layer sections in HIP graphs gave 43.75 versus 43.71 tok/s. Four independent projection waves per workgroup or two output rows per wave gave no measurable gain; four rows per wave regressed. Gufo quantized projection substitutions reached 44.41 versus 43.40 tok/s and changed free-running output. A fused routed/shared expert down projection kept the nine intermediate projections in shared memory through their weighted reduction. On top of four-head attention it gave 49.06→49.69 tok/s in the direct 4,343-token checkpoint test. All 7,946,240 teacher-forced logit words and 64 greedy IDs matched. This incremental 1.3% result is experimental. The comparisons are in `graph-review.log`, `reuse-review.log`, `projection-review.log` and `qsa-fused-down-review.log` alongside the baseline.
 
 Under the cutover directory in [[what/is/the/current/qwen4/native/deployment.md]], `followon/verify-row-cost.kRAGWS/` contains `scalar-summary.json`, `serial-weights.json`, `historic-scalar/rates.json` and `historic-scalar/review-rates.json`. The native repository's `native/README.md` records the calibrated streaming sweep, and its top-level `README.md` owns the historical codec experiment.
