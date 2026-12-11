@@ -1044,9 +1044,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
      display runs DELAY seconds behind the clock so the buckets it shows are complete, and chart
      points sit at fixed times, so the drawn history slides without changing shape. Animation runs
      only while there is movement to draw. */
-  /* TAU sets how fast the curve follows. DELAY > SPREAD_MAX keeps the displayed right edge strictly causal
-     (chunks never rewrite already-drawn buckets or dip-and-snap between arrivals). */
-  const TAU = 2, STEP = 0.25, SPREAD_MAX = 1.0, DELAY = 1.1;
+  /* TAU=3 matches the scheduler EMA; SPREAD_MAX=5 spreads even slow multi-second prefill chunks
+     evenly across their full actual interval [p.at, x.at] so steady chunks never create Bart-Simpson teeth. */
+  const TAU = 3, STEP = 0.25, SPREAD_MAX = 5.0, DELAY = 1.6;
   function makeChannel(minScale) {
     return { prev: {}, lanes: {}, total: null, lastNonzero: null, scale: minScale, minScale: minScale, lastDrawAt: null };
   }
