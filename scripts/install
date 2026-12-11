@@ -116,6 +116,33 @@ def service_active(unit):
     return result.stdout.strip() == 'active'
 
 
+def maintenance(profile, action, targets=(), seconds=300, reason=''):
+    """Best-effort declaration of a planned restart to the health guardian.
+
+    The restarts below sever in-flight native streams. A declared window stops
+    the health sidecar treating that expected collateral as an incident, while
+    an unplanned failure after the window still alerts. Never fail the install
+    because the window could not be declared, and never close a window this run
+    did not open.
+    """
+    cli = str(BIN_DIR / 'cointos')
+    args = [cli, 'maintenance', action, *targets, '--profile', profile]
+    if action == 'begin':
+        try:
+            status = subprocess.run([cli, 'maintenance', 'status', '--profile', profile],
+                                    capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if status.stdout.strip() != 'null':
+            return False
+        args += ['--seconds', str(seconds), '--reason', reason]
+    try:
+        run(*args, capture_output=True)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
 def check_linger():
     user = os.environ.get('USER') or Path.home().name
     result = subprocess.run(['loginctl', 'show-user', user, '-p', 'Linger'], capture_output=True, text=True)
@@ -156,6 +183,9 @@ def main():
 
     restart = args.restart
     if restart or args.restart_inference:
+        targets = ['scheduler', 'cointos'] + (['inference'] if args.restart_inference else [])
+        opened = maintenance(args.profile, 'begin', targets,
+                             reason=f'install --restart {args.profile}')
         if has_inference_cfg:
             if args.restart_inference:
                 run('systemctl', '--user', 'restart', 'cointos-inference.service')
@@ -170,6 +200,8 @@ def main():
         if not (r_ok and e_ok):
             print(json.dumps(summary, indent=2), file=sys.stderr)
             raise SystemExit('CointOS or the CointOS Scheduler failed health check after restart.')
+        if opened:
+            maintenance(args.profile, 'end')
         for unit in ('cointos-health-sidecar.service', 'cointos-messenger.service'):
             if service_active(unit):
                 run('systemctl', '--user', 'restart', unit)
