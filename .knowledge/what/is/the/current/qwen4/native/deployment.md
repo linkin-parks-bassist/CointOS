@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-11T00:06:37+00:00"
+revised_at: "2026-12-11T00:07:54+00:00"
 ---
 
 Production currently uses the previous Qwen4 Vulkan server, not the bespoke native build. `cointos-inference.service` runs `~/.local/share/cointos/llama-b12973/llama-server` through the retained `60-qwen4.conf`, with context 131072, `--parallel 1`, and the prior ngram/draft-MTP configuration. The `90-native-qwen4.conf` override is disabled. All four aliases (`gufo_custom`, `local`, `local_cointelpersonal`, `local_cointelprofessional`) use request mode at `http://127.0.0.1:8731/v1` with context 131072. All three Coin identities are active. This is a temporary return to the known-working configuration, not a Gufo/QFN switchback.
 
-The restoration receipt is `~/.local/state/cointos/qwen4-cutover-20261211T012151/native-deployment-3075cb6-20261211/working-server-restoration.json`. Restoration verified the server executable, single lane, alias settings and scheduler/controller health; Amateur subsequently completed a request and Professional advanced its 52876-token prefill. Scheduler replacement loads the bounded optional-setting fallback and JSON-think throughput fixes. The cancelled QFN switchback remains disabled.
+The restoration receipt is `~/.local/state/cointos/qwen4-cutover-20261211T012151/native-deployment-3075cb6-20261211/working-server-restoration.json`. Restoration verified the server executable, single lane, alias settings and scheduler/controller health; Amateur subsequently completed a real request: server timing reports 40728 prefill tokens at 636.72 tokens/s and 1700 decoded tokens at 49.28 tokens/s. Professional completed its 52876-token prefill and entered decode. Scheduler replacement loads the bounded optional-setting fallback and JSON-think throughput fixes. The cancelled QFN switchback remains disabled.
 
 Native release `native-release-3075cb6` remains staged under the same cutover directory. Native source is `3075cb69f3df68304582b8d41a525c6ac385a9e5`; binary SHA-256 is `aca4812d1dd0df23c626c782d4a82d9259935bc9fe92bf2f71a2bbc440b1e2f9`, with frozen Python `cb501f5`. Its 262144 capacity, 128-token prefill packets, ported matrix operators and QSA packet-pool/ordered-score corrections are retained. MTP and VMM were off on that path; its four aliases shared one bound engine slot.
 
