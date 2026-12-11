@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-06T23:38:38+00:00"
+revised_at: "2026-12-11T22:35:33+00:00"
 ---
 
-Execution privacy defaults to diagnostics:true and completed_turns:"retain". diagnostics:false suppresses worker/server logs, native output observation, stored model chunks and transcript snapshots. Required runtime inputs, metadata receipts and the canonical native store remain. completed_turns:"discard" requires diagnostics:false; at idle it removes a completed native session, creates a fresh session and emits session.rotated. Unfinished or stop-cancelled inputs remain recoverable; event history comes separately from the upper context packet.
+Execution privacy defaults to diagnostics:true and completed_turns:"retain". diagnostics:false suppresses worker/server logs, native output observation, stored model chunks and transcript snapshots. Local operational model-state snapshots are permitted for retained sessions even with diagnostics disabled. They include token IDs and model state that encode prompt information, remain local, and are separate from diagnostic transcript copies. Explicit completed-turn discard disables completed cache snapshots. Required runtime inputs, metadata receipts and the canonical native store remain. completed_turns:"discard" requires diagnostics:false; at idle it removes a completed native session, creates a fresh session and emits session.rotated. Unfinished or stop-cancelled inputs remain recoverable; event history comes separately from the upper context packet.
 
 With completed_turns:"retain", privacy.scrub_completed preserves the selected context_episodes anchor's text/context as required local operational input. Other completed request text/context/history and diagnostic output copies are removed with SQLite secure_delete enabled, which overwrites removed cells and overflow pages. A TRUNCATE checkpoint retires old WAL frames when readers permit. Runtime cleanup does not VACUUM the shared database after each turn: freed pages remain reusable without rewriting other identities' retained data. A pinned reader can delay checkpoint reclamation; this is not an unconditional physical-erasure guarantee while that reader remains. Native session deletion still checkpoints/vacuums its separate store.
 

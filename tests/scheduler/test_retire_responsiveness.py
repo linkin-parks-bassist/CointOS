@@ -117,12 +117,12 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             async with lock:
                 status, _ = await self.call('/instances/resumed-early/control', {'id': 'c-stop', 'action': 'stop'})
                 self.assertEqual(status, 200)
-                await asyncio.sleep(0.03)
+                await asyncio.sleep(0)
                 retire.assert_not_called()
                 status, resumed = await self.call('/instances/resumed-early/control', {'id': 'c-resume', 'action': 'resume'})
                 self.assertEqual(status, 200)
                 self.assertEqual(resumed['status']['instance']['generation'], 1)
-            await asyncio.sleep(0.05)
+            await asyncio.gather(*svc.get('retire_tasks', {}).values())
             retire.assert_not_called()
 
         with contextlib.closing(store.connect(self.state_root)) as db:
@@ -165,7 +165,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
                     self.call('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'hi'}]}, headers=bound_headers)
                 )
                 await asyncio.sleep(0.05)
-                self.assertEqual(order, [('retire.start', 'race-owner', False)])
+                self.assertEqual(order, [('retire.start', 'race-owner', True)])
             finally:
                 release.set()
 
@@ -173,7 +173,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(infer_status, 200)
 
         self.assertEqual(order, [
-            ('retire.start', 'race-owner', False),
+            ('retire.start', 'race-owner', True),
             ('retire.end', 'race-owner'),
             ('step', 'race-owner'),
         ])
@@ -186,7 +186,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(release.set)
 
         def failing_retire(config, ident):
-            self.assertFalse(config['snapshots'])
+            self.assertTrue(config['snapshots'])
             entered.set()
             release.wait(5)
             raise RuntimeError('SECRET-INTERNAL-DETAIL')
@@ -247,7 +247,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             await self.wait_until(lambda: len(calls) == 1)
             await self.wait_until(lambda: 'retire_pending' not in self._get_instance('reconcile-me'))
 
-        self.assertEqual(calls, [('reconcile-me', False, service.RETIRE_TIMEOUT_SECONDS)])
+        self.assertEqual(calls, [('reconcile-me', True, service.RETIRE_TIMEOUT_SECONDS)])
 
     async def test_unsupported_custom_step_adapter_is_not_scheduled_for_thread_retire(self):
         await self.create_instance('custom-adapter')

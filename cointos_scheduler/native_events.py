@@ -1,6 +1,6 @@
 """Promote native failures to content-free durable lifecycle and recovery facts."""
 import contextlib
-from . import store, model, inference_health, client
+from . import store, model, inference_health, client, cache_snapshots
 
 
 def inbox_delivered(db, instance, event):
@@ -128,13 +128,18 @@ def drain(service, after, limit=256):
     """Promote outputs from retained older workers without restarting them."""
     with contextlib.closing(store.connect(service['root'])) as db:
         rows = db.execute(
-            "SELECT seq,owner,kind,body FROM events WHERE kind='output' AND seq>? ORDER BY seq LIMIT ?",
+            "SELECT seq,owner,kind,body FROM events WHERE kind IN ('output','native.turn.complete') AND seq>? ORDER BY seq LIMIT ?",
             (after, limit),
         ).fetchall()
     if not rows:
         return after, 0
     with store.transaction(service['root']) as db:
         for row in rows:
+            if row['kind'] == 'native.turn.complete':
+                current = cache_snapshots.instance_metadata(db, row['owner'])
+                if current and cache_snapshots.supported(service, current):
+                    cache_snapshots.request(db, current, row['seq'])
+                continue
             import json
             event = json.loads(row['body']).get('output', {})
             if not isinstance(event,dict):continue
@@ -164,6 +169,7 @@ async def follow(service):
         while not service.get('closing'):
             dirty.clear()
             after,count=await asyncio.to_thread(drain,service,after)
+            cache_snapshots.schedule_pending(service)
             if count==256:continue
             await dirty.wait()
     finally:

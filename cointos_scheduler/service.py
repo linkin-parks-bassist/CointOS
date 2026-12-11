@@ -14,7 +14,7 @@ import sys
 import time
 
 from aiohttp import web
-from . import admission, context, history, model, scheduler, snapshot_manager, store, injection
+from . import admission, context, history, model, scheduler, snapshot_manager, store, injection, cache_snapshots
 
 from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity, retention
 
@@ -738,7 +738,7 @@ def _retire_backend_config(service, instance, backend_name):
     timeout = backend.get('timeout')
     bounded = timeout if type(timeout) in (int, float) and 0 < timeout < RETIRE_TIMEOUT_SECONDS else RETIRE_TIMEOUT_SECONDS
     retire_backend = {**backend, 'timeout': bounded}
-    if instance.get('driver') == 'external' and not privacy.diagnostics(instance):
+    if privacy.policy(instance.get('privacy'))['completed_turns'] == 'discard':
         retire_backend['snapshots'] = False
     return retire_backend
 
@@ -1114,6 +1114,15 @@ async def dispatch_pool(service, name):
                     sink = throughput.bind(service.get('throughput'), job['owner'])
                     try:
                         result = await model.step(job['backend'], job.get('client',job['owner']), job['body'], job['native'], job['emit'])
+                        if result.get('blocked') and job['backend'].get('adapter') == 'cointos_scheduler.control_socket':
+                            reclaimed = await cache_snapshots.release_idle_resident(service, job['backend'], job['owner'], name)
+                            if not reclaimed:
+                                protected = {control_socket.owner(other['backend'], other.get('client', other['owner']))
+                                             for other in queue.values() if not other['future'].done() and not other.get('paused')
+                                             and other['backend'].get('adapter') == 'cointos_scheduler.control_socket'}
+                                reclaimed = await cache_snapshots.release_inactive_resident(service, job['backend'], protected, job['owner'])
+                            if reclaimed:
+                                result = await model.step(job['backend'], job.get('client',job['owner']), job['body'], result['state'], job['emit'])
                     finally:
                         throughput.unbind(sink)
                 if result.get('blocked'):
@@ -1148,6 +1157,8 @@ async def dispatch_pool(service, name):
                 _dequeue_job(service, name, selected)
                 holder = None
         except Exception as error:
+            if job['backend']['mode'] == 'step':
+                await cache_snapshots.capture_interrupted(service, job, name)
             if not job['future'].done():
                 job['future'].set_exception(error)
             _dequeue_job(service, name, selected)
@@ -1380,7 +1391,7 @@ async def inference(request, service):
         if fault or instance.get('backend_signature') != backend_signature(service['config']['backends'][instance['backend']]):
             raise web.HTTPServiceUnavailable(text=fault or 'backend configuration is being refreshed')
         backend = service['config']['backends'][instance['backend']]
-        if instance.get('driver')=='external' and not privacy.diagnostics(instance):
+        if privacy.policy(instance.get('privacy'))['completed_turns'] == 'discard':
             backend={**backend,'snapshots':False}
     body = await request.json()
     if not isinstance(body.get('messages'), list):
@@ -2131,6 +2142,9 @@ async def maintain(service):
                 service['last_retention_error'] = str(error)
         except Exception as error:
             service['last_maintain_error'] = str(error)
+        snapshot_retry = cache_snapshots.schedule_pending(service)
+        if snapshot_retry is not None:
+            next_deadline = snapshot_retry if next_deadline is None else min(next_deadline, snapshot_retry)
         base_interval = float(service['config'].get('maintain_seconds', 30.0))
         timeout = base_interval if next_deadline is None else max(0.05, min(base_interval, next_deadline))
         try:
@@ -2342,6 +2356,11 @@ def application(root, config, url):
             if instance.get('retire_pending'):
                 _schedule_retire(service, instance['id'], instance.get('retire_pending'))
             ensure_worker(service, instance)
+        with store.transaction(root) as db:
+            for instance in instances:
+                prior = store.get(db, 'idle_snapshots', instance['id'])
+                if cache_snapshots.supported(service, instance) and cache_snapshots.eligible(db, instance) and (prior is None or not cache_snapshots.owns(instance, prior)):
+                    cache_snapshots.request(db, instance, 'bootstrap:' + store.digest(cache_snapshots.binding(instance)))
         from . import native_events
         service['native_events'] = asyncio.create_task(native_events.follow(service))
         service['activity'] = activity.Tracker(root)
@@ -2355,7 +2374,7 @@ def application(root, config, url):
         for pid,fd in service.get('worker_watchers',{}).values():
             asyncio.get_running_loop().remove_reader(fd);os.close(fd)
         service.get('worker_watchers',{}).clear()
-        tasks = [service['maintenance'], service['native_events'], service['activity_task'], *service['pool_tasks'], *service.get('retire_tasks', {}).values()]
+        tasks = [service['maintenance'], service['native_events'], service['activity_task'], *service['pool_tasks'], *service.get('retire_tasks', {}).values(), *service.get('idle_snapshot_tasks', {}).values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

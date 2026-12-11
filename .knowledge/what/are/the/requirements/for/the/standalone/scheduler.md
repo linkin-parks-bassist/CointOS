@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T21:32:42+00:00"
+revised_at: "2026-12-11T21:53:30+00:00"
 ---
 
 The CointOS Scheduler (`cointos_scheduler`) is a standalone module: a pre-emptive, time-slice based inference scheduler and KV-cache manager that mimics CPU scheduling at much larger scales, including timescale, to give an impression of long-term parallelism. Selection is one weighted lottery pool with no strict priority levels (how/are/scheduling/priorities/configured.md). Ports and refactors keep mechanisms unchanged unless David asks otherwise. The scheduler must operate with CointOS stopped or absent and never import `cointos`; CointOS source and experiments are reference evidence, never a dependency or fallback. Keep small coherent modules rather than superseded machinery behind a facade. Its caller creates retained agent instances, submits generic inputs, reads output/status/results, and commands pause/resume/stop/delete. CointOS owns identities, subscriptions, event sources and wake policy.
@@ -15,4 +15,4 @@ Inputs have inject and queue policies, without message-specific wake endpoints. 
 
 Native TUI visibility attaches to the existing private server/session and leaves execution alive when the terminal closes. CointOS owns identity selection, popups and dashboards. The scheduler connects directly to Lemonade/Halogen and owns local scheduling/cache without CointOS. Generated providers qualify mechanisms; GPU throughput and hosted outages require separate evidence.
 
-Cache management must remain engine-neutral: support opaque complete-state snapshots for conventional KV and recurrent/hybrid engines, with exact token validation, truthful capabilities and memory costs. Qwen4 restoration includes recurrent, PLE, draft and attention state. Resident rewind checkpoints and snapshots that survive eviction have distinct lifetimes; the scheduler must not assume arbitrary KV truncation restores recurrent models or branch on model names.
+![[what/is/required/for/idle/snapshots/and/interruption/recovery.md]]

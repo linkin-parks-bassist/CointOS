@@ -304,7 +304,17 @@ def adapter(backend):
 async def step(backend, owner, body, state, emit):
     """Adapter.step returns state/done at a backend-confirmed preemption boundary."""
     try:
-        result = await asyncio.to_thread(adapter(backend).step, backend, owner, {**body,**backend.get('body_defaults',{})}, state)
+        native = asyncio.create_task(asyncio.to_thread(adapter(backend).step, backend, owner, {**body,**backend.get('body_defaults',{})}, state))
+        try:
+            result = await asyncio.shield(native)
+        except asyncio.CancelledError:
+            # Native work cannot be cancelled by abandoning a Python thread.
+            # Settle it before the caller releases the pool's native lock.
+            try:
+                await native
+            except Exception:
+                pass
+            raise
     except ContextLengthExceededError:
         raise
     except Exception as error:

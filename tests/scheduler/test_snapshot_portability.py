@@ -7,6 +7,23 @@ from cointos_scheduler import chat, control_socket
 
 
 class SnapshotPortability(unittest.TestCase):
+    def test_pressure_prefers_snapshot_owner_and_never_reclaims_executing_owner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = {'namespace': 'portable', 'cache_directory': directory, 'cache_identity': 'fixture'}
+            calls = []
+            def call(config, op, **body):
+                calls.append((op, body))
+                if op == 'save':
+                    return {'tokens': 3, 'bytes': 1, 'handle': body['name']}
+                if op == 'residents':
+                    return {'identity': 'fixture', 'owners': ['portable:running', 'portable:parent', 'other:foreign']}
+                return {}
+            with patch.object(control_socket, 'call', side_effect=call):
+                control_socket.checkpoint(config, 0, [1, 2, 3], 'guard', 'portable:parent')
+                reclaimed = control_socket.reclaim_inactive(config, {'portable:running'})
+            self.assertEqual(reclaimed, {'owner': 'portable:parent', 'snapshot_backed': True})
+            self.assertEqual(calls[-1], ('release_residents', {'owners': ['portable:parent']}))
+
     def test_resident_decode_does_not_scan_snapshot_manifests(self):
         config = {'namespace': 'portable', 'model': 'fixture', 'snapshots': True, 'prefix_selection': True}
         state = {'engine_identity': 'fixture', 'prompt': [65], 'generated': [],

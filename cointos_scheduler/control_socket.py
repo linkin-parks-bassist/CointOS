@@ -75,13 +75,62 @@ def manifest(config):
     return path
 
 
-def checkpoint(config, lane, tokens, kind):
+def checkpoint(config, lane, tokens, kind, native_owner=None):
     directory = manifest(config)
-    key = store.digest([config.get('cache_identity', config.get('identity')), tokens])
+    key = store.digest([config.get('cache_identity', config.get('identity')), tokens,
+                        *([native_owner] if kind == 'idle' else [])])
     name = 'ar_' + store.digest(config['namespace'])[:16] + '_' + key
-    result = call(config, 'save', lane=lane, name=name)
-    store.atomic_json(directory / (key + '.json'), {'tokens': tokens, 'name': name,
+    result = call(config, 'save', lane=lane, name=name, **({'checkout':kind} if config.get('snapshot_checkouts') else {}))
+    store.atomic_json(directory / (key + '.json'), {'tokens': tokens, 'name': name, 'owner': native_owner,
         'identity': config.get('cache_identity', config.get('identity')), 'kind': kind, 'receipt': result})
+    if config.get('snapshot_checkouts') and native_owner is not None:
+        for old_path in directory.glob('*.json'):
+            if old_path.name == key + '.json':
+                continue
+            try:
+                old = json.loads(old_path.read_text())
+                if old.get('owner') == native_owner and old.get('kind') == kind:
+                    old_path.unlink()
+            except (OSError, ValueError):
+                continue
+    return {'owner': native_owner, 'name': name, 'tokens': len(tokens), 'bytes': result.get('bytes')}
+
+
+def capture_residents(config, ident, kind='idle'):
+    """Capture accepted native state without releasing or changing user holds."""
+    info = call(config, 'info')
+    config = {**config, 'cache_identity': info['identity'], 'snapshot_checkouts': info.get('snapshot_checkouts', False)}
+    native_owner = owner(config, ident)
+    residents = info['owners'] if 'owners' in info else call(config, 'residents').get('owners', [])
+    captures = []
+    for selected in residents:
+        if selected != native_owner and not selected.startswith(native_owner + ':client:'):
+            continue
+        tokens = verify(call(config, 'select', lane=config.get('lane', 0), owner=selected)['tokens'])
+        if tokens:
+            captures.append(checkpoint(config, config.get('lane', 0), tokens, kind, selected))
+    return captures
+
+
+def reclaim_inactive(config, protected):
+    """Reclaim nonexecuting native state, preferring owners with snapshots."""
+    info = call(config, 'residents')
+    candidates = {item for item in info.get('owners', [])
+                  if item.startswith(config['namespace'] + ':') and item not in protected}
+    backed = {}
+    for path in manifest(config).glob('*.json'):
+        try:
+            entry = json.loads(path.read_text())
+            selected = entry.get('owner')
+            if selected in candidates and entry.get('identity') == info.get('identity'):
+                backed[selected] = max(backed.get(selected, 0), len(verify(entry['tokens'])))
+        except (OSError, ValueError, KeyError, RuntimeError):
+            continue
+    if not candidates:
+        return None
+    selected = max(candidates, key=lambda item: backed.get(item, 0))
+    call(config, 'release_residents', owners=[selected])
+    return {'owner': selected, 'snapshot_backed': selected in backed}
 
 
 def restore_prefix(config, lane, desired, native_owner, held=0, info=None):
@@ -252,7 +301,7 @@ def step(config, ident, body, state):
         raise RuntimeError('native engine identity changed')
     if not info.get('identity'):
         raise RuntimeError('native engine did not advertise its identity')
-    config = {**config, 'cache_identity': info['identity']}
+    config = {**config, 'cache_identity': info['identity'], 'snapshot_checkouts': info.get('snapshot_checkouts', False)}
     if config.get('model') and info.get('weights_resident') is True:
         _WEIGHTS_RESIDENT[config['model']] = True
     if state is not None and state.get('engine_identity') != info['identity']:
@@ -285,14 +334,21 @@ def step(config, ident, body, state):
             if message['role'] not in ('system', 'developer'):
                 break
             system.append(message)
+        initial = []
         if system and config.get('snapshots'):
-            prefix = call(config, 'render', **chat.prepare({**conversation, 'messages': system + [{'role': 'user', 'content': ''}]}))['tokens']
-            alternate = call(config, 'render', **chat.prepare({**conversation, 'messages': system +
-                [{'role': 'assistant', 'content': ''}, {'role': 'user', 'content': ''}]}))['tokens']
-            for left, right, other in zip(prefix, rendered['tokens'], alternate):
-                if left != right or left != other:
-                    break
-                shared += 1
+            for count in range(1, len(system) + 1):
+                prefix = call(config, 'render', **chat.prepare({**conversation, 'messages': system[:count] + [{'role': 'user', 'content': ''}]}))['tokens']
+                alternate = call(config, 'render', **chat.prepare({**conversation, 'messages': system[:count] +
+                    [{'role': 'assistant', 'content': ''}, {'role': 'user', 'content': ''}]}))['tokens']
+                common = 0
+                for left, right, other in zip(prefix, rendered['tokens'], alternate):
+                    if left != right or left != other:
+                        break
+                    common += 1
+                if 0 < common < len(rendered['tokens']):
+                    initial.append(common)
+            initial = sorted(set(initial))
+            shared = max(initial, default=0)
         retained = 0
         count = body.get('runtime_prefix_messages')
         if count is not None:
@@ -306,7 +362,7 @@ def step(config, ident, body, state):
                 retained += 1
             if not shared < retained < len(rendered['tokens']):
                 retained = 0
-        state = {'engine_identity': info['identity'], 'shared': shared, 'retained': retained, 'prompt': verify(rendered['tokens']), 'generated': [], 'text': '', 'reasoning': '',
+        state = {'engine_identity': info['identity'], 'shared': shared, 'initial': initial, 'retained': retained, 'prompt': verify(rendered['tokens']), 'generated': [], 'text': '', 'reasoning': '',
                  'reader': chat.reader(conversation, rendered['prompt'], tokenize), 'started': int(time.time()),
                  'prompt_guard':max(0,len(rendered['tokens'])-32) if info.get('prompt_guard') else 0,
                  'decode_seconds':0,'prefill_seconds':0,'prefill_tokens':0}
@@ -333,7 +389,7 @@ def step(config, ident, body, state):
     if reading:
         chunk = _prefill_chunk(config, state)
         end = min(len(tokens), len(held) + chunk)
-        boundaries = [value for value in (state.get('shared', 0), state.get('retained', 0), state.get('prompt_guard',0))
+        boundaries = [value for value in (*state.get('initial', []), state.get('shared', 0), state.get('retained', 0), state.get('prompt_guard',0))
             if len(held) < value < end]
         if boundaries:
             end = min(boundaries)
@@ -355,9 +411,11 @@ def step(config, ident, body, state):
         pf_new = progress.get('prefill_tokens')
         if type(pf_new) is int and pf_new > 0:
             throughput.observe_prefill(pf_new, position=end, total=len(tokens))
-        if config.get('snapshots') and end in (state.get('shared'), state.get('retained'), len(tokens)):
+        snapshot_end = state.get('prompt_guard') or len(tokens)
+        if config.get('snapshots') and end in (*state.get('initial', []), state.get('shared'), state.get('retained'), snapshot_end):
             try:
-                checkpoint(config, lane, actual, 'shared' if end == state.get('shared') else 'history' if end == state.get('retained') else 'prefix')
+                checkout = 'shared' if end == state.get('shared') else 'history' if end == state.get('retained') else 'initial:' + str(state['initial'].index(end)) if end in state.get('initial', []) else 'guard' if end == state.get('prompt_guard') else 'prefix'
+                checkpoint(config, lane, actual, checkout, native_owner)
             except (OSError, ValueError, RuntimeError) as error:
                 state['cache_error'] = str(error)
         return {'state': state, 'done': False, 'chunks': [],'native_metrics':progress}

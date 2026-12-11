@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T11:25:04+00:00"
+revised_at: "2026-12-11T22:35:32+00:00"
 ---
 
 A live or waiting conversation continues by appending its next event while retaining assistant and tool work. Persistent identities use a recent working episode; `continuation_seconds` in `agent.json` defaults to 900 seconds. Zero requests a fresh selection between runs. Ephemera retain their whole job conversation across waits and revival.
@@ -11,7 +11,7 @@ At a cold episode start, select personal startup, the batch-rotating event windo
 
 The anchor and compaction association survive controller replacement. Existing instances bootstrap from their last projection receipt. Native compaction preserves working summaries. Persisted-offset fallbacks reconcile shifted or missing anchors; preserved ephemeral context handles a missing anchor before an offset exists. Cold selection still requires an exact unambiguous boundary.
 
-Logical continuation and physical KV residency are distinct. Recent conversation state survives event delivery even when a cache probe is unavailable. Stable prefixes permit cache reuse when retained; a provider may prefill after eviction. Current APIs do not prove per-identity RAM residency. Gateway identity uses credential owner, assistant lane and a hash of `body.user`; the scheduler defaults `user` to execution ID.
+Logical continuation and physical KV residency are distinct. Recent conversation state survives event delivery even when a cache probe is unavailable. Stable prefixes permit cache reuse when retained; a provider may prefill after eviction. Local native cache capture and exact-prefix restoration are owned by [[how/does/the/scheduler/restore/portable/inference/snapshots.md]]. Initial prompt checkouts can survive logical expiry and physical eviction without restoring expired conversation. Cache availability does not promise permanent per-identity RAM residency. Gateway identity uses credential owner, assistant lane and a hash of `body.user`; the scheduler defaults `user` to execution ID.
 
 A cold wake after the idle interval selects a new startup/event window while retaining durable identity, personal tree, events and unfinished obligations. Startup, schema, event-window and compaction changes may change the prefix. Context selection deletes no transcript files. Tool declarations refresh mechanically; `system.tools` does not wake dormant agents by default.
 
