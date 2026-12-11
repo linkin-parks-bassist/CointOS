@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T01:04:21+00:00"
+revised_at: "2026-12-11T01:15:20+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -39,7 +39,7 @@ Add automatic idle reaping (stop, preserving transcripts and state) for `complet
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 
-Repair benchmark-versus-live speculative decoding integration: verify snapshot configuration, replay costs and output quanta, then demonstrate120+ tokens/s on real CointOS work. Preserve native serving and caches; [[what/is/the/current/qwen4/native/deployment.md]] owns current deployment. Hold kernel changes until integration costs are measured. VMM remains off. Hosted reliability, semantic triggers and desktop checks remain deferred.
+Qualify saved-state continuation and remove accepted-prefix replay from native serving. Establish useful larger verification packets on real tasks, then demonstrate 120+ tokens/s live. Preserve serving and caches; [[why/does/qwen4/decode/slow/down/during/long/prefill.md]] owns the diagnosis. Avoid unrelated kernel rewrites. VMM remains off. Hosted reliability, semantic triggers and desktop checks remain deferred.
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
 
