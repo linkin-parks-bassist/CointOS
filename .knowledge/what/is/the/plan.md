@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T05:03:15+00:00"
+revised_at: "2026-12-11T07:26:45+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -44,3 +44,5 @@ Optimize single-token expert projections against the [qualified scalar baseline]
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
 
 Confirm on the next approved benchmark restore that no `service.unresponsive` or `pipeline.push_lag` alert is emitted during the warm-up ramp, now that commit `5277110d` discards clocks accumulated inside the maintenance window.
+
+Qualify the declared restart window at the next planned deployment: `cointos restart` and `scripts/install --restart` must record a guardian window with no `inference.failure`; raw `systemctl` restarts still need the operator window ([[how/to/install/cointos.md]]).
