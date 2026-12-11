@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T00:18:36+00:00"
+revised_at: "2026-12-11T00:33:54+00:00"
 ---
 
 Run `scripts/test` for the quick suite and `scripts/test-slow` for the slow suite. Extra pytest arguments pass through, for example `scripts/test tests/cointos/test_priorities.py`. `pyproject.toml` sets pytest's default to `-m 'not slow'`, and `.venv/bin/python -m pytest -m '' tests` runs everything.
@@ -15,4 +15,4 @@ The suites cover transaction rollback, replay and conflict, the single-pool weig
 
 Real hosted-provider behavior, GPU preemption throughput, memory pressure and corrupt-cache recovery, prolonged concurrency and tool-side-effect interruption still need qualification. Do not use live CointOS inhabitants, existing Telegram consumers or private/professional workspaces as fixtures.
 
-The external Qwen4 serving repository has a composed CPU test at `serve/tests/test_scheduler_native_integration.py` (commit `845e691`). Run it with `COINTOS_SCHEDULER_PATH` pointing here and a Python containing both projects' dependencies. It uses actual `model.step` backend defaults, `control_socket`, HTTP, serving adapter, `NativeBackend` and GGUF tokenizer; only the engine subprocess is simulated. Require both parameterized cases to pass without skips: nonzero penalties across retained quanta, and visible rejection-to-default recovery without re-prefill or cursor loss. The focused integration/control run passed 14 tests; this does not qualify GPU sampling or model output.
+The external Qwen4 serving repository's `serve/tests/test_scheduler_native_integration.py` (candidate `36492b8`) composes actual CointOS `model.step` backend defaults, `control_socket`, HTTP, serving adapter, `NativeBackend` and the GGUF tokenizer; only the engine is simulated. Run with `COINTOS_SCHEDULER_PATH` and both projects' Python dependencies. Require four cases without skips: valid/invalid optional settings crossed with supported/rejected penalties. Each must complete generation, preserve cursor/history, avoid duplicate prefill and visibly report defaults/fallbacks. The full serving suite passes 127 tests and 105 subtests. This is client/transport integration, not GPU or model-output qualification.
