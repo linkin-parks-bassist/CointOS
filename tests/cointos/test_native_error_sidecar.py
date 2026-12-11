@@ -186,6 +186,35 @@ def test_worker_restart_burst_never_wakes_diagnostics(tmp_path):
   assert emit.call_args.args[4]['kind']=='request.interrupted'
 
 
+def test_retryable_interruption_burst_under_a_declared_restart_window_is_collateral(tmp_path):
+ agent=sidecar(tmp_path)
+ window={'targets':['inference','scheduler'],'reason':'deploy under test','expires_at':time.time()+60}
+ details={'runtime_revision':13767947,'kind':'request.interrupted','reason':'request.interrupted',
+          'backend':'local_cointelprofessional','attempts':1}
+ summary='Native execution needs recovery (request.interrupted, request.interrupted)'
+ # A scheduler stop leaves the worker retrying in place; those interruptions
+ # resume after restore and must not wake diagnostics inside the declared window.
+ with patch('cointos.health_guardian.read_window',return_value=window), \
+      patch.object(agent,'_launch_neon') as launch, \
+      patch.object(agent,'_mirror_to_cointos'):
+  event=agent.emit('inference.failure','inst','critical',summary,details)
+  assert event and event['maintenance']['reason']=='deploy under test'
+  launch.assert_not_called()
+ # The same burst without an approved window still reaches diagnostics.
+ with patch('cointos.health_guardian.read_window',return_value=None), \
+      patch.object(agent,'_launch_neon') as launch, \
+      patch.object(agent,'_mirror_to_cointos'):
+  assert agent.emit('inference.failure','inst','critical',summary,details) is not None
+  launch.assert_called_once()
+ # A different failure reason is not collateral just because the window is open.
+ with patch('cointos.health_guardian.read_window',return_value=window), \
+      patch.object(agent,'_launch_neon') as launch, \
+      patch.object(agent,'_mirror_to_cointos'):
+  terminal={'runtime_revision':13767948,'kind':'request.failed','reason':'worker-exit','attempts':3}
+  assert agent.emit('inference.failure','inst','critical','Native execution needs recovery (request.failed, worker-exit)',terminal) is not None
+  launch.assert_called_once()
+
+
 def test_all_runtime_error_kinds_and_lifecycle_mirror_reach_diagnostics(tmp_path):
  from cointos_scheduler import lifecycle_push
  assert health.LIFECYCLE_KINDS == lifecycle_push.LIFECYCLE_KINDS

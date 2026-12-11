@@ -2822,11 +2822,17 @@ class HealthSidecar:
         """Return an approved window that explains a retryable transport failure.
 
         Stopping the scheduler or inference severs in-flight native streams. The
-        worker records a retryable ``inference_error`` and resumes after restore, so
-        that transport failure is expected collateral of an operator-approved
-        window, not an incident. Other failure reasons still alert.
+        worker records a retryable ``inference_error``, and while the scheduler
+        proxy is down its in-place retries also surface as retryable
+        ``request.interrupted`` facts without a deliberate-cancellation reason.
+        Both resume after restore, so they are expected collateral of an
+        operator-approved window, not an incident. A terminal ``request.failed``
+        or a stall still alerts, and so does any other failure reason.
         """
-        if not isinstance(details, dict) or details.get('reason') != 'inference_error':
+        if not isinstance(details, dict):
+            return None
+        collateral = details.get('reason') == 'inference_error' or details.get('kind') == 'request.interrupted'
+        if not collateral:
             return None
         from cointos.health_guardian import GUARDIAN_UNIT, read_window
         window = read_window(os.getuid(), DEFAULT_PROFILE, GUARDIAN_UNIT.exists())
