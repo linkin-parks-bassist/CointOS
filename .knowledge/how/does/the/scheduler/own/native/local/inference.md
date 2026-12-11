@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T23:56:51+00:00"
+revised_at: "2026-12-11T21:40:03+00:00"
 ---
 
 cointos-scheduler owns local scheduling directly. A step backend uses `adapter:cointos_scheduler.control_socket` with a compatible UNIX control socket or HTTP URL; `native_http.py` transports the same token/cache operations over `/control`. There is no CointOS import, gateway, daemon or fallback. Arbitrary OpenAI-compatible endpoints retain request mode; safe preemption requires the native step protocol. See [[why/does/qwen4/decode/slow/down/during/long/prefill.md]] for the observed effect on concurrent requests.
@@ -14,3 +14,5 @@ Authenticated `/scheduler` controls persist positive chunk/slice settings withou
 Terminal controls record pending native-cache retirement and acknowledge without waiting for backend cleanup. Maintenance retries retirement across controller replacement, rechecking terminal generation/backend ownership under the pool lock. Thread settlement precedes lock release, unsupported adapters are skipped, and private external retirement disables snapshots. `test_retire_responsiveness.py` qualifies these invariants; [native retention bounds](how/is/native/owner/cache/retention/bounded.md) owns capacity and eviction.
 
 `chat.py` (`control_socket`/`native_http`) handles `<think>` with or without newline (pinned Qwen4: `<think>` + `</think>` token `248069` via `allow_special=True`, `add_special=False`), bare `<think`/`</think` compatibility, split-marker withholding, and typed XML tools (`test_chat_dialects.py`, verified on real `TextCodec`). Unsupported optional sampling settings (`presence_penalty`/`frequency_penalty`/`repeat_penalty`/`min_p`/`top_k`/`seed`/`top_p`) fall back boundedly to neutral defaults in `control_socket.py`/`model.py` without dropping prefilled KV, logging and emitting durable `inference.setting_adjusted` receipts. [Native inference qualification](what/is/the/native/inference/qualification.md) retains Halogen hardware evidence; the Qwen4 deployment owner records its qualification scope. Prefix reuse alone is not general performance acceptance.
+
+[[how/does/the/scheduler/restore/portable/inference/snapshots.md]] owns engine-neutral KV/recurrent snapshot restoration.
