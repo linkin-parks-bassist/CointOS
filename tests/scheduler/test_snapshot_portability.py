@@ -3,10 +3,31 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cointos_scheduler import control_socket
+from cointos_scheduler import chat, control_socket
 
 
 class SnapshotPortability(unittest.TestCase):
+    def test_resident_decode_does_not_scan_snapshot_manifests(self):
+        config = {'namespace': 'portable', 'model': 'fixture', 'snapshots': True, 'prefix_selection': True}
+        state = {'engine_identity': 'fixture', 'prompt': [65], 'generated': [],
+                 'reader': chat.reader({}, '', lambda text: list(text.encode())),
+                 'text': '', 'reasoning': '', 'started': 0}
+        def call(config, op, **body):
+            if op == 'info':
+                return {'identity': 'fixture', 'snapshot_restore_owner': True, 'resident_switch': True}
+            if op == 'select':
+                return {'tokens': [65]}
+            if op == 'think':
+                return {'tokens': [66], 'held': 2, 'done': True}
+            if op == 'text':
+                return {'content': 'B'}
+            raise AssertionError(op)
+        with patch.object(control_socket, 'call', side_effect=call), \
+             patch.object(control_socket, 'restore_prefix', side_effect=AssertionError('warm decode scanned manifests')):
+            result = control_socket.step(config, 'target', {'max_tokens': 1}, state)
+        self.assertTrue(result['done'])
+        self.assertEqual(result['state']['generated'], [66])
+
     def test_restore_longer_snapshot_over_partial_resident_and_continue(self):
         for kind in ('kv', 'recurrent'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:

@@ -325,7 +325,7 @@ def step(config, ident, body, state):
         # A changed prompt selects a fresh owner state; no token-count-only continuation.
         call(config, 'release_residents', owners=[native_owner])
         held = verify(call(config, 'select', lane=lane, owner=native_owner)['tokens'])
-    if config.get('snapshots', False) and (not held or info.get('snapshot_restore_owner')):
+    if config.get('snapshots', False) and len(held) < len(tokens) and (not held or info.get('snapshot_restore_owner')):
         restored = restore_prefix(config, lane, tokens, native_owner, len(held), info)
         if restored:
             held = restored['tokens']
