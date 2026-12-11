@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T12:06:14+00:00"
+revised_at: "2026-12-11T07:14:55+00:00"
 ---
 
 Run `./scripts/install` from `~/Projects/CointOS` to create or update `.venv`, install the editable distribution (providing both `cointos` and the standalone `cointos_scheduler`), link CLI commands into `~/.local/bin` (`cointos`, `cointos-console`, `cointos-trial`, `cointos-service`, `cointos-scheduler`, `cointos-dashboard`, `cointos-private`), install user systemd units into `~/.config/systemd/user/`, and reload systemd.
@@ -11,7 +11,7 @@ For an isolated, committed `cointos.health_sidecar` change with no shared depend
 
 Pass `--profile NAME --enable --restart` (default profile: `cointel`) to enable `cointos-inference.service`, `cointos-scheduler@NAME.service`, and `cointos@NAME.service` for boot startup under user lingering, restart the scheduler (preserving live workers via `KillMode=process`) and CointOS controllers, and verify `/health` on both. Pass `--restart-inference` only when intentionally reloading the local GPU model; never stop inference for diagnostics.
 
-Every scheduler restart interrupts in-flight native model streams. Instances call the scheduler's `http://127.0.0.1:4212/v1` proxy, not the engine, so opencode retries (`ECONNRESET`, then `ECONNREFUSED`) and the worker watchdog can raise several `inference.stalled/no_native_progress` alerts for minutes. A bare `systemctl --user stop/restart` is not a maintenance window: wrap planned restarts in `cointos maintenance begin scheduler cointos --seconds N --reason "deploy: ..."`, then verify every affected owner resumes with a completed turn.
+Every scheduler or inference restart interrupts in-flight native model streams. Instances call the scheduler's `http://127.0.0.1:4212/v1` proxy, not the engine, so opencode retries (`ECONNRESET`, then `ECONNREFUSED`) and the worker watchdog can raise several `inference.stalled/no_native_progress` alerts for minutes; an inference-only restart instead fails the scheduler's own engine call and can raise `inference.failure`. Both `cointos restart` and `./scripts/install --restart` declare a bounded maintenance window for the units they restart and close it after health recovers. A bare `systemctl --user stop/restart` remains uncovered: wrap it in `cointos maintenance begin scheduler cointos inference --seconds N --reason "deploy: ..."`, then verify every affected owner resumes with a completed turn.
 
 After deployment, inspect durable `service_status` errors and verify new lifecycle facts advance the push cursor. An HTTP health response or a caught-up cursor with no new work does not establish delivery or model progress. Verify affected inference through advancing generated/prefill counters across samples or a new completed turn, using only authorized data.
 
