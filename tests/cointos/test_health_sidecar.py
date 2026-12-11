@@ -118,6 +118,13 @@ class HealthSidecarTests(unittest.TestCase):
                 self.assertEqual(event['maintenance']['reason'], 'kernel tests')
                 self.assertEqual(json.loads(sidecar.events_log.read_text()), event)
                 launch.assert_not_called()
+                self.window.return_value = {'targets': ['inference'], 'reason': 'engine restart'}
+                event = sidecar.emit(
+                    'inference.failure', 'event_restart', 'high',
+                    'Native execution needs recovery (inference.error, inference_error)',
+                    {'kind': 'inference.error', 'reason': 'inference_error'})
+                self.assertEqual(event['maintenance']['reason'], 'engine restart')
+                launch.assert_not_called()
                 for targets, reason in [(['cointos'], 'inference_error'),
                                         (['scheduler'], 'context_limit')]:
                     self.window.return_value = {'targets': targets, 'reason': 'unrelated'}

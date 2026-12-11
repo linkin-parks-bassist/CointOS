@@ -3,6 +3,7 @@
 Install a snapshot outside the checkout. All user service commands drop privileges.
 """
 import argparse
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -76,6 +77,46 @@ def maintenance(action, profile, targets, seconds, reason):
     elif action != 'status':
         raise ValueError('choose begin, status or end')
     return read_window(uid, profile, system)
+
+
+RESTART_WINDOW_SECONDS = 120
+
+
+@contextmanager
+def restart_window(profile, targets, reason, seconds=RESTART_WINDOW_SECONDS):
+    """Declare a bounded maintenance window for units this process restarts.
+
+    Stopping the scheduler or the inference engine necessarily severs in-flight
+    native streams; the worker records a retryable ``inference_error`` and
+    resumes after restore. ``health_sidecar.runtime_failure_window`` already
+    treats that transport failure as expected collateral of an approved window,
+    so a planned restart that declares the window here stays quiet while any
+    unplanned failure still alerts.
+
+    An existing window is reused and never closed: only a window this call
+    opened is ended, and only after the restart block completed. A failed or
+    slow restart leaves the window to expire at its own deadline so recovery is
+    still observed while the sidecar holds longer than usual.
+    """
+    targets = sorted(set(targets) & MAINTENANCE_TARGETS)
+    if not targets:
+        yield None
+        return
+    existing = read_window(os.getuid(), profile, GUARDIAN_UNIT.exists())
+    if existing:
+        yield existing
+        return
+    record = maintenance('begin', profile, targets, seconds, reason)
+    completed = False
+    try:
+        yield record
+        completed = True
+    finally:
+        if completed:
+            try:
+                maintenance('end', profile, None, None, None)
+            except (OSError, subprocess.SubprocessError):
+                LOG.warning('Restart maintenance window will expire on its own', exc_info=True)
 
 
 def service_command(user, uid, *args):

@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import call, patch
 
 from cointos import messenger, trial
 
@@ -77,6 +78,44 @@ class MessengerAndCliTests(unittest.TestCase):
         ])
         with self.assertRaises(ValueError):
             trial._service_units('cointel', ['bogus'])
+
+    def test_cli_restart_declares_maintenance_for_restarted_services(self):
+        with patch.object(trial, 'PROFILE', 'cointel'):
+            self.assertEqual(trial._restart_targets([
+                'cointos-inference.service', 'cointos-scheduler@cointel.service',
+                'cointos@cointel.service', 'cointos-messenger.service',
+                'cointos-health-sidecar.service',
+            ]), ['cointos', 'inference', 'scheduler'])
+            self.assertEqual(trial._restart_targets(['cointos-messenger.service']), [])
+
+    def test_cli_restart_waits_for_health_then_settle(self):
+        with patch.object(trial, 'PROFILE', 'cointel'), \
+             patch.object(trial, 'RURL', 'http://runtime-fixture'), \
+             patch.object(trial, 'EURL', 'http://events-fixture'), \
+             patch.object(trial, 'wait') as wait, \
+             patch.object(trial.time, 'sleep') as sleep:
+            trial.await_restart([
+                'cointos-inference.service', 'cointos@cointel.service',
+                'cointos-messenger.service',
+            ])
+        self.assertEqual(wait.call_args_list, [
+            call('http://127.0.0.1:8731'), call('http://events-fixture'),
+        ])
+        sleep.assert_called_once_with(trial.SETTLE_SECONDS)
+
+    def test_cli_restart_wraps_restart_in_declared_window(self):
+        with patch.object(trial, 'restart_window') as restart_window, \
+             patch.object(trial, '_systemctl_user') as systemctl, \
+             patch.object(trial, 'await_restart') as await_restart, \
+             patch('builtins.print'):
+            restart_window.return_value.__enter__.return_value = None
+            with patch.object(trial.sys, 'argv', ['cointos', 'restart', 'inference', '--profile', 'trial']):
+                trial.main()
+        self.assertEqual(restart_window.call_args.args[:2], ('trial', ['inference']))
+        self.assertEqual(systemctl.call_args_list, [
+            call(['daemon-reload']), call(['restart', 'cointos-inference.service']),
+        ])
+        await_restart.assert_called_once_with(['cointos-inference.service'])
 
 
 if __name__ == '__main__':

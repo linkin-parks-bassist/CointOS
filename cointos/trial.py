@@ -9,6 +9,7 @@ import subprocess
 import time
 import urllib.request
 from cointos_scheduler.client import call
+from .health_guardian import restart_window
 
 HOME = Path.home()
 RUNTIME = HOME / '.local/state/cointos-scheduler/trial'
@@ -117,6 +118,37 @@ def wait(url):
     raise RuntimeError('service did not become healthy: ' + url)
 
 
+SETTLE_SECONDS = 10
+SERVICE_URLS = {'cointos-inference.service': 'http://127.0.0.1:8731'}
+SERVICE_TARGETS = {'cointos-inference.service': 'inference'}
+
+
+def _restart_targets(units):
+    """Maintenance targets covering the profile-aware units being restarted."""
+    names = dict(SERVICE_TARGETS)
+    names['cointos-scheduler@' + PROFILE + '.service'] = 'scheduler'
+    names['cointos@' + PROFILE + '.service'] = 'cointos'
+    return sorted({names[unit] for unit in units if unit in names})
+
+
+def await_restart(units):
+    """Let restarted services answer health and in-flight native turns reconnect.
+
+    Native turns retry a severed stream for only a few seconds, so the declared
+    maintenance window must outlive the engine's cold start, not merely the
+    ``systemctl restart`` call.
+    """
+    urls = dict(SERVICE_URLS)
+    urls['cointos-scheduler@' + PROFILE + '.service'] = RURL
+    urls['cointos@' + PROFILE + '.service'] = EURL
+    for unit in units:
+        url = urls.get(unit)
+        if url:
+            wait(url)
+    if any(unit in urls for unit in units):
+        time.sleep(SETTLE_SECONDS)
+
+
 def start(targets=None):
     # A profile owns its file-backed configuration. Starting controllers does
     # not release an inhabitant's explicit pause/stop hold.
@@ -186,8 +218,11 @@ def main():
     args.identity = args.identity or ('watcher' if PROFILE == 'trial' else PROFILE)
     if args.action == 'restart':
         units = _service_units(PROFILE, args.targets)
-        _systemctl_user(['daemon-reload'])
-        _systemctl_user(['restart', *units])
+        with restart_window(PROFILE, _restart_targets(units),
+                            'cointos restart: ' + ', '.join(units)):
+            _systemctl_user(['daemon-reload'])
+            _systemctl_user(['restart', *units])
+            await_restart(units)
         print(json.dumps({'restarted': units}, indent=2) if args.json else 'Restarted: ' + ', '.join(units))
         return
     if args.action == 'enable':
