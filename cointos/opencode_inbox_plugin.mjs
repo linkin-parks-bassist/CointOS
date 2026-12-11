@@ -139,6 +139,11 @@ export default {
               while ((split = buf.indexOf("\n\n")) !== -1) {
                 const block = buf.slice(0, split);
                 buf = buf.slice(split + 2);
+                const idLine = block.split("\n").find(l => l.startsWith("id: "));
+                if (idLine) {
+                  const seq = Number(idLine.slice(4).trim());
+                  if (Number.isFinite(seq) && seq > state.after) state.after = seq;
+                }
                 const dataLine = block.split("\n").find(l => l.startsWith("data: "));
                 if (!dataLine) continue;
                 try {

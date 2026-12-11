@@ -1665,17 +1665,33 @@ async def _manage_event_resource(service, actor, identity, binding, name, body):
 
 async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=False):
     fields = {'station', 'provider'} if usage_only else {'station', 'compaction', 'budget', 'provider'}
-    if set(body) - fields:
-        raise ValueError('unexpected backend lookup argument')
-    station_id = body.get('station')
-    if station_id is not None and (not isinstance(station_id, str) or not station_id):
-        raise ValueError('station must be a nonempty station ID')
-    provider = body.get('provider')
-    if provider is not None and (not isinstance(provider, str) or not provider):
-        raise ValueError('provider must be a nonempty provider ID')
-    compaction = event_context.validate_compaction(body.get('compaction', True))
-    if type(body.get('budget', False)) is not bool:
-        raise ValueError('budget must be a boolean')
+    unknown = sorted(set(body) - fields)
+    if unknown:
+        print(f'cointos.service: ignoring unknown backend lookup argument(s) {unknown}', file=sys.stderr)
+    station_id = None
+    raw_station = body.get('station')
+    if isinstance(raw_station, str) and raw_station:
+        station_id = raw_station
+    elif raw_station is not None:
+        print(f'cointos.service: ignoring unusable station={raw_station!r}; using default None', file=sys.stderr)
+    provider = None
+    raw_provider = body.get('provider')
+    if isinstance(raw_provider, str) and raw_provider:
+        provider = raw_provider
+    elif raw_provider is not None:
+        print(f'cointos.service: ignoring unusable provider={raw_provider!r}; using default None', file=sys.stderr)
+    compaction = True
+    if 'compaction' in body and body['compaction'] is not None:
+        if type(body['compaction']) is bool:
+            compaction = body['compaction']
+        else:
+            print(f"cointos.service: ignoring unusable compaction={body['compaction']!r}; using default True", file=sys.stderr)
+    budget = False
+    if 'budget' in body and body['budget'] is not None:
+        if type(body['budget']) is bool:
+            budget = body['budget']
+        else:
+            print(f"cointos.service: ignoring unusable budget={body['budget']!r}; using default False", file=sys.stderr)
     local_id = service.get('config', {}).get('spawn_local_backend')
     action = 'backends?' + urlencode({'observe_local': local_id}) if local_id and provider in (None, 'local') else 'backends'
     backends = await runtime(service, action)
@@ -1685,7 +1701,7 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=
     )
     if provider is not None:
         rows = [row for row in rows if row['provider'] == provider]
-    if not usage_only and not body.get('budget'):
+    if not usage_only and not budget:
         return rows
     try:
         providers = await asyncio.wait_for(
@@ -2391,11 +2407,14 @@ async def _tool(service, actor, name, body):
         return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},
                 'accepted':True,'to':resolved_to,'delivery':'not_confirmed'}
     if name == 'inbox':
-        after = body.get('after', 0)
-        if after is None:
+        raw_after = body.get('after', 0)
+        if raw_after is None:
             after = 0
-        if type(after) is not int or after < 0:
-            raise ValueError('after must be a non-negative integer')
+        elif type(raw_after) is int and raw_after >= 0:
+            after = raw_after
+        else:
+            print(f'cointos.service: ignoring unusable inbox after={raw_after!r}; using default 0', file=sys.stderr)
+            after = 0
         with contextlib.closing(dbs.connect(service['root'])) as db:
             location=disclosure.execution_location(db,identity,actor['execution'] if actor['ephemeral'] else None)
             if actor['ephemeral']:
@@ -4090,7 +4109,7 @@ async def handle(request):
                             after = ev['seq']
                         if not events:
                             after = max(after, high_water)
-                            await response.write(b': keepalive\n\n')
+                            await response.write(('id: ' + str(after) + '\n: keepalive\n\n').encode())
                         else:
                             after = max(after, high_water)
                         await _wait_for_event(service, gen, timeout=15.0)
