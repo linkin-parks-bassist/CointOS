@@ -1,9 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-11T22:35:39+00:00"
+revised_at: "2026-12-11T22:45:07+00:00"
 ---
-
-Qualify and deploy idle checkouts: exact checkpoint replay, durable restore after engine replacement, idle capture and live continuation. Preserve logical expiry, private-cache policy, workers and holds. Coordinate Neon's stopped-engine fixture. [[what/is/required/for/idle/snapshots/and/interruption/recovery.md]] owns acceptance.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 
