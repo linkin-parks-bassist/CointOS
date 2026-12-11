@@ -264,7 +264,7 @@ def prune_scheduler_db(
             if native_excess > 0:
                 native_ids = [
                     row[0] for row in db.execute(
-                        "SELECT id FROM records WHERE kind='native_events' ORDER BY rowid LIMIT ?",
+                        "SELECT id FROM records WHERE kind='native_events' ORDER BY id LIMIT ?",
                         (min(native_excess, batch_limit),),
                     )
                 ]
