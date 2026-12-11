@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T03:15:45+00:00"
+revised_at: "2026-12-11T00:18:36+00:00"
 ---
 
 Run `scripts/test` for the quick suite and `scripts/test-slow` for the slow suite. Extra pytest arguments pass through, for example `scripts/test tests/cointos/test_priorities.py`. `pyproject.toml` sets pytest's default to `-m 'not slow'`, and `.venv/bin/python -m pytest -m '' tests` runs everything.
@@ -14,3 +14,5 @@ The suites cover transaction rollback, replay and conflict, the single-pool weig
 `examples/smoke.py` accepts --root, --endpoint, --model and --location, and checks a marker through a real provider in a tools-disabled private native session. It is assisted native execution, not autonomous-agent or native-GPU scheduling qualification.
 
 Real hosted-provider behavior, GPU preemption throughput, memory pressure and corrupt-cache recovery, prolonged concurrency and tool-side-effect interruption still need qualification. Do not use live CointOS inhabitants, existing Telegram consumers or private/professional workspaces as fixtures.
+
+The external Qwen4 serving repository has a composed CPU test at `serve/tests/test_scheduler_native_integration.py` (commit `845e691`). Run it with `COINTOS_SCHEDULER_PATH` pointing here and a Python containing both projects' dependencies. It uses actual `model.step` backend defaults, `control_socket`, HTTP, serving adapter, `NativeBackend` and GGUF tokenizer; only the engine subprocess is simulated. Require both parameterized cases to pass without skips: nonzero penalties across retained quanta, and visible rejection-to-default recovery without re-prefill or cursor loss. The focused integration/control run passed 14 tests; this does not qualify GPU sampling or model output.
