@@ -4034,13 +4034,18 @@ async def handle(request):
                     prov = eph.get('provider')
                     target_ids = {ident}
                     pid = eph.get('pid')
+                    client = eph.get('client') or 'opencode'
+                    anon_prefix = f'{client}_interactive_'
                     if isinstance(pid, int) and pid > 0:
                         for row in db.execute(
                             "SELECT id FROM objects WHERE kind='ephemera' "
                             "AND json_extract(body, '$.driver')='external' AND json_extract(body, '$.ppid')=?",
                             (pid,),
                         ):
-                            target_ids.add(row['id'])
+                            # Only fold anonymous fallback MCP subprocesses (no explicit session ID)
+                            # into their parent server's inbox; never steal another explicit session's events.
+                            if row['id'].startswith(anon_prefix):
+                                target_ids.add(row['id'])
                     subs = [
                         row for row in (
                             json.loads(r['body']) for r in db.execute(

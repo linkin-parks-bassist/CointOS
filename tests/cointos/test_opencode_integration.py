@@ -136,6 +136,57 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             self.assertIn('cointos', updated['mcp']['servers'])
             self.assertEqual(updated['mcp']['servers']['cointos']['command'][-2:], ['-m', 'cointos.opencode_mcp'])
 
+    def test_external_session_inbox_does_not_steal_sibling_explicit_session_lifecycle_events(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from cointos import job_lifecycle
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = dbs.initialize(Path(tmp) / 'state')
+                tok_file = Path(tmp) / 'sched_token'
+                tok_file.write_text('dummy-token')
+                app = service.application(root, {
+                    'scheduler_url': 'http://127.0.0.1:1',
+                    'scheduler_token_file': str(tok_file),
+                    'poll_seconds': 999,
+                }, 'http://127.0.0.1:4222')
+                svc = app['service']
+                server_pid = 424242
+                sess_a = external_sessions.register(svc, {
+                    'id': 'ses_alpha', 'client': 'opencode', 'directory': tmp,
+                    'locality': 'hosted', 'pid': server_pid,
+                }, lambda *_: 'tok_a')
+                sess_b = external_sessions.register(svc, {
+                    'id': 'ses_beta', 'client': 'opencode', 'directory': tmp,
+                    'locality': 'hosted', 'pid': server_pid + 1, 'ppid': server_pid,
+                }, lambda *_: 'tok_b')
+                with dbs.transaction(root) as db:
+                    child = {
+                        'id': 'event_child_of_beta',
+                        'origin': 'event_child_of_beta',
+                        'parent': '__interactive__',
+                        'parent_job': sess_b['id'],
+                        'state': 'failed',
+                    }
+                    dbs.put(db, 'ephemera', child['id'], child)
+                    job_lifecycle.publish(db, child, 'failed', service.publish_tx, {'reason': 'boom'})
+
+                async with TestClient(TestServer(app)) as client:
+                    headers = {'Authorization': 'Bearer ' + svc['token']}
+                    resp_a = await client.get(f"/external_sessions/{sess_a['id']}/inbox?after=0", headers=headers)
+                    self.assertEqual(resp_a.status, 200)
+                    events_a = await resp_a.json()
+                    self.assertEqual(events_a, [], 'Session A must not receive Session B child lifecycle events')
+
+                    resp_b = await client.get(f"/external_sessions/{sess_b['id']}/inbox?after=0", headers=headers)
+                    self.assertEqual(resp_b.status, 200)
+                    events_b = await resp_b.json()
+                    self.assertEqual(len(events_b), 1)
+                    self.assertEqual(events_b[0]['type'], 'ephemeral.failed')
+                    self.assertEqual(events_b[0]['payload']['job'], 'event_child_of_beta')
+
+        asyncio.run(run())
+
 
     def test_provider_aware_disclosure_allows_copilot_for_work_but_blocks_personal(self):
         from cointos import disclosure
