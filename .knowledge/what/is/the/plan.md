@@ -1,11 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-11T22:45:07+00:00"
+revised_at: "2026-12-11T22:46:17+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
-
-Qualify [queue-age telemetry](how/does/scheduler/telemetry/preserve/queue/age/without/inventing/token/progress.md) at the next authorized scheduler replacement, preserving live sessions and holds. Do not restart services for diagnostics.
 
 Qualify child completion with coherent briefs at the next authorized job episode; see [[why/did/the/luna/children/end/turns/without/completing/their/jobs.md]] for the observed misses and evidence limits.
 

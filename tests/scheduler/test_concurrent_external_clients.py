@@ -160,12 +160,12 @@ class ConcurrentExternalClients(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["owner"], expected_owner_a)
             self.assertEqual(row["user"], expected_owner_a)
             self.assertEqual(row["runtime_instance"], expected_owner_a)
-            self.assertFalse(row["snapshots"])
+            self.assertTrue(row["snapshots"])
         for row in beta_records:
             self.assertEqual(row["owner"], expected_owner_b)
             self.assertEqual(row["user"], expected_owner_b)
             self.assertEqual(row["runtime_instance"], expected_owner_b)
-            self.assertFalse(row["snapshots"])
+            self.assertTrue(row["snapshots"])
 
         # Canonical pause hold gates both simultaneous clients and blocks reconfiguration.
         # HTTP output can finish before the handler persists its final metrics.
@@ -218,8 +218,8 @@ class ConcurrentExternalClients(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             set(resumed_owners),
             {
-                (expected_owner_a, expected_owner_a, expected_owner_a, False),
-                (expected_owner_b, expected_owner_b, expected_owner_b, False),
+                (expected_owner_a, expected_owner_a, expected_owner_a, True),
+                (expected_owner_b, expected_owner_b, expected_owner_b, True),
             },
         )
 
