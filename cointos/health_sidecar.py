@@ -2456,7 +2456,7 @@ Your responsibility after every failure is to persist until the system is repair
 _MAINTENANCE_DEPENDENCIES = {
     'service.unresponsive': {'local-inference': ['inference'], 'halogen': ['inference'],
                              'cointos': ['cointos'], 'cointos-scheduler': ['scheduler']},
-    'pipeline.delivery_stuck': {'cointos': ['cointos']},
+    'pipeline.delivery_stuck': {'cointos': ['cointos', 'scheduler']},
     'pipeline.push_broken': {'cointos': ['cointos', 'scheduler']},
     'pipeline.push_lag': {'cointos': ['cointos', 'scheduler']},
     'pipeline.request_hanging': {'cointos-scheduler': ['scheduler']},
@@ -3056,7 +3056,15 @@ class HealthSidecar:
                 self._wedged_since.pop(target, None)
 
         # 1c. Stuck deliveries, hanging runtime requests, and broken runtime SSE push
-        stuck = check_stuck_deliveries(self.events_db)
+        if self.maintenance_window("pipeline.delivery_stuck", "cointos"):
+            # An approved window may stop or restart the runtime, so delivery
+            # attempts fail with connection errors and rows queue until it returns.
+            # That backlog is expected collateral of the window, not a stuck
+            # pipeline; start a fresh observation clock once the window ends.
+            self._stuck_delivery_since.clear()
+            stuck = []
+        else:
+            stuck = check_stuck_deliveries(self.events_db)
         stuck_ids = {d["id"] for d in stuck}
         for old_id in list(self._stuck_delivery_since):
             if old_id not in stuck_ids:

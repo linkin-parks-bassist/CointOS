@@ -183,6 +183,43 @@ class HealthSidecarTests(unittest.TestCase):
                 self.assertIsNone(sidecar._push_lag_since)
                 self.assertIsNone(sidecar._push_exhausted_since)
 
+    def test_approved_window_suppresses_stuck_deliveries_and_restarts_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(
+                state_dir=Path(tmp),
+                scheduler_config=Path(tmp) / 'missing-scheduler.json',
+                cointos_config=Path(tmp) / 'missing-cointos.json',
+                cooldown_seconds=0.0,
+                dry_run=True,
+            )
+            row = {'id': 'delivery_1', 'event': 'evt_1', 'target': '__interactive__',
+                   'status': 'pending', 'error': '<urlopen error [Errno 111] Connection refused>'}
+            sidecar._stuck_delivery_since['delivery_1'] = time.time() - 600
+            self.window.return_value = {'targets': ['scheduler'], 'reason': 'kernel tests'}
+            with patch.object(sidecar, '_launch_neon') as launch, \
+                 patch.object(health_sidecar, 'probe_http', return_value=(True, 'HTTP 200')), \
+                 patch.object(health_sidecar, 'flex_events_pipeline', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
+                 patch.object(health_sidecar, 'find_process_state', return_value=[]), \
+                 patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[row]), \
+                 patch.object(health_sidecar, 'check_hanging_requests', return_value=[]), \
+                 patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
+                 patch.object(health_sidecar, 'check_push_lag', return_value=None), \
+                 patch.object(health_sidecar, 'check_stalled_inference', return_value=[]), \
+                 patch.object(health_sidecar, 'read_meminfo', return_value={}), \
+                 patch.object(health_sidecar, 'check_kv_cache_misses', return_value=(0, [])):
+                # A runtime outage inside the approved window queues delivery retries;
+                # the accumulated clock is discarded instead of alerting mid-window.
+                self.assertEqual(sidecar.run_probes(), [])
+                self.assertEqual(sidecar._stuck_delivery_since, {})
+                launch.assert_not_called()
+                # Once the window ends the same row starts a fresh 3-minute clock,
+                # so the pre-window backlog cannot alert immediately.
+                self.window.return_value = None
+                self.assertEqual(sidecar.run_probes(), [])
+                self.assertGreater(sidecar._stuck_delivery_since['delivery_1'], time.time() - 10)
+                launch.assert_not_called()
+
     def setUp(self):
         windows = patch('cointos.health_guardian.read_window', return_value=None)
         self.window = windows.start()
