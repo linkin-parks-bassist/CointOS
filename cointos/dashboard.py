@@ -483,6 +483,7 @@ _HTML = """<!DOCTYPE html>
   --r:10px;
   --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,"SFMono-Regular","JetBrains Mono",Menlo,Consolas,monospace;
+  --prefill:#eab308; --prefill-text:#ca8a04; --prefill-bg:rgba(234,179,8,.12);
 }
 *{box-sizing:border-box;}
 [hidden] { display: none !important; }
@@ -558,6 +559,7 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .state.fault{color:var(--fault);}
 .state.idle{color:var(--ink-2);}
 .state.done{color:var(--ink-3);font-weight:500;}
+.state.prefill{color:var(--prefill-text);}
 
 /* Attention */
 
@@ -568,27 +570,25 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .stream-state{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-3);width:150px;justify-content:flex-end;}
 .stream-state.ok{color:var(--live);}
 .stream-state.err{color:var(--warn);}
-.big-row{display:flex;align-items:baseline;gap:24px;flex-wrap:nowrap;}
+.big-row{display:flex;align-items:baseline;gap:28px;flex-wrap:nowrap;}
 .big{display:flex;align-items:baseline;gap:8px;font-size:36px;line-height:42px;font-weight:720;letter-spacing:-.03em;color:var(--ink-3);}
 .big.live{color:var(--live);}
-.big.pf{font-size:26px;line-height:42px;}
-.big.pf.live{color:var(--warn);}
+.big.pf.live{color:var(--prefill-text);}
 .big-num{display:inline-block;min-width:4.2ch;}
 .big .unit{font-size:15px;font-weight:550;letter-spacing:0;color:var(--ink-3);}
-.big.pf .unit{font-size:13.5px;}
 .eng-sub{color:var(--ink-2);line-height:20px;}
 .spark-box{display:flex;flex-direction:column;min-height:0;}
 .spark-wrap{position:relative;flex:1;min-height:0;}
 .spark{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:visible;}
 .spark-area{fill:var(--live-bg);}
-.spark-line{fill:none;stroke:var(--live);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
-.spark-pf-area{fill:rgba(180,83,9,.10);}
-.spark-pf-line{fill:none;stroke:var(--warn);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
+.spark-line{fill:none;stroke:var(--live);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;}
+.spark-pf-area{fill:var(--prefill-bg);}
+.spark-pf-line{fill:none;stroke:var(--prefill);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;}
 .spark-base{stroke:var(--line-2);stroke-width:1;}
 .spark-cap{height:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--ink-3);}
 .legend-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle;}
 .legend-dot.dec{background:var(--live);}
-.legend-dot.pf{background:var(--warn);}
+.legend-dot.pf{background:var(--prefill);}
 .eng-side{border-left:1px solid var(--line);background:var(--sunk);padding:16px 20px;display:flex;flex-direction:column;gap:12px;min-width:0;}
 .gauge-top{height:18px;display:flex;align-items:center;justify-content:space-between;gap:10px;}
 .gauge-k{font-size:12.5px;color:var(--ink-3);flex:none;}
@@ -739,10 +739,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         <div class="spark-wrap">
           <svg class="spark" viewBox="0 0 600 76" preserveAspectRatio="none" aria-hidden="true">
             <line class="spark-base" x1="0" y1="75.5" x2="600" y2="75.5" vector-effect="non-scaling-stroke"></line>
-            <path id="spark-pf-area" class="spark-pf-area" d=""></path>
-            <path id="spark-pf-line" class="spark-pf-line" d="" vector-effect="non-scaling-stroke"></path>
             <path id="spark-area" class="spark-area" d=""></path>
+            <path id="spark-pf-area" class="spark-pf-area" d=""></path>
             <path id="spark-line" class="spark-line" d="" vector-effect="non-scaling-stroke"></path>
+            <path id="spark-pf-line" class="spark-pf-line" d="" vector-effect="non-scaling-stroke"></path>
           </svg>
         </div>
         <div class="spark-cap"><span id="spark-cap" class="t">Throughput, last 2 min</span><span>now</span></div>
@@ -1044,11 +1044,11 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
      display runs DELAY seconds behind the clock so the buckets it shows are complete, and chart
      points sit at fixed times, so the drawn history slides without changing shape. Animation runs
      only while there is movement to draw. */
-  /* TAU sets how fast the curve follows. SPREAD_MAX=2.0 spreads each chunk's tokens across the actual
-     interval that produced them (up to 2s), eliminating chunk-arrival sawtooth while staying responsive. */
-  const TAU = 2, STEP = 0.25, SPREAD_MAX = 2.0, DELAY = 0.35;
+  /* TAU sets how fast the curve follows. DELAY > SPREAD_MAX keeps the displayed right edge strictly causal
+     (chunks never rewrite already-drawn buckets or dip-and-snap between arrivals). */
+  const TAU = 2, STEP = 0.25, SPREAD_MAX = 1.0, DELAY = 1.1;
   function makeChannel(minScale) {
-    return { prev: {}, lanes: {}, total: null, lastNonzero: null, scale: minScale, minScale: minScale };
+    return { prev: {}, lanes: {}, total: null, lastNonzero: null, scale: minScale, minScale: minScale, lastDrawAt: null };
   }
   const live = {
     tau: 3, offset: 0, resync: true, connected: false, known: false,
@@ -1127,9 +1127,12 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       pts.push([now, total]);
       for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
     }
-    /* Active scaling: rise immediately on new peaks, relax smoothly downward as old peaks leave the 2 min window. */
-    const targetScale = Math.max(ch.minScale, niceCeil(peak * 1.12));
-    ch.scale = targetScale >= ch.scale ? targetScale : ch.scale + (targetScale - ch.scale) * 0.08;
+    /* Smooth continuous active scaling (no discrete step jumps): glides smoothly both up and down. */
+    const dt = ch.lastDrawAt === null ? 0.016 : Math.min(0.25, Math.max(0.001, now - ch.lastDrawAt));
+    ch.lastDrawAt = now;
+    const targetScale = Math.max(ch.minScale, peak * 1.15);
+    const alpha = 1 - Math.exp(-dt / 0.35);
+    ch.scale += (targetScale - ch.scale) * alpha;
     const scale = ch.scale;
     if (pts.length < 2 || peak < 0.01) {
       lineEl.setAttribute('d', '');
@@ -1321,7 +1324,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (p === 'complete') return { label: 'Complete', tone: 'done', hollow: true };
     if (p === 'failed') return { label: 'Failed', tone: 'fault' };
     if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, rate: inst };
-    if (lp === 'prefill') return { label: 'Prefilling', tone: 'warn', pulse: true, pfRate: inst, detail: prefillSummary(x) };
+    if (lp === 'prefill') return { label: 'Prefilling', tone: 'prefill', pulse: true, pfRate: inst, detail: prefillSummary(x) };
     if (lp === 'queued') return { label: 'Waiting for GPU', tone: 'live' };
     if (p === 'running' || lp === 'active' || (s.activity && s.activity.busy)) return { label: 'Running', tone: 'live', pulse: true };
     if (p === 'queued') return { label: 'Queued', tone: 'live' };
