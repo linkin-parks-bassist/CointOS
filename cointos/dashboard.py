@@ -1035,20 +1035,20 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return cell(model, provider || (locality === 'local' ? 'this machine' : ''));
   }
 
-  /* ---------- live decode throughput ----------
-     The scheduler pushes, as tokens arrive (at most every 100 ms), each instance's time-decayed
-     token count. Each push becomes the tokens generated since the previous one, spread evenly over
-     the interval that produced them into fixed buckets of wall-clock time. An exponential moving
-     average over those buckets, with the page's own time constant TAU, is the rate: a continuous curve with no
-     sawtooth from tokens arriving in bursts, falling towards zero whenever nothing decodes. The
-     display runs DELAY seconds behind the clock so the buckets it shows are complete, and chart
-     points sit at fixed times, so the drawn history slides without changing shape. Animation runs
-     only while there is movement to draw. */
-  /* TAU=3 matches the scheduler EMA; SPREAD_MAX=5 spreads even slow multi-second prefill chunks
-     evenly across their full actual interval [p.at, x.at] so steady chunks never create Bart-Simpson teeth. */
-  const TAU = 3, STEP = 0.25, SPREAD_MAX = 5.0, DELAY = 1.6;
+  /* ---------- live decode & prefill throughput ----------
+     Strictly causal 60fps exponential moving average per channel (decode + prefill).
+     Each pushed chunk establishes an instantaneous rate n / gap over its actual duration;
+     the EMA glides smoothly toward that rate while chunks keep arriving within their cadence,
+     and decays smoothly to zero once the channel goes idle. Plotted history is immutable, so
+     the graph never rewrites past points, never forms chunk-rate teeth, and never dips toward
+     zero only to snap back up. */
+  const TAU = 2.0, STEP = 0.25;
   function makeChannel(minScale) {
-    return { prev: {}, lanes: {}, total: null, lastNonzero: null, scale: minScale, minScale: minScale, lastDrawAt: null };
+    return {
+      prev: {}, lanes: {}, ema: 0, target: 0, lastAt: 0, cadence: 1.0,
+      history: [], lastSampleAt: null, lastDrawAt: null, lastNonzero: null,
+      scale: minScale, minScale: minScale,
+    };
   }
   const live = {
     tau: 3, offset: 0, resync: true, connected: false, known: false,
@@ -1061,94 +1061,70 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   let rafId = 0;
   let stream = null;
 
-  /* A series holds acc, the decayed token count at the start of bucket b0, and the tokens that fell in each later bucket. */
-  function series(t, acc) {
-    const b0 = Math.floor(t / STEP);
-    return { b0: b0, acc: acc * Math.exp((t - b0 * STEP) / TAU), tok: [] };
-  }
-  function stepDecay() {
-    const d = Math.exp(-STEP / TAU);
-    return [d, TAU / STEP * (1 - d)];
-  }
-  function spread(s, n, t0, t1) {
-    t0 = Math.max(t0, s.b0 * STEP);
-    if (!(n > 0) || t1 < t0) return;
-    const put = (b, x) => {
-      const i = b - s.b0;
-      while (s.tok.length <= i) s.tok.push(0);
-      s.tok[i] += x;
-    };
-    if (t1 - t0 < 1e-6) { put(Math.floor(t1 / STEP), n); return; }
-    for (let b = Math.floor(t0 / STEP); b * STEP < t1; b++) {
-      const lo = Math.max(t0, b * STEP), hi = Math.min(t1, (b + 1) * STEP);
-      if (hi > lo) put(b, n * (hi - lo) / (t1 - t0));
-    }
-  }
-  function trim(s, from) {
-    const target = Math.floor(from / STEP);
-    if (target <= s.b0) return;
-    const [d, k] = stepDecay();
-    while (s.b0 < target && s.tok.length) { s.acc = s.acc * d + s.tok.shift() * k; s.b0++; }
-    if (s.b0 < target) { s.acc *= Math.pow(d, target - s.b0); s.b0 = target; }
-  }
-  /* The rate at time t: the average walked bucket by bucket from the series start, then through part of t's bucket. */
-  function rateAt(s, t) {
-    if (!s || t < s.b0 * STEP) return 0;
-    const [d, k] = stepDecay();
-    const end = Math.floor(t / STEP);
-    let acc = s.acc;
-    for (let b = s.b0; b < end; b++) acc = acc * d + (s.tok[b - s.b0] || 0) * k;
-    const part = Math.exp(-(t - end * STEP) / TAU);
-    return (acc * part + (s.tok[end - s.b0] || 0) / STEP * TAU * (1 - part)) / TAU;
-  }
   function displayNow() {
-    return Date.now() / 1000 - live.offset - DELAY;
+    return Date.now() / 1000 - live.offset;
   }
-  function niceCeil(v) {
-    for (const s of [10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000]) if (v <= s) return s;
-    return Math.ceil(v / 1000) * 1000;
-  }
-  function drawChannelSpark(ch, lineEl, areaEl, now) {
-    const w = 600, h = 76, top = 6, left = now - WINDOW_SECONDS;
-    const total = rateAt(ch.total, now);
-    if (total >= 0.05) ch.lastNonzero = now;
-    const pts = [];
-    let peak = 0;
-    const s = ch.total;
-    if (s) {
-      trim(s, left - STEP);
-      const [d, k] = stepDecay();
-      const end = Math.floor(now / STEP);
-      let acc = s.acc;
-      for (let b = s.b0; b <= end; b++) {
-        if ((b + 1) * STEP >= left) pts.push([b * STEP, acc / TAU]);
-        acc = acc * d + (s.tok[b - s.b0] || 0) * k;
-      }
-      pts.push([now, total]);
-      for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
-    }
-    /* Smooth continuous active scaling (no discrete step jumps): glides smoothly both up and down. */
+  function advanceChannel(ch, now) {
     const dt = ch.lastDrawAt === null ? 0.016 : Math.min(0.25, Math.max(0.001, now - ch.lastDrawAt));
     ch.lastDrawAt = now;
+    /* Only drop target to 0 once a channel is genuinely idle (past its measured chunk cadence + margin). */
+    const holdWindow = Math.max(1.5, Math.min(8.0, ch.cadence * 1.8 + 0.6));
+    let totalTarget = 0;
+    for (const [id, lane] of Object.entries(ch.lanes)) {
+      const laneHold = Math.max(1.5, Math.min(8.0, lane.cadence * 1.8 + 0.6));
+      const laneTarget = (now - lane.lastAt <= laneHold) ? lane.target : 0;
+      const alpha = 1 - Math.exp(-dt / TAU);
+      lane.ema += (laneTarget - lane.ema) * alpha;
+      if (lane.ema < 0.001 && laneTarget === 0 && !ch.prev[id]) {
+        delete ch.lanes[id];
+      } else {
+        totalTarget += laneTarget;
+      }
+    }
+    const chTarget = (now - ch.lastAt <= holdWindow) ? totalTarget : 0;
+    const alpha = 1 - Math.exp(-dt / TAU);
+    ch.ema += (chTarget - ch.ema) * alpha;
+    if (ch.ema < 0.001 && chTarget === 0) ch.ema = 0;
+    if (ch.ema >= 0.05) ch.lastNonzero = now;
+
+    /* Append immutable history samples at STEP cadence. */
+    if (ch.lastSampleAt === null) {
+      ch.lastSampleAt = now;
+      ch.history.push([now, ch.ema]);
+    } else if (now - ch.lastSampleAt >= STEP) {
+      const steps = Math.min(20, Math.floor((now - ch.lastSampleAt) / STEP));
+      for (let i = 1; i <= steps; i++) {
+        ch.history.push([ch.lastSampleAt + i * STEP, ch.ema]);
+      }
+      ch.lastSampleAt += steps * STEP;
+    }
+    const cutoff = now - WINDOW_SECONDS - 1;
+    while (ch.history.length > 2 && ch.history[1][0] < cutoff) ch.history.shift();
+    return dt;
+  }
+  function drawChannelSpark(ch, lineEl, areaEl, now) {
+    const dt = advanceChannel(ch, now);
+    const w = 600, h = 76, top = 6, left = now - WINDOW_SECONDS;
+    const pts = ch.history.slice();
+    pts.push([now, ch.ema]);
+    let peak = 0;
+    for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
+    /* Smooth continuous active scaling (no discrete step jumps). */
     const targetScale = Math.max(ch.minScale, peak * 1.15);
-    const alpha = 1 - Math.exp(-dt / 0.35);
-    ch.scale += (targetScale - ch.scale) * alpha;
+    const sAlpha = 1 - Math.exp(-dt / 0.35);
+    ch.scale += (targetScale - ch.scale) * sAlpha;
     const scale = ch.scale;
     if (pts.length < 2 || peak < 0.01) {
       lineEl.setAttribute('d', '');
       areaEl.setAttribute('d', '');
     } else {
-      const xs = pts.map((p) => ((p[0] - left) / WINDOW_SECONDS * w).toFixed(2));
+      const xs = pts.map((p) => (Math.max(0, (p[0] - left) / WINDOW_SECONDS) * w).toFixed(2));
       const xy = pts.map((p, i) => xs[i] + ',' + (h - Math.min(1, p[1] / scale) * (h - top)).toFixed(2));
       const dPath = 'M' + xy.join(' L');
       lineEl.setAttribute('d', dPath);
       areaEl.setAttribute('d', dPath + ' L' + xs[xs.length - 1] + ',' + h + ' L' + xs[0] + ',' + h + ' Z');
     }
-    for (const id in ch.lanes) {
-      trim(ch.lanes[id], now - 1);
-      if (!ch.prev[id] && rateAt(ch.lanes[id], now) < 0.001) delete ch.lanes[id];
-    }
-    return { total, peak };
+    return { total: ch.ema, peak };
   }
   function fmtPfProgress(id, fallback) {
     const p = live.prefillProg[id];
@@ -1170,12 +1146,14 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('pf-tps').className = 'big pf' + (pf.total >= 0.05 ? ' live' : '');
 
     for (const n of rateEls) {
-      const r = rateAt(live.decode.lanes[n.dataset.rate], now);
+      const lane = live.decode.lanes[n.dataset.rate];
+      const r = lane ? lane.ema : 0;
       n.textContent = r >= 0.05 ? fmtRate(r) : (n.dataset.idle || '');
     }
     for (const n of pfRateEls) {
       const id = n.dataset.pfRate;
-      const r = rateAt(live.prefill.lanes[id], now);
+      const lane = live.prefill.lanes[id];
+      const r = lane ? lane.ema : 0;
       const prog = fmtPfProgress(id, n.dataset.pfFallback || '');
       const parts = [];
       if (prog) parts.push(prog);
@@ -1194,7 +1172,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     );
   }
   function channelActive(ch, now) {
-    return rateAt(ch.total, now) >= 0.005 || (ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1);
+    return ch.ema >= 0.005 || (ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1);
   }
   function frame() {
     rafId = 0;
@@ -1215,25 +1193,36 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       if (x && isNum(x.tokens) && isNum(x.at) && x.tokens >= 0) seen[id] = { tokens: x.tokens, at: x.at };
     }
     if (resync) {
-      const scale = TAU / live.tau;
-      let acc = 0;
-      for (const id in seen) {
-        acc += seen[id].tokens * scale * Math.exp(-Math.max(0, now - seen[id].at) / live.tau);
-        ch.lanes[id] = series(seen[id].at, seen[id].tokens * scale);
+      let totalRate = 0;
+      for (const [id, x] of Object.entries(seen)) {
+        const rate = x.tokens * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau;
+        ch.lanes[id] = { ema: rate, target: rate, lastAt: x.at, cadence: 1.0 };
+        totalRate += rate;
+        if (x.at > ch.lastAt) ch.lastAt = x.at;
       }
-      if (!ch.total) ch.total = series(now, acc);
-      else spread(ch.total, acc - rateAt(ch.total, now) * TAU, now - SPREAD_MAX, now);
+      if (ch.history.length === 0) ch.ema = totalRate;
     } else {
       for (const [id, x] of Object.entries(seen)) {
         const p = ch.prev[id];
-        const gap = p ? x.at - p.at : SPREAD_MAX;
+        if (!p) {
+          const rate = x.tokens / live.tau;
+          const prevLane = ch.lanes[id];
+          ch.lanes[id] = { ema: prevLane ? prevLane.ema : 0, target: rate, lastAt: x.at, cadence: 1.0 };
+          if (x.at > ch.lastAt) ch.lastAt = x.at;
+          continue;
+        }
+        const gap = x.at - p.at;
         if (gap <= 0) continue;
-        const n = p ? x.tokens - p.tokens * Math.exp(-gap / live.tau) : x.tokens;
-        const t0 = x.at - Math.min(gap, SPREAD_MAX);
-        if (!ch.lanes[id]) ch.lanes[id] = series(t0, 0);
-        if (!ch.total) ch.total = series(t0, 0);
-        spread(ch.lanes[id], n, t0, x.at);
-        spread(ch.total, n, t0, x.at);
+        const n = Math.max(0, x.tokens - p.tokens * Math.exp(-gap / live.tau));
+        if (n <= 0) continue;
+        const rate = n / gap;
+        const lane = ch.lanes[id] || { ema: 0, target: rate, lastAt: x.at, cadence: gap };
+        lane.target = rate;
+        lane.lastAt = x.at;
+        lane.cadence = lane.cadence * 0.6 + Math.min(gap, 6.0) * 0.4;
+        ch.lanes[id] = lane;
+        ch.cadence = ch.cadence * 0.6 + Math.min(gap, 6.0) * 0.4;
+        if (x.at > ch.lastAt) ch.lastAt = x.at;
       }
     }
     ch.prev = seen;
@@ -1243,6 +1232,14 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const resync = live.resync;
     ingestChannel(live.decode, d.instances, d.now, resync);
     ingestChannel(live.prefill, d.prefill, d.now, resync);
+    /* When decode starts for an owner, immediately drop its prefill target so prefill decays smoothly. */
+    for (const [id, x] of Object.entries(d.instances || {})) {
+      const pfLane = live.prefill.lanes[id];
+      if (pfLane && x && isNum(x.at) && x.at > pfLane.lastAt) {
+        pfLane.target = 0;
+        pfLane.lastAt = 0;
+      }
+    }
     const nextProg = {};
     for (const [id, x] of Object.entries(d.prefill || {})) {
       if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {
