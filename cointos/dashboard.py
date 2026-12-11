@@ -1198,6 +1198,11 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const lp = livePhase(x);
     const p = s.actual_phase || 'unknown';
     if (s.exhausted) return { label: 'Exhausted', tone: 'fault' };
+    if (p === 'paused') return { label: 'Paused', tone: 'warn', hollow: true };
+    if (p === 'stopped') return { label: 'Stopped', tone: 'done', hollow: true };
+    if (p === 'deleted') return { label: 'Deleted', tone: 'done', hollow: true };
+    if (p === 'complete') return { label: 'Complete', tone: 'done', hollow: true };
+    if (p === 'failed') return { label: 'Failed', tone: 'fault' };
     if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, rate: inst };
     if (lp === 'prefill') return { label: 'Prefilling', tone: 'live', pulse: true, detail: isNum(x.prompt_tokens) ? fmtCompact(x.prompt_tokens) + ' token prompt' : '' };
     if (lp === 'queued') return { label: 'Waiting for GPU', tone: 'live' };
@@ -1206,12 +1211,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (p === 'idle') return { label: 'Idle', tone: 'idle', hollow: true };
     if (p === 'active') return { label: 'Open', tone: 'idle' };
     if (p === 'creating') return { label: 'Starting', tone: 'idle' };
-    if (p === 'paused') return { label: 'Paused', tone: 'warn', hollow: true };
     if (p === 'interrupted') return { label: 'Interrupted', tone: 'warn' };
-    if (p === 'complete') return { label: 'Complete', tone: 'done', hollow: true };
-    if (p === 'stopped') return { label: 'Stopped', tone: 'done', hollow: true };
-    if (p === 'deleted') return { label: 'Deleted', tone: 'done', hollow: true };
-    if (p === 'failed') return { label: 'Failed', tone: 'fault' };
     return { label: p === 'unknown' ? 'Unknown' : p, tone: 'warn' };
   }
   function stateEl(st) {

@@ -103,12 +103,15 @@ def progress(service,job,result):
 def snapshot(service):
     jobs=[]
     by_owner={}
+    paused_owners=service.get('paused_owners') or ()
     for pool in service.get('pools',{}).values():
         for job in pool.values():
             if job.get('request_metrics') is not None:
                 continue  # Request observations also cover direct upstream-scheduler forwarding.
             owner=job.get('owner')
             if not isinstance(owner,str) or not owner:continue
+            if job.get('paused') or owner in paused_owners:
+                continue
             state=job.get('native') if isinstance(job.get('native'),dict) else {}
             native=job.get('native_metrics') if isinstance(job.get('native_metrics'),dict) else {}
             prompt_tokens=len(state['prompt']) if isinstance(state.get('prompt'),list) else 0
@@ -131,6 +134,8 @@ def snapshot(service):
             jobs.append(item)
             by_owner.setdefault(owner,[]).append(item)
     for metric in service.get('request_metrics', {}).values():
+        if metric.get('instance') in paused_owners:
+            continue
         live = metric['live']
         phase = live['phase']
         decode_seconds = _num(metric.get('native_decode_seconds'))

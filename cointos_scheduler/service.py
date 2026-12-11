@@ -523,6 +523,41 @@ def arm_wait(service, db, instance, after_requests):
             instance['wait_after_requests']=after_requests
 
 
+def _sync_open_inference_state(db, ident, target_state, from_states):
+    """Atomically align open inference records with their owning instance's control state."""
+    now = time.time()
+    for record in store.open_inference_for_instance(db, ident, states=from_states):
+        record['state'] = target_state
+        if target_state == 'paused':
+            record['paused_at'] = now
+        elif target_state == 'running':
+            record.pop('paused_at', None)
+        elif target_state == 'cancelled':
+            record['cancelled_at'] = now
+            record.pop('paused_at', None)
+        store.put(db, 'inference', record['id'], record)
+
+
+def _reconcile_stale_inference_states(root):
+    """On startup, align any open inference records whose owning instance is paused or terminal."""
+    with store.transaction(root) as db:
+        for state in ('running', 'paused', 'uncertain'):
+            for record in store.inference_by_state(db, state):
+                owner = record.get('instance')
+                if not owner:
+                    continue
+                inst = store.get(db, 'instances', owner)
+                if inst is None or inst.get('state') in ('stopped', 'deleted', 'complete', 'failed', 'exhausted') or inst.get('exhausted'):
+                    record['state'] = 'cancelled'
+                    record['cancelled_at'] = time.time()
+                    record.pop('paused_at', None)
+                    store.put(db, 'inference', record['id'], record)
+                elif inst.get('state') == 'paused' and state == 'running':
+                    record['state'] = 'paused'
+                    record['paused_at'] = time.time()
+                    store.put(db, 'inference', record['id'], record)
+
+
 async def control(service, ident, action, command_id=None, authority=None, sequence=None, result=None, after_requests=None):
     lock=service.setdefault('control_locks',{}).setdefault(ident,asyncio.Lock())
     async with lock:
@@ -589,8 +624,10 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                         request.update(state='cancelled', cancelled_from=request['state'], cancelled_by_completion=True)
                         store.put(db, 'requests', request['id'], request)
                         store.emit(db, ident, 'request.cancelled', {'id': request['id'], 'reason': 'explicit-completion'})
+                _sync_open_inference_state(db, ident, 'cancelled', ('running', 'paused', 'uncertain'))
             elif action == 'pause':
                 instance['state'] = 'paused'
+                _sync_open_inference_state(db, ident, 'paused', ('running',))
             elif action == 'resume':
                 instance.pop('inference_blocked', None)
                 instance.pop('worker_recovery', None)
@@ -602,6 +639,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                     instance['generation'] += 1
                     instance.pop('retire_pending', None)
                     service.get('retire_backoff', {}).pop(ident, None)
+                    _sync_open_inference_state(db, ident, 'running', ('paused',))
                 for request in store.instance_requests(db, ident, states=('interrupted','failed','cancelled')):
                     if not release_exhaustion_hold and request['instance'] == ident and (request['state'] in ('interrupted', 'failed') or
                         (request['state']=='cancelled' and request.get('cancelled_by_stop'))):
@@ -626,6 +664,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                         request['state'] = 'cancelled'
                         store.put(db, 'requests', request['id'], request)
                         store.emit(db,ident,'request.cancelled',{'id':request['id'],'reason':action})
+                _sync_open_inference_state(db, ident, 'cancelled', ('running', 'paused', 'uncertain'))
             else:
                 raise ValueError('unknown instance action')
             if action == 'resume' and after_requests is not None:
@@ -639,6 +678,21 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                 store.emit(db, ident, 'instance.' + action, {'id': ident, **({'result': result} if action == 'complete' else {})})
             if authority:store.put(db,'control_versions',order_key,{'sequence':sequence})
             if command_id:store.put(db,'commands',command_id,{**command,'state':'applying'})
+    paused_owners = service.setdefault('paused_owners', set())
+    if action in ('pause', 'stop', 'delete', 'complete'):
+        paused_owners.add(ident)
+        for pool in service.get('pools', {}).values():
+            for job in pool.values():
+                if job.get('owner') == ident:
+                    job['paused'] = True
+    elif action == 'resume':
+        paused_owners.discard(ident)
+        for pool in service.get('pools', {}).values():
+            for job in pool.values():
+                if job.get('owner') == ident:
+                    job['paused'] = False
+        for wake in service.get('pool_wakes', {}).values():
+            wake.set()
     if action in ('stop', 'delete', 'complete') and instance.get('server_url') and privacy.diagnostics(instance):
         password_file = service['root'] / 'instances' / ident / 'password'
         if password_file.exists():
@@ -2213,6 +2267,7 @@ def scheduling_tier(service, instance):
 
 def application(root, config, url):
     root = store.initialize(root)
+    _reconcile_stale_inference_states(root)
     migrate_local_only(root)
     migrate_priority_field(root)
     config = {'poll_seconds': 0.1, 'slice_seconds': 1.0, 'max_concurrent_local': 4, **config}

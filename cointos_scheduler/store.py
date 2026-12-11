@@ -41,6 +41,9 @@ def initialize(root):
             OR json_extract(body,'$.pid') IS NOT NULL
             OR json_extract(body,'$.retire_pending') IS NOT NULL
           );
+        CREATE INDEX IF NOT EXISTS inference_open_by_instance ON records(
+          json_extract(body,'$.instance'),json_extract(body,'$.state'))
+          WHERE kind='inference' AND json_extract(body,'$.state') IN ('running','paused','uncertain');
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
           kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS events_owner ON events(owner,seq);
@@ -154,6 +157,21 @@ def inference_by_state(db, state):
     rows = db.execute(
         "SELECT body FROM records WHERE kind='inference' AND json_extract(body, '$.state')=? ORDER BY rowid",
         (state,),
+    )
+    return [json.loads(row['body']) for row in rows]
+
+
+def open_inference_for_instance(db, ident, states=('running', 'paused', 'uncertain')):
+    """Read open inference records for one instance via the partial index."""
+    states = tuple(states)
+    if not states:
+        return []
+    placeholders = ','.join('?' for _ in states)
+    rows = db.execute(
+        f"SELECT body FROM records WHERE kind='inference' "
+        f"AND json_extract(body, '$.instance')=? "
+        f"AND json_extract(body, '$.state') IN ({placeholders})",
+        (ident, *states),
     )
     return [json.loads(row['body']) for row in rows]
 

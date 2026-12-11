@@ -531,6 +531,66 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
         with self.assertRaises(ValueError):
             sched_model.validate({'mode': 'bogus', 'location': 'local', 'model': 'm1'})
 
+    async def test_pause_stop_resume_atomically_align_inference_state_and_telemetry(self):
+        from cointos_scheduler import inference_control
+        provider = web.Application()
+        pr, pu = await start(provider)
+        self.addAsyncCleanup(pr.cleanup)
+        app, _, _ = await self.start_runtime(pu, location='local')
+        svc = app['service']
+        self._create_instance(app)
+
+        # Seed an open running inference record + live decoding pool job + request_metrics entry.
+        with store.transaction(svc['root']) as db:
+            store.put(db, 'inference', 'inf_1', {'id': 'inf_1', 'instance': 'agent1', 'state': 'running'})
+        svc['pools'].setdefault('local', {})['inf_1'] = {
+            'id': 'inf_1', 'owner': 'agent1', 'paused': False,
+            'native': {'prompt': [1, 2, 3], 'generated': [10, 11], 'decode_seconds': 0.5},
+        }
+        svc.setdefault('request_metrics', {})['inf_req'] = {
+            'instance': 'agent1',
+            'live': {'phase': 'decode', 'prompt_tokens': 100, 'generated_tokens': 20, 'prefill_tokens': 100, 'cache_tokens': 0},
+        }
+
+        # Before pause: telemetry reports 1 running/decoding request.
+        before = inference_control.snapshot(svc)
+        self.assertEqual(before['generation']['running'], 2)
+        self.assertEqual(before['instances']['agent1']['decoding'], 2)
+
+        # 1. Pause atomically transitions inference record to 'paused' and removes it from live running/decoding telemetry.
+        await service.control(svc, 'agent1', 'pause', 'cmd-pause-1')
+        with contextlib.closing(store.connect(svc['root'])) as db:
+            self.assertEqual(store.require(db, 'instances', 'agent1')['state'], 'paused')
+            self.assertEqual(store.require(db, 'inference', 'inf_1')['state'], 'paused')
+        during_pause = inference_control.snapshot(svc)
+        self.assertEqual(during_pause['generation']['running'], 0)
+        self.assertEqual(during_pause['requests'], [])
+        self.assertNotIn('agent1', during_pause['instances'])
+
+        # 2. Resume atomically restores inference record to 'running' and re-exposes the live job.
+        await service.control(svc, 'agent1', 'resume', 'cmd-resume-1')
+        with contextlib.closing(store.connect(svc['root'])) as db:
+            self.assertEqual(store.require(db, 'inference', 'inf_1')['state'], 'running')
+        after_resume = inference_control.snapshot(svc)
+        self.assertEqual(after_resume['generation']['running'], 2)
+
+        # 3. Stop atomically cancels open inference records and clears telemetry.
+        await service.control(svc, 'agent1', 'stop', 'cmd-stop-1')
+        with contextlib.closing(store.connect(svc['root'])) as db:
+            self.assertEqual(store.require(db, 'inference', 'inf_1')['state'], 'cancelled')
+        after_stop = inference_control.snapshot(svc)
+        self.assertEqual(after_stop['generation']['running'], 0)
+
+        # 4. Startup reconciliation repairs pre-existing stale running inference records.
+        with store.transaction(svc['root']) as db:
+            inst = store.require(db, 'instances', 'agent1')
+            inst['state'] = 'paused'
+            store.put(db, 'instances', 'agent1', inst)
+            store.put(db, 'inference', 'inf_stale', {'id': 'inf_stale', 'instance': 'agent1', 'state': 'running'})
+        service._reconcile_stale_inference_states(svc['root'])
+        with contextlib.closing(store.connect(svc['root'])) as db:
+            self.assertEqual(store.require(db, 'inference', 'inf_stale')['state'], 'paused')
+
     async def test_repeated_non_transient_refusal_escalates_to_400_and_emits_lifecycle_error(self):
         async def upstream(request):
             await request.json()
