@@ -70,6 +70,14 @@ def _payload(metric, raw, elapsed):
         return True
 
     live = metric['live']
+    choices = message.get('choices')
+    streaming = isinstance(choices, list) and any(
+        isinstance(c, dict) and isinstance(c.get('delta'), dict)
+        and c.get('finish_reason') is None for c in choices)
+    stream_id = message.get('id')
+    if streaming and isinstance(stream_id, str) and stream_id != metric.get('_timing_stream_id'):
+        metric['_timing_stream_id'] = stream_id
+        metric['_timing_stream_base'] = live['stream_tokens']
     progress = message.get('prompt_progress')
     if isinstance(progress, dict):
         live['phase'] = 'prefill'
@@ -118,7 +126,14 @@ def _payload(metric, raw, elapsed):
             value=_number(timings.get(source))
             if value is not None:metric[target]=value/1000
         value = _integer(timings.get('predicted_n'))
-        if value is not None:live['generated_tokens'] = value
+        if value is not None:
+            live['generated_tokens'] = value
+            if streaming:
+                # Per-token timings work with tools where logprobs do not.
+                # Cumulative counters cover multi-token/speculative chunks;
+                # max prevents overlap with logprobs or repeated receipts.
+                live['stream_tokens'] = max(live['stream_tokens'],
+                    metric.get('_timing_stream_base', 0) + value)
     if not isinstance(usage, dict):
         return True
     for key in TOKENS[:-1]:

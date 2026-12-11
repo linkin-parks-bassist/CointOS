@@ -133,12 +133,15 @@ def snapshot(service):
     for metric in service.get('request_metrics', {}).values():
         live = metric['live']
         phase = live['phase']
+        decode_seconds = _num(metric.get('native_decode_seconds'))
+        count = _num(live.get('generated_tokens'))
         item = {'instance': metric['instance'], 'prompt_tokens': live['prompt_tokens'],
                 'queued_at': _num(live.get('queued_at')),
                 'generated_tokens': live['generated_tokens'], 'reading': phase == 'prefill',
                 'executing': phase != 'queued', 'decoding': phase == 'decode',
                 'prefill_tokens': live['prefill_tokens'], 'cache_tokens': live['cache_tokens'],
-                'kept_tokens': None, 'decode_seconds': None, 'active_decode_tps': None,
+                'kept_tokens': None, 'decode_seconds': decode_seconds,
+                'active_decode_tps': count/decode_seconds if count and decode_seconds else None,
                 'native_chunk_tps': None, 'updated_at':live.get('updated_at')}
         jobs.append(item)
         by_owner.setdefault(metric['instance'], []).append(item)

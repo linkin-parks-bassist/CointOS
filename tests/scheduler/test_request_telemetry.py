@@ -17,6 +17,9 @@ class RequestTelemetry(InferenceHTTPFixture):
     async def test_upstream_scheduler_progress_and_cleanup(self):
         await self.check_stream(True)
 
+    async def test_timing_counters_push_live_throughput_without_tool_logprobs(self):
+        await self.check_stream(False, timing_counts=True)
+
     async def test_failure_removes_request_observations(self):
         async def upstream(request):
             return web.json_response({'error':{'message':'invalid request'}},status=400)
@@ -36,14 +39,17 @@ class RequestTelemetry(InferenceHTTPFixture):
         self.assertEqual(app['service']['request_metrics'],{})
         self.assertEqual(inference_control.snapshot(app['service'])['throughput']['total_tps'],0)
 
-    async def check_stream(self, direct):
+    async def check_stream(self, direct, timing_counts=False):
         release = asyncio.Event()
         sent = asyncio.Event()
         async def upstream(request):
             response = web.StreamResponse(headers={'Content-Type':'text/event-stream'})
             await response.prepare(request)
             await response.write(b'data: {"prompt_progress":{"total":40,"cache":10,"processed":30},"choices":[]}\n\n')
-            await response.write(b'data: {"choices":[{"delta":{"reasoning_content":"PRIVATE_CANARY"},"logprobs":{"content":[{"token":"PRIVATE_CANARY"},{"token":"x"}]}}]}\n\n')
+            if timing_counts:
+                await response.write(b'data: {"id":"counter-stream","object":"chat.completion.chunk","choices":[{"delta":{"reasoning_content":"PRIVATE_CANARY"},"finish_reason":null}],"timings":{"predicted_n":2,"predicted_ms":50}}\n\n')
+            else:
+                await response.write(b'data: {"choices":[{"delta":{"reasoning_content":"PRIVATE_CANARY"},"logprobs":{"content":[{"token":"PRIVATE_CANARY"},{"token":"x"}]}}]}\n\n')
             sent.set()
             await release.wait()
             await response.write(_sse_chunk(finish='stop')+b'data: [DONE]\n\n')
@@ -62,7 +68,8 @@ class RequestTelemetry(InferenceHTTPFixture):
         try:
             await asyncio.wait_for(sent.wait(),1)
             # Reading through the second event confirms the scheduler consumed both.
-            while b'logprobs' not in await asyncio.wait_for(response.content.readline(),1):
+            marker=b'timings' if timing_counts else b'logprobs'
+            while marker not in await asyncio.wait_for(response.content.readline(),1):
                 pass
             snap=inference_control.snapshot(svc)
             self.assertTrue(snap['scheduler']['available'])
@@ -75,6 +82,8 @@ class RequestTelemetry(InferenceHTTPFixture):
             self.assertIsInstance(entry['queued_at'],float)
             self.assertLessEqual(entry['queued_at'],entry['updated_at'])
             self.assertGreater(snap['throughput']['instances']['agent1'],0)
+            if timing_counts:
+                self.assertEqual(entry['active_decode_tps'],40)
             self.assertEqual(len(snap['requests']),1)
             self.assertNotIn('PRIVATE_CANARY',json.dumps(snap))
         finally:
@@ -98,6 +107,28 @@ def test_numeric_progress_handles_fragmented_sse_and_usage_without_double_counti
     assert metric['live']['phase']=='decode'
     assert metric['live']['stream_tokens']==2
     assert metric['live']['generated_tokens']==3
+
+
+def test_per_token_timings_are_cumulative_deduplicated_and_not_terminal_usage_spikes():
+    metric=metrics.new()
+    def frame(count, *, finish=None, stream='a', logprobs=False):
+        choice={'delta':{'content':'PRIVATE_CANARY'},'finish_reason':finish}
+        if logprobs:choice['logprobs']={'content':[{}]}
+        data={'id':stream,'choices':[choice],'timings':{'predicted_n':count}}
+        metrics.observe(metric,b'data: '+json.dumps(data).encode()+b'\n\n',1)
+    frame(2)
+    assert metric['live']['stream_tokens']==2
+    frame(2)
+    assert metric['live']['stream_tokens']==2
+    frame(3,logprobs=True)
+    assert metric['live']['stream_tokens']==3
+    frame(100,finish='stop')
+    assert metric['live']['stream_tokens']==3
+    frame(1,stream='b')
+    assert metric['live']['stream_tokens']==4
+    other=metrics.new()
+    metrics.observe(other,b'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"predicted_n":100}}\n\n',1)
+    assert other['live']['stream_tokens']==0
 
 
 def test_request_execution_without_token_counts_does_not_invent_prefill_or_tokens():
