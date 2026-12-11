@@ -7,6 +7,7 @@ import time
 from cointos_scheduler import client as runtime_client
 
 _INSTANCE_NUMS=('queued','running','reading','executing','decoding','prompt_tokens','generated_tokens','prefill_tokens',
+                'prefill_seconds','prefill_position','prefill_tps','prefill_pct',
                 'cache_tokens','kept_tokens','decode_seconds','active_decode_tps','native_chunk_tps',
                 'live_ewma_tps','last_cache_tokens','last_kept_tokens','last_prefill_tokens','updated_at')
 

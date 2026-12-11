@@ -88,3 +88,30 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.call_count,1);self.assertFalse(one['scheduler']['available'])
             self.assertIsNone(one['generation']['native_chunk_tps']);self.assertNotIn('SECRET',json.dumps(two))
             self.assertEqual(call.call_args.args[1],'telemetry')
+
+    def test_prefill_speed_and_progress_percentage_projected_to_dashboard(self):
+        from cointos_scheduler import inference_control
+        from cointos import dashboard
+        svc = {
+            'config': {'slice_seconds': 2.0, 'max_concurrent_local': 1, 'backends': {'local': {'mode': 'step', 'location': 'local', 'model': 'Qwen4'}}},
+            'pools': {'local': {'job1': {
+                'id': 'job1', 'owner': 'amateur', 'paused': False,
+                'native': {'prompt': [1] * 48000, 'generated': [], 'prefill_tokens': 12000, 'prefill_seconds': 20.0, 'prefill_position': 12000},
+            }}},
+            'request_metrics': {},
+        }
+        inference_control.progress(svc, svc['pools']['local']['job1'], {
+            'native_metrics': {'position': 12000, 'prefill_tokens': 512, 'prefill_seconds': 0.8, 'cache_tokens': 11488},
+        })
+        snap = inference_control.snapshot(svc)
+        inst = snap['instances']['amateur']
+        self.assertEqual(inst['prefill_position'], 12000)
+        self.assertAlmostEqual(inst['prefill_pct'], 25.0, places=2)
+        self.assertAlmostEqual(inst['prefill_tps'], 640.0, places=2)
+        projected = telemetry.instances({'amateur': inst})['amateur']
+        self.assertEqual(projected['prefill_position'], 12000)
+        self.assertAlmostEqual(projected['prefill_pct'], 25.0, places=2)
+        self.assertAlmostEqual(projected['prefill_tps'], 640.0, places=2)
+        self.assertIn('id="tps-unit"', dashboard._HTML)
+        self.assertIn('tok/s prefill', dashboard._HTML)
+        self.assertIn('function prefillSummary', dashboard._HTML)

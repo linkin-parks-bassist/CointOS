@@ -698,7 +698,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         </span>
       </div>
       <div id="tps" class="big" title="Live decode throughput: generated tokens per wall-clock second, smoothed over time. It falls towards zero when nothing decodes, and agents sharing the GPU in time slices split it rather than each adding their own speed.">
-        <span id="tps-num" class="big-num">—</span><span class="unit">tok/s decode</span>
+        <span id="tps-num" class="big-num">—</span><span id="tps-unit" class="unit">tok/s decode</span>
       </div>
       <div id="eng-sub" class="eng-sub"></div>
       <div class="spark-box">
@@ -1066,8 +1066,16 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const now = displayNow();
     const total = rateAt(live.total, now);
     if (total >= 0.05) live.lastNonzero = now;
-    $('tps-num').textContent = live.known ? total.toFixed(1) : '—';
-    $('tps').className = 'big' + (total >= 0.05 ? ' live' : '');
+    const pf = live.prefill;
+    if (total < 0.05 && pf && isNum(pf.tps) && pf.tps > 0) {
+      $('tps-num').textContent = pf.tps >= 100 ? String(Math.round(pf.tps)) : pf.tps.toFixed(1);
+      $('tps-unit').textContent = 'tok/s prefill';
+      $('tps').className = 'big live';
+    } else {
+      $('tps-num').textContent = live.known ? total.toFixed(1) : '—';
+      $('tps-unit').textContent = 'tok/s decode';
+      $('tps').className = 'big' + (total >= 0.05 ? ' live' : '');
+    }
     for (const n of rateEls) {
       const r = rateAt(live.lanes[n.dataset.rate], now);
       n.textContent = r >= 0.05 ? fmtRate(r) : (n.dataset.idle || '');
@@ -1193,6 +1201,20 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (isNum(x.queued) && x.queued > 0) return 'queued';
     return 'active';
   }
+  function prefillSummary(x) {
+    if (!x) return '';
+    const total = isNum(x.prompt_tokens) && x.prompt_tokens > 0 ? x.prompt_tokens : null;
+    const pos = isNum(x.prefill_position) ? x.prefill_position : (isNum(x.prefill_tokens) ? x.prefill_tokens : null);
+    const pct = isNum(x.prefill_pct) ? x.prefill_pct : (total && pos !== null ? Math.min(100, pos / total * 100) : null);
+    const parts = [];
+    if (total && pos !== null) {
+      parts.push(fmtCompact(pos) + ' / ' + fmtCompact(total) + (pct !== null ? ' (' + Math.round(pct) + '%)' : ''));
+    } else if (total) {
+      parts.push(fmtCompact(total) + ' token prompt');
+    }
+    if (isNum(x.prefill_tps) && x.prefill_tps > 0) parts.push(fmtRate(x.prefill_tps));
+    return parts.join(' · ');
+  }
   function stateOf(data, s, inst) {
     const x = liveOf(data, inst);
     const lp = livePhase(x);
@@ -1204,7 +1226,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (p === 'complete') return { label: 'Complete', tone: 'done', hollow: true };
     if (p === 'failed') return { label: 'Failed', tone: 'fault' };
     if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, rate: inst };
-    if (lp === 'prefill') return { label: 'Prefilling', tone: 'live', pulse: true, detail: isNum(x.prompt_tokens) ? fmtCompact(x.prompt_tokens) + ' token prompt' : '' };
+    if (lp === 'prefill') return { label: 'Prefilling', tone: 'live', pulse: true, detail: prefillSummary(x) };
     if (lp === 'queued') return { label: 'Waiting for GPU', tone: 'live' };
     if (p === 'running' || lp === 'active' || (s.activity && s.activity.busy)) return { label: 'Running', tone: 'live', pulse: true };
     if (p === 'queued') return { label: 'Queued', tone: 'live' };
@@ -1282,13 +1304,25 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       .sort((a, b) => String(subj[a[0]] ? subj[a[0]].name : a[0]).localeCompare(String(subj[b[0]] ? subj[b[0]].name : b[0])));
     const phases = lanes.map(([, x]) => livePhase(x));
 
+    const prefillLanes = lanes.filter(([, x]) => livePhase(x) === 'prefill');
+    if (prefillLanes.length) {
+      const lead = prefillLanes[0][1];
+      const pTps = prefillLanes.reduce((sum, [, x]) => sum + (isNum(x.prefill_tps) && x.prefill_tps > 0 ? x.prefill_tps : 0), 0);
+      live.prefill = { tps: pTps > 0 ? pTps : null, summary: prefillSummary(lead) };
+    } else {
+      live.prefill = null;
+    }
+
     let sub;
     if (!sched.available) {
       sub = t('div', '', 'Scheduler runtime unavailable');
     } else if (lanes.length) {
       const queued = phases.filter((p) => p === 'queued').length;
-      const prefilling = phases.filter((p) => p === 'prefill').length;
-      sub = t('div', '', plural(lanes.length - queued, 'local request') + ' in progress' + (prefilling ? ' · ' + prefilling + ' prefilling' : '') + (queued ? ' · ' + queued + ' waiting' : ''));
+      const prefilling = prefillLanes.length;
+      const pfDetail = prefilling === 1 && live.prefill && live.prefill.summary
+        ? ' · prefilling ' + live.prefill.summary
+        : (prefilling ? ' · ' + prefilling + ' prefilling' : '');
+      sub = t('div', '', plural(lanes.length - queued, 'local request') + ' in progress' + pfDetail + (queued ? ' · ' + queued + ' waiting' : ''));
     } else {
       let latest = null;
       for (const s of Object.values(subj)) {
@@ -1298,6 +1332,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       sub = latest ? ago(latest.ref.last_active, '', 'Idle · last local activity ', ' ago · ' + latest.name) : t('div', '', 'Idle · no local requests in progress');
     }
     swap($('eng-sub'), [sub]);
+    drawLive();
 
     const busy = isNum(host.gpu_busy_percent) ? host.gpu_busy_percent : null;
     $('gpu-v').textContent = busy === null ? 'unavailable' : fmtPct(busy) + ' busy';

@@ -341,6 +341,7 @@ def step(config, ident, body, state):
             raise RuntimeError('native prefill retained an unexpected context')
         for key in ('prefill_seconds','prefill_tokens'):
             state[key]=state.get(key,0)+progress.get(key,0)
+        state['prefill_position'] = end
         if config.get('snapshots') and end in (state.get('shared'), state.get('retained'), len(tokens)):
             try:
                 checkpoint(config, lane, actual, 'shared' if end == state.get('shared') else 'history' if end == state.get('retained') else 'prefix')

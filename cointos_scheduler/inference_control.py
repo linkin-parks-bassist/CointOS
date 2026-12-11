@@ -5,7 +5,7 @@ import time
 from . import memory_guard, performance, store
 
 FIELDS=('chunk_tokens','read_chunk_tokens','initial_prefill_chunk_tokens','slice_seconds','max_concurrent_local')
-_NATIVE_METRIC_KEYS=('generation_seconds','prefill_seconds','prefill_tokens','cache_tokens','kept_tokens')
+_NATIVE_METRIC_KEYS=('generation_seconds','prefill_seconds','prefill_tokens','cache_tokens','kept_tokens','position')
 
 
 def _num(value):
@@ -79,6 +79,9 @@ def progress(service,job,result):
     chunk_tps=step_rate if step_rate is not None else _num(prev_job.get('native_chunk_tps'))
     if chunk_tps is not None:
         cleaned['native_chunk_tps']=chunk_tps
+    prefill_rate=prefill_tok/prefill_sec if prefill_tok and prefill_sec and prefill_sec>0 else _num(prev_job.get('prefill_chunk_tps'))
+    if prefill_rate is not None:
+        cleaned['prefill_chunk_tps']=prefill_rate
     cleaned['updated_at']=now
     # A decoder can lose its resident KV and prefill again without losing its
     # generated tokens. Report the last completed operation, not just token age.
@@ -119,8 +122,20 @@ def snapshot(service):
             reading=native.get('phase')=='prefill' or (prompt_tokens>0 and not generated_tokens)
             prefill_tokens=_num(state.get('prefill_tokens'))
             if prefill_tokens is None:prefill_tokens=_num(native.get('prefill_tokens'))
+            prefill_seconds=_num(state.get('prefill_seconds'))
+            if prefill_seconds is None:prefill_seconds=_num(native.get('prefill_seconds'))
             cache_tokens=_num(native.get('cache_tokens'))
             kept_tokens=_num(native.get('kept_tokens'))
+            prefill_position=_num(state.get('prefill_position'))
+            if prefill_position is None:prefill_position=_num(native.get('position'))
+            if prefill_position is None and (cache_tokens or prefill_tokens):
+                prefill_position=(cache_tokens or 0)+(prefill_tokens or 0)
+            if prefill_position is not None and prompt_tokens>0:
+                prefill_position=min(prompt_tokens,prefill_position)
+            prefill_tps=_num(native.get('prefill_chunk_tps'))
+            if prefill_tps is None and prefill_tokens and prefill_seconds and prefill_seconds>0:
+                prefill_tps=prefill_tokens/prefill_seconds
+            prefill_pct=min(100.0,(prefill_position/prompt_tokens)*100.0) if (prompt_tokens>0 and prefill_position is not None) else None
             decode_seconds=_num(state.get('decode_seconds'))
             active_decode_tps=generated_tokens/decode_seconds if generated_tokens>0 and decode_seconds and decode_seconds>0 else None
             chunk_tps=_num(native.get('native_chunk_tps'))
@@ -128,7 +143,11 @@ def snapshot(service):
                   'queued_at':_num(job.get('queued_at')),
                   'last_step_phase':native.get('phase'),
                   'message_shapes':job.get('message_shapes',[]),
-                  'prefill_tokens':prefill_tokens if prefill_tokens is not None else 0,'cache_tokens':cache_tokens,
+                  'prefill_tokens':prefill_tokens if prefill_tokens is not None else 0,
+                  'prefill_seconds':prefill_seconds if prefill_seconds is not None else 0,
+                  'prefill_position':prefill_position,
+                  'prefill_tps':prefill_tps,'prefill_pct':prefill_pct,
+                  'cache_tokens':cache_tokens,
                   'kept_tokens':kept_tokens,'decode_seconds':decode_seconds if decode_seconds is not None else 0,
                   'active_decode_tps':active_decode_tps,'native_chunk_tps':chunk_tps}
             jobs.append(item)
@@ -140,11 +159,22 @@ def snapshot(service):
         phase = live['phase']
         decode_seconds = _num(metric.get('native_decode_seconds'))
         count = _num(live.get('generated_tokens'))
+        req_prompt = _num(live.get('prompt_tokens'))
+        req_prefill = _num(live.get('prefill_tokens'))
+        req_cache = _num(live.get('cache_tokens'))
+        req_pos = ((req_cache or 0) + (req_prefill or 0)) if (req_cache or req_prefill) else None
+        if req_pos is not None and req_prompt and req_prompt > 0:
+            req_pos = min(req_prompt, req_pos)
+        req_pct = min(100.0, (req_pos / req_prompt) * 100.0) if (req_prompt and req_prompt > 0 and req_pos is not None) else None
+        req_psec = _num(metric.get('prefill_seconds'))
+        req_ptps = _num(live.get('prefill_tps')) or (req_prefill / req_psec if req_prefill and req_psec and req_psec > 0 else None)
         item = {'instance': metric['instance'], 'prompt_tokens': live['prompt_tokens'],
                 'queued_at': _num(live.get('queued_at')),
                 'generated_tokens': live['generated_tokens'], 'reading': phase == 'prefill',
                 'executing': phase != 'queued', 'decoding': phase == 'decode',
-                'prefill_tokens': live['prefill_tokens'], 'cache_tokens': live['cache_tokens'],
+                'prefill_tokens': live['prefill_tokens'], 'prefill_seconds': req_psec,
+                'prefill_position': req_pos, 'prefill_tps': req_ptps, 'prefill_pct': req_pct,
+                'cache_tokens': live['cache_tokens'],
                 'kept_tokens': None, 'decode_seconds': decode_seconds,
                 'active_decode_tps': count/decode_seconds if count and decode_seconds else None,
                 'native_chunk_tps': None, 'updated_at':live.get('updated_at')}
@@ -165,6 +195,11 @@ def snapshot(service):
         prompt_tokens=_sum_opt(j['prompt_tokens'] for j in owner_jobs) if running else None
         generated_tokens=_sum_opt(j['generated_tokens'] for j in owner_jobs) if running else None
         prefill_tokens=_sum_opt(j['prefill_tokens'] for j in owner_jobs if (j['prefill_tokens'] or 0)>0) if active else None
+        prefill_seconds=_sum_opt(j['prefill_seconds'] for j in owner_jobs if (j.get('prefill_seconds') or 0)>0) if active else None
+        prefill_position=_sum_opt(j['prefill_position'] for j in owner_jobs if j.get('prefill_position') is not None) if active else None
+        prefill_rates=[j['prefill_tps'] for j in owner_jobs if j.get('prefill_tps') is not None]
+        prefill_tps=prefill_rates[-1] if prefill_rates else (prefill_tokens/prefill_seconds if prefill_tokens and prefill_seconds and prefill_seconds>0 else None)
+        prefill_pct=min(100.0,(prefill_position/prompt_tokens)*100.0) if (prompt_tokens and prompt_tokens>0 and prefill_position is not None) else None
         cache_tokens=_sum_opt(j['cache_tokens'] for j in owner_jobs)
         kept_tokens=_sum_opt(j['kept_tokens'] for j in owner_jobs)
         decode_seconds=_sum_opt(j['decode_seconds'] for j in owner_jobs if (j['decode_seconds'] or 0)>0)
@@ -174,7 +209,9 @@ def snapshot(service):
                           'executing':running,
                           'decoding':sum(j.get('decoding',bool(j['generated_tokens']) and not j['reading']) for j in owner_jobs),
                           'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,
-                          'prefill_tokens':prefill_tokens,'cache_tokens':cache_tokens,'kept_tokens':kept_tokens,
+                          'prefill_tokens':prefill_tokens,'prefill_seconds':prefill_seconds,
+                          'prefill_position':prefill_position,'prefill_tps':prefill_tps,'prefill_pct':prefill_pct,
+                          'cache_tokens':cache_tokens,'kept_tokens':kept_tokens,
                           'decode_seconds':decode_seconds,'active_decode_tps':active_decode_tps,
                           'native_chunk_tps':chunk_rates[-1] if chunk_rates else _num(perf.get('native_chunk_tps')),
                           'live_ewma_tps':_num(perf.get('live_ewma_tps')),

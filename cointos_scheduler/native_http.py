@@ -66,7 +66,7 @@ def call(config, op, **body):
                     {'type':'text','text':'[Non-text input omitted: this model receives text only.]'} for part in message['content']]
             messages.append(message)
         body={**body,'messages':messages}
-    started = time.monotonic() if op == 'think' else None
+    started = time.monotonic() if op in ('think', 'prefill') else None
     event=_request(config,config.get('control_path','/control'),{'op':op,**body})
     if event.get('error'):
         from .model import is_context_error,ContextLengthExceededError
@@ -74,6 +74,14 @@ def call(config, op, **body):
         if event['error'].startswith('lost:'):raise CacheLost(event['error'])
         raise RuntimeError('native control: '+event['error'])
     result=event['result']
+    if op == 'prefill' and isinstance(result, dict):
+        ptok = result.get('prefill_tokens')
+        psec = result.get('prefill_seconds')
+        if isinstance(ptok, (int, float)) and not isinstance(ptok, bool) and ptok > 0:
+            if not isinstance(psec, (int, float)) or isinstance(psec, bool) or psec <= 0:
+                elapsed = max(0.0, time.monotonic() - started)
+                if elapsed > 0:
+                    result = {**result, 'prefill_seconds': elapsed}
     if op == 'think' and isinstance(result, dict):
         tokens = result.get('tokens')
         if isinstance(tokens, list) and tokens:
