@@ -31,7 +31,16 @@ class Meter:
         self.clock = clock
         self._lock = threading.Lock()
         self._acc = {}
+        self._prefill_acc = {}
+        self._prefill_progress = {}
         self._listeners = set()
+
+    def _notify(self, listeners):
+        for loop, event in listeners:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass  # the listener's loop has closed
 
     def record(self, owner, tokens, at=None):
         if not isinstance(owner, str) or not owner or type(tokens) is not int or tokens <= 0:
@@ -40,12 +49,21 @@ class Meter:
         with self._lock:
             value, then = self._acc.get(owner, (0.0, at))
             self._acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
+            self._prefill_progress.pop(owner, None)
             listeners = list(self._listeners)
-        for loop, event in listeners:
-            try:
-                loop.call_soon_threadsafe(event.set)
-            except RuntimeError:
-                pass  # the listener's loop has closed
+        self._notify(listeners)
+
+    def record_prefill(self, owner, tokens, *, position=None, total=None, at=None):
+        if not isinstance(owner, str) or not owner or type(tokens) is not int or tokens <= 0:
+            return
+        at = self.clock() if at is None else at
+        with self._lock:
+            value, then = self._prefill_acc.get(owner, (0.0, at))
+            self._prefill_acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
+            if isinstance(position, (int, float)) and isinstance(total, (int, float)) and total > 0:
+                self._prefill_progress[owner] = {'position': int(min(position, total)), 'total': int(total)}
+            listeners = list(self._listeners)
+        self._notify(listeners)
 
     def state(self, now=None):
         """Accumulators as recorded; readers decay them to their own time."""
@@ -54,9 +72,21 @@ class Meter:
             for owner, (value, then) in list(self._acc.items()):
                 if value * math.exp(-max(0.0, now - then) / self.tau) < _PRUNE_TOKENS:
                     del self._acc[owner]
+            for owner, (value, then) in list(self._prefill_acc.items()):
+                if value * math.exp(-max(0.0, now - then) / self.tau) < _PRUNE_TOKENS:
+                    del self._prefill_acc[owner]
+                    self._prefill_progress.pop(owner, None)
             items = dict(self._acc)
-        return {'tau_seconds': self.tau, 'now': now,
-                'instances': {owner: {'tokens': value, 'at': then} for owner, (value, then) in items.items()}}
+            pf_items = dict(self._prefill_acc)
+            pf_prog = dict(self._prefill_progress)
+        out = {'tau_seconds': self.tau, 'now': now,
+               'instances': {owner: {'tokens': value, 'at': then} for owner, (value, then) in items.items()}}
+        if pf_items:
+            out['prefill'] = {
+                owner: {'tokens': value, 'at': then, **(pf_prog.get(owner) or {})}
+                for owner, (value, then) in pf_items.items()
+            }
+        return out
 
     def rates(self, now=None):
         state = self.state(now)
@@ -91,3 +121,10 @@ def observe(tokens):
     sink = _sink.get()
     if sink is not None:
         sink[0].record(sink[1], tokens)
+
+
+def observe_prefill(tokens, *, position=None, total=None):
+    """Called by native transports as each prefill chunk completes."""
+    sink = _sink.get()
+    if sink is not None:
+        sink[0].record_prefill(sink[1], tokens, position=position, total=total)

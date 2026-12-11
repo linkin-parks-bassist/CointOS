@@ -114,4 +114,7 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(projected['prefill_tps'], 640.0, places=2)
         self.assertIn('id="tps-unit"', dashboard._HTML)
         self.assertIn('tok/s prefill', dashboard._HTML)
+        self.assertIn('id="spark-pf-line"', dashboard._HTML)
+        self.assertIn('SPREAD_MAX = 2.0', dashboard._HTML)
+        self.assertNotIn("h: 'Last request'", dashboard._HTML)
         self.assertIn('function prefillSummary', dashboard._HTML)

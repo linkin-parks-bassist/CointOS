@@ -1507,11 +1507,19 @@ async def inference(request, service):
                 return injection.pending(service, instance, started_at)
             async def emit(data):
                 before = telemetry['live']['stream_tokens']
+                before_pf = telemetry['live'].get('prefill_tokens') or 0
                 metrics.observe(telemetry, data, time.time() - started_at)
-                if request_metrics:
+                if request_metrics and service.get('throughput') is not None:
                     count = telemetry['live']['stream_tokens'] - before
-                    if count and service.get('throughput') is not None:
+                    if count:
                         service['throughput'].record(instance['id'], count)
+                    after_pf = telemetry['live'].get('prefill_tokens') or 0
+                    pf_delta = after_pf - before_pf
+                    if pf_delta > 0:
+                        pos = (telemetry['live'].get('cache_tokens') or 0) + after_pf
+                        service['throughput'].record_prefill(
+                            instance['id'], int(pf_delta), position=pos, total=telemetry['live'].get('prompt_tokens'),
+                        )
                 terminal = phase['terminal']
                 for line in data.splitlines():
                     if line.startswith(b'data:'):

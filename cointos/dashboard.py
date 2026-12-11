@@ -374,14 +374,34 @@ async def _build_snapshot(service, runtime):
 
 
 def _throughput_view(raw):
-    """Whitelist the scheduler's decode accumulators: numbers keyed by instance id."""
+    """Whitelist the scheduler's decode and prefill accumulators: numbers keyed by instance id."""
     raw = raw if isinstance(raw, dict) else {}
     items = raw.get('instances') if isinstance(raw.get('instances'), dict) else {}
-    return {'tau_seconds': telemetry.number(raw.get('tau_seconds')), 'now': telemetry.number(raw.get('now')),
-            'instances': {ident: {'tokens': telemetry.number(item.get('tokens')), 'at': telemetry.number(item.get('at'))}
-                          for ident, item in items.items()
-                          if isinstance(ident, str) and ident and isinstance(item, dict)
-                          and telemetry.number(item.get('tokens')) is not None and telemetry.number(item.get('at')) is not None}}
+    out = {'tau_seconds': telemetry.number(raw.get('tau_seconds')), 'now': telemetry.number(raw.get('now')),
+           'instances': {ident: {'tokens': telemetry.number(item.get('tokens')), 'at': telemetry.number(item.get('at'))}
+                         for ident, item in items.items()
+                         if isinstance(ident, str) and ident and isinstance(item, dict)
+                         and telemetry.number(item.get('tokens')) is not None and telemetry.number(item.get('at')) is not None}}
+    pf_items = raw.get('prefill') if isinstance(raw.get('prefill'), dict) else {}
+    if pf_items:
+        pf = {}
+        for ident, item in pf_items.items():
+            if not (isinstance(ident, str) and ident and isinstance(item, dict)):
+                continue
+            tok = telemetry.number(item.get('tokens'))
+            at = telemetry.number(item.get('at'))
+            if tok is None or at is None:
+                continue
+            entry = {'tokens': tok, 'at': at}
+            pos = telemetry.number(item.get('position'))
+            tot = telemetry.number(item.get('total'))
+            if pos is not None and tot is not None and tot > 0:
+                entry['position'] = pos
+                entry['total'] = tot
+            pf[ident] = entry
+        if pf:
+            out['prefill'] = pf
+    return out
 
 
 async def stream(service, request):
@@ -548,18 +568,27 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .stream-state{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-3);width:150px;justify-content:flex-end;}
 .stream-state.ok{color:var(--live);}
 .stream-state.err{color:var(--warn);}
+.big-row{display:flex;align-items:baseline;gap:24px;flex-wrap:nowrap;}
 .big{display:flex;align-items:baseline;gap:8px;font-size:36px;line-height:42px;font-weight:720;letter-spacing:-.03em;color:var(--ink-3);}
 .big.live{color:var(--live);}
-.big-num{display:inline-block;width:4.9ch;}
+.big.pf{font-size:26px;line-height:42px;}
+.big.pf.live{color:var(--warn);}
+.big-num{display:inline-block;min-width:4.2ch;}
 .big .unit{font-size:15px;font-weight:550;letter-spacing:0;color:var(--ink-3);}
+.big.pf .unit{font-size:13.5px;}
 .eng-sub{color:var(--ink-2);line-height:20px;}
 .spark-box{display:flex;flex-direction:column;min-height:0;}
 .spark-wrap{position:relative;flex:1;min-height:0;}
 .spark{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:visible;}
 .spark-area{fill:var(--live-bg);}
 .spark-line{fill:none;stroke:var(--live);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
+.spark-pf-area{fill:rgba(180,83,9,.10);}
+.spark-pf-line{fill:none;stroke:var(--warn);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
 .spark-base{stroke:var(--line-2);stroke-width:1;}
 .spark-cap{height:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--ink-3);}
+.legend-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle;}
+.legend-dot.dec{background:var(--live);}
+.legend-dot.pf{background:var(--warn);}
 .eng-side{border-left:1px solid var(--line);background:var(--sunk);padding:16px 20px;display:flex;flex-direction:column;gap:12px;min-width:0;}
 .gauge-top{height:18px;display:flex;align-items:center;justify-content:space-between;gap:10px;}
 .gauge-k{font-size:12.5px;color:var(--ink-3);flex:none;}
@@ -697,19 +726,26 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
           <span class="dot"></span><span id="stream-text" class="t">connecting</span>
         </span>
       </div>
-      <div id="tps" class="big" title="Live decode throughput: generated tokens per wall-clock second, smoothed over time. It falls towards zero when nothing decodes, and agents sharing the GPU in time slices split it rather than each adding their own speed.">
-        <span id="tps-num" class="big-num">—</span><span id="tps-unit" class="unit">tok/s decode</span>
+      <div class="big-row">
+        <div id="tps" class="big" title="Live decode throughput: generated tokens per wall-clock second, smoothed over time. It falls towards zero when nothing decodes, and agents sharing the GPU in time slices split it rather than each adding their own speed.">
+          <span id="tps-num" class="big-num">—</span><span id="tps-unit" class="unit">tok/s decode</span>
+        </div>
+        <div id="pf-tps" class="big pf" title="Live prefill throughput: prompt tokens processed per wall-clock second, smoothed with the same exponential follower and its own active scale.">
+          <span id="pf-num" class="big-num">—</span><span class="unit">tok/s prefill</span>
+        </div>
       </div>
       <div id="eng-sub" class="eng-sub"></div>
       <div class="spark-box">
         <div class="spark-wrap">
           <svg class="spark" viewBox="0 0 600 76" preserveAspectRatio="none" aria-hidden="true">
             <line class="spark-base" x1="0" y1="75.5" x2="600" y2="75.5" vector-effect="non-scaling-stroke"></line>
+            <path id="spark-pf-area" class="spark-pf-area" d=""></path>
+            <path id="spark-pf-line" class="spark-pf-line" d="" vector-effect="non-scaling-stroke"></path>
             <path id="spark-area" class="spark-area" d=""></path>
             <path id="spark-line" class="spark-line" d="" vector-effect="non-scaling-stroke"></path>
           </svg>
         </div>
-        <div class="spark-cap"><span id="spark-cap" class="t">Decode throughput, last 2 min</span><span>now</span></div>
+        <div class="spark-cap"><span id="spark-cap" class="t">Throughput, last 2 min</span><span>now</span></div>
       </div>
     </div>
     <div class="eng-side">
@@ -1008,10 +1044,20 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
      display runs DELAY seconds behind the clock so the buckets it shows are complete, and chart
      points sit at fixed times, so the drawn history slides without changing shape. Animation runs
      only while there is movement to draw. */
-  /* TAU sets how fast the curve follows. live.tau is the scheduler's own constant, used only to read token counts out of its frames. */
-  const TAU = 1, STEP = 0.25, SPREAD_MAX = 0.25, DELAY = 0.35;
-  const live = { tau: 3, offset: 0, prev: {}, lanes: {}, total: null, resync: true, connected: false, known: false, lastNonzero: null, scale: 100 };
+  /* TAU sets how fast the curve follows. SPREAD_MAX=2.0 spreads each chunk's tokens across the actual
+     interval that produced them (up to 2s), eliminating chunk-arrival sawtooth while staying responsive. */
+  const TAU = 2, STEP = 0.25, SPREAD_MAX = 2.0, DELAY = 0.35;
+  function makeChannel(minScale) {
+    return { prev: {}, lanes: {}, total: null, lastNonzero: null, scale: minScale, minScale: minScale };
+  }
+  const live = {
+    tau: 3, offset: 0, resync: true, connected: false, known: false,
+    decode: makeChannel(20),
+    prefill: makeChannel(100),
+    prefillProg: {},
+  };
   let rateEls = [];
+  let pfRateEls = [];
   let rafId = 0;
   let stream = null;
 
@@ -1059,35 +1105,16 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return Date.now() / 1000 - live.offset - DELAY;
   }
   function niceCeil(v) {
-    for (const s of [10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000]) if (v <= s) return s;
-    return Math.ceil(v / 500) * 500;
+    for (const s of [10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000]) if (v <= s) return s;
+    return Math.ceil(v / 1000) * 1000;
   }
-  function drawLive() {
-    const now = displayNow();
-    const total = rateAt(live.total, now);
-    if (total >= 0.05) live.lastNonzero = now;
-    const pf = live.prefill;
-    if (total < 0.05 && pf && isNum(pf.tps) && pf.tps > 0) {
-      $('tps-num').textContent = pf.tps >= 100 ? String(Math.round(pf.tps)) : pf.tps.toFixed(1);
-      $('tps-unit').textContent = 'tok/s prefill';
-      $('tps').className = 'big live';
-    } else {
-      $('tps-num').textContent = live.known ? total.toFixed(1) : '—';
-      $('tps-unit').textContent = 'tok/s decode';
-      $('tps').className = 'big' + (total >= 0.05 ? ' live' : '');
-    }
-    for (const n of rateEls) {
-      const r = rateAt(live.lanes[n.dataset.rate], now);
-      n.textContent = r >= 0.05 ? fmtRate(r) : (n.dataset.idle || '');
-    }
-    for (const id in live.lanes) {
-      trim(live.lanes[id], now - 1);
-      if (!live.prev[id] && rateAt(live.lanes[id], now) < 0.001) delete live.lanes[id];
-    }
+  function drawChannelSpark(ch, lineEl, areaEl, now) {
     const w = 600, h = 76, top = 6, left = now - WINDOW_SECONDS;
+    const total = rateAt(ch.total, now);
+    if (total >= 0.05) ch.lastNonzero = now;
     const pts = [];
     let peak = 0;
-    const s = live.total;
+    const s = ch.total;
     if (s) {
       trim(s, left - STEP);
       const [d, k] = stepDecay();
@@ -1100,27 +1127,77 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       pts.push([now, total]);
       for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
     }
-    /* The vertical scale never shrinks, so the curve is not squeezed and stretched as peaks enter and leave the window. */
-    live.scale = Math.max(live.scale, niceCeil(peak * 1.08));
-    const scale = live.scale;
-    const line = $('spark-line'), area = $('spark-area');
-    if (pts.length < 2) {
-      line.setAttribute('d', '');
-      area.setAttribute('d', '');
+    /* Active scaling: rise immediately on new peaks, relax smoothly downward as old peaks leave the 2 min window. */
+    const targetScale = Math.max(ch.minScale, niceCeil(peak * 1.12));
+    ch.scale = targetScale >= ch.scale ? targetScale : ch.scale + (targetScale - ch.scale) * 0.08;
+    const scale = ch.scale;
+    if (pts.length < 2 || peak < 0.01) {
+      lineEl.setAttribute('d', '');
+      areaEl.setAttribute('d', '');
     } else {
       const xs = pts.map((p) => ((p[0] - left) / WINDOW_SECONDS * w).toFixed(2));
       const xy = pts.map((p, i) => xs[i] + ',' + (h - Math.min(1, p[1] / scale) * (h - top)).toFixed(2));
       const dPath = 'M' + xy.join(' L');
-      line.setAttribute('d', dPath);
-      area.setAttribute('d', dPath + ' L' + xs[xs.length - 1] + ',' + h + ' L' + xs[0] + ',' + h + ' Z');
+      lineEl.setAttribute('d', dPath);
+      areaEl.setAttribute('d', dPath + ' L' + xs[xs.length - 1] + ',' + h + ' L' + xs[0] + ',' + h + ' Z');
     }
-    $('spark-cap').textContent = 'Decode throughput, last 2 min · ' + (peak >= 0.05 ? 'peak ' + fmtRate(peak) : 'no decoding');
+    for (const id in ch.lanes) {
+      trim(ch.lanes[id], now - 1);
+      if (!ch.prev[id] && rateAt(ch.lanes[id], now) < 0.001) delete ch.lanes[id];
+    }
+    return { total, peak };
+  }
+  function fmtPfProgress(id, fallback) {
+    const p = live.prefillProg[id];
+    if (p && isNum(p.position) && isNum(p.total) && p.total > 0) {
+      const pct = Math.min(100, Math.round(p.position / p.total * 100));
+      return fmtCompact(p.position) + ' / ' + fmtCompact(p.total) + ' (' + pct + '%)';
+    }
+    return fallback || '';
+  }
+  function drawLive() {
+    const now = displayNow();
+    const dec = drawChannelSpark(live.decode, $('spark-line'), $('spark-area'), now);
+    const pf = drawChannelSpark(live.prefill, $('spark-pf-line'), $('spark-pf-area'), now);
+
+    $('tps-num').textContent = live.known ? dec.total.toFixed(1) : '—';
+    $('tps').className = 'big' + (dec.total >= 0.05 ? ' live' : '');
+
+    $('pf-num').textContent = live.known ? (pf.total >= 100 ? String(Math.round(pf.total)) : pf.total.toFixed(1)) : '—';
+    $('pf-tps').className = 'big pf' + (pf.total >= 0.05 ? ' live' : '');
+
+    for (const n of rateEls) {
+      const r = rateAt(live.decode.lanes[n.dataset.rate], now);
+      n.textContent = r >= 0.05 ? fmtRate(r) : (n.dataset.idle || '');
+    }
+    for (const n of pfRateEls) {
+      const id = n.dataset.pfRate;
+      const r = rateAt(live.prefill.lanes[id], now);
+      const prog = fmtPfProgress(id, n.dataset.pfFallback || '');
+      const parts = [];
+      if (prog) parts.push(prog);
+      if (r >= 0.05) parts.push(fmtRate(r));
+      n.textContent = parts.join(' · ') || (n.dataset.idle || '');
+    }
+    const cap = $('spark-cap');
+    cap.textContent = '';
+    const dDot = el('span', 'legend-dot dec');
+    const pDot = el('span', 'legend-dot pf');
+    cap.append(
+      dDot,
+      document.createTextNode('Decode ' + (dec.peak >= 0.05 ? 'peak ' + fmtRate(dec.peak) : 'idle') + '   '),
+      pDot,
+      document.createTextNode('Prefill ' + (pf.peak >= 0.05 ? 'peak ' + fmtRate(pf.peak) : 'idle')),
+    );
+  }
+  function channelActive(ch, now) {
+    return rateAt(ch.total, now) >= 0.005 || (ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1);
   }
   function frame() {
     rafId = 0;
     drawLive();
     const now = displayNow();
-    if (rateAt(live.total, now) >= 0.005 || (live.lastNonzero !== null && now - live.lastNonzero <= WINDOW_SECONDS + 1)) kick();
+    if (channelActive(live.decode, now) || channelActive(live.prefill, now)) kick();
   }
   function kick() {
     if (!rafId && !document.hidden) rafId = requestAnimationFrame(frame);
@@ -1129,37 +1206,48 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
-  /* Fold one pushed state into the series. After a (re)connection the first state only re-anchors:
-     what happened while disconnected is unknown, so it lifts the total to the scheduler's figure
-     instead of being read as a burst of new tokens. */
-  function ingest(d) {
+  function ingestChannel(ch, rawMap, now, resync) {
     const seen = {};
-    for (const [id, x] of Object.entries(d.instances || {})) {
+    for (const [id, x] of Object.entries(rawMap || {})) {
       if (x && isNum(x.tokens) && isNum(x.at) && x.tokens >= 0) seen[id] = { tokens: x.tokens, at: x.at };
     }
-    if (live.resync) {
+    if (resync) {
       const scale = TAU / live.tau;
       let acc = 0;
       for (const id in seen) {
-        acc += seen[id].tokens * scale * Math.exp(-Math.max(0, d.now - seen[id].at) / live.tau);
-        live.lanes[id] = series(seen[id].at, seen[id].tokens * scale);
+        acc += seen[id].tokens * scale * Math.exp(-Math.max(0, now - seen[id].at) / live.tau);
+        ch.lanes[id] = series(seen[id].at, seen[id].tokens * scale);
       }
-      if (!live.total) live.total = series(d.now, acc);
-      else spread(live.total, acc - rateAt(live.total, d.now) * TAU, d.now - SPREAD_MAX, d.now);
-      live.resync = false;
+      if (!ch.total) ch.total = series(now, acc);
+      else spread(ch.total, acc - rateAt(ch.total, now) * TAU, now - SPREAD_MAX, now);
     } else {
       for (const [id, x] of Object.entries(seen)) {
-        const p = live.prev[id];
+        const p = ch.prev[id];
         const gap = p ? x.at - p.at : SPREAD_MAX;
         if (gap <= 0) continue;
         const n = p ? x.tokens - p.tokens * Math.exp(-gap / live.tau) : x.tokens;
         const t0 = x.at - Math.min(gap, SPREAD_MAX);
-        if (!live.lanes[id]) live.lanes[id] = series(t0, 0);
-        spread(live.lanes[id], n, t0, x.at);
-        spread(live.total, n, t0, x.at);
+        if (!ch.lanes[id]) ch.lanes[id] = series(t0, 0);
+        if (!ch.total) ch.total = series(t0, 0);
+        spread(ch.lanes[id], n, t0, x.at);
+        spread(ch.total, n, t0, x.at);
       }
     }
-    live.prev = seen;
+    ch.prev = seen;
+  }
+  /* Fold one pushed state into both decode and prefill exponential followers. */
+  function ingest(d) {
+    const resync = live.resync;
+    ingestChannel(live.decode, d.instances, d.now, resync);
+    ingestChannel(live.prefill, d.prefill, d.now, resync);
+    const nextProg = {};
+    for (const [id, x] of Object.entries(d.prefill || {})) {
+      if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {
+        nextProg[id] = { position: x.position, total: x.total };
+      }
+    }
+    live.prefillProg = nextProg;
+    live.resync = false;
   }
   function openStream() {
     if (stream) return;
@@ -1182,6 +1270,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function rateEl(inst, cls, idle) {
     const n = t('div', cls, '', LIVE_HELP);
     n.dataset.rate = inst;
+    n.dataset.idle = idle || '';
+    return n;
+  }
+  function pfRateEl(inst, cls, fallback, idle) {
+    const n = t('div', cls, '', 'Live prefill progress and smoothed rate pushed from the scheduler');
+    n.dataset.pfRate = inst;
+    n.dataset.pfFallback = fallback || '';
     n.dataset.idle = idle || '';
     return n;
   }
@@ -1226,7 +1321,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (p === 'complete') return { label: 'Complete', tone: 'done', hollow: true };
     if (p === 'failed') return { label: 'Failed', tone: 'fault' };
     if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, rate: inst };
-    if (lp === 'prefill') return { label: 'Prefilling', tone: 'live', pulse: true, detail: prefillSummary(x) };
+    if (lp === 'prefill') return { label: 'Prefilling', tone: 'warn', pulse: true, pfRate: inst, detail: prefillSummary(x) };
     if (lp === 'queued') return { label: 'Waiting for GPU', tone: 'live' };
     if (p === 'running' || lp === 'active' || (s.activity && s.activity.busy)) return { label: 'Running', tone: 'live', pulse: true };
     if (p === 'queued') return { label: 'Queued', tone: 'live' };
@@ -1243,6 +1338,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
   function stateCell(st, fallback) {
     if (st.rate) return cell(stateEl(st), rateEl(st.rate, 'l2', 'decoding'));
+    if (st.pfRate) return cell(stateEl(st), pfRateEl(st.pfRate, 'l2', st.detail, 'prefilling'));
     return cell(stateEl(st), st.detail || fallback || '');
   }
   function isWorking(data, c) {
@@ -1305,24 +1401,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const phases = lanes.map(([, x]) => livePhase(x));
 
     const prefillLanes = lanes.filter(([, x]) => livePhase(x) === 'prefill');
-    if (prefillLanes.length) {
-      const lead = prefillLanes[0][1];
-      const pTps = prefillLanes.reduce((sum, [, x]) => sum + (isNum(x.prefill_tps) && x.prefill_tps > 0 ? x.prefill_tps : 0), 0);
-      live.prefill = { tps: pTps > 0 ? pTps : null, summary: prefillSummary(lead) };
-    } else {
-      live.prefill = null;
-    }
-
     let sub;
     if (!sched.available) {
       sub = t('div', '', 'Scheduler runtime unavailable');
     } else if (lanes.length) {
       const queued = phases.filter((p) => p === 'queued').length;
       const prefilling = prefillLanes.length;
-      const pfDetail = prefilling === 1 && live.prefill && live.prefill.summary
-        ? ' · prefilling ' + live.prefill.summary
-        : (prefilling ? ' · ' + prefilling + ' prefilling' : '');
-      sub = t('div', '', plural(lanes.length - queued, 'local request') + ' in progress' + pfDetail + (queued ? ' · ' + queued + ' waiting' : ''));
+      sub = t('div', '', plural(lanes.length - queued, 'local request') + ' in progress' + (prefilling ? ' · ' + prefilling + ' prefilling' : '') + (queued ? ' · ' + queued + ' waiting' : ''));
     } else {
       let latest = null;
       for (const s of Object.values(subj)) {
@@ -1332,7 +1417,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       sub = latest ? ago(latest.ref.last_active, '', 'Idle · last local activity ', ' ago · ' + latest.name) : t('div', '', 'Idle · no local requests in progress');
     }
     swap($('eng-sub'), [sub]);
-    drawLive();
 
     const busy = isNum(host.gpu_busy_percent) ? host.gpu_busy_percent : null;
     $('gpu-v').textContent = busy === null ? 'unavailable' : fmtPct(busy) + ' busy';
@@ -1376,16 +1460,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   /* ---------- agents ---------- */
   function renderAgents(data) {
     const ids = (data.identities || []).slice().sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
-    const metrics = (data.metrics && data.metrics.instances) || {};
     $('agents-count').textContent = ids.length ? String(ids.length) : '';
-    const cols = [{ h: 'Agent' }, { h: 'State', w: '170px' }, { h: 'Model' },
-      { h: 'Last request', w: '150px', tip: 'Token counts of the latest completed request' }];
+    const cols = [{ h: 'Agent' }, { h: 'State', w: '245px' }, { h: 'Model' }];
     if (canControl) cols.push({ h: '', w: '304px', r: true });
     const rows = [];
     if (!ids.length) rows.push(wideRow(cols, 'No persistent agents registered.', 'empty'));
     for (const a of ids) {
       const st = stateOf(data, a, a.instance);
-      const im = metrics[a.instance] || null;
       const nameBtn = t('button', 'agent-name', a.name || a.id, 'Show details');
       nameBtn.type = 'button';
       nameBtn.addEventListener('click', () => openDetails(a.id));
@@ -1395,27 +1476,20 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const trivial = wanted === a.actual_phase || (wanted === 'active' && ['idle', 'running', 'queued'].includes(a.actual_phase));
       const stCell = stateCell(st, !trivial && wanted && wanted !== 'unknown' ? 'requested: ' + wanted : '');
 
-      const latest = im && im.tokens && im.tokens.latest;
-      const last = latest && isNum(latest.prompt_tokens)
-        ? cell(fmtCompact(latest.prompt_tokens) + ' in · ' + fmtCompact(latest.completion_tokens) + ' out',
-            isNum(latest.cached_tokens) && latest.prompt_tokens > 0 ? Math.round(latest.cached_tokens / latest.prompt_tokens * 100) + '% cached' : '',
-            'Latest completed request: ' + fmtInt(latest.prompt_tokens) + ' prompt tokens, ' + fmtInt(latest.completion_tokens) + ' generated, ' + fmtInt(latest.cached_tokens) + ' served from cache')
-        : cell(t('div', 'l1 muted', '—'), '');
-
-      const cells = [nameCell, stCell, modelCell(a.backend, a.locality), last];
+      const cells = [nameCell, stCell, modelCell(a.backend, a.locality)];
       if (canControl) {
         const busy = inflightIds.has(a.id);
         const acts = el('div', 'actions');
-        acts.append(btn('Console', 'sm primary', () => openViewer({ identity: a.id }), 'Open the native console in a terminal'));
+        acts.append(btn('Console', 'sm', () => openViewer({ identity: a.id }), 'Open the native console in a terminal'));
         acts.append(btn('Message', 'sm', () => openMessageModal(a.id)));
         const paused = a.actual_phase === 'paused' || a.desired_phase === 'paused' || a.actual_phase === 'stopped';
         const toggle = paused
           ? btn(busy ? '…' : 'Resume', 'sm', () => sendAction(a.id, 'resume'))
-          : btn(busy ? '…' : 'Pause', 'sm quiet', () => sendAction(a.id, 'pause'));
+          : btn(busy ? '…' : 'Pause', 'sm', () => sendAction(a.id, 'pause'));
         toggle.disabled = busy;
         toggle.style.width = '64px';
         acts.append(toggle);
-        const stopB = btn(busy ? '…' : 'Stop', 'sm quiet stop', () => {
+        const stopB = btn(busy ? '…' : 'Stop', 'sm stop', () => {
           if (confirm('Stop ' + (a.name || a.id) + '? It will not wake for new events until resumed.')) sendAction(a.id, 'stop');
         });
         stopB.disabled = busy || a.actual_phase === 'stopped';
@@ -1530,6 +1604,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       let doSub;
       if (w.live && livePhase(w.live) === 'decode') {
         doSub = rateEl(w.inst, 'l2', '');
+      } else if (w.live && livePhase(w.live) === 'prefill') {
+        doSub = pfRateEl(w.inst, 'l2', prefillSummary(w.live), '');
       } else {
         doSub = a && isNum(a.since) ? ago(a.since, 'l2', 'for ', '') : t('div', 'l2', '');
       }
@@ -1642,6 +1718,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (detailsId && $('dlg-agent').open) fillDetails();
     updateTimes(nowOf(data));
     rateEls = Array.from(document.querySelectorAll('[data-rate]'));
+    pfRateEls = Array.from(document.querySelectorAll('[data-pf-rate]'));
     drawLive();
     kick();
   }

@@ -81,6 +81,23 @@ class MeterTests(unittest.TestCase):
             self.assertEqual(meter.tau, throughput.DEFAULT_TAU_SECONDS)
             self.assertIn('ignoring unusable tau_seconds', buf.getvalue())
 
+    def test_prefill_channel_records_progress_decays_and_clears_on_decode(self):
+        clock = Clock()
+        meter = throughput.Meter(2.0, clock=clock)
+        meter.record_prefill('a', 512, position=1024, total=4096)
+        st = meter.state()
+        self.assertEqual(st['prefill']['a']['tokens'], 512.0)
+        self.assertEqual(st['prefill']['a']['position'], 1024)
+        self.assertEqual(st['prefill']['a']['total'], 4096)
+        # Starting decode clears prefill progress for that owner.
+        clock.now += 0.5
+        meter.record('a', 16)
+        st2 = meter.state()
+        self.assertNotIn('position', st2['prefill']['a'])
+        # After sufficient idle time, prefill accumulator prunes cleanly.
+        clock.now += 40.0
+        self.assertNotIn('prefill', meter.state())
+
 
 class SinkTests(unittest.IsolatedAsyncioTestCase):
     async def test_bound_owner_receives_tokens_observed_in_worker_threads(self):
