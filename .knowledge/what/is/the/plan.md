@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T02:51:35+00:00"
+revised_at: "2026-12-11T02:54:55+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -39,7 +39,7 @@ Add automatic idle reaping (stop, preserving transcripts and state) for `complet
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 
-Validate Gufo Q8 layer mixers on whole-model quality and single-lane useful-task throughput before promotion. [[where/does/single/token/qwen4/decode/spend/time/on/strix/halo.md]] owns the 120 tokens/s target and byte budget. VMM, hosted reliability, semantic triggers and desktop work remain deferred.
+Improve bandwidth efficiency in target kernels shared by ordinary decode and verification. Keep Q8 experimental. [[where/does/single/token/qwen4/decode/spend/time/on/strix/halo.md]] owns the 120 tokens/s target and byte budget. VMM, hosted reliability, semantic triggers and desktop work remain deferred.
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
 
