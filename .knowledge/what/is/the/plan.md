@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-11T22:46:17+00:00"
+revised_at: "2026-12-11T22:49:36+00:00"
 ---
+
+Qualify idle-snapshot rewind after eviction and a changed prompt tail. Expose exact saved rewind boundaries in opaque receipts, restore the strongest compatible boundary, and deploy with numerical replay and preserved live state.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 

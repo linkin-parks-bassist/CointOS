@@ -7,6 +7,41 @@ from cointos_scheduler import chat, control_socket
 
 
 class SnapshotPortability(unittest.TestCase):
+    def test_idle_snapshot_rewinds_after_eviction_and_changed_tail(self):
+        for kind in ('kv', 'recurrent'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                config = {'namespace': 'portable', 'cache_directory': directory,
+                          'cache_identity': 'fixture', 'prefix_selection': True}
+                saved = [1, 2, 3, 4, 7, 8]
+                desired = [1, 2, 3, 4, 9]
+                state = []
+                calls = []
+                def call(config, op, **body):
+                    calls.append(op)
+                    if op == 'save':
+                        return {'tokens': len(saved), 'bytes': 10, 'handle': body['name'],
+                                'rewind_prefixes': [1, 3]}
+                    if op == 'restore':
+                        state[:] = saved
+                        return {'restored': True}
+                    if op == 'select':
+                        # KV and recurrent snapshots use their own native rewind;
+                        # only the complete model state at a saved point is valid.
+                        self.assertEqual(body['tokens'], desired)
+                        state[:] = state[:3]
+                        return {'tokens': state[:]}
+                    raise AssertionError(op)
+                with patch.object(control_socket, 'call', side_effect=call):
+                    control_socket.checkpoint(config, 0, saved, 'idle', 'portable:source')
+                    # The only complete file is idle state, with a divergent tail.
+                    restored = control_socket.restore_prefix(config, 0, desired, 'portable:target', 2,
+                                                              {'snapshot_restore_owner': True})
+                    self.assertIsNone(control_socket.restore_prefix(config, 0, desired, 'portable:target', 3,
+                                                                    {'snapshot_restore_owner': True}))
+                    self.assertIsNone(control_socket.restore_prefix(config, 0, desired, 'portable:target', 0, {}))
+                self.assertEqual(restored['tokens'], desired[:3])
+                self.assertEqual(calls, ['save', 'restore', 'select'])
+
     def test_pressure_prefers_snapshot_owner_and_never_reclaims_executing_owner(self):
         with tempfile.TemporaryDirectory() as directory:
             config = {'namespace': 'portable', 'cache_directory': directory, 'cache_identity': 'fixture'}

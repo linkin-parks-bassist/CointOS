@@ -142,9 +142,24 @@ def restore_prefix(config, lane, desired, native_owner, held=0, info=None):
             tokens = verify(entry['tokens'])
         except (OSError, ValueError, KeyError, RuntimeError):
             continue
-        if entry.get('identity') == config.get('cache_identity', config.get('identity')) and held < len(tokens) <= len(desired) and desired[:len(tokens)] == tokens:
-            choices.append(entry)
-    for entry in sorted(choices, key=lambda item: len(item['tokens']), reverse=True):
+        if entry.get('identity') != config.get('cache_identity', config.get('identity')):
+            continue
+        common = 0
+        for left, right in zip(tokens, desired):
+            if left != right:
+                break
+            common += 1
+        usable = len(tokens) if common == len(tokens) else 0
+        if config.get('prefix_selection') and (info or {}).get('snapshot_restore_owner'):
+            # Only engine-reported saved checkpoints permit divergent-tail reuse.
+            # A matching attention prefix alone says nothing about recurrent state.
+            receipt = entry.get('receipt')
+            prefixes = receipt.get('rewind_prefixes', []) if isinstance(receipt, dict) else []
+            if isinstance(prefixes, list):
+                usable = max([usable, *(value for value in prefixes if type(value) is int and 0 < value <= common)])
+        if held < usable:
+            choices.append((usable, entry))
+    for usable, entry in sorted(choices, key=lambda item: item[0], reverse=True):
         try:
             if config.get('snapshot_directory') and config.get('spill_directory'):
                 memory, disk = snapshot_paths(config, entry['name'])
@@ -164,9 +179,9 @@ def restore_prefix(config, lane, desired, native_owner, held=0, info=None):
         # exact token prefix so recurrent and KV engines share one validation.
         actual = verify(call(config, 'select', lane=lane, owner=native_owner,
                              **({'tokens':desired} if config.get('prefix_selection') else {}))['tokens'])
-        if actual != entry['tokens']:
+        if len(actual) < usable or actual != desired[:len(actual)] or actual != entry['tokens'][:len(actual)]:
             raise RuntimeError('restored cache disagrees with its token identity')
-        return entry
+        return {**entry, 'tokens': actual}
     return {'tokens': []} if reset else None
 
 
