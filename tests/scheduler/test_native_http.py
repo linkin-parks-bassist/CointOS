@@ -191,3 +191,23 @@ class NativeHttp(unittest.TestCase):
             r3 = native_http.call(cfg, 'think', tokens=[1]*10, held=10, max_new=3)
             self.assertEqual(r3['generation_seconds'], 0.05)
             self.assertEqual(observed, [4, 4, 2, 1])
+
+    def test_missing_mtp_draft_state_triggers_cache_lost_release_and_recovery(self):
+        from cointos_scheduler import native_http
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if body['op'] == 'think':
+                    raw = json.dumps({'error': 'qwen4_serve: native MTP requires resident draft state; bind a draft image or attach_draft on a fresh sequence'}).encode()
+                else:
+                    raw = json.dumps({'result': {}}).encode()
+                self.send_response(200); self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        cfg = {'url': 'http://127.0.0.1:' + str(server.server_port)}
+        with self.assertRaises(native_http.CacheLost):
+            native_http.call(cfg, 'think', tokens=[1, 2], held=2, max_new=4)

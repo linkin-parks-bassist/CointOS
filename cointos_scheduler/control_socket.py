@@ -392,6 +392,10 @@ def step(config, ident, body, state):
             except RuntimeError as error:
                 from .native_http import CacheLost
                 if isinstance(error, CacheLost):
+                    resets = int(state.get('cache_resets') or 0) + 1
+                    if resets > 2:
+                        raise RuntimeError(f'native control: {error} (persisted after {resets - 1} cache resets)') from None
+                    state['cache_resets'] = resets
                     release(config, ident)
                     return {'state': state, 'done': False, 'chunks': [], 'cache_reset': True}
                 rejected = _rejected_optional_settings(str(error), sampling)

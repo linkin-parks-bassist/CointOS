@@ -70,9 +70,11 @@ def call(config, op, **body):
     event=_request(config,config.get('control_path','/control'),{'op':op,**body})
     if event.get('error'):
         from .model import is_context_error,ContextLengthExceededError
-        if is_context_error(event['error']):raise ContextLengthExceededError(event['error'])
-        if event['error'].startswith('lost:'):raise CacheLost(event['error'])
-        raise RuntimeError('native control: '+event['error'])
+        err_text = str(event['error'])
+        if is_context_error(err_text):raise ContextLengthExceededError(err_text)
+        if err_text.startswith('lost:') or 'requires resident draft state' in err_text or 'attach_draft on a fresh sequence' in err_text:
+            raise CacheLost(err_text)
+        raise RuntimeError('native control: '+err_text)
     result=event['result']
     if op == 'prefill' and isinstance(result, dict):
         ptok = result.get('prefill_tokens')
