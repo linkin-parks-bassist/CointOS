@@ -72,7 +72,7 @@ To install, enable for boot startup, and restart an existing configured profile 
 ./scripts/install --profile NAME --enable --restart
 ```
 
-Useful installer flags: `--skip-pip` skips editable reinstall when `.venv` is already current; `--restart-inference` also restarts `cointos-inference.service`.
+Useful installer flags: `--skip-pip` skips editable reinstall when `.venv` is already current; `--restart-inference` also restarts `cointos-inference.service`. Both `--restart` and `--restart-inference` declare a maintenance window for the units they restart, so in-flight native turns that reconnect after the restart do not raise inference alerts.
 
 To stage a new portable agent bundle into an independent profile:
 
@@ -146,6 +146,8 @@ cointos status --profile NAME
 cointos health --profile NAME
 
 # Start, restart, stop, or enable user units (CointOS, scheduler, inference, messenger, sidecar, all)
+# restart declares a maintenance window and waits for health, so retrying native turns
+# that reconnect after a planned stop do not raise inference alerts
 cointos start --profile NAME
 cointos restart cointos --profile NAME
 cointos stop --profile NAME

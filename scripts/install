@@ -154,8 +154,8 @@ def main():
     parser.add_argument('--profile', default='cointel', help='Target profile name for shims/enable/restart (default: cointel)')
     parser.add_argument('--skip-pip', action='store_true', help='Skip pip install -e . if venv is already current')
     parser.add_argument('--enable', action='store_true', help='Enable inference, scheduler, and CointOS units for boot startup')
-    parser.add_argument('--restart', action='store_true', help='Restart the scheduler (preserving live workers) and CointOS services for --profile')
-    parser.add_argument('--restart-inference', action='store_true', help='Also restart cointos-inference.service (reloads local GPU model)')
+    parser.add_argument('--restart', action='store_true', help='Restart the scheduler (preserving live workers) and CointOS services for --profile, declaring a maintenance window')
+    parser.add_argument('--restart-inference', action='store_true', help='Also restart cointos-inference.service (reloads local GPU model), declaring a maintenance window')
     args = parser.parse_args()
 
     if not re.fullmatch(r'[A-Za-z0-9_-]+', args.profile):
