@@ -15,11 +15,30 @@ class McpReconciliation(unittest.TestCase):
             self.assertEqual(native.call_count,2)
             self.assertIn('location%5Bdirectory%5D=',native.call_args.args[2])
 
-    def test_required_server_must_connect_even_when_other_servers_are_optional(self):
+    def test_required_server_reconnects_while_its_dependency_starts(self):
+        failed = {'data': [{'name': 'cointos', 'status': {'status': 'failed'}}]}
+        connected = {'data': [{'name': 'cointos', 'status': {'status': 'connected'}}]}
+        with patch.object(worker, 'native', side_effect=[failed, None, connected]) as native, \
+                patch.object(worker.time, 'sleep'):
+            worker.initialize_mcp('generated', 'secret', self.station, required=('cointos',))
+        self.assertEqual(native.call_count, 3)
+        self.assertIn('/connect?', native.call_args_list[1].args[2])
+
+    def test_required_server_must_connect_before_the_startup_deadline(self):
         unavailable = {'data': [{'name': 'cointos', 'status': {'status': 'failed'}}]}
-        with patch.object(worker, 'native', return_value=unavailable):
-            with self.assertRaisesRegex(ValueError, 'required CointOS MCP connection failed'):
-                worker.initialize_mcp('generated', 'secret', self.station, required=('cointos',))
+        clock = [0.0]
+
+        def native_call(*args, **kwargs):
+            return unavailable
+
+        with patch.object(worker, 'native', side_effect=native_call) as native, \
+                patch.object(worker.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(worker.time, 'sleep',
+                             side_effect=lambda seconds: clock.__setitem__(0, clock[0] + max(seconds, 1.0))):
+            with self.assertRaisesRegex(ValueError, 'startup deadline'):
+                worker.initialize_mcp('generated', 'secret', self.station,
+                                      startup_seconds=5, required=('cointos',))
+        self.assertTrue(any('/connect?' in call.args[2] for call in native.call_args_list))
 
     def test_native_config_keeps_timeout_objects_and_disabled_intent(self):
         station={**self.station,'tools':[], 'mcp':{'cointos':{

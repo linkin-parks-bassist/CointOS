@@ -146,20 +146,47 @@ def reconcile_mcp(url, password, station):
     return restored
 
 
+MCP_CONNECT_RETRY_SECONDS = 1.0
+
+
+def _connect_mcp(url, password, station, name, query, states):
+    server=urllib.parse.quote(name,safe='')
+    if name not in states:
+        native(url,password,'experimental/mcp/'+server+query,{'config':station['mcp'][name]},method='PUT',timeout=3)
+    native(url,password,'experimental/mcp/'+server+'/connect'+query,{},timeout=3)
+
+
 def initialize_mcp(url, password, station, startup_seconds=30, *, required=()):
-    """Await native startup connections before the first prompt captures tools."""
+    """Await native startup connections before the first prompt captures tools.
+
+    A required server can report ``failed`` while the service it depends on is
+    still starting. Reconnecting inside the startup grace keeps that race from
+    consuming the worker crash-loop budget; it is not a terminal configuration
+    error until the deadline passes.
+    """
     query='?'+urllib.parse.urlencode({'location[directory]':station['directory']})
     enabled={name for name,config in station.get('mcp',{}).items()
              if config.get('enabled') is not False and config.get('disabled') is not True}
     deadline=time.monotonic()+startup_seconds
     states = {}
-    while time.monotonic()<deadline:
+    retry_at = 0.0
+    while True:
         statuses=native(url,password,'mcp'+query,timeout=3)['data']
         states={item['name']:item.get('status',{}).get('status') for item in statuses}
-        if enabled <= states.keys() and all(states[name] not in (None, 'connecting', 'pending') for name in enabled):
-            if all(states.get(name) == 'connected' for name in required):
-                return
-            raise ValueError('required CointOS MCP connection failed to initialize')
+        if (all(states.get(name) == 'connected' for name in required)
+                and enabled <= states.keys()
+                and all(states[name] not in (None, 'connecting', 'pending') for name in enabled)):
+            return
+        now=time.monotonic()
+        if now>=deadline:break
+        if required and now>=retry_at:
+            retry_at=now+MCP_CONNECT_RETRY_SECONDS
+            for name in required:
+                if states.get(name)=='connected':continue
+                try:
+                    _connect_mcp(url,password,station,name,query,states)
+                except (OSError,ValueError,KeyError):
+                    pass
         time.sleep(.025)
     if any(states.get(name) != 'connected' for name in required):
         raise ValueError('required CointOS MCP connection did not initialize before the startup deadline')
