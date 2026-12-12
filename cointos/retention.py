@@ -16,6 +16,7 @@ RECURRING_TIMER_KEYS = ('every_seconds', 'cron', 'daily')
 TERMINAL_EPHEMERAL_STATES = frozenset({'complete', 'failed', 'deleted', 'cancelled', 'stopped'})
 IRREVERSIBLE_EPHEMERAL_STATES = frozenset({'complete', 'failed', 'deleted', 'cancelled'})
 FINISHED_TIMER_GRACE_SECONDS = 86400.0
+RETIRED_EPHEMERAL_SUBSCRIPTION_GRACE_SECONDS = 86400.0
 
 
 def _subscription_ephemeral_id(sub, known_ephemera):
@@ -287,11 +288,14 @@ def _plan(root, completed):
                     'origin_missing': origin_type is None,
                     'successor': successor,
                     'state': state,
+                    'retired_at': retired_at,
                 }
-                for item_id, parent, origin, origin_type, successor, state in db.execute(
+                for item_id, parent, origin, origin_type, successor, state, retired_at in db.execute(
                     "SELECT id, json_extract(body, '$.parent'), json_extract(body, '$.origin'),"
                     " json_type(body, '$.origin'), json_extract(body, '$.successor'),"
-                    " json_extract(body, '$.state')"
+                    " json_extract(body, '$.state'),"
+                    " COALESCE(json_extract(body, '$.completed_at'), json_extract(body, '$.disconnected_at'),"
+                    "          json_extract(body, '$.updated_at'), json_extract(body, '$.created_at'))"
                     " FROM objects WHERE kind='ephemera' AND json_valid(body)"
                 )
             ]
@@ -486,7 +490,12 @@ def _plan(root, completed):
                 job['id'] for job in ephemera if job.get('state') in TERMINAL_EPHEMERAL_STATES
             }
             irreversible_ephemera = {
-                job['id'] for job in ephemera if job.get('state') in IRREVERSIBLE_EPHEMERAL_STATES
+                job['id'] for job in ephemera
+                if job.get('state') in IRREVERSIBLE_EPHEMERAL_STATES
+                and (
+                    not isinstance(job.get('retired_at'), (int, float))
+                    or (now - float(job['retired_at'])) >= RETIRED_EPHEMERAL_SUBSCRIPTION_GRACE_SECONDS
+                )
             }
             active_delivery_subs = {
                 row[0] for row in db.execute(
@@ -757,17 +766,24 @@ def _apply(root, plan, completed):
         orphan_srcs = plan.get('orphan_source_disables') or []
         finished_timers = plan.get('finished_timer_disables') or []
         if orphan_subs or orphan_srcs or finished_timers:
-            def _ephemeral_state(eid):
+            def _ephemeral_state_and_retired(eid):
                 if not eid:
-                    return None
+                    return None, None
                 row = db.execute(
-                    "SELECT json_extract(body, '$.state') FROM objects WHERE kind='ephemera' AND id=?",
+                    "SELECT json_extract(body, '$.state'),"
+                    " COALESCE(json_extract(body, '$.completed_at'), json_extract(body, '$.disconnected_at'),"
+                    "          json_extract(body, '$.updated_at'), json_extract(body, '$.created_at'))"
+                    " FROM objects WHERE kind='ephemera' AND id=?",
                     (eid,),
                 ).fetchone()
-                return row[0] if row else None
+                return (row[0], row[1]) if row else (None, None)
+
+            def _ephemeral_state(eid):
+                return _ephemeral_state_and_retired(eid)[0]
 
             disabled_subs = 0
             cancelled_deliveries = 0
+            now_tx = time.time()
             if orphan_subs:
                 known_ephs_tx = {
                     row[0] for row in db.execute("SELECT id FROM objects WHERE kind='ephemera'")
@@ -779,7 +795,10 @@ def _apply(root, plan, completed):
                 if not sub or not sub.get('enabled', True):
                     continue
                 eph_id = _subscription_ephemeral_id(sub, known_ephs_tx)
-                if _ephemeral_state(eph_id) not in IRREVERSIBLE_EPHEMERAL_STATES:
+                eph_state, retired_at = _ephemeral_state_and_retired(eph_id)
+                if eph_state not in IRREVERSIBLE_EPHEMERAL_STATES:
+                    continue
+                if isinstance(retired_at, (int, float)) and (now_tx - float(retired_at)) < RETIRED_EPHEMERAL_SUBSCRIPTION_GRACE_SECONDS:
                     continue
                 is_lifecycle = (sub.get('id') or '').startswith('job.lifecycle.') or (sub.get('stream') or '').startswith('agent.lifecycle.')
                 if is_lifecycle:

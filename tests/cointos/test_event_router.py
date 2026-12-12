@@ -86,16 +86,25 @@ class EventRouterTests(unittest.TestCase):
                 self.assertEqual(targets, ['parent_a'])
 
     def test_retention_and_disconnect_retire_parent_targeted_ephemeral_zombie_subscriptions(self):
+        import time
+        now = time.time()
         with tempfile.TemporaryDirectory() as tmp:
             root = dbs.initialize(Path(tmp))
             svc = {'root': root, 'url': 'http://127.0.0.1:4222', 'config': {}}
             with dbs.transaction(root) as db:
                 dbs.put(db, 'identities', 'alice', {'id': 'alice', 'state': 'active', 'definition': {}})
-                dbs.put(db, 'ephemera', 'eph_done', {'id': 'eph_done', 'parent': 'alice', 'state': 'complete'})
-                dbs.put(db, 'ephemera', 'eph_pending_lc', {'id': 'eph_pending_lc', 'parent': 'alice', 'state': 'complete'})
+                dbs.put(db, 'ephemera', 'eph_done', {
+                    'id': 'eph_done', 'parent': 'alice', 'state': 'complete', 'completed_at': now - 90000.0,
+                })
+                dbs.put(db, 'ephemera', 'eph_recent', {
+                    'id': 'eph_recent', 'parent': 'alice', 'state': 'complete', 'completed_at': now - 600.0,
+                })
+                dbs.put(db, 'ephemera', 'eph_pending_lc', {
+                    'id': 'eph_pending_lc', 'parent': 'alice', 'state': 'complete', 'completed_at': now - 90000.0,
+                })
                 dbs.put(db, 'streams', 'agent.lifecycle.eph_done', {'id': 'agent.lifecycle.eph_done'})
                 dbs.put(db, 'streams', 'agent.lifecycle.eph_pending_lc', {'id': 'agent.lifecycle.eph_pending_lc'})
-                # All three zombie patterns whose target is the parent ('alice'), not the ephemeral!
+                # All three zombie patterns (> 24h old) whose target is the parent ('alice'), not the ephemeral!
                 dbs.put(db, 'subscriptions', 'messages.eph_done', {
                     'id': 'messages.eph_done', 'stream': 'agent.messages', 'target': 'alice', 'execution': 'eph_done',
                 })
@@ -105,6 +114,10 @@ class EventRouterTests(unittest.TestCase):
                 })
                 dbs.put(db, 'subscriptions', 'job.lifecycle.eph_done', {
                     'id': 'job.lifecycle.eph_done', 'stream': 'agent.lifecycle.eph_done', 'target': 'alice',
+                })
+                # Recently completed ephemeral (< 24h) MUST keep messages.* enabled so it can be awoken by messages!
+                dbs.put(db, 'subscriptions', 'messages.eph_recent', {
+                    'id': 'messages.eph_recent', 'stream': 'agent.messages', 'target': 'alice', 'execution': 'eph_recent',
                 })
                 # Lifecycle subscription with an undelivered pending completion must NOT be retired yet!
                 dbs.put(db, 'subscriptions', 'job.lifecycle.eph_pending_lc', {
@@ -123,6 +136,7 @@ class EventRouterTests(unittest.TestCase):
                 self.assertFalse(dbs.get(db, 'subscriptions', 'messages.eph_done')['enabled'])
                 self.assertFalse(dbs.get(db, 'subscriptions', 'exhaustion.eph_done')['enabled'])
                 self.assertFalse(dbs.get(db, 'subscriptions', 'job.lifecycle.eph_done')['enabled'])
+                self.assertTrue(dbs.get(db, 'subscriptions', 'messages.eph_recent').get('enabled', True))
                 self.assertTrue(dbs.get(db, 'subscriptions', 'job.lifecycle.eph_pending_lc').get('enabled', True))
 
             # External session disconnect also retires messages./exhaustion./job.lifecycle. subscriptions
