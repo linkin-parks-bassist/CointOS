@@ -46,7 +46,8 @@ def initialize(root):
           WHERE kind='ephemera' AND json_extract(body, '$.driver')='external';
         CREATE INDEX IF NOT EXISTS idx_subs_interactive_v2 ON objects(json_extract(body, '$.target'), id)
           WHERE kind='subscriptions' AND json_extract(body, '$.target')='__interactive__';
-        CREATE INDEX IF NOT EXISTS idx_subs_stream_enabled ON objects(json_extract(body, '$.stream'), id)
+        DROP INDEX IF EXISTS idx_subs_stream_enabled;
+        CREATE INDEX IF NOT EXISTS idx_subs_stream_enabled_v2 ON objects(COALESCE(json_extract(body, '$.stream'), '*'), id)
           WHERE kind='subscriptions' AND COALESCE(json_extract(body, '$.enabled'), 1) = 1;
         CREATE INDEX IF NOT EXISTS idx_subs_interactive_exec ON objects(json_extract(body, '$.execution'), id)
           WHERE kind='subscriptions' AND json_extract(body, '$.target')='__interactive__'
@@ -109,15 +110,24 @@ def objects(db, kind):
 
 
 def active_subscriptions_for_stream(db, stream):
-    """Return enabled subscriptions matching `stream`, wildcard '*', or unset stream."""
-    rows = db.execute(
-        "SELECT body FROM objects WHERE kind='subscriptions' "
-        "AND COALESCE(json_extract(body, '$.enabled'), 1) = 1 "
-        "AND (json_extract(body, '$.stream') = ? "
-        "  OR json_extract(body, '$.stream') = '*' "
-        "  OR json_extract(body, '$.stream') IS NULL)",
-        (stream,),
-    )
+    """Return enabled subscriptions matching `stream`, wildcard '*', or unset stream via partial index."""
+    if stream == '*':
+        rows = db.execute(
+            "SELECT body FROM objects WHERE kind='subscriptions' "
+            "AND COALESCE(json_extract(body, '$.enabled'), 1) = 1 "
+            "AND COALESCE(json_extract(body, '$.stream'), '*') = '*'"
+        )
+    else:
+        rows = db.execute(
+            "SELECT body FROM objects WHERE kind='subscriptions' "
+            "AND COALESCE(json_extract(body, '$.enabled'), 1) = 1 "
+            "AND COALESCE(json_extract(body, '$.stream'), '*') = ? "
+            "UNION ALL "
+            "SELECT body FROM objects WHERE kind='subscriptions' "
+            "AND COALESCE(json_extract(body, '$.enabled'), 1) = 1 "
+            "AND COALESCE(json_extract(body, '$.stream'), '*') = '*'",
+            (stream,),
+        )
     return [json.loads(row['body']) for row in rows]
 
 
