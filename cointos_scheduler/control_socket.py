@@ -4,6 +4,7 @@ Uses an explicitly configured, independently owned control socket. It never
 launches/kills engines or selects/releases another runtime's owner namespace.
 """
 import base64
+import codecs
 import json
 from pathlib import Path
 import socket
@@ -15,10 +16,10 @@ import time
 from . import chat, store, throughput
 
 
-def call(config, op, **body):
+def call(config, op, *, on_frame=None, **body):
     if config.get('url'):
         from .native_http import call as http_call
-        return http_call(config,op,**body)
+        return http_call(config, op, on_frame=on_frame, **body)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(config.get('timeout') or 300)
         connection.connect(str(Path(config['socket']).expanduser()))
@@ -32,9 +33,11 @@ def call(config, op, **body):
                     tokens = frame.get('tokens')
                     if not isinstance(tokens, list) or not tokens or any(type(t) is not int for t in tokens):
                         raise RuntimeError('invalid native token frame')
-                    base64.b64decode(frame['pieces'], validate=True)
+                    piece_bytes = base64.b64decode(frame['pieces'], validate=True)
                     streamed.extend(tokens)
                     throughput.observe(len(tokens))
+                    if on_frame is not None:
+                        on_frame(tokens, piece_bytes)
                     continue
                 if message.get('error'):
                     from .model import is_context_error, extract_error_message, ContextLengthExceededError
@@ -307,7 +310,7 @@ def _apply_sampling_fallback(sampling: dict, key: str, fallback: object) -> None
         sampling[key] = fallback
 
 
-def step(config, ident, body, state):
+def step(config, ident, body, state, *, on_chunk=None):
     lane = config.get('lane', 0)
     info = call(config, 'info')
     if info.get('resident_switch') is not True:
@@ -442,6 +445,8 @@ def step(config, ident, body, state):
         if adj['setting'] not in reported:
             reported.add(adj['setting'])
             adjustments.append(adj)
+    emitted_live = [False]
+    chunk_id = 'chatcmpl-' + store.digest([ident, state['started']])[:24]
     if remaining <= 0:
         result = {'tokens': [], 'done': True}
     else:
@@ -462,9 +467,49 @@ def step(config, ident, body, state):
                         'setting': key, 'requested': requested, 'applied': fallback,
                         'reason': 'cached unsupported optional setting on engine ' + engine_id,
                     })
+        stream_live = on_chunk is not None and bool(body.get('stream'))
+        base_text = ''
+        if stream_live:
+            if 'decoded_text' in state:
+                base_text = state['decoded_text']
+            elif state['generated']:
+                base_text = call(config, 'text', tokens=state['generated'])['content']
         for _ in range(len(OPTIONAL_SAMPLING_FALLBACKS) + 1):
+            live_on_frame = None
+            if stream_live:
+                inc_decoder = codecs.getincrementaldecoder('utf-8')('strict')
+                live_buf = [base_text]
+                allow_tools = bool(state['reader'].get('allow_tools', True))
+
+                def live_on_frame(_frame_tokens, piece_bytes):
+                    try:
+                        piece_text = inc_decoder.decode(piece_bytes, final=False)
+                    except UnicodeDecodeError:
+                        return
+                    if not piece_text:
+                        return
+                    live_buf[0] += piece_text
+                    parsed_live = chat.read(state['reader'], live_buf[0], False)
+                    live_delta = {}
+                    for source, target in [('content', 'content'), ('reasoning', 'reasoning_content')]:
+                        previous = state['text' if source == 'content' else 'reasoning']
+                        current = parsed_live.get(source, '')
+                        if source == 'content' and allow_tools:
+                            current = current.rstrip('\n')
+                        if not current.startswith(previous):
+                            continue
+                        if len(current) > len(previous):
+                            live_delta[target] = current[len(previous):]
+                            state['text' if source == 'content' else 'reasoning'] = current
+                    if live_delta:
+                        emitted_live[0] = True
+                        on_chunk('data: ' + json.dumps({
+                            'id': chunk_id, 'object': 'chat.completion.chunk',
+                            'created': state['started'], 'model': config['model'],
+                            'choices': [{'index': 0, 'delta': live_delta, 'finish_reason': None}],
+                        }) + '\n\n')
             try:
-                result = call(config, 'think', lane=lane, tokens=tokens, held=len(held),
+                result = call(config, 'think', on_frame=live_on_frame, lane=lane, tokens=tokens, held=len(held),
                     max_new=min(config.get('chunk_tokens', 32), remaining),
                     sampling=sampling,
                     max_input_tokens=config.get('read_chunk_tokens', 1024), stream=True)
@@ -505,6 +550,7 @@ def step(config, ident, body, state):
             state[key]=state.get(key,0)+result.get(key,0)
     done = result['done'] or len(state['generated']) >= limit
     text = call(config, 'text', tokens=state['generated'])['content'] if state['generated'] else ''
+    state['decoded_text'] = text
     loop_stopped = False
     if not done and _repetition_loop_detected(state['generated'], text):
         done = True
@@ -523,7 +569,7 @@ def step(config, ident, body, state):
     if done and calls:
         delta['tool_calls'] = [{**item, 'index': index} for index, item in enumerate(calls)]
     finish = ('tool_calls' if calls else 'length' if (len(state['generated']) >= limit or loop_stopped) else 'stop') if done else None
-    response = {'id': 'chatcmpl-' + store.digest([ident, state['started']])[:24], 'object': 'chat.completion.chunk',
+    response = {'id': chunk_id, 'object': 'chat.completion.chunk',
                 'created': state['started'], 'model': config['model'],
                 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
     if done:
@@ -532,9 +578,12 @@ def step(config, ident, body, state):
             'prompt_tokens_details':{'cached_tokens':max(0,prompt-state.get('prefill_tokens',0))}}
         response['timings']={'predicted_n':completion,'predicted_ms':state.get('decode_seconds',0)*1000,
                             'prompt_ms':state.get('prefill_seconds',0)*1000,'prompt_n':state.get('prefill_tokens',0)}
-    chunks = ['data: ' + json.dumps(response) + '\n\n']
-    if done:
-        chunks.append('data: [DONE]\n\n')
+    if body.get('stream') and not done and not delta and emitted_live[0]:
+        chunks = []
+    else:
+        chunks = ['data: ' + json.dumps(response) + '\n\n']
+        if done:
+            chunks.append('data: [DONE]\n\n')
     if not body.get('stream'):
         chunks = [json.dumps({**response, 'object': 'chat.completion', 'choices': [{
             'index': 0, 'message': {'role': 'assistant', 'content': parsed.get('content', ''),

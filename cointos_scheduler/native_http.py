@@ -12,7 +12,7 @@ class CacheLost(RuntimeError):
     pass
 
 
-def _request(config, path, body):
+def _request(config, path, body, on_frame=None):
     req=urllib.request.Request(config['url'].rstrip('/')+path,json.dumps(body).encode(),{'Content-Type':'application/json'})
     try:response=urllib.request.urlopen(req,timeout=config.get('timeout') or 300)
     except urllib.error.HTTPError as error:
@@ -30,8 +30,11 @@ def _request(config, path, body):
                 frame=event['stream'];tokens=frame.get('tokens')
                 if not isinstance(tokens,list) or not tokens or any(type(t) is not int for t in tokens):
                     raise RuntimeError('invalid native token frame')
-                base64.b64decode(frame['pieces'],validate=True);streamed.extend(tokens)
+                piece_bytes = base64.b64decode(frame['pieces'],validate=True)
+                streamed.extend(tokens)
                 throughput.observe(len(tokens))
+                if on_frame is not None:
+                    on_frame(tokens, piece_bytes)
             else:raise RuntimeError('native stream ended without its terminal receipt')
             if streamed and event.get('result',{}).get('tokens')!=streamed:
                 raise RuntimeError('native streamed tokens disagree with terminal receipt')
@@ -41,7 +44,7 @@ def _request(config, path, body):
         return json.load(response)
 
 
-def call(config, op, **body):
+def call(config, op, on_frame=None, **body):
     if op=='tokenize':
         payload={'content':body['text'],'add_special':False}
         if body.get('allow_special'):
@@ -67,7 +70,7 @@ def call(config, op, **body):
             messages.append(message)
         body={**body,'messages':messages}
     started = time.monotonic() if op in ('think', 'prefill') else None
-    event=_request(config,config.get('control_path','/control'),{'op':op,**body})
+    event=_request(config,config.get('control_path','/control'),{'op':op,**body},on_frame=on_frame if op=='think' else None)
     if event.get('error'):
         from .model import is_context_error,ContextLengthExceededError
         err_text = str(event['error'])

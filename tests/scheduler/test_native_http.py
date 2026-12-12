@@ -211,3 +211,94 @@ class NativeHttp(unittest.TestCase):
         cfg = {'url': 'http://127.0.0.1:' + str(server.server_port)}
         with self.assertRaises(native_http.CacheLost):
             native_http.call(cfg, 'think', tokens=[1, 2], held=2, max_new=4)
+
+    def test_ndjson_think_streams_live_sse_deltas_before_slice_finishes(self):
+        import asyncio
+        import base64
+        from cointos_scheduler import model
+
+        # Split an emoji (4-byte UTF-8) across two frames to verify incremental UTF-8 decoding.
+        emoji_bytes = '🚀'.encode('utf-8')
+        frames = [
+            ([10], b'Hello'),
+            ([11], b' world '),
+            ([12], emoji_bytes[:2]),
+            ([13], emoji_bytes[2:]),
+        ]
+        full_text = 'Hello world 🚀'
+        frame1_seen = threading.Event()
+        release_rest = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if self.path == '/tokenize':
+                    raw = json.dumps({'tokens': [1, 2]}).encode()
+                elif self.path == '/detokenize':
+                    raw = json.dumps({'content': full_text}).encode()
+                else:
+                    op = body['op']
+                    if op == 'info':
+                        raw = json.dumps({'result': {'epoch': 'eng:test', 'experimental_cache_switch': True, 'context': 4096}}).encode()
+                    elif op == 'render':
+                        raw = json.dumps({'result': {'tokens': [1, 2, 3], 'prompt': 'hi'}}).encode()
+                    elif op == 'select':
+                        raw = json.dumps({'result': {'tokens': [1, 2, 3]}}).encode()
+                    elif op == 'think':
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/x-ndjson')
+                        self.send_header('Connection', 'close')
+                        self.end_headers()
+                        self.close_connection = True
+                        toks0, bytes0 = frames[0]
+                        self.wfile.write((json.dumps({'stream': {'tokens': toks0, 'pieces': base64.b64encode(bytes0).decode()}}) + '\n').encode())
+                        self.wfile.flush()
+                        release_rest.wait(timeout=2.0)
+                        for toks, piece in frames[1:]:
+                            self.wfile.write((json.dumps({'stream': {'tokens': toks, 'pieces': base64.b64encode(piece).decode()}}) + '\n').encode())
+                            self.wfile.flush()
+                        self.wfile.write((json.dumps({'result': {'tokens': [10, 11, 12, 13], 'held': 7, 'done': True}}) + '\n').encode())
+                        self.wfile.flush()
+                        return
+                    else:
+                        raw = json.dumps({'result': {}}).encode()
+                self.send_response(200); self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+
+        backend = {
+            'adapter': 'cointos_scheduler.control_socket',
+            'url': 'http://127.0.0.1:' + str(server.server_port),
+            'model': 'qwen4-test',
+            'namespace': 'test-ns',
+            'chunk_tokens': 32,
+        }
+        emitted = []
+
+        async def _emit(chunk: bytes):
+            emitted.append(chunk.decode())
+            if not frame1_seen.is_set() and 'Hello' in chunk.decode():
+                frame1_seen.set()
+                release_rest.set()
+
+        result = asyncio.run(model.step(
+            backend, 'owner1',
+            {'messages': [{'role': 'user', 'content': 'hi'}], 'stream': True},
+            None, _emit,
+        ))
+        self.assertTrue(result['done'])
+        # First frame MUST have been emitted BEFORE the remaining frames were released!
+        self.assertTrue(frame1_seen.is_set())
+        deltas = []
+        for raw in emitted:
+            if raw.startswith('data: ') and not raw.startswith('data: [DONE]'):
+                obj = json.loads(raw[6:])
+                c = obj['choices'][0]['delta'].get('content')
+                if c:
+                    deltas.append(c)
+        self.assertGreaterEqual(len(deltas), 3)
+        self.assertEqual(''.join(deltas), full_text)

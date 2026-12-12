@@ -308,8 +308,27 @@ def adapter(backend):
 
 async def step(backend, owner, body, state, emit):
     """Adapter.step returns state/done at a backend-confirmed preemption boundary."""
+    import inspect
+    step_fn = adapter(backend).step
+    merged_body = {**body, **backend.get('body_defaults', {})}
+    stream_futures = []
+    kwargs = {}
+    if merged_body.get('stream') and 'on_chunk' in inspect.signature(step_fn).parameters:
+        loop = asyncio.get_running_loop()
+        emit_lock = asyncio.Lock()
+
+        async def _emit_ordered(raw):
+            async with emit_lock:
+                await emit(raw)
+
+        def _on_chunk(data):
+            raw = data.encode() if isinstance(data, str) else data
+            stream_futures.append(asyncio.run_coroutine_threadsafe(_emit_ordered(raw), loop))
+
+        kwargs['on_chunk'] = _on_chunk
+
     try:
-        native = asyncio.create_task(asyncio.to_thread(adapter(backend).step, backend, owner, {**body,**backend.get('body_defaults',{})}, state))
+        native = asyncio.create_task(asyncio.to_thread(step_fn, backend, owner, merged_body, state, **kwargs))
         try:
             result = await asyncio.shield(native)
         except asyncio.CancelledError:
@@ -326,6 +345,13 @@ async def step(backend, owner, body, state, emit):
         if is_context_error(str(error)):
             raise ContextLengthExceededError(str(error)) from error
         raise
+    finally:
+        # Drain any in-flight live chunks in order before returning or emitting terminal chunks.
+        for fut in stream_futures:
+            try:
+                await asyncio.wrap_future(fut)
+            except Exception:
+                pass
     if not isinstance(result, dict) or type(result.get('done')) is not bool or 'state' not in result:
         raise RuntimeError('native adapter returned an invalid step receipt')
     for data in result.get('chunks', []):
