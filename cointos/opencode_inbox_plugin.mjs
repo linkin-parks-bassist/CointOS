@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 6;
+const PLUGIN_VERSION = 7;
 const BRIEF_LIMIT = 4000;
 
 function formatLocalIso(epochSeconds) {
@@ -231,6 +231,7 @@ export default {
               if (done) break;
               buf += decoder.decode(value, { stream: true });
               let split;
+              const batch = [];
               while ((split = buf.indexOf("\n\n")) !== -1) {
                 const block = buf.slice(0, split);
                 buf = buf.slice(split + 2);
@@ -248,13 +249,17 @@ export default {
                   if (ev.id) state.seen.add(ev.id);
                   const claim = claimFullEvent(root, ephemeralId, ev);
                   if (!claim.claimed) continue;
-                  const promptInput = {
+                  batch.push(formatEventPrompt(ev, claim.path));
+                } catch {}
+              }
+              if (batch.length > 0) {
+                try {
+                  await ctx.session.prompt({
                     sessionID,
-                    text: formatEventPrompt(ev, claim.path),
+                    text: batch.join("\n\n---\n\n"),
                     delivery: "steer",
                     resume: true,
-                  };
-                  await ctx.session.prompt(promptInput);
+                  });
                 } catch {}
               }
             }
