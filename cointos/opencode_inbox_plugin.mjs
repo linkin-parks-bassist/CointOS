@@ -1,8 +1,75 @@
-// OpenCode 2 plugin: pushes incoming CointOS messages into the active session as visible synthetic steers.
+// OpenCode 2 plugin: delivers incoming CointOS messages and subscribed events as CointOS event prompts,
+// matching managed ephemera delivery (`session.prompt` with canonical `Event <id> | ...` formatting).
 import { execFileSync } from "node:child_process";
-import { readFileSync, existsSync, writeFileSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+const PLUGIN_VERSION = 2;
+const BRIEF_LIMIT = 4000;
+
+function formatLocalIso(epochSeconds) {
+  const ms = Number.isFinite(Number(epochSeconds)) ? Number(epochSeconds) * 1000 : Date.now();
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  const offMin = -d.getTimezoneOffset();
+  const sign = offMin >= 0 ? "+" : "-";
+  const absOff = Math.abs(offMin);
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
+    `${sign}${pad(Math.floor(absOff / 60))}:${pad(absOff % 60)}`
+  );
+}
+
+function messageIdForEvent(sessionID, eventID) {
+  const key = JSON.stringify(`${sessionID}:${eventID}`);
+  return "msg_" + createHash("sha256").update(key).digest("hex").slice(0, 32);
+}
+
+function writeFullEvent(root, ephemeralId, ev) {
+  if (!root || !ephemeralId || !ev?.id || !/^[A-Za-z0-9._-]+$/.test(String(ev.id))) return null;
+  try {
+    const dir = join(root, "ephemera", ephemeralId, "events");
+    mkdirSync(dir, { recursive: true });
+    const target = join(dir, `${ev.id}.json`);
+    const tmp = `${target}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(ev, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, target);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+function formatEventPrompt(ev, fullEventPath) {
+  const payload = ev?.payload;
+  let body;
+  if (payload && typeof payload === "object" && typeof payload.text === "string") {
+    body = payload.text;
+  } else if (payload && typeof payload === "object" && payload.path) {
+    body = String(payload.path);
+  } else {
+    body = JSON.stringify(payload ?? {}, null, 2);
+  }
+  if (body.length > BRIEF_LIMIT) {
+    body = body.slice(0, BRIEF_LIMIT - 3) + "...";
+  }
+  const header = [
+    `Event ${ev?.id ?? ""}`,
+    formatLocalIso(ev?.at),
+    String(ev?.stream ?? ""),
+    String(ev?.type ?? ""),
+    String(ev?.publisher ?? "cointos"),
+  ].join(" | ");
+  const lines = [header, "", body];
+  if (fullEventPath) {
+    lines.push("", `Full event: ${fullEventPath}`);
+  }
+  lines.push(`Context prepared at: ${formatLocalIso(Date.now() / 1000)}`);
+  return lines.join("\n");
+}
 
 function sessionMeta(sessionID, directory) {
   const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share", "opencode2");
@@ -65,8 +132,23 @@ export default {
 
     async function ensureWatcher(sessionID) {
       if (!sessionID) return null;
-      if (watched.has(sessionID)) return watched.get(sessionID)?.ephemeralId;
-      const state = { ephemeralId: null, abort: new AbortController(), after: 0, seen: new Set() };
+      const existingEntry = watched.get(sessionID);
+      if (existingEntry && existingEntry.version === PLUGIN_VERSION) {
+        return existingEntry.ephemeralId;
+      }
+      const preservedAfter = existingEntry?.after || 0;
+      const preservedSeen = existingEntry?.seen instanceof Set ? new Set(existingEntry.seen) : new Set();
+      if (existingEntry) {
+        try { existingEntry.abort?.abort(); } catch {}
+        watched.delete(sessionID);
+      }
+      const state = {
+        version: PLUGIN_VERSION,
+        ephemeralId: null,
+        abort: new AbortController(),
+        after: preservedAfter,
+        seen: preservedSeen,
+      };
       watched.set(sessionID, state);
       const { url, token, root } = loadEventsConfig();
       if (!token) { watched.delete(sessionID); return null; }
@@ -103,19 +185,21 @@ export default {
       state.root = root;
       writeActiveSession(root, ephemeralId, reg.token);
 
-      // Start from current tail so old pre-session messages are not replayed.
-      try {
-        const existing = await fetch(`${url}/external_sessions/${encodeURIComponent(ephemeralId)}/inbox`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (existing.ok) {
-          const items = await existing.json();
-          if (Array.isArray(items) && items.length) {
-            state.after = Math.max(...items.map(e => Number(e.seq) || 0));
-            for (const item of items) if (item.id) state.seen.add(item.id);
+      // Start from current tail on fresh attach so old pre-session messages are not replayed.
+      if (state.after === 0) {
+        try {
+          const existing = await fetch(`${url}/external_sessions/${encodeURIComponent(ephemeralId)}/inbox`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (existing.ok) {
+            const items = await existing.json();
+            if (Array.isArray(items) && items.length) {
+              state.after = Math.max(...items.map(e => Number(e.seq) || 0));
+              for (const item of items) if (item.id) state.seen.add(item.id);
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
       (async () => {
         while (!state.abort.signal.aborted) {
@@ -151,23 +235,15 @@ export default {
                   if (Number(ev.seq) > state.after) state.after = Number(ev.seq);
                   if (ev.id && state.seen.has(ev.id)) continue;
                   if (ev.id) state.seen.add(ev.id);
-                  const sender = ev.publisher || "cointos";
-                  const isDirectMsg = ev.stream === "agent.messages";
-                  const text = ev.payload?.text ?? JSON.stringify(ev.payload, null, 2);
-                  const preview = String(text).replace(/\s+/g, " ").trim();
-                  const snippet = preview.length > 200 ? preview.slice(0, 200) + "…" : preview;
-                  const header = isDirectMsg
-                    ? `[CointOS message from ${sender} (event ${ev.id})]:`
-                    : `[CointOS event ${ev.stream}/${ev.type} from ${sender} (event ${ev.id})]:`;
-                  const desc = isDirectMsg
-                    ? `Message from ${sender}: ${snippet}`
-                    : `Event ${ev.stream}/${ev.type}: ${snippet}`;
-                  await ctx.session.synthetic({
+                  const fullEventPath = writeFullEvent(root, ephemeralId, ev);
+                  const promptInput = {
                     sessionID,
-                    text: `${header}\n\n${text}`,
-                    description: desc,
+                    text: formatEventPrompt(ev, fullEventPath),
+                    delivery: "steer",
                     resume: true,
-                  });
+                  };
+                  if (ev.id) promptInput.id = messageIdForEvent(sessionID, ev.id);
+                  await ctx.session.prompt(promptInput);
                 } catch {}
               }
             }
@@ -188,7 +264,7 @@ export default {
 
     await ctx.session.hook("prompt", event => {
       const entry = watched.get(event.sessionID);
-      if (entry?.ephemeralId && entry?.token) {
+      if (entry?.version === PLUGIN_VERSION && entry?.ephemeralId && entry?.token) {
         writeActiveSession(entry.root, entry.ephemeralId, entry.token);
       } else {
         ensureWatcher(event.sessionID).catch(() => {});
@@ -197,13 +273,15 @@ export default {
 
     await ctx.session.hook("context", event => {
       const entry = watched.get(event.sessionID);
-      if (entry?.ephemeralId && entry?.token) {
+      if (entry?.version === PLUGIN_VERSION && entry?.ephemeralId && entry?.token) {
         writeActiveSession(entry.root, entry.ephemeralId, entry.token);
+      } else {
+        ensureWatcher(event.sessionID).catch(() => {});
       }
       if (entry && !event.system.some(p => p.text?.includes("CointOS session ID:"))) {
         event.system.push({
           type: "text",
-          text: `CointOS session ID: ${entry.ephemeralId}. Incoming messages from other CointOS agents are pushed directly into this conversation as synthetic turns.`,
+          text: `CointOS session ID: ${entry.ephemeralId}. Incoming CointOS messages and subscribed events are delivered directly into this conversation as CointOS event prompts (same format as managed ephemera).`,
         });
       }
     });

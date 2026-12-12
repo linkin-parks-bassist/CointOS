@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import pytest
 
 from cointos import external_sessions, opencode_mcp, service, storage as dbs
 
@@ -270,6 +271,96 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             asyncio.run(service.tool(svc, actor, 'unsubscribe_events', {'streams': ['work.outlook.inbox']}))
             inbox_after = asyncio.run(service.tool(svc, actor, 'inbox', {'after': 0}))
             self.assertEqual(inbox_after, [])
+
+    def test_inbox_plugin_uses_session_prompt_not_synthetic(self):
+        plugin_path = Path(__file__).resolve().parents[2] / 'cointos/opencode_inbox_plugin.mjs'
+        src = plugin_path.read_text()
+        self.assertIn('ctx.session.prompt(', src)
+        self.assertNotIn('ctx.session.synthetic(', src)
+        self.assertIn('formatEventPrompt(', src)
+
+    @pytest.mark.slow
+    def test_inbox_plugin_delivers_events_via_session_prompt_like_ephemera(self):
+        import os
+        import shutil
+        import subprocess
+        plugin_path = Path(__file__).resolve().parents[2] / 'cointos/opencode_inbox_plugin.mjs'
+        src = plugin_path.read_text()
+        self.assertIn('ctx.session.prompt(', src)
+        self.assertNotIn('ctx.session.synthetic(', src)
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node not available')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'cointos'
+            root.mkdir()
+            (root / 'token').write_text('tok-test\n')
+            harness = f"""
+import plugin from {json.dumps(plugin_path.as_uri())};
+const prompts = [];
+const synthetics = [];
+const hooks = {{}};
+const ev = {{
+  id: 'evt_abc123',
+  seq: 42,
+  at: 1796970000,
+  stream: 'agent.messages',
+  type: 'message.sent',
+  publisher: 'cointos-maintainer',
+  payload: {{ text: 'Hello interactive session' }},
+}};
+let sent = false;
+let doneResolve;
+const delivered = new Promise(r => {{ doneResolve = r; }});
+globalThis.fetch = async (url, opts) => {{
+  if (String(url).endsWith('/external_sessions')) {{
+    return new Response(JSON.stringify({{ id: 'opencode_ses_test', token: 'sess-tok' }}), {{ status: 200 }});
+  }}
+  if (String(url).includes('/inbox?follow=1')) {{
+    const stream = new ReadableStream({{
+      start(controller) {{
+        if (!sent) {{
+          sent = true;
+          controller.enqueue(new TextEncoder().encode(`id: 42\\ndata: ${{JSON.stringify(ev)}}\\n\\n`));
+        }}
+        controller.close();
+      }},
+    }});
+    return new Response(stream, {{ status: 200 }});
+  }}
+  return new Response('[]', {{ status: 200 }});
+}};
+const ctx = {{
+  location: {{ directory: {json.dumps(tmp)} }},
+  session: {{
+    hook: async (name, fn) => {{ hooks[name] = fn; }},
+    prompt: async (arg) => {{ prompts.push(arg); doneResolve(); }},
+    synthetic: async (arg) => {{ synthetics.push(arg); }},
+  }},
+}};
+await plugin.setup(ctx);
+hooks.prompt({{ sessionID: 'ses_test' }});
+await delivered;
+for (const entry of globalThis.__cointosInboxWatched.values()) entry.abort.abort();
+console.log(JSON.stringify({{ prompts, synthetics }}));
+"""
+            env = {**os.environ, 'COINTOS_ROOT': str(root), 'COINTOS_URL': 'http://127.0.0.1:4222'}
+            proc = subprocess.run([node, '--input-type=module', '-e', harness], env=env, capture_output=True, text=True, check=True)
+            out = json.loads(proc.stdout)
+            self.assertEqual(out['synthetics'], [])
+            self.assertEqual(len(out['prompts']), 1)
+            p = out['prompts'][0]
+            self.assertEqual(p['sessionID'], 'ses_test')
+            self.assertEqual(p['delivery'], 'steer')
+            self.assertTrue(p['resume'])
+            self.assertTrue(p['id'].startswith('msg_'))
+            self.assertIn('Event evt_abc123 | ', p['text'])
+            self.assertIn(' | agent.messages | message.sent | cointos-maintainer', p['text'])
+            self.assertIn('Hello interactive session', p['text'])
+            event_file = root / 'ephemera/opencode_ses_test/events/evt_abc123.json'
+            self.assertTrue(event_file.is_file())
+            self.assertIn(f'Full event: {event_file}', p['text'])
+            self.assertIn('Context prepared at: ', p['text'])
 
 
 if __name__ == '__main__':
