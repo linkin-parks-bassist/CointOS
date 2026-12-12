@@ -146,6 +146,32 @@ def test_inference_error_alerts_on_non_transient_or_repeated_retries_only(tmp_pa
  assert agent._state['runtime_cursor'] == 52
 
 
+def test_recovered_transient_burst_does_not_carry_into_the_next_attempt_sequence(tmp_path):
+ # A single long turn can contain several unrelated transient bursts: a deploy
+ # severed the stream, inference recovered, then an engine reload severed it
+ # again. The worker restarts its own attempt counter at 1 for each sequence, so
+ # the sidecar must not accumulate them into one stuck-loop alert.
+ agent=sidecar(tmp_path)
+ threshold=health.RETRYABLE_LOOP_ALERT_THRESHOLD
+ with patch.object(agent,'emit') as emit:
+  for i in range(1,threshold):
+   agent.handle_runtime_event({'seq':60+i,'kind':'inference.error','owner':'long','data':{
+    'backend':'local','reason':'inference_error','transient':True,'retrying':True,
+    'attempt':i,'failures':i}})
+  agent.handle_runtime_event({'seq':70,'kind':'inference.error','owner':'long','data':{
+   'backend':'local','reason':'inference_error','transient':True,'retrying':True,
+   'attempt':1,'failures':1}})
+  emit.assert_not_called()
+  # One continuous loop still reaches the cap and wakes diagnostics exactly once.
+  for i in range(2,threshold+1):
+   agent.handle_runtime_event({'seq':70+i,'kind':'inference.error','owner':'long','data':{
+    'backend':'local','reason':'inference_error','transient':True,'retrying':True,
+    'attempt':i,'failures':i}})
+  emit.assert_called_once()
+  assert emit.call_args.args[1]=='long'
+ assert agent._state['runtime_cursor']==70+threshold
+
+
 def test_deliberate_interruption_burst_never_wakes_diagnostics(tmp_path):
  agent=sidecar(tmp_path)
  # One session revert interrupts every queued delivery at the same instant;

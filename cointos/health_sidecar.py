@@ -3459,16 +3459,27 @@ class HealthSidecar:
                 reported = next(
                     (data[k] for k in ("failures", "attempts", "attempt")
                      if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool)),
-                    0,
+                    None,
                 )
-                reported_count = int(reported)
+                reported_count = int(reported) if reported is not None else 0
                 with self._lock:
                     counts = getattr(self, "_retry_counts", None)
                     if not isinstance(counts, dict):
                         counts = {}
                         self._retry_counts = counts
                     key = (owner, kind)
-                    count = max(counts.get(key, 0) + 1, reported_count)
+                    if reported is not None and reported_count <= 1:
+                        # The worker's own attempt counter restarted, so this
+                        # failure opens a new retry sequence and the earlier
+                        # burst already recovered: a long turn can contain
+                        # several unrelated blips (a deploy, then an engine
+                        # reload) with successful inference between them.
+                        # Carrying the stale tally forward would turn those
+                        # into a false stuck-loop alert for an execution that
+                        # is making continuous progress.
+                        count = 1
+                    else:
+                        count = max(counts.get(key, 0) + 1, reported_count)
                     counts[key] = count
                 if count < RETRYABLE_LOOP_ALERT_THRESHOLD:
                     with self._lock:
