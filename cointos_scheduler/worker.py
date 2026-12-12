@@ -146,7 +146,7 @@ def reconcile_mcp(url, password, station):
     return restored
 
 
-MCP_CONNECT_RETRY_SECONDS = 1.0
+MCP_CONNECT_RETRY_SECONDS = 2.0
 
 
 def _connect_mcp(url, password, station, name, query, states):
