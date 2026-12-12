@@ -351,7 +351,7 @@ console.log(JSON.stringify({{ prompts, synthetics }}));
             self.assertEqual(len(out['prompts']), 1)
             p = out['prompts'][0]
             self.assertEqual(p['sessionID'], 'ses_test')
-            self.assertEqual(p['delivery'], 'steer')
+            self.assertEqual(p['delivery'], 'queue')
             self.assertTrue(p['resume'])
             self.assertNotIn('id', p)
             self.assertIn('Event evt_abc123 | ', p['text'])

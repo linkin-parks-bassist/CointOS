@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 3;
+const PLUGIN_VERSION = 4;
 const BRIEF_LIMIT = 4000;
 
 function formatLocalIso(epochSeconds) {
@@ -239,7 +239,7 @@ export default {
                   const promptInput = {
                     sessionID,
                     text: formatEventPrompt(ev, fullEventPath),
-                    delivery: "steer",
+                    delivery: "queue",
                     resume: true,
                   };
                   await ctx.session.prompt(promptInput);
