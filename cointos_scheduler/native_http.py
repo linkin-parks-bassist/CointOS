@@ -24,7 +24,10 @@ def _request(config, path, body, on_frame=None):
     with response:
         if response.headers.get_content_type()=='application/x-ndjson':
             streamed=[]
-            for line in response:
+            while True:
+                line=response.readline()
+                if not line:
+                    raise RuntimeError('native stream ended without its terminal receipt')
                 event=json.loads(line)
                 if 'stream' not in event:break
                 frame=event['stream'];tokens=frame.get('tokens')
@@ -35,7 +38,6 @@ def _request(config, path, body, on_frame=None):
                 throughput.observe(len(tokens))
                 if on_frame is not None:
                     on_frame(tokens, piece_bytes)
-            else:raise RuntimeError('native stream ended without its terminal receipt')
             if streamed and event.get('result',{}).get('tokens')!=streamed:
                 raise RuntimeError('native streamed tokens disagree with terminal receipt')
             if streamed:

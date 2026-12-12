@@ -1236,15 +1236,15 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         }
         const gap = x.at - p.at;
         if (gap <= 0) continue;
-        const n = Math.max(0, x.tokens - p.tokens * Math.exp(-gap / live.tau));
-        if (n <= 0) continue;
-        const rate = n / gap;
-        const lane = ch.lanes[id] || { ema: 0, target: rate, lastAt: x.at, cadence: gap };
+        /* Use the scheduler's own time-decayed EMA (tokens / tau) so sub-millisecond MTP
+           or socket bursts never explode n / gap into fake multi-thousand tok/s spikes. */
+        const rate = x.tokens * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau;
+        const lane = ch.lanes[id] || { ema: 0, target: rate, lastAt: x.at, cadence: Math.max(0.1, gap) };
         lane.target = rate;
         lane.lastAt = x.at;
-        lane.cadence = lane.cadence * 0.6 + Math.min(gap, 6.0) * 0.4;
+        lane.cadence = lane.cadence * 0.6 + Math.min(Math.max(gap, 0.1), 6.0) * 0.4;
         ch.lanes[id] = lane;
-        ch.cadence = ch.cadence * 0.6 + Math.min(gap, 6.0) * 0.4;
+        ch.cadence = ch.cadence * 0.6 + Math.min(Math.max(gap, 0.1), 6.0) * 0.4;
         if (x.at > ch.lastAt) ch.lastAt = x.at;
       }
     }
