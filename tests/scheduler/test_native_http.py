@@ -212,6 +212,23 @@ class NativeHttp(unittest.TestCase):
         with self.assertRaises(native_http.CacheLost):
             native_http.call(cfg, 'think', tokens=[1, 2], held=2, max_new=4)
 
+    def test_dead_bridge_stdin_unavailable_raises_retryable_connection_error(self):
+        from cointos_scheduler import native_http
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers['Content-Length']))
+                raw = json.dumps({'error': 'qwen4_serve stdin is unavailable: rewound resident ...'}).encode()
+                self.send_response(200); self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        cfg = {'url': 'http://127.0.0.1:' + str(server.server_port)}
+        with self.assertRaises(ConnectionError):
+            native_http.call(cfg, 'info')
+
     def test_ndjson_think_streams_live_sse_deltas_before_slice_finishes(self):
         import asyncio
         import base64

@@ -79,6 +79,8 @@ def call(config, op, on_frame=None, **body):
         if is_context_error(err_text):raise ContextLengthExceededError(err_text)
         if err_text.startswith('lost:') or 'requires resident draft state' in err_text or 'attach_draft on a fresh sequence' in err_text:
             raise CacheLost(err_text)
+        if 'stdin is unavailable' in err_text or 'stdout closed' in err_text or 'bridge exited' in err_text:
+            raise ConnectionError('native control bridge unavailable: ' + err_text)
         raise RuntimeError('native control: '+err_text)
     result=event['result']
     if op == 'prefill' and isinstance(result, dict):
