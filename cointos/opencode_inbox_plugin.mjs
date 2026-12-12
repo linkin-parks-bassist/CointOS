@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 5;
+const PLUGIN_VERSION = 6;
 const BRIEF_LIMIT = 4000;
 
 function formatLocalIso(epochSeconds) {
@@ -28,18 +28,23 @@ function messageIdForEvent(sessionID, eventID) {
   return "msg_" + createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
 
-function writeFullEvent(root, ephemeralId, ev) {
-  if (!root || !ephemeralId || !ev?.id || !/^[A-Za-z0-9._-]+$/.test(String(ev.id))) return null;
+function claimFullEvent(root, ephemeralId, ev) {
+  if (!root || !ephemeralId || !ev?.id || !/^[A-Za-z0-9._-]+$/.test(String(ev.id))) {
+    return { claimed: true, path: null };
+  }
   try {
     const dir = join(root, "ephemera", ephemeralId, "events");
     mkdirSync(dir, { recursive: true });
     const target = join(dir, `${ev.id}.json`);
-    const tmp = `${target}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(ev, null, 2) + "\n", { mode: 0o600 });
-    renameSync(tmp, target);
-    return target;
-  } catch {
-    return null;
+    // Atomic O_CREAT | O_EXCL claim: guarantees at the OS kernel level that at most one
+    // watcher/process can ever inject a given CointOS event into this OpenCode session.
+    writeFileSync(target, JSON.stringify(ev, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    return { claimed: true, path: target };
+  } catch (err) {
+    if (err && err.code === "EEXIST") {
+      return { claimed: false, path: null };
+    }
+    return { claimed: true, path: null };
   }
 }
 
@@ -241,10 +246,11 @@ export default {
                   if (Number(ev.seq) > state.after) state.after = Number(ev.seq);
                   if (ev.id && state.seen.has(ev.id)) continue;
                   if (ev.id) state.seen.add(ev.id);
-                  const fullEventPath = writeFullEvent(root, ephemeralId, ev);
+                  const claim = claimFullEvent(root, ephemeralId, ev);
+                  if (!claim.claimed) continue;
                   const promptInput = {
                     sessionID,
-                    text: formatEventPrompt(ev, fullEventPath),
+                    text: formatEventPrompt(ev, claim.path),
                     delivery: "steer",
                     resume: true,
                   };
