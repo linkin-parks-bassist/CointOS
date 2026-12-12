@@ -4111,10 +4111,33 @@ async def handle(request):
                     watched_streams = tuple(s for s in streams if isinstance(s, str) and s and s != '*')
                     return matched, high_water, target_ids, watched_streams, has_wildcard
             if request.query.get('follow') == '1':
+                req_pid_raw = request.query.get('pid')
+                if req_pid_raw is not None:
+                    try:
+                        req_pid = int(req_pid_raw)
+                    except ValueError:
+                        return web.json_response({'error': 'invalid pid'}, status=400)
+                    with contextlib.closing(dbs.connect(service['root'])) as db:
+                        eph_row = dbs.get(db, 'ephemera', ident) or {}
+                    owner_pid = eph_row.get('pid')
+                    if isinstance(owner_pid, int) and owner_pid > 0 and req_pid != owner_pid:
+                        return web.json_response(
+                            {'error': f'session {ident} is owned by pid {owner_pid}, not {req_pid}'},
+                            status=409,
+                        )
+                stream_token = secrets.token_hex(8)
+                owners = service.setdefault('external_inbox_owners', {})
+                owners[ident] = stream_token
+                _notify_event(service)  # wake any superseded stream for this ident so it exits cleanly
                 response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'})
                 await response.prepare(request)
                 try:
-                    while not service['closing'] and request.transport is not None and not request.transport.is_closing():
+                    while (
+                        not service['closing']
+                        and owners.get(ident) == stream_token
+                        and request.transport is not None
+                        and not request.transport.is_closing()
+                    ):
                         gen = service.get('event_gen', 0)
                         events, high_water, target_ids, watched_streams, has_wildcard = _unread(after)
                         for ev in events:
@@ -4131,6 +4154,9 @@ async def handle(request):
                         )
                 except (ConnectionError, asyncio.CancelledError):
                     pass
+                finally:
+                    if owners.get(ident) == stream_token:
+                        owners.pop(ident, None)
                 return response
             return web.json_response(_unread(after)[0])
         if parts == ['scheduled_jobs'] and request.method == 'POST':

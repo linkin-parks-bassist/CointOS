@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 4;
+const PLUGIN_VERSION = 5;
 const BRIEF_LIMIT = 4000;
 
 function formatLocalIso(epochSeconds) {
@@ -205,9 +205,15 @@ export default {
         while (!state.abort.signal.aborted) {
           try {
             const res = await fetch(
-              `${url}/external_sessions/${encodeURIComponent(ephemeralId)}/inbox?follow=1&after=${state.after}`,
+              `${url}/external_sessions/${encodeURIComponent(ephemeralId)}/inbox?follow=1&after=${state.after}&pid=${process.pid}`,
               { headers: { Authorization: `Bearer ${token}` }, signal: state.abort.signal },
             );
+            if (res.status === 409) {
+              // Another live OpenCode server process owns this session; stop watching.
+              state.abort.abort();
+              watched.delete(sessionID);
+              break;
+            }
             if (!res.ok || !res.body) {
               await new Promise(r => setTimeout(r, 3000));
               continue;
@@ -239,7 +245,7 @@ export default {
                   const promptInput = {
                     sessionID,
                     text: formatEventPrompt(ev, fullEventPath),
-                    delivery: "queue",
+                    delivery: "steer",
                     resume: true,
                   };
                   await ctx.session.prompt(promptInput);
