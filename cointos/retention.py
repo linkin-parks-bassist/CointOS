@@ -18,6 +18,33 @@ IRREVERSIBLE_EPHEMERAL_STATES = frozenset({'complete', 'failed', 'deleted', 'can
 FINISHED_TIMER_GRACE_SECONDS = 86400.0
 
 
+def _subscription_ephemeral_id(sub, known_ephemera):
+    """Return the ephemeral ID owned/tracked by `sub`, or None."""
+    if not isinstance(sub, dict):
+        return None
+    for key in ('target', 'execution'):
+        val = sub.get(key)
+        if isinstance(val, str) and val in known_ephemera:
+            return val
+    sub_id = sub.get('id') or ''
+    for prefix in ('messages.', 'exhaustion.', 'job.lifecycle.'):
+        if sub_id.startswith(prefix):
+            cand = sub_id[len(prefix):]
+            if cand in known_ephemera:
+                return cand
+    stream = sub.get('stream') or ''
+    if stream.startswith('agent.lifecycle.'):
+        cand = stream[len('agent.lifecycle.'):]
+        if cand in known_ephemera:
+            return cand
+    eq = sub.get('equals')
+    if isinstance(eq, dict):
+        cand = eq.get('payload.job') or eq.get('job')
+        if isinstance(cand, str) and cand in known_ephemera:
+            return cand
+    return None
+
+
 def _is_private(identity):
     definition = identity.get('definition')
     if not isinstance(definition, dict):
@@ -454,11 +481,17 @@ def _plan(root, completed):
             ]
 
             now = time.time()
+            known_ephemera = {job['id'] for job in ephemera}
             terminal_ephemera = {
                 job['id'] for job in ephemera if job.get('state') in TERMINAL_EPHEMERAL_STATES
             }
             irreversible_ephemera = {
                 job['id'] for job in ephemera if job.get('state') in IRREVERSIBLE_EPHEMERAL_STATES
+            }
+            active_delivery_subs = {
+                row[0] for row in db.execute(
+                    "SELECT DISTINCT subscription FROM deliveries WHERE status IN ('pending','admitting','sending','uncertain','evaluating')"
+                )
             }
             live_subscribed_streams = {
                 sub.get('stream')
@@ -467,11 +500,17 @@ def _plan(root, completed):
                 and sub.get('target') not in terminal_ephemera
                 and sub.get('stream')
             }
-            orphan_subscription_disables = [
-                sub['id']
-                for sub in subscriptions
-                if sub.get('enabled', True) and sub.get('target') in irreversible_ephemera
-            ]
+            orphan_subscription_disables = []
+            for sub in subscriptions:
+                if not sub.get('enabled', True):
+                    continue
+                eph_id = _subscription_ephemeral_id(sub, known_ephemera)
+                if eph_id not in irreversible_ephemera:
+                    continue
+                is_lifecycle = (sub.get('id') or '').startswith('job.lifecycle.') or (sub.get('stream') or '').startswith('agent.lifecycle.')
+                if is_lifecycle and sub['id'] in active_delivery_subs:
+                    continue
+                orphan_subscription_disables.append(sub['id'])
             cursors = {
                 row[0]: json.loads(row[1])
                 for row in db.execute("SELECT id, body FROM objects WHERE kind='cursors' AND json_valid(body)")
@@ -729,12 +768,27 @@ def _apply(root, plan, completed):
 
             disabled_subs = 0
             cancelled_deliveries = 0
+            if orphan_subs:
+                known_ephs_tx = {
+                    row[0] for row in db.execute("SELECT id FROM objects WHERE kind='ephemera'")
+                }
+            else:
+                known_ephs_tx = set()
             for sub_id in orphan_subs:
                 sub = dbs.get(db, 'subscriptions', sub_id)
                 if not sub or not sub.get('enabled', True):
                     continue
-                if _ephemeral_state(sub.get('target')) not in IRREVERSIBLE_EPHEMERAL_STATES:
+                eph_id = _subscription_ephemeral_id(sub, known_ephs_tx)
+                if _ephemeral_state(eph_id) not in IRREVERSIBLE_EPHEMERAL_STATES:
                     continue
+                is_lifecycle = (sub.get('id') or '').startswith('job.lifecycle.') or (sub.get('stream') or '').startswith('agent.lifecycle.')
+                if is_lifecycle:
+                    active_row = db.execute(
+                        "SELECT 1 FROM deliveries WHERE subscription=? AND status IN ('pending','admitting','sending','uncertain','evaluating') LIMIT 1",
+                        (sub_id,),
+                    ).fetchone()
+                    if active_row is not None:
+                        continue
                 sub['enabled'] = False
                 dbs.put(db, 'subscriptions', sub_id, sub)
                 disabled_subs += 1

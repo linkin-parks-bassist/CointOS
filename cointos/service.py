@@ -235,8 +235,20 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
         recipient_identity=dbs.get(db,'identities',recipient_job['parent'] if recipient_job else recipient)
         if recipient_identity:
             disclosure.require_route(db,event,recipient_identity['id'],recipient_job['id'] if recipient_job else None)
-    for subscription in dbs.objects(db, 'subscriptions') if dispatch else []:
+    lifecycle_origin_job = (
+        dbs.get(db, 'ephemera', stream[len('agent.lifecycle.'):])
+        if stream.startswith('agent.lifecycle.') else None
+    )
+    for subscription in dbs.active_subscriptions_for_stream(db, stream) if dispatch else []:
         if matches(subscription, event):
+            if lifecycle_origin_job is not None:
+                sub_target = subscription.get('target')
+                expected_parent = lifecycle_origin_job.get('parent')
+                expected_parent_job = lifecycle_origin_job.get('parent_job')
+                if expected_parent and sub_target and not sub_target.startswith('sink:') and sub_target != expected_parent:
+                    continue
+                if expected_parent == '__interactive__' and expected_parent_job and subscription.get('execution') != expected_parent_job:
+                    continue
             if subscription.get('target') == '__interactive__':
                 sub_exec = dbs.get(db, 'ephemera', subscription['execution']) if subscription.get('execution') else None
                 if not sub_exec or sub_exec.get('driver') == 'external':
@@ -258,8 +270,18 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     return event
 
 
-def _notify_event(service):
+def _router(service):
+    router = service.get('router')
+    if router is None:
+        from .router import EventRouter
+        router = EventRouter()
+        service['router'] = router
+    return router
+
+
+def _notify_event(service, event=None):
     service['event_gen'] = service.get('event_gen', 0) + 1
+    _router(service).notify(event)
     for waiter in list(service.get('event_waiters', ())):
         waiter.set()
 
@@ -270,20 +292,15 @@ def _notify_sources(service):
         waiter.set()
 
 
-async def _wait_for_event(service, seen_gen, timeout=15.0):
+async def _wait_for_event(service, seen_gen, timeout=15.0, *, streams=(), recipients=(), wildcard=False):
     if service.get('event_gen', 0) != seen_gen or service.get('closing'):
         return
-    waiter = asyncio.Event()
-    waiters = service.setdefault('event_waiters', set())
-    waiters.add(waiter)
-    try:
-        if service.get('event_gen', 0) == seen_gen and not service.get('closing'):
-            try:
-                await asyncio.wait_for(waiter.wait(), timeout=timeout)
-            except asyncio.TimeoutError:
-                pass
-    finally:
-        waiters.discard(waiter)
+    use_wildcard = wildcard or (not streams and not recipients)
+    router = _router(service)
+    with router.subscribe(streams=streams, recipients=recipients, wildcard=use_wildcard) as waiter:
+        if service.get('event_gen', 0) != seen_gen or service.get('closing'):
+            return
+        await router.wait(waiter, timeout=timeout)
 
 
 def _replayed_message(db, sender, body):
@@ -327,7 +344,7 @@ def publish(service, body, publisher='system'):
     if conflict is not None:
         raise conflict
     if service.get('wake') is not None:service['wake'].set()
-    _notify_event(service)
+    _notify_event(service, event)
     return event
 
 
@@ -2591,20 +2608,22 @@ async def poll_source(service, source):
             )
             if not observations and following == cursor and not needs_status_write:
                 return
+            published_events = []
             with dbs.transaction(service['root']) as db:
                 if dbs.get(db,'sources',source['id'])!=source:return
                 for observation in observations:
                     epoch=str(source['generation'])+':' if 'generation' in source else ''
-                    publish_tx(db, source['stream'], observation['type'], observation['payload'],
-                        'source:' + source['id'], 'source:' + source['id'] + ':' + epoch + observation['key'])
+                    published_events.append(publish_tx(db, source['stream'], observation['type'], observation['payload'],
+                        'source:' + source['id'], 'source:' + source['id'] + ':' + epoch + observation['key']))
                 if following != cursor:
                     dbs.put(db, 'cursors', source['id'], following)
                 if observations or needs_status_write:
                     dbs.put(db, 'source_status', source['id'], {'ok': True, 'observed_at': now})
-            if observations:
+            if published_events:
                 if service.get('wake') is not None:
                     service['wake'].set()
-                _notify_event(service)
+                for ev in published_events:
+                    _notify_event(service, ev)
         except Exception as error:
             err_str = str(error)
             if isinstance(prev_status, dict) and prev_status.get('ok') is False and prev_status.get('error') == err_str and (time.time() - float(prev_status.get('observed_at') or 0)) < 300.0:
@@ -4065,23 +4084,16 @@ async def handle(request):
                             # into their parent server's inbox; never steal another explicit session's events.
                             if row['id'].startswith(anon_prefix):
                                 target_ids.add(row['id'])
-                    subs = [
-                        row for row in (
-                            json.loads(r['body']) for r in db.execute(
-                                "SELECT body FROM objects WHERE kind='subscriptions' "
-                                "AND json_extract(body, '$.target')='__interactive__'"
-                            )
-                        )
-                        if row.get('execution') in target_ids and row.get('enabled', True)
-                    ]
+                    subs = dbs.active_interactive_subscriptions(db, target_ids)
                     max_row = db.execute('SELECT MAX(seq) AS m FROM events').fetchone()
                     high_water = max(cursor, int(max_row['m']) if max_row and max_row['m'] is not None else cursor)
                     if not subs:
                         matched = [ev for ev in dbs.events(db, 'agent.messages', cursor)
                                    if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
-                        return matched, high_water
+                        return matched, high_water, target_ids, (), False
                     streams = {sub.get('stream') for sub in subs}
-                    if None in streams or '*' in streams:
+                    has_wildcard = None in streams or '*' in streams
+                    if has_wildcard:
                         candidates = dbs.events(db, None, cursor)
                     else:
                         wanted = sorted(streams | {'agent.messages'})
@@ -4096,14 +4108,15 @@ async def handle(request):
                                    (ev['stream'] == 'agent.messages' and ev['payload'].get('to') in target_ids)
                                    or any(matches(sub, ev) for sub in subs)
                                )]
-                    return matched, high_water
+                    watched_streams = tuple(s for s in streams if isinstance(s, str) and s and s != '*')
+                    return matched, high_water, target_ids, watched_streams, has_wildcard
             if request.query.get('follow') == '1':
                 response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'})
                 await response.prepare(request)
                 try:
                     while not service['closing'] and request.transport is not None and not request.transport.is_closing():
                         gen = service.get('event_gen', 0)
-                        events, high_water = _unread(after)
+                        events, high_water, target_ids, watched_streams, has_wildcard = _unread(after)
                         for ev in events:
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
@@ -4112,7 +4125,10 @@ async def handle(request):
                             await response.write(('id: ' + str(after) + '\n: keepalive\n\n').encode())
                         else:
                             after = max(after, high_water)
-                        await _wait_for_event(service, gen, timeout=15.0)
+                        await _wait_for_event(
+                            service, gen, timeout=15.0,
+                            streams=watched_streams, recipients=target_ids, wildcard=has_wildcard,
+                        )
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 return response
@@ -4206,7 +4222,12 @@ async def handle(request):
                             after = event['seq']
                         after = max(after, high_water)
                         if not events:await response.write(b': keepalive\n\n')
-                        await _wait_for_event(service, gen, timeout=15.0)
+                        follow_stream = request.query.get('stream')
+                        await _wait_for_event(
+                            service, gen, timeout=15.0,
+                            streams=(follow_stream,) if follow_stream else (),
+                            wildcard=not bool(follow_stream),
+                        )
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 return response

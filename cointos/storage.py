@@ -46,6 +46,11 @@ def initialize(root):
           WHERE kind='ephemera' AND json_extract(body, '$.driver')='external';
         CREATE INDEX IF NOT EXISTS idx_subs_interactive_v2 ON objects(json_extract(body, '$.target'), id)
           WHERE kind='subscriptions' AND json_extract(body, '$.target')='__interactive__';
+        CREATE INDEX IF NOT EXISTS idx_subs_stream_enabled ON objects(json_extract(body, '$.stream'), id)
+          WHERE kind='subscriptions' AND COALESCE(json_extract(body, '$.enabled'), 1) = 1;
+        CREATE INDEX IF NOT EXISTS idx_subs_interactive_exec ON objects(json_extract(body, '$.execution'), id)
+          WHERE kind='subscriptions' AND json_extract(body, '$.target')='__interactive__'
+            AND COALESCE(json_extract(body, '$.enabled'), 1) = 1;
         CREATE INDEX IF NOT EXISTS idx_control_intents_pending ON objects(json_extract(body, '$.state'), id)
           WHERE kind='control_intents' AND json_extract(body, '$.state')='pending';
         CREATE INDEX IF NOT EXISTS idx_events_stream_seq ON events(stream, seq);
@@ -101,6 +106,35 @@ def put(db, kind, key, value):
 
 def objects(db, kind):
     return [json.loads(row['body']) for row in db.execute('SELECT body FROM objects WHERE kind=?', (kind,))]
+
+
+def active_subscriptions_for_stream(db, stream):
+    """Return enabled subscriptions matching `stream`, wildcard '*', or unset stream."""
+    rows = db.execute(
+        "SELECT body FROM objects WHERE kind='subscriptions' "
+        "AND COALESCE(json_extract(body, '$.enabled'), 1) = 1 "
+        "AND (json_extract(body, '$.stream') = ? "
+        "  OR json_extract(body, '$.stream') = '*' "
+        "  OR json_extract(body, '$.stream') IS NULL)",
+        (stream,),
+    )
+    return [json.loads(row['body']) for row in rows]
+
+
+def active_interactive_subscriptions(db, executions):
+    """Return enabled __interactive__ subscriptions for the given execution IDs."""
+    exec_list = [e for e in executions if isinstance(e, str) and e]
+    if not exec_list:
+        return []
+    placeholders = ','.join('?' * len(exec_list))
+    rows = db.execute(
+        "SELECT body FROM objects WHERE kind='subscriptions' "
+        "AND json_extract(body, '$.target')='__interactive__' "
+        "AND COALESCE(json_extract(body, '$.enabled'), 1) = 1 "
+        f"AND json_extract(body, '$.execution') IN ({placeholders})",
+        exec_list,
+    )
+    return [json.loads(row['body']) for row in rows]
 
 
 def event(row):

@@ -191,10 +191,15 @@ def disconnect(service, ident):
         record['disconnected_at'] = now
         record['updated_at'] = now
         dbs.put(db, 'ephemera', ident, record)
-        for sub in dbs.objects(db, 'subscriptions'):
-            if sub.get('target') == '__interactive__' and sub.get('execution') == ident and sub.get('enabled', True):
+        for sub in dbs.active_interactive_subscriptions(db, [ident]):
+            sub['enabled'] = False
+            dbs.put(db, 'subscriptions', sub['id'], sub)
+        for prefix in ('messages.', 'exhaustion.', 'job.lifecycle.'):
+            sub_id = prefix + ident
+            sub = dbs.get(db, 'subscriptions', sub_id)
+            if sub and sub.get('enabled', True):
                 sub['enabled'] = False
-                dbs.put(db, 'subscriptions', sub['id'], sub)
+                dbs.put(db, 'subscriptions', sub_id, sub)
     return {'id': ident, 'disconnected': True, 'state': 'complete'}
 
 
