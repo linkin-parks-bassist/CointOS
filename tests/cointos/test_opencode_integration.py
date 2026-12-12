@@ -353,7 +353,7 @@ console.log(JSON.stringify({{ prompts, synthetics }}));
             self.assertEqual(p['sessionID'], 'ses_test')
             self.assertEqual(p['delivery'], 'steer')
             self.assertTrue(p['resume'])
-            self.assertTrue(p['id'].startswith('msg_'))
+            self.assertNotIn('id', p)
             self.assertIn('Event evt_abc123 | ', p['text'])
             self.assertIn(' | agent.messages | message.sent | cointos-maintainer', p['text'])
             self.assertIn('Hello interactive session', p['text'])

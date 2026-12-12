@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 2;
+const PLUGIN_VERSION = 3;
 const BRIEF_LIMIT = 4000;
 
 function formatLocalIso(epochSeconds) {
@@ -242,7 +242,6 @@ export default {
                     delivery: "steer",
                     resume: true,
                   };
-                  if (ev.id) promptInput.id = messageIdForEvent(sessionID, ev.id);
                   await ctx.session.prompt(promptInput);
                 } catch {}
               }
@@ -256,12 +255,8 @@ export default {
       return ephemeralId;
     }
 
-    // Attach immediately at plugin startup so restarted sessions wake even before a user prompt.
-    const initial = sessionMeta(null, ctx.location.directory);
-    if (initial?.id) {
-      ensureWatcher(initial.id).catch(() => {});
-    }
-
+    // Only attach to sessions actually active in this OpenCode server instance (via prompt/context hooks),
+    // never blindly hijacking another server's session by querying opencode.db for the directory's latest row.
     await ctx.session.hook("prompt", event => {
       const entry = watched.get(event.sessionID);
       if (entry?.version === PLUGIN_VERSION && entry?.ephemeralId && entry?.token) {
