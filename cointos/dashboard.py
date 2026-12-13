@@ -481,7 +481,7 @@ async def stream(service, request):
         async with write_lock:
             await response.write(chunk)
 
-    host_interval = float((service.get('config') or {}).get('dashboard_host_interval', 0.25))
+    host_interval = float((service.get('config') or {}).get('dashboard_host_interval', 0.5))
     async def push_host():
         while not service.get('closing'):
             await asyncio.sleep(host_interval)
@@ -671,7 +671,7 @@ h2 .count{font-weight:500;color:var(--ink-3);margin-left:6px;}
 .gauge-top .link{font-size:12.5px;flex:none;}
 .gauge-v{font-weight:650;text-align:right;}
 .bar{height:6px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden;}
-.bar > i{display:block;height:100%;width:0;background:var(--ink-2);border-radius:3px;transition:width .22s linear;}
+.bar > i{display:block;height:100%;width:0;background:var(--ink-2);border-radius:3px;transition:width .45s linear;}
 .bar.warn > i{background:var(--warn);}
 .bar.fault > i{background:var(--fault);}
 .gauge-sub{height:18px;font-size:12.5px;color:var(--ink-3);margin-top:4px;}
@@ -1282,8 +1282,33 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       if (ch.ema === 0 && ch.history.length === 0) ch.ema = rate;
       ch.lastAt = maxAt;
       if (rate >= 0.05) ch.lastNonzero = maxAt;
+      /* Record real points directly into ch.history even while the tab is hidden
+         (when requestAnimationFrame is paused) so the chart never goes flat while you're away. */
+      if (document.hidden) {
+        const prevT = ch.lastSampleAt !== null ? ch.lastSampleAt : maxAt;
+        const dt = Math.max(0.001, maxAt - prevT);
+        const alpha = 1 - Math.exp(-Math.min(dt, 2.0) / TAU_ACTIVE);
+        ch.ema += (rate - ch.ema) * alpha;
+        if (ch.lastSampleAt === null || maxAt - ch.lastSampleAt >= STEP) {
+          ch.history.push([maxAt, ch.ema]);
+          ch.lastSampleAt = maxAt;
+        }
+      }
     } else if (!ch.running) {
       ch.target = 0;
+      if (document.hidden && ch.ema > 0) {
+        const sampleAt = Math.max(now, ch.lastAt);
+        const prevT = ch.lastSampleAt !== null ? ch.lastSampleAt : sampleAt;
+        const dt = Math.max(0, sampleAt - prevT);
+        ch.ema *= Math.exp(-dt / TAU_IDLE);
+        if (ch.ema < 0.05) ch.ema = 0;
+        ch.history.push([sampleAt, ch.ema]);
+        ch.lastSampleAt = sampleAt;
+      }
+    }
+    if (document.hidden) {
+      const cutoff = now - WINDOW_SECONDS - 1;
+      while (ch.history.length > 2 && ch.history[1][0] < cutoff) ch.history.shift();
     }
   }
   /* Fold one pushed state (with explicit decoding/prefilling phase flags) into both channels. */
