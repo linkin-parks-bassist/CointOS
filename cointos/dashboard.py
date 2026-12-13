@@ -381,9 +381,9 @@ def _throughput_view(raw):
     now = telemetry.number(raw.get('now'))
     eff_tau = tau if (tau is not None and tau > 0) else 3.0
 
-    def _rate(tok, at):
-        if now is not None:
-            return tok * math.exp(-max(0.0, now - at) / eff_tau) / eff_tau
+    def _rate(tok, _at):
+        # Report the sample's own rate at its observed timestamp without decaying
+        # stale channels on unrelated pushes (no inferred-zero drift).
         return tok / eff_tau
 
     items = raw.get('instances') if isinstance(raw.get('instances'), dict) else {}
@@ -1234,7 +1234,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const seen = {};
     const nextLanes = {};
     let sumTps = 0;
-    let maxAt = now;
+    let maxAt = null;
     for (const [id, x] of Object.entries(rawMap || {})) {
       if (!x || !isNum(x.at)) continue;
       const rawTok = isNum(x.tokens_over_tau_window) ? x.tokens_over_tau_window : (isNum(x.tokens) ? x.tokens : null);
@@ -1243,24 +1243,25 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         seen[id] = { tps, at: x.at };
         nextLanes[id] = { at: x.at, ema: tps };
         sumTps += tps;
-        if (x.at > maxAt) maxAt = x.at;
+        if (maxAt === null || x.at > maxAt) maxAt = x.at;
       }
     }
     ch.lanes = nextLanes;
     ch.prev = seen;
     const hasData = Object.keys(seen).length > 0;
     const rate = isNum(channelTps) && channelTps >= 0 ? channelTps : sumTps;
-    if (hasData || (rate === 0 && ch.ema > 0)) {
-      const sampleAt = Math.max(maxAt, ch.lastAt);
+    /* Only append a sample when THIS channel has a genuinely newer timestamp (or an explicit 0 transition),
+       so unrelated pushes on the other channel never fabricate stale/decayed points. */
+    if (hasData && maxAt !== null && maxAt > ch.lastAt) {
       ch.ema = rate < 0.001 ? 0 : rate;
+      ch.lastAt = maxAt;
+      ch.history.push([maxAt, ch.ema]);
+      if (ch.ema >= 0.05) ch.lastNonzero = maxAt;
+    } else if (!hasData && rate === 0 && ch.ema > 0) {
+      const sampleAt = Math.max(now, ch.lastAt);
+      ch.ema = 0;
       ch.lastAt = sampleAt;
-      const last = ch.history.length ? ch.history[ch.history.length - 1] : null;
-      if (last && sampleAt <= last[0]) {
-        last[1] = ch.ema;
-      } else {
-        ch.history.push([sampleAt, ch.ema]);
-      }
-      if (ch.ema >= 0.05) ch.lastNonzero = sampleAt;
+      ch.history.push([sampleAt, 0]);
     }
   }
   /* Fold one pushed state into both decode and prefill real-samples-only histories. */
@@ -1431,12 +1432,17 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (isNum(host.gpu_clock_mhz)) g.push(Math.round(host.gpu_clock_mhz) + ' MHz');
     $('gpu-sub').textContent = g.join(' · ');
 
-    if (isNum(host.ram_used_bytes) && isNum(host.ram_total_bytes) && host.ram_total_bytes > 0) {
-      const frac = host.ram_used_bytes / host.ram_total_bytes;
-      $('mem-v').textContent = fmtBytes(host.ram_used_bytes) + ' of ' + fmtBytes(host.ram_total_bytes);
+    const memOccupied = isNum(host.ram_resident_bytes) ? host.ram_resident_bytes : host.ram_used_bytes;
+    if (isNum(memOccupied) && isNum(host.ram_total_bytes) && host.ram_total_bytes > 0) {
+      const frac = memOccupied / host.ram_total_bytes;
+      $('mem-v').textContent = fmtBytes(memOccupied) + ' of ' + fmtBytes(host.ram_total_bytes);
       $('mem-bar').firstElementChild.style.width = Math.min(100, frac * 100).toFixed(1) + '%';
       $('mem-bar').className = 'bar' + (frac > .95 ? ' fault' : frac > .85 ? ' warn' : '');
-      $('mem-sub').textContent = fmtBytes(host.ram_available_bytes) + ' available to the OS';
+      const parts = [];
+      if (isNum(host.ram_cached_bytes)) parts.push(fmtBytes(host.ram_cached_bytes) + ' file cache');
+      if (isNum(host.ram_free_bytes)) parts.push(fmtBytes(host.ram_free_bytes) + ' free');
+      else if (isNum(host.ram_available_bytes)) parts.push(fmtBytes(host.ram_available_bytes) + ' available');
+      $('mem-sub').textContent = (parts.join(' · ') || '') + ' (/proc/meminfo)';
     } else {
       $('mem-v').textContent = 'unavailable';
       $('mem-bar').firstElementChild.style.width = '0%';
@@ -1478,7 +1484,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 
     const models = (mem.models || []).map((m) => {
       const r = el('div', 'kv');
-      r.append(el('span', '', m.source === 'configured' ? 'Configured model' : 'Model'), t('b', '', (m.id || 'unknown') + (isNum(m.weights_bytes) ? ' · ' + fmtBytes(m.weights_bytes) : '') +
+      r.append(el('span', '', 'Model'), t('b', '', (m.id || 'unknown') + (isNum(m.weights_bytes) ? ' · ' + fmtBytes(m.weights_bytes) : '') +
         (m.weights_reclaimable === true ? ' reclaimable' : m.weights_reclaimable === false ? ' pinned' : '')));
       return r;
     });

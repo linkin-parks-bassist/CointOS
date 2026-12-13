@@ -50,8 +50,7 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.headers['Content-Type'], 'text/event-stream')
                         name, data = await next_event(response)
                         self.assertEqual(name, 'message')
-                        import math
-                        expected_tps = round(40.0 * math.exp(-0.5 / 2.0) / 2.0, 3)
+                        expected_tps = round(40.0 / 2.0, 3)
                         self.assertEqual(data, {
                             'tau_seconds': 2.0,
                             'now': 1000.0,
@@ -59,12 +58,12 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
                             'prefill_tps': 0.0,
                             'instances': {'inst-a': {'tps': expected_tps, 'tokens_over_tau_window': 40.0, 'at': 999.5}},
                         })
-                        # Continuous 1-pole wall-time EMA decays toward zero during idle (no hold).
-                        decayed = dashboard._throughput_view({
+                        # Unchanged channel timestamp does not decay when relayed later (no inferred-zero drift).
+                        same_sample = dashboard._throughput_view({
                             'tau_seconds': 2.0, 'now': 1004.0,
                             'instances': {'inst-a': {'tokens': 40.0, 'at': 1000.0}},
                         })
-                        self.assertAlmostEqual(decayed['decode_tps'], round(40.0 * math.exp(-2.0) / 2.0, 3), places=3)
+                        self.assertEqual(same_sample['decode_tps'], 20.0)
                         idle_view = dashboard._throughput_view({
                             'tau_seconds': 2.0, 'now': 1060.0, 'instances': {},
                         })

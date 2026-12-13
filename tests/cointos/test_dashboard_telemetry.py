@@ -119,6 +119,8 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         self.assertIn('function advanceChannel', dashboard._HTML)
         self.assertNotIn('pts.push([now', dashboard._HTML)
         self.assertNotIn('Math.exp(-Math.max(0, now - lane.at)', dashboard._HTML)
+        self.assertNotIn('Configured model', dashboard._HTML)
+        self.assertIn('ram_resident_bytes', dashboard._HTML)
         self.assertNotIn("h: 'Last request'", dashboard._HTML)
         self.assertIn('function prefillSummary', dashboard._HTML)
 
@@ -153,6 +155,44 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
                         self.assertAlmostEqual(data['prefill_tps'], 200.0, places=2)
                         self.assertEqual(data['prefill_instances']['inst-b']['position'], 1024)
                         self.assertIn('host', data)
+
+    def test_host_memory_reports_resident_bytes_including_file_cache_and_single_active_model(self):
+        from cointos_scheduler import inference_control
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / 'proc'
+            sys_dir = Path(tmp) / 'sys'
+            proc.mkdir(); sys_dir.mkdir()
+            (proc / 'meminfo').write_text(
+                'MemTotal:       134217728 kB\n'
+                'MemFree:         12582912 kB\n'
+                'MemAvailable:    90177536 kB\n'
+                'Buffers:          1048576 kB\n'
+                'Cached:          73400320 kB\n'
+                'SwapTotal:       16777216 kB\n'
+                'SwapFree:        16777216 kB\n'
+            )
+            h = telemetry.host(proc=proc, sys=sys_dir)
+            # Resident RAM = MemTotal - MemFree = 116 GiB (includes 71 GiB mmap'd model file cache)
+            self.assertEqual(h['ram_resident_bytes'], (134217728 - 12582912) * 1024)
+            self.assertEqual(h['ram_cached_bytes'], (73400320 + 1048576) * 1024)
+            self.assertEqual(h['ram_free_bytes'], 12582912 * 1024)
+            self.assertIn('MemTotal - MemFree', h['ram_accounting'])
+
+        # Unused secondary local alias (gufo_custom) must not appear as a disagreeing Configured model
+        svc = {
+            'config': {
+                'default_backend': 'local',
+                'slice_seconds': 5, 'chunk_tokens': 128, 'read_chunk_tokens': 1024,
+                'backends': {
+                    'local': {'location': 'local', 'mode': 'step', 'model': 'Qwen3.8-Flash-Next-Halogen', 'weights_bytes': 66687678432},
+                    'gufo_custom': {'location': 'local', 'mode': 'request', 'model': 'Qwen3.8-Flash-Next-Gufo-Custom'},
+                },
+            },
+            'pools': {},
+            'request_metrics': {},
+        }
+        snap = inference_control.snapshot(svc)
+        self.assertEqual([m['id'] for m in snap['memory']['models']], ['Qwen3.8-Flash-Next-Halogen'])
 
     @pytest.mark.slow
     def test_sparse_samples_never_dip_chart_tip_toward_zero_between_updates(self):

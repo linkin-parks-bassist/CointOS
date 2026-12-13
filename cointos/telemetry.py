@@ -21,16 +21,27 @@ def host(proc=Path('/proc'), sys=Path('/sys')):
     try:
         for line in (proc / 'meminfo').read_text().splitlines():
             key, value = line.split(':', 1)
-            if key in ('MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree'):
+            if key in ('MemTotal', 'MemFree', 'MemAvailable', 'Buffers', 'Cached', 'SwapTotal', 'SwapFree'):
                 values[key] = int(value.split()[0]) * 1024
     except (OSError, ValueError):pass
-    result = {key: None for key in ('ram_total_bytes','ram_available_bytes','ram_used_bytes',
+    result = {key: None for key in ('ram_total_bytes','ram_free_bytes','ram_available_bytes','ram_used_bytes',
+              'ram_resident_bytes','ram_cached_bytes',
               'swap_total_bytes','swap_used_bytes','gpu_busy_percent','gpu_temp_c','gpu_power_w',
               'gpu_clock_mhz','vram_total_bytes','vram_used_bytes')}
-    result['ram_accounting']='OS MemAvailable; not GPU admission headroom'
+    result['ram_accounting']='/proc/meminfo: ram_resident_bytes = MemTotal - MemFree (includes file-backed mmap model weights in page cache); ram_used_bytes = MemTotal - MemAvailable'
     result['gpu_memory_accounting']='VRAM counters exclude shared host/SVM allocations'
-    result.update(ram_total_bytes=values.get('MemTotal'),ram_available_bytes=values.get('MemAvailable'),swap_total_bytes=values.get('SwapTotal'))
-    if 'MemTotal' in values and 'MemAvailable' in values:result['ram_used_bytes']=max(0,values['MemTotal']-values['MemAvailable'])
+    result.update(
+        ram_total_bytes=values.get('MemTotal'),
+        ram_free_bytes=values.get('MemFree'),
+        ram_available_bytes=values.get('MemAvailable'),
+        swap_total_bytes=values.get('SwapTotal'),
+    )
+    if 'MemTotal' in values and 'MemAvailable' in values:
+        result['ram_used_bytes']=max(0,values['MemTotal']-values['MemAvailable'])
+    if 'MemTotal' in values and 'MemFree' in values:
+        result['ram_resident_bytes']=max(0,values['MemTotal']-values['MemFree'])
+    if 'Cached' in values or 'Buffers' in values:
+        result['ram_cached_bytes']=values.get('Cached', 0) + values.get('Buffers', 0)
     if 'SwapTotal' in values and 'SwapFree' in values:result['swap_used_bytes']=max(0,values['SwapTotal']-values['SwapFree'])
     def read(path, scale=1):
         try:return number(float(path.read_text().strip()) / scale)

@@ -227,7 +227,20 @@ def snapshot(service):
                                           default=None),
                           'updated_at':max((j['updated_at'] for j in owner_jobs if j.get('updated_at') is not None),
                                            default=_num(perf.get('updated_at')))}
-    local_backends = {b['model']:b for b in service['config']['backends'].values() if b['location']=='local'}
+    all_local = {k: b for k, b in service['config']['backends'].items() if b.get('location') == 'local'}
+    default_key = service['config'].get('default_backend') or 'local'
+    primary = all_local.get(default_key) or all_local.get('local')
+    # Authoritative active local model set: prefer the active default/local backend and any
+    # distinct native step-mode engine; never surface an unused secondary configured alias
+    # that disagrees with the active local model.
+    local_backends = {}
+    if primary and primary.get('model'):
+        local_backends[primary['model']] = primary
+    for b in all_local.values():
+        if b.get('mode') == 'step' and b.get('model'):
+            local_backends[b['model']] = b
+    if not local_backends:
+        local_backends = {b['model']: b for b in all_local.values() if b.get('model')}
     from . import control_socket as _control_socket
     weights={}
     unloaded_weights={}
