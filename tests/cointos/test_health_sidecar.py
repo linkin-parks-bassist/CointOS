@@ -2406,6 +2406,23 @@ class HealthSidecarTests(unittest.TestCase):
                     emitted[0]['type'], emitted[0]['target'], {}, emitted[0]['details'],
                 ))
 
+    def test_unconfigured_diagnostic_model_disables_sidecar_cleanly(self):
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_db = Path(tmp) / 'state.sqlite3'
+            with patch.object(health_sidecar, 'DEFAULT_DIAG_MODEL', ''), \
+                 patch.object(health_sidecar, 'DEFAULT_ESCALATION_MODEL', ''):
+                self.assertEqual(
+                    health_sidecar.diagnostic_candidates({'type': 'test'}, preferred=None, runtime_db=missing_db),
+                    [],
+                )
+                with patch.object(sys, 'argv', ['health_sidecar']), \
+                     patch.object(health_sidecar, 'HealthSidecar') as sidecar_cls, \
+                     self.assertLogs(health_sidecar.LOG, level='WARNING') as logs:
+                    health_sidecar.main()
+                sidecar_cls.assert_not_called()
+                self.assertTrue(any('disabled' in line and 'diagnostic_model' in line for line in logs.output))
+
     # --- Priority layers -------------------------------------------------
 
     def test_priority_tiers_are_ordered(self):

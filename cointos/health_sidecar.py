@@ -70,8 +70,8 @@ DEFAULT_MESSENGER_URL = os.environ.get("COINTOS_MESSENGER_URL", str(_CFG.get("me
 DEFAULT_MESSENGER_TOKEN_FILE = HOME / ".local/state/cointos-messenger/token"
 DEFAULT_BOT = os.environ.get("COINTOS_HEALTH_BOT", str(_CFG.get("bot") or "default"))
 DEFAULT_OPENCODE_BIN = os.environ.get("COINTOS_OPENCODE_BIN", str(HOME / ".local/bin/opencode"))
-DEFAULT_DIAG_MODEL = os.environ.get("COINTOS_HEALTH_MODEL", str(_CFG.get("diagnostic_model") or "opencode-go/deepseek-v4.1-flash"))
-DEFAULT_ESCALATION_MODEL = os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL", str(_CFG.get("escalation_model") or DEFAULT_DIAG_MODEL))
+DEFAULT_DIAG_MODEL = (os.environ.get("COINTOS_HEALTH_MODEL") or str(_CFG.get("diagnostic_model") or "")).strip()
+DEFAULT_ESCALATION_MODEL = (os.environ.get("COINTOS_HEALTH_ESCALATION_MODEL") or str(_CFG.get("escalation_model") or DEFAULT_DIAG_MODEL)).strip()
 
 HEALTH_STREAM = "system.health"
 PROBE_STREAM = "system.health.probe"
@@ -2196,22 +2196,29 @@ def diagnostic_candidates(event, preferred=None, runtime_db=None):
     """Use the standalone router even when the scheduler service is unavailable."""
     from cointos_router import route, alternatives
     from cointos_router.policy import backend_provider
-    preferred = preferred or DEFAULT_DIAG_MODEL
+    preferred = (preferred or DEFAULT_DIAG_MODEL or "").strip()
     runtime_db = Path(runtime_db or DEFAULT_RUNTIME_DB)
     try:
         config = json.loads((runtime_db.parent / 'controller.json').read_text())['config']
         backends = {name: dict(info) for name, info in config['backends'].items()
                     if info.get('mode') == 'opencode'}
     except (OSError, ValueError, KeyError):
-        backends = {name: {'location':'hosted','provider':name.split('/')[0], 'model':name.split('/',1)[1]}
-                    for name in (preferred, 'opencode-go/deepseek-v4.1-flash')}
+        backends = {}
+        if preferred and '/' in preferred:
+            backends[preferred] = {
+                'mode': 'opencode', 'location': 'hosted',
+                'provider': preferred.split('/')[0], 'model': preferred.split('/', 1)[1],
+            }
     # Explicit host preferences may precede the scheduler's discovery snapshot.
-    backends.setdefault(preferred, {'mode': 'opencode', 'location': 'hosted',
-                                   'provider': preferred.split('/')[0],
-                                   'model': preferred.split('/', 1)[-1]})
+    if preferred:
+        backends.setdefault(preferred, {'mode': 'opencode', 'location': 'hosted',
+                                       'provider': preferred.split('/')[0],
+                                       'model': preferred.split('/', 1)[-1]})
     excluded = set(_CFG.get('excluded_providers', ()))
     backends = {name: info for name, info in backends.items()
                 if backend_provider(name, info) not in excluded}
+    if not backends:
+        return []
     failed_backend = (event.get('details') or {}).get('backend')
     try:
         with sqlite3.connect(runtime_db.resolve().as_uri()+'?mode=ro', uri=True, timeout=2) as db:
@@ -2223,7 +2230,7 @@ def diagnostic_candidates(event, preferred=None, runtime_db=None):
         failed_provider = backend_provider(failed_backend, backends.get(failed_backend,{}))
         backends = {name:info for name,info in backends.items() if backend_provider(name,info) != failed_provider}
     options = {'station':{'directory':str(DEFAULT_STATE_DIR)}, 'selector':'hosted_default',
-               'config':{'roles':{'hosted_standard':preferred}}}
+               'config': {'roles': {'hosted_standard': preferred}} if preferred else {}}
     first = route(backends, **options).backend
     return [first, *alternatives(backends, first, **options)]
 
@@ -3655,7 +3662,20 @@ def main() -> None:
         print(json.dumps({"ok": bool(res.get("ok"))}))
         return
     if args.run_diagnostic:
+        if not (args.preferred_model or DEFAULT_DIAG_MODEL):
+            LOG.warning(
+                "CointOS health sidecar diagnostic skipped: no diagnostic_model configured in %s or COINTOS_HEALTH_MODEL.",
+                DEFAULT_CONFIG_FILE,
+            )
+            raise SystemExit(0)
         raise SystemExit(run_diagnostic(json.loads(args.run_diagnostic), args.diagnostic_prompt, args.preferred_model))
+
+    if not DEFAULT_DIAG_MODEL and not args.once and not args.dry_run:
+        LOG.warning(
+            "CointOS health sidecar disabled: no diagnostic_model configured in %s or COINTOS_HEALTH_MODEL.",
+            DEFAULT_CONFIG_FILE,
+        )
+        return
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
