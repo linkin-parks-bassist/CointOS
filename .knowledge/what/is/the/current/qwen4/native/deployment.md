@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-13T05:32:43+00:00"
+revised_at: "2026-12-13T05:55:05+00:00"
 ---
 
-The active native release is `~/.local/state/cointos/qwen4-cutover-20261211T012151/native-release-joint-experts`, built from `qwen4-moe-dispatch` commit `ddf1cb9` with the gfx1151 ROCm 7.14.0 SDK and pinned llama.cpp 59b716523 donor. The bridge SHA-256 is `3925ea4652ba30bfca67bdc097f82189fb9c1aad133e7c8bff8ae359cf7dcc43`. It uses its own Python source with the sibling `native-release-fast-enable` venv. [[/home/david/.local/state/cointos-health/.knowledge:what/is/the/local/inference/deployment/on/halomit.md]] owns live routing and service defaults.
+The active native release is `~/.local/state/cointos/qwen4-cutover-20261211T012151/native-release-mtp-reuse`, built from `qwen4-moe-dispatch` commit `f029a5d` with the gfx1151 ROCm 7.14.0 SDK and pinned llama.cpp 59b716523 donor. The bridge SHA-256 is `fceee224b121dcd3020291ac81d0c61ccb4e3585ed2ee09d78308e791e134c12`. It uses its own Python source with the sibling `native-release-fast-enable` venv. [[/home/david/.local/state/cointos-health/.knowledge:what/is/the/local/inference/deployment/on/halomit.md]] owns live routing and service defaults.
 
 MTP proposes deterministic IDs. The verifier samples the target row for each reached position and accepts the draft ID when the draw matches. The first differing draw or final bonus is the next pending token. Unreached rows consume no random draws. The bridge keeps resident RNG and pending state through owner switches. Greedy verification without penalties can use GPU argmax. The default sampling path returns a 32-bit ID per verified row. The initial prefill, history penalties, unbounded top-k and top-k above 64 still use host logits. `QWEN_NATIVE_CPU_SAMPLING=1` forces the reference path. See `native/SAMPLING.md` and `native/serve_bridge.cpp`. The service sets `QWEN_NATIVE_NO_HC_Q8=1`, keeps VMM off and uses `QWEN4_PREFILL_CHUNK=256`.
 
-[[how/fast/is/gpu/sampling/for/qwen4/mtp/on/strix/halo.md]] owns GPU and CPU decode comparisons, acceptance rates and replay checks. [[does/combining/routed/and/shared/experts/speed/up/qwen4/decode/on/strix/halo.md]] owns the combined expert kernels, paired benchmarks and live scheduler checks.
+[[how/fast/is/gpu/sampling/for/qwen4/mtp/on/strix/halo.md]] owns GPU and CPU decode comparisons, acceptance rates and replay checks. [[does/combining/routed/and/shared/experts/speed/up/qwen4/decode/on/strix/halo.md]] owns the combined expert kernels. [[does/reusing/mtp/state/speed/up/qwen4/decode/on/strix/halo.md]] owns cached draft inputs, GDN state selection, the paired benchmark and live scheduler checks.
 
 The scheduler uses the `cointos-native-qwen4-sampled-v1` namespace. The release reuses the 16 GiB `native-release-sampled-mtp-fusion/snapshots` directory by symlink and the same per-user shared-memory resident directory. GPU checkpoints without host logits are usable for suffix replay. Exact-end rewinds skip such points to obtain a distribution from an earlier anchor. Benchmarks disable resident persistence. A restored owner can occupy the initial arena, so a subsequent direct request must allocate a draft cache with its private trunk. Loaded weights count once for admission. Logical history and explicit holds remain authoritative.
 
@@ -16,5 +16,5 @@ The scheduler uses the `cointos-native-qwen4-sampled-v1` namespace. The release 
 Proof:
 
 ```bash
-printf '%s  %s\n' 3925ea4652ba30bfca67bdc097f82189fb9c1aad133e7c8bff8ae359cf7dcc43 "$HOME/.local/state/cointos/qwen4-cutover-20261211T012151/native-release-joint-experts/bin/qwen4_serve" | sha256sum --check
+printf '%s  %s\n' fceee224b121dcd3020291ac81d0c61ccb4e3585ed2ee09d78308e791e134c12 "$HOME/.local/state/cointos/qwen4-cutover-20261211T012151/native-release-mtp-reuse/bin/qwen4_serve" | sha256sum --check
 ```
