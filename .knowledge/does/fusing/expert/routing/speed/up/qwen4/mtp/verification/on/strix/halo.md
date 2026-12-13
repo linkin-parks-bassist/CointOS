@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-13T05:20:42+00:00"
+revised_at: "2026-12-13T05:21:11+00:00"
 ---
 
 Qwen4 MTP verification on halomit uses one wave per token to select eight experts. At two or three tokens an expert can occur at most three times. One wave matches all winners in shared memory and compacts the groups in first-occurrence order. The routed and shared experts reuse one Q8_1 input pack. This removes two launches per layer, or 80 per qualifying verification pass. See `qwen4-moe-dispatch` commit `c9fb8c1`, `native/batch_moe.hip` and `native/engine.cpp`. The device test matched route IDs, scale bits and group membership in 1,024 cases.
 
-The isolated test bridge selected the original and fused paths in alternating order in one warmed model load. It used the GPU sampler from [[how/fast/is/gpu/sampling/for/qwen4/mtp/on/strix/halo.md]], temperature 0.6, top-p 0.95, top-k 40, two short prompts and six seeds. Each run timed 127 intervals between 128 emitted tokens. Aggregate throughput rose from 75.85 to 77.45 tokens/s. Median paired gain was 2.09%. Verification time per generated token fell from 11.76 to 11.47 ms. Both paths accepted 720 of 1,234 proposals. All four matched resident replays agreed, including release and rebind every 32 tokens.
+The isolated test bridge selected the original and fused paths in alternating order in one warmed model load. It used the GPU sampler from [[how/fast/is/gpu/sampling/for/qwen4/mtp/on/strix/halo.md]], temperature 0.6, top-p 0.95, top-k 40, two short prompts and six seeds. Each run timed 127 intervals between 128 emitted tokens. Median decode improved from 77.15 to 78.53 tokens/s for code and 74.69 to 76.44 for prose. Aggregate throughput rose from 75.85 to 77.45 tokens/s. Median paired gain was 2.09%. Verification time per generated token fell from 11.76 to 11.47 ms. The output hashes covering 1,536 tokens and the acceptance counts (720 of 1,234 proposals) also matched the archived GPU runs in `q4-gpu-sampling-20261213/paired.jsonl`. All four matched resident replays agreed, including release and rebind every 32 tokens.
 
 Evidence lives under `~/.local/state/cointos/q4-wave-route-20261213/` in `route.log`, `paired.py`, `paired.jsonl`, `paired-summary.json` and `profile.txt`. The instrumented warm-up covers eight verification packets. Its average 23.95 ms per packet includes 5.07 ms for routed gate/up with input packing, 3.11 ms for routed down with packing, 5.02 ms for recurrent layers and 4.23 ms for hyper-connection mixing. A packet can yield multiple tokens.
 
