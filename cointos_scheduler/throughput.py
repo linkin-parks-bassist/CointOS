@@ -44,14 +44,15 @@ class Meter:
                 pass  # the listener's loop has closed
 
     def set_phase(self, owner, phase):
-        """Explicitly mark whether `owner` is currently in 'prefill', 'decode', or idle (None)."""
+        """Explicitly mark the single active GPU phase ('prefill', 'decode', or idle None)."""
         if not isinstance(owner, str) or not owner:
             return
         with self._lock:
-            prev = self._phases.get(owner)
             if phase in ('prefill', 'decode'):
-                if prev == phase:
+                # Single-stream GPU: starting a slice for `owner` replaces any prior slice holder.
+                if self._phases == {owner: phase}:
                     return
+                self._phases.clear()
                 self._phases[owner] = phase
             else:
                 if owner not in self._phases:
@@ -67,6 +68,7 @@ class Meter:
         with self._lock:
             value, then = self._acc.get(owner, (0.0, at))
             self._acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
+            self._phases.clear()
             self._phases[owner] = 'decode'
             self._prefill_progress.pop(owner, None)
             listeners = list(self._listeners)
@@ -89,6 +91,7 @@ class Meter:
             else:
                 next_val = decayed + tokens
             self._prefill_acc[owner] = (next_val, max(at, then))
+            self._phases.clear()
             self._phases[owner] = 'prefill'
             if isinstance(position, (int, float)) and isinstance(total, (int, float)) and total > 0:
                 self._prefill_progress[owner] = {'position': int(min(position, total)), 'total': int(total)}

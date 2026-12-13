@@ -381,9 +381,9 @@ def _throughput_view(raw):
     now = telemetry.number(raw.get('now'))
     eff_tau = tau if (tau is not None and tau > 0) else 3.0
 
-    def _rate(tok, _at):
-        # Report the sample's own rate at its observed timestamp without decaying
-        # stale channels on unrelated pushes (no inferred-zero drift).
+    def _rate(tok, at):
+        if now is not None:
+            return tok * math.exp(-max(0.0, now - at) / eff_tau) / eff_tau
         return tok / eff_tau
 
     items = raw.get('instances') if isinstance(raw.get('instances'), dict) else {}
