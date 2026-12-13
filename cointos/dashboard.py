@@ -1110,17 +1110,16 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
 
   /* ---------- live decode & prefill throughput ----------
-     Strictly causal 60fps exponential moving average per channel (decode + prefill).
-     Each pushed chunk establishes an instantaneous rate n / gap over its actual duration;
-     the EMA glides smoothly toward that rate while chunks keep arriving within their cadence,
-     and decays smoothly to zero once the channel goes idle. Plotted history is immutable, so
-     the graph never rewrites past points, never forms chunk-rate teeth, and never dips toward
-     zero only to snap back up. */
-  const TAU = 2.0, STEP = 0.25;
+     Real-samples-only live chart (standing rule: NEVER infer zero between updates).
+     Each pushed SSE frame appends one immutable real sample (t, tps) to ch.history.
+     Between updates, advanceChannel only prunes points outside the 2-minute window and
+     drawChannelSpark plots strictly the real samples in ch.history — stopping cleanly at
+     the newest real sample as the window slides left. No decaying tail, no bucket fill,
+     and no inferred-zero jiggle at the tip. */
   function makeChannel(minScale) {
     return {
-      prev: {}, lanes: {}, ema: 0, target: 0, active: false, lastAt: 0, cadence: 1.0,
-      history: [], lastSampleAt: null, lastDrawAt: null, lastNonzero: null,
+      prev: {}, lanes: {}, ema: 0, lastAt: 0,
+      history: [], lastDrawAt: null, lastNonzero: null,
       scale: minScale, minScale: minScale,
     };
   }
@@ -1141,41 +1140,16 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function advanceChannel(ch, now) {
     const dt = ch.lastDrawAt === null ? 0.016 : Math.min(0.25, Math.max(0.001, now - ch.lastDrawAt));
     ch.lastDrawAt = now;
-    /* Plain continuous 1-pole EMA over wall time: tracks actual achieved throughput
-       and decays naturally toward zero during idle with no active-window gating or hold. */
-    let total = 0;
-    for (const [id, lane] of Object.entries(ch.lanes)) {
-      const r = lane.tokens * Math.exp(-Math.max(0, now - lane.at) / live.tau) / live.tau;
-      lane.ema = r < 0.001 ? 0 : r;
-      if (lane.ema === 0 && !ch.prev[id]) {
-        delete ch.lanes[id];
-      } else {
-        total += lane.ema;
-      }
-    }
-    ch.ema = total < 0.001 ? 0 : total;
-    if (ch.ema >= 0.05) ch.lastNonzero = now;
-
-    /* Append immutable history samples at STEP cadence. */
-    if (ch.lastSampleAt === null) {
-      ch.lastSampleAt = now;
-      ch.history.push([now, ch.ema]);
-    } else if (now - ch.lastSampleAt >= STEP) {
-      const steps = Math.min(20, Math.floor((now - ch.lastSampleAt) / STEP));
-      for (let i = 1; i <= steps; i++) {
-        ch.history.push([ch.lastSampleAt + i * STEP, ch.ema]);
-      }
-      ch.lastSampleAt += steps * STEP;
-    }
     const cutoff = now - WINDOW_SECONDS - 1;
-    while (ch.history.length > 2 && ch.history[1][0] < cutoff) ch.history.shift();
+    while (ch.history.length > 1 && ch.history[1][0] < cutoff) ch.history.shift();
+    if (ch.history.length === 1 && ch.history[0][0] < cutoff) ch.history.shift();
     return dt;
   }
   function drawChannelSpark(ch, lineEl, areaEl, now) {
     const dt = advanceChannel(ch, now);
     const w = 600, h = 76, top = 6, left = now - WINDOW_SECONDS;
-    const pts = ch.history.slice();
-    pts.push([now, ch.ema]);
+    /* Plot ONLY real observed samples — never push a fabricated/decayed tip at [now, ...]. */
+    const pts = ch.history;
     let peak = 0;
     for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
     /* Smooth continuous active scaling (no discrete step jumps). */
@@ -1187,7 +1161,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       lineEl.setAttribute('d', '');
       areaEl.setAttribute('d', '');
     } else {
-      const xs = pts.map((p) => (Math.max(0, (p[0] - left) / WINDOW_SECONDS) * w).toFixed(2));
+      const xs = pts.map((p) => (Math.max(0, Math.min(1, (p[0] - left) / WINDOW_SECONDS)) * w).toFixed(2));
       const xy = pts.map((p, i) => xs[i] + ',' + (h - Math.min(1, p[1] / scale) * (h - top)).toFixed(2));
       const dPath = 'M' + xy.join(' L');
       lineEl.setAttribute('d', dPath);
@@ -1241,7 +1215,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     );
   }
   function channelActive(ch, now) {
-    return ch.ema >= 0.005 || (ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1);
+    return ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1;
   }
   function frame() {
     rafId = 0;
@@ -1256,25 +1230,43 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
-  function ingestChannel(ch, rawMap, now, resync) {
+  function ingestChannel(ch, rawMap, channelTps, now) {
     const seen = {};
+    const nextLanes = {};
+    let sumTps = 0;
+    let maxAt = now;
     for (const [id, x] of Object.entries(rawMap || {})) {
       if (!x || !isNum(x.at)) continue;
-      const tok = isNum(x.tokens_over_tau_window) ? x.tokens_over_tau_window : (isNum(x.tokens) ? x.tokens : (isNum(x.tps) ? x.tps * live.tau : null));
-      if (tok !== null && tok >= 0) {
-        seen[id] = { tokens: tok, at: x.at };
-        const r = tok * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau;
-        ch.lanes[id] = { tokens: tok, at: x.at, ema: r };
-        if (x.at > ch.lastAt) ch.lastAt = x.at;
+      const rawTok = isNum(x.tokens_over_tau_window) ? x.tokens_over_tau_window : (isNum(x.tokens) ? x.tokens : null);
+      const tps = isNum(x.tps) ? x.tps : (rawTok !== null ? rawTok / live.tau : null);
+      if (tps !== null && tps >= 0) {
+        seen[id] = { tps, at: x.at };
+        nextLanes[id] = { at: x.at, ema: tps };
+        sumTps += tps;
+        if (x.at > maxAt) maxAt = x.at;
       }
     }
+    ch.lanes = nextLanes;
     ch.prev = seen;
+    const hasData = Object.keys(seen).length > 0;
+    const rate = isNum(channelTps) && channelTps >= 0 ? channelTps : sumTps;
+    if (hasData || (rate === 0 && ch.ema > 0)) {
+      const sampleAt = Math.max(maxAt, ch.lastAt);
+      ch.ema = rate < 0.001 ? 0 : rate;
+      ch.lastAt = sampleAt;
+      const last = ch.history.length ? ch.history[ch.history.length - 1] : null;
+      if (last && sampleAt <= last[0]) {
+        last[1] = ch.ema;
+      } else {
+        ch.history.push([sampleAt, ch.ema]);
+      }
+      if (ch.ema >= 0.05) ch.lastNonzero = sampleAt;
+    }
   }
-  /* Fold one pushed state into both decode and prefill continuous 1-pole EMA followers. */
+  /* Fold one pushed state into both decode and prefill real-samples-only histories. */
   function ingest(d) {
-    const resync = live.resync;
-    ingestChannel(live.decode, d.instances, d.now, resync);
-    ingestChannel(live.prefill, d.prefill, d.now, resync);
+    ingestChannel(live.decode, d.instances, d.decode_tps, d.now);
+    ingestChannel(live.prefill, d.prefill, d.prefill_tps, d.now);
     const nextProg = {};
     for (const [id, x] of Object.entries(d.prefill || {})) {
       if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {

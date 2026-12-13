@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import ClientSession, web
 from cointos import telemetry, service, storage
@@ -116,6 +117,8 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         self.assertIn('tok/s prefill', dashboard._HTML)
         self.assertIn('id="spark-pf-line"', dashboard._HTML)
         self.assertIn('function advanceChannel', dashboard._HTML)
+        self.assertNotIn('pts.push([now', dashboard._HTML)
+        self.assertNotIn('Math.exp(-Math.max(0, now - lane.at)', dashboard._HTML)
         self.assertNotIn("h: 'Last request'", dashboard._HTML)
         self.assertIn('function prefillSummary', dashboard._HTML)
 
@@ -150,3 +153,67 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
                         self.assertAlmostEqual(data['prefill_tps'], 200.0, places=2)
                         self.assertEqual(data['prefill_instances']['inst-b']['position'], 1024)
                         self.assertIn('host', data)
+
+    @pytest.mark.slow
+    def test_sparse_samples_never_dip_chart_tip_toward_zero_between_updates(self):
+        import re
+        import shutil
+        import subprocess
+        from cointos import dashboard
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node not available')
+        html = dashboard._HTML
+        # Extract the live chart JS functions directly from dashboard._HTML so the real code is tested.
+        m = re.search(
+            r"(function makeChannel\(minScale\)[\s\S]*?function ingest\(d\) \{[\s\S]*?\n  \})",
+            html,
+        )
+        self.assertIsNotNone(m, 'could not locate chart functions in dashboard._HTML')
+        snippet = m.group(1)
+        harness = f"""
+const WINDOW_SECONDS = 120;
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const fmtCompact = (v) => String(v);
+const fmtRate = (v) => v.toFixed(1) + ' tok/s';
+const $ = () => ({{ textContent: '', className: '' }});
+const el = () => ({{}});
+const document = {{ hidden: false, createTextNode: () => ({{}}) }};
+{snippet}
+
+function makeSvgEl() {{
+  return {{ d: '', setAttribute(k, v) {{ if (k === 'd') this.d = v; }} }};
+}}
+const lineEl = makeSvgEl();
+const areaEl = makeSvgEl();
+
+// Feed 3 sparse real samples at 80.0 tok/s separated by multi-second gaps.
+ingest({{ now: 1000.0, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1000.0 }} }} }});
+ingest({{ now: 1001.0, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1001.0 }} }} }});
+
+const tipYs = [];
+// Draw repeatedly between updates (1001.2 .. 1003.4) with NO new samples arriving.
+for (const t of [1001.0, 1001.2, 1001.5, 1002.0, 1002.8, 1003.4]) {{
+  drawChannelSpark(live.decode, lineEl, areaEl, t);
+  const segs = lineEl.d.slice(1).split(' L');
+  const lastY = Number(segs[segs.length - 1].split(',')[1]);
+  tipYs.push({{ t, count: live.decode.history.length, lastY, ema: live.decode.ema }});
+}}
+// Arrive next real sample at 1003.5 still at 80.0 tok/s.
+ingest({{ now: 1003.5, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1003.5 }} }} }});
+drawChannelSpark(live.decode, lineEl, areaEl, 1003.5);
+const finalSegs = lineEl.d.slice(1).split(' L');
+const finalY = Number(finalSegs[finalSegs.length - 1].split(',')[1]);
+console.log(JSON.stringify({{ tipYs, finalCount: live.decode.history.length, finalY, finalEma: live.decode.ema }}));
+"""
+        proc = subprocess.run([node, '-e', harness], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout)
+        # History must contain ONLY real pushed samples (2 before third push, 3 after) — zero fabricated points!
+        for sample in out['tipYs']:
+            self.assertEqual(sample['count'], 2)
+            self.assertEqual(sample['ema'], 80.0)
+            # In SVG coordinates (y=76 is zero, y=6 is top), tip Y must NEVER move down toward 76 between updates!
+            self.assertLess(sample['lastY'], 25.0)
+        self.assertEqual(out['finalCount'], 3)
+        self.assertEqual(out['finalEma'], 80.0)
+        self.assertLess(out['finalY'], 25.0)

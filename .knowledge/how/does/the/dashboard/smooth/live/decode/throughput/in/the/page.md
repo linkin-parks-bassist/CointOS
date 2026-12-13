@@ -1,17 +1,17 @@
 ---
 status: green
-revised_at: "2026-12-04T07:34:40+00:00"
+revised_at: "2026-12-13T22:39:24+00:00"
 ---
 
-Live native decode streams frames of 1–16 tokens every 80–160 ms. Fed into a moving average as impulses, they make a sawtooth of a few tok/s. A chart resampled at times that slide with the clock then shimmers, because each redraw lands on different teeth. David saw this as the curve jiggling.
+**Standing rule: no inferred-zero values in charts.** Live dashboard charts plot only real observed samples; between updates the curve stops cleanly at the newest real sample and never interpolates, bucket-fills, or decays toward zero for time where no data arrived.
 
-The page in `cointos/dashboard.py` (`ingest`, `spread`, `rateAt`, `drawLive`) avoids both effects:
+The scheduler's `cointos_scheduler/throughput.py` (`Meter`) maintains a continuous wall-time 1-pole EMA per channel (decode and prefill) and pushes state over `/telemetry/stream` whenever tokens arrive (coalesced to `THROUGHPUT_PUSH_INTERVAL`). `cointos/dashboard.py` relays those frames on `/dashboard/stream` with self-describing `decode_tps`, `prefill_tps`, per-instance `tps`, and `tokens_over_tau_window`.
 
-- Each pushed frame becomes the tokens generated since the previous frame. The page computes them from the scheduler's decayed counts using the scheduler's `tau_seconds`, then spreads them evenly over the interval that produced them, at most 0.25 s.
-- Tokens land in fixed 0.25 s buckets of scheduler time, per instance and in total. A moving average with the page's own time constant `TAU`, 1 s, is integrated exactly over the buckets for the headline, each agent's live share and the two-minute chart. David found the scheduler's 3 s constant followed much too slowly. The page's constant is independent, so changing it needs only a CointOS restart.
-- The display runs 0.35 s behind the clock, so the buckets it shows are complete.
-- Chart points sit at fixed bucket times, so drawn history slides without changing shape.
-- After a (re)connection or an `offline` event, the first frame only re-anchors the total to the scheduler's figure, converted to the page's constant. It is not read as a burst of new tokens.
-- With no frames the rate falls towards zero on its own. The page animates on every frame only while the rate is above zero or nonzero history remains in the chart window.
+In the browser (`cointos/dashboard.py`: `ingestChannel`, `advanceChannel`, `drawChannelSpark`):
 
-Verification is a headless browser check against a mock 55 tok/s GPU that time-slices between two agents with 0.6 s prefill gaps. Drawn history changed by 0.0 px between frames captured 1.2 s apart. While busy, the headline averaged 44.9 tok/s against a true 45.8, not the sum of slice speeds, and dipped visibly during each prefill gap. After decode stopped it fell by e^-0.5 per half second. `tests/cointos/test_live_telemetry.py` pins the spreading, the bucket integration and `TAU`.
+- Each pushed SSE frame appends one immutable real sample `[t, tps]` to `ch.history` (decode and prefill independently).
+- Between updates, `advanceChannel` only trims samples older than the two-minute window and updates smooth y-axis scaling; it never applies `exp(-(now - at) / tau)` decay to the leading edge and never appends synthetic `STEP` buckets.
+- `drawChannelSpark` plots strictly `ch.history` with no fabricated `[now, ...]` tip, so the existing curve slides smoothly left at 60 fps without dipping toward zero or snapping back up when the next sample lands.
+- When the scheduler pushes an explicit `0` sample (idle), that real sample is recorded; otherwise old samples simply scroll off the left edge of the two-minute window and animation stops once no nonzero samples remain in view.
+
+Evidence: `cointos/dashboard.py`, `tests/cointos/test_dashboard_telemetry.py` (`test_sparse_samples_never_dip_chart_tip_toward_zero_between_updates`), `tests/cointos/test_dashboard_stream.py`.
