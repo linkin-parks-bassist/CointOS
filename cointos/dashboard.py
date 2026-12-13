@@ -1128,8 +1128,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
   const live = {
     tau: 3, offset: 0, resync: true, connected: false, known: false,
-    decode: makeChannel(20),
-    prefill: makeChannel(100),
+    decode: makeChannel(30),
+    prefill: makeChannel(250),
     prefillProg: {},
   };
   let rateEls = [];
