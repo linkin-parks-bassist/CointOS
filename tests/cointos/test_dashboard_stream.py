@@ -57,8 +57,20 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
                             'now': 1000.0,
                             'decode_tps': expected_tps,
                             'prefill_tps': 0.0,
+                            'decode_active': True,
+                            'prefill_active': False,
                             'instances': {'inst-a': {'tps': expected_tps, 'tokens_over_tau_window': 40.0, 'at': 999.5}},
                         })
+                        # Held 1-pole EMA from scheduler passes through unchanged even when idle (instances={}).
+                        idle_view = dashboard._throughput_view({
+                            'tau_seconds': 3.0, 'now': 1060.0,
+                            'decode_tps': 88.5, 'prefill_tps': 620.0,
+                            'decode_active': False, 'prefill_active': False,
+                            'instances': {},
+                        })
+                        self.assertEqual(idle_view['decode_tps'], 88.5)
+                        self.assertEqual(idle_view['prefill_tps'], 620.0)
+                        self.assertFalse(idle_view['decode_active'])
                         name, _ = await next_event(response)
                         self.assertEqual(name, 'offline')
                         name, data = await next_event(response)

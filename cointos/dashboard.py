@@ -374,21 +374,22 @@ async def _build_snapshot(service, runtime):
 
 
 def _throughput_view(raw):
-    """Whitelist the scheduler's decode and prefill accumulators with self-describing tok/s rates."""
+    """Whitelist the scheduler's decode and prefill rates (held 1-pole EMA, no idle decay)."""
     import math
     raw = raw if isinstance(raw, dict) else {}
     tau = telemetry.number(raw.get('tau_seconds'))
     now = telemetry.number(raw.get('now'))
     eff_tau = tau if (tau is not None and tau > 0) else 3.0
 
-    def _rate(tok, at):
+    def _fallback_rate(tok, at):
         if now is not None:
             return tok * math.exp(-max(0.0, now - at) / eff_tau) / eff_tau
         return tok / eff_tau
 
+    inst_ema = raw.get('instance_tps') if isinstance(raw.get('instance_tps'), dict) else {}
     items = raw.get('instances') if isinstance(raw.get('instances'), dict) else {}
     instances = {}
-    decode_tps = 0.0
+    fallback_decode_tps = 0.0
     for ident, item in items.items():
         if not (isinstance(ident, str) and ident and isinstance(item, dict)):
             continue
@@ -396,21 +397,29 @@ def _throughput_view(raw):
         at = telemetry.number(item.get('at'))
         if tok is None or at is None:
             continue
-        tps = _rate(tok, at)
-        decode_tps += tps
+        ema_tps = telemetry.number(inst_ema.get(ident))
+        tps = ema_tps if ema_tps is not None else _fallback_rate(tok, at)
+        fallback_decode_tps += tps
         instances[ident] = {'tps': round(tps, 3), 'tokens_over_tau_window': tok, 'at': at}
+
+    held_decode = telemetry.number(raw.get('decode_tps'))
+    held_prefill = telemetry.number(raw.get('prefill_tps'))
+    decode_tps = held_decode if held_decode is not None else fallback_decode_tps
 
     out = {
         'tau_seconds': tau,
         'now': now,
         'decode_tps': round(decode_tps, 3),
-        'prefill_tps': 0.0,
+        'prefill_tps': round(held_prefill, 3) if held_prefill is not None else 0.0,
+        'decode_active': bool(raw.get('decode_active', bool(instances))),
+        'prefill_active': bool(raw.get('prefill_active', False)),
         'instances': instances,
     }
+    pf_ema = raw.get('prefill_instance_tps') if isinstance(raw.get('prefill_instance_tps'), dict) else {}
     pf_items = raw.get('prefill') if isinstance(raw.get('prefill'), dict) else {}
     if pf_items:
         pf = {}
-        prefill_tps = 0.0
+        fallback_prefill_tps = 0.0
         for ident, item in pf_items.items():
             if not (isinstance(ident, str) and ident and isinstance(item, dict)):
                 continue
@@ -418,8 +427,9 @@ def _throughput_view(raw):
             at = telemetry.number(item.get('at'))
             if tok is None or at is None:
                 continue
-            tps = _rate(tok, at)
-            prefill_tps += tps
+            ema_tps = telemetry.number(pf_ema.get(ident))
+            tps = ema_tps if ema_tps is not None else _fallback_rate(tok, at)
+            fallback_prefill_tps += tps
             entry = {'tps': round(tps, 3), 'tokens_over_tau_window': tok, 'at': at}
             pos = telemetry.number(item.get('position'))
             tot = telemetry.number(item.get('total'))
@@ -428,7 +438,10 @@ def _throughput_view(raw):
                 entry['total'] = tot
             pf[ident] = entry
         if pf:
-            out['prefill_tps'] = round(prefill_tps, 3)
+            if held_prefill is None:
+                out['prefill_tps'] = round(fallback_prefill_tps, 3)
+            if 'prefill_active' not in raw:
+                out['prefill_active'] = True
             out['prefill'] = pf
     return out
 
@@ -442,11 +455,19 @@ async def metrics(service, runtime):
     if not isinstance(tel, dict):
         tel = {}
     tp = tel.get('throughput') if isinstance(tel.get('throughput'), dict) else {}
+    dec_tps = tp.get('decode_tps')
+    if dec_tps is None:
+        dec_tps = tp.get('total_tps', 0.0)
+    pf_tps = tp.get('prefill_tps')
+    if pf_tps is None:
+        pf_tps = tp.get('prefill_total_tps', 0.0)
     return {
         'now': tel.get('sampled_at') or time.time(),
         'tau_seconds': tp.get('tau_seconds', 3.0),
-        'decode_tps': tp.get('total_tps', 0.0),
-        'prefill_tps': tp.get('prefill_total_tps', 0.0),
+        'decode_tps': dec_tps,
+        'prefill_tps': pf_tps,
+        'decode_active': bool(tp.get('decode_active', False)),
+        'prefill_active': bool(tp.get('prefill_active', False)),
         'decode_instances': tp.get('instances') or {},
         'prefill_instances': tp.get('prefill') or {},
         'generation': tel.get('generation') or {},
@@ -1119,7 +1140,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   const TAU = 2.0, STEP = 0.25;
   function makeChannel(minScale) {
     return {
-      prev: {}, lanes: {}, ema: 0, target: 0, lastAt: 0, cadence: 1.0,
+      prev: {}, lanes: {}, ema: 0, target: 0, active: false, lastAt: 0, cadence: 1.0,
       history: [], lastSampleAt: null, lastDrawAt: null, lastNonzero: null,
       scale: minScale, minScale: minScale,
     };
@@ -1141,24 +1162,19 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function advanceChannel(ch, now) {
     const dt = ch.lastDrawAt === null ? 0.016 : Math.min(0.25, Math.max(0.001, now - ch.lastDrawAt));
     ch.lastDrawAt = now;
-    /* Only drop target to 0 once a channel is genuinely idle (past its measured chunk cadence + margin). */
-    const holdWindow = Math.max(1.5, Math.min(8.0, ch.cadence * 1.8 + 0.6));
-    let totalTarget = 0;
+    /* Rolling 1-pole EMA: glides smoothly toward the latest measured generation speed
+       and HOLDS its last value when idle rather than decaying to zero between requests. */
+    const alpha = 1 - Math.exp(-dt / TAU);
     for (const [id, lane] of Object.entries(ch.lanes)) {
       const laneHold = Math.max(1.5, Math.min(8.0, lane.cadence * 1.8 + 0.6));
-      const laneTarget = (now - lane.lastAt <= laneHold) ? lane.target : 0;
-      const alpha = 1 - Math.exp(-dt / TAU);
-      lane.ema += (laneTarget - lane.ema) * alpha;
-      if (lane.ema < 0.001 && laneTarget === 0 && !ch.prev[id]) {
+      const laneActive = (now - lane.lastAt <= laneHold);
+      if (laneActive) {
+        lane.ema += (lane.target - lane.ema) * alpha;
+      } else if (!ch.prev[id]) {
         delete ch.lanes[id];
-      } else {
-        totalTarget += laneTarget;
       }
     }
-    const chTarget = (now - ch.lastAt <= holdWindow) ? totalTarget : 0;
-    const alpha = 1 - Math.exp(-dt / TAU);
-    ch.ema += (chTarget - ch.ema) * alpha;
-    if (ch.ema < 0.001 && chTarget === 0) ch.ema = 0;
+    ch.ema += (ch.target - ch.ema) * alpha;
     if (ch.ema >= 0.05) ch.lastNonzero = now;
 
     /* Append immutable history samples at STEP cadence. */
@@ -1214,10 +1230,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const pf = drawChannelSpark(live.prefill, $('spark-pf-line'), $('spark-pf-area'), now);
 
     $('tps-num').textContent = live.known ? dec.total.toFixed(1) : '—';
-    $('tps').className = 'big' + (dec.total >= 0.05 ? ' live' : '');
+    $('tps').className = 'big' + (live.decode.active && dec.total >= 0.05 ? ' live' : '');
 
     $('pf-num').textContent = live.known ? (pf.total >= 100 ? String(Math.round(pf.total)) : pf.total.toFixed(1)) : '—';
-    $('pf-tps').className = 'big pf' + (pf.total >= 0.05 ? ' live' : '');
+    $('pf-tps').className = 'big pf' + (live.prefill.active && pf.total >= 0.05 ? ' live' : '');
 
     for (const n of rateEls) {
       const lane = live.decode.lanes[n.dataset.rate];
@@ -1261,13 +1277,18 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
-  function ingestChannel(ch, rawMap, now, resync) {
+  function ingestChannel(ch, rawMap, now, resync, heldTps, isActive) {
     const seen = {};
     for (const [id, x] of Object.entries(rawMap || {})) {
       if (!x || !isNum(x.at)) continue;
       const rawTok = isNum(x.tokens_over_tau_window) ? x.tokens_over_tau_window : (isNum(x.tokens) ? x.tokens : null);
-      const tps = isNum(x.tps) ? x.tps : (rawTok !== null ? rawTok * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau : null);
+      const tps = isNum(x.tps) ? x.tps : (rawTok !== null ? rawTok / live.tau : null);
       if (tps !== null && tps >= 0) seen[id] = { tps, at: x.at };
+    }
+    ch.active = Boolean(isActive);
+    if (isNum(heldTps) && heldTps >= 0 && (heldTps > 0 || ch.target === 0)) {
+      ch.target = heldTps;
+      if (resync && ch.history.length === 0) ch.ema = heldTps;
     }
     if (resync) {
       let totalRate = 0;
@@ -1277,23 +1298,24 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         totalRate += rate;
         if (x.at > ch.lastAt) ch.lastAt = x.at;
       }
-      if (ch.history.length === 0) ch.ema = totalRate;
+      if (!isNum(heldTps) && totalRate > 0) {
+        ch.target = totalRate;
+        if (ch.history.length === 0) ch.ema = totalRate;
+      }
     } else {
       for (const [id, x] of Object.entries(seen)) {
         const p = ch.prev[id];
         if (!p) {
           const rate = x.tps;
           const prevLane = ch.lanes[id];
-          ch.lanes[id] = { ema: prevLane ? prevLane.ema : 0, target: rate, lastAt: x.at, cadence: 1.0 };
+          ch.lanes[id] = { ema: prevLane ? prevLane.ema : rate, target: rate, lastAt: x.at, cadence: 1.0 };
           if (x.at > ch.lastAt) ch.lastAt = x.at;
           continue;
         }
         const gap = x.at - p.at;
         if (gap <= 0) continue;
-        /* Use the scheduler's own pre-divided wall-clock EMA rate (tps) so sub-millisecond MTP
-           or socket bursts never explode n / gap into fake multi-thousand tok/s spikes. */
         const rate = x.tps;
-        const lane = ch.lanes[id] || { ema: 0, target: rate, lastAt: x.at, cadence: Math.max(0.1, gap) };
+        const lane = ch.lanes[id] || { ema: rate, target: rate, lastAt: x.at, cadence: Math.max(0.1, gap) };
         lane.target = rate;
         lane.lastAt = x.at;
         lane.cadence = lane.cadence * 0.6 + Math.min(Math.max(gap, 0.1), 6.0) * 0.4;
@@ -1304,19 +1326,11 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
     ch.prev = seen;
   }
-  /* Fold one pushed state into both decode and prefill exponential followers. */
+  /* Fold one pushed state into both decode and prefill held 1-pole EMA followers. */
   function ingest(d) {
     const resync = live.resync;
-    ingestChannel(live.decode, d.instances, d.now, resync);
-    ingestChannel(live.prefill, d.prefill, d.now, resync);
-    /* When decode starts for an owner, immediately drop its prefill target so prefill decays smoothly. */
-    for (const [id, x] of Object.entries(d.instances || {})) {
-      const pfLane = live.prefill.lanes[id];
-      if (pfLane && x && isNum(x.at) && x.at > pfLane.lastAt) {
-        pfLane.target = 0;
-        pfLane.lastAt = 0;
-      }
-    }
+    ingestChannel(live.decode, d.instances, d.now, resync, d.decode_tps, d.decode_active);
+    ingestChannel(live.prefill, d.prefill, d.now, resync, d.prefill_tps, d.prefill_active);
     const nextProg = {};
     for (const [id, x] of Object.entries(d.prefill || {})) {
       if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {

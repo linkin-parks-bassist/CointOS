@@ -123,12 +123,15 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         from unittest import mock
         from cointos import storage as dbs
         from cointos_scheduler.throughput import Meter
-        meter = Meter(tau_seconds=3.0, clock=lambda: 100.0)
-        meter.record('inst-a', 90, at=100.0)
-        meter.record_prefill('inst-b', 600, position=1024, total=4096, at=100.0)
-        rates = meter.rates(now=100.0)
-        self.assertAlmostEqual(rates['total_tps'], 30.0, places=2)
-        self.assertAlmostEqual(rates['prefill_total_tps'], 200.0, places=2)
+        clock_val = [100.0]
+        meter = Meter(tau_seconds=3.0, clock=lambda: clock_val[0])
+        meter.record('inst-a', 15, at=100.0)
+        meter.record('inst-a', 15, at=100.5)
+        meter.record_prefill('inst-b', 100, position=512, total=4096, at=100.0)
+        meter.record_prefill('inst-b', 100, position=1024, total=4096, at=100.5)
+        rates = meter.rates(now=100.5)
+        self.assertAlmostEqual(rates['decode_tps'], 30.0, places=2)
+        self.assertAlmostEqual(rates['prefill_tps'], 200.0, places=2)
         self.assertEqual(rates['prefill']['inst-b']['position'], 1024)
         self.assertEqual(rates['prefill']['inst-b']['total'], 4096)
 
