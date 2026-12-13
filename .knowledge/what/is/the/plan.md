@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T23:28:21+00:00"
+revised_at: "2026-12-13T04:33:22+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -45,4 +45,4 @@ Confirm on the next approved benchmark restore that no `service.unresponsive` or
 
 Qualify the declared restart window at the next planned deployment: `cointos restart` and `scripts/install --restart` must record a guardian window with no `inference.failure`; raw `systemctl` restarts still need the operator window ([[how/to/install/cointos.md]]).
 
-13. Deploy the repaired context controller and the native batch context-error classification at a coordinated restart, then verify a committed `refresh_context` whose notice turn cannot yield binds its successor without manual completion and that the engine refusal exhausts instead of retrying. Decide the reasoning-cap owner (backend default versus per-identity) before wiring `apply_reasoning_cap` and `is_incomplete_response` into the local step path.
+Verify at the next native batch context refusal that the execution exhausts instead of retrying. Decide the reasoning-cap owner (backend default versus per-identity) before wiring `apply_reasoning_cap` and `is_incomplete_response` into the local step path.
