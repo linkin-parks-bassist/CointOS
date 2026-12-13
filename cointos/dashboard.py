@@ -403,6 +403,8 @@ def _throughput_view(raw):
     out = {
         'tau_seconds': tau,
         'now': now,
+        'decoding': bool(raw.get('decoding')),
+        'prefilling': bool(raw.get('prefilling')),
         'decode_tps': round(decode_tps, 3),
         'prefill_tps': 0.0,
         'instances': instances,
@@ -1110,16 +1112,17 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
 
   /* ---------- live decode & prefill throughput ----------
-     Real-samples-only live chart (standing rule: NEVER infer zero between updates).
-     Each pushed SSE frame appends one immutable real sample (t, tps) to ch.history.
-     Between updates, advanceChannel only prunes points outside the 2-minute window and
-     drawChannelSpark plots strictly the real samples in ch.history — stopping cleanly at
-     the newest real sample as the window slides left. No decaying tail, no bucket fill,
-     and no inferred-zero jiggle at the tip. */
+     Explicit phase-driven 60fps 1-pole EMA per channel (decode + prefill).
+     The scheduler pushes explicit `decoding` and `prefilling` booleans whenever execution
+     starts, switches phase, or finishes:
+       - While running (`ch.running === true`): track ONLY real observed rate samples —
+         never infer zero or decay between updates.
+       - Once NOT running (`ch.running === false`): smoothly EMA toward 0.0. */
+  const TAU = 1.5, STEP = 0.25;
   function makeChannel(minScale) {
     return {
-      prev: {}, lanes: {}, ema: 0, lastAt: 0,
-      history: [], lastDrawAt: null, lastNonzero: null,
+      prev: {}, lanes: {}, ema: 0, target: 0, running: false, lastAt: 0,
+      history: [], lastSampleAt: null, lastDrawAt: null, lastNonzero: null,
       scale: minScale, minScale: minScale,
     };
   }
@@ -1140,6 +1143,34 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function advanceChannel(ch, now) {
     const dt = ch.lastDrawAt === null ? 0.016 : Math.min(0.25, Math.max(0.001, now - ch.lastDrawAt));
     ch.lastDrawAt = now;
+    const goal = ch.running ? ch.target : 0;
+    const alpha = 1 - Math.exp(-dt / TAU);
+    if (ch.running) {
+      /* While running, smoothly follow real data only; never decay toward zero. */
+      if (ch.target > 0) ch.ema += (ch.target - ch.ema) * alpha;
+    } else if (ch.ema > 0) {
+      /* Only EMA toward zero when the scheduler explicitly reports this phase is NOT running. */
+      ch.ema += (goal - ch.ema) * alpha;
+      if (ch.ema < 0.05) ch.ema = 0;
+    }
+    if (ch.ema >= 0.05) ch.lastNonzero = now;
+
+    /* Append immutable history points at STEP cadence while active or decaying to zero. */
+    if (ch.running || ch.ema > 0) {
+      if (ch.lastSampleAt === null) {
+        ch.lastSampleAt = now;
+        ch.history.push([now, ch.ema]);
+      } else if (now - ch.lastSampleAt >= STEP) {
+        const steps = Math.min(20, Math.floor((now - ch.lastSampleAt) / STEP));
+        for (let i = 1; i <= steps; i++) {
+          ch.history.push([ch.lastSampleAt + i * STEP, ch.ema]);
+        }
+        ch.lastSampleAt += steps * STEP;
+      }
+    } else if (ch.lastSampleAt !== null && ch.history.length && ch.history[ch.history.length - 1][1] > 0) {
+      ch.history.push([now, 0]);
+      ch.lastSampleAt = now;
+    }
     const cutoff = now - WINDOW_SECONDS - 1;
     while (ch.history.length > 1 && ch.history[1][0] < cutoff) ch.history.shift();
     if (ch.history.length === 1 && ch.history[0][0] < cutoff) ch.history.shift();
@@ -1148,8 +1179,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function drawChannelSpark(ch, lineEl, areaEl, now) {
     const dt = advanceChannel(ch, now);
     const w = 600, h = 76, top = 6, left = now - WINDOW_SECONDS;
-    /* Plot ONLY real observed samples — never push a fabricated/decayed tip at [now, ...]. */
-    const pts = ch.history;
+    const pts = ch.history.slice();
+    if (ch.running || ch.ema > 0) pts.push([now, ch.ema]);
     let peak = 0;
     for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
     /* Smooth continuous active scaling (no discrete step jumps). */
@@ -1215,7 +1246,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     );
   }
   function channelActive(ch, now) {
-    return ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1;
+    return ch.running || ch.ema >= 0.05 || (ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1);
   }
   function frame() {
     rafId = 0;
@@ -1230,7 +1261,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
-  function ingestChannel(ch, rawMap, channelTps, now) {
+  function ingestChannel(ch, rawMap, channelTps, isRunning, now) {
     const seen = {};
     const nextLanes = {};
     let sumTps = 0;
@@ -1248,26 +1279,22 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
     ch.lanes = nextLanes;
     ch.prev = seen;
+    ch.running = Boolean(isRunning);
     const hasData = Object.keys(seen).length > 0;
     const rate = isNum(channelTps) && channelTps >= 0 ? channelTps : sumTps;
-    /* Only append a sample when THIS channel has a genuinely newer timestamp (or an explicit 0 transition),
-       so unrelated pushes on the other channel never fabricate stale/decayed points. */
-    if (hasData && maxAt !== null && maxAt > ch.lastAt) {
-      ch.ema = rate < 0.001 ? 0 : rate;
+    if (ch.running && hasData && maxAt !== null && maxAt > ch.lastAt) {
+      ch.target = rate;
+      if (ch.ema === 0 && ch.history.length === 0) ch.ema = rate;
       ch.lastAt = maxAt;
-      ch.history.push([maxAt, ch.ema]);
-      if (ch.ema >= 0.05) ch.lastNonzero = maxAt;
-    } else if (!hasData && rate === 0 && ch.ema > 0) {
-      const sampleAt = Math.max(now, ch.lastAt);
-      ch.ema = 0;
-      ch.lastAt = sampleAt;
-      ch.history.push([sampleAt, 0]);
+      if (rate >= 0.05) ch.lastNonzero = maxAt;
+    } else if (!ch.running) {
+      ch.target = 0;
     }
   }
-  /* Fold one pushed state into both decode and prefill real-samples-only histories. */
+  /* Fold one pushed state (with explicit decoding/prefilling phase flags) into both channels. */
   function ingest(d) {
-    ingestChannel(live.decode, d.instances, d.decode_tps, d.now);
-    ingestChannel(live.prefill, d.prefill, d.prefill_tps, d.now);
+    ingestChannel(live.decode, d.instances, d.decode_tps, d.decoding, d.now);
+    ingestChannel(live.prefill, d.prefill, d.prefill_tps, d.prefilling, d.now);
     const nextProg = {};
     for (const [id, x] of Object.entries(d.prefill || {})) {
       if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {

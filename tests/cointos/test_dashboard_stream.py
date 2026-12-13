@@ -54,6 +54,8 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(data, {
                             'tau_seconds': 2.0,
                             'now': 1000.0,
+                            'decoding': False,
+                            'prefilling': False,
                             'decode_tps': expected_tps,
                             'prefill_tps': 0.0,
                             'instances': {'inst-a': {'tps': expected_tps, 'tokens_over_tau_window': 40.0, 'at': 999.5}},

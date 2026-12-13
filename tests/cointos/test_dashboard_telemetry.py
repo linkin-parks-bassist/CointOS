@@ -117,7 +117,6 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         self.assertIn('tok/s prefill', dashboard._HTML)
         self.assertIn('id="spark-pf-line"', dashboard._HTML)
         self.assertIn('function advanceChannel', dashboard._HTML)
-        self.assertNotIn('pts.push([now', dashboard._HTML)
         self.assertNotIn('Math.exp(-Math.max(0, now - lane.at)', dashboard._HTML)
         self.assertNotIn('Configured model', dashboard._HTML)
         self.assertIn('ram_resident_bytes', dashboard._HTML)
@@ -206,7 +205,7 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         html = dashboard._HTML
         # Extract the live chart JS functions directly from dashboard._HTML so the real code is tested.
         m = re.search(
-            r"(function makeChannel\(minScale\)[\s\S]*?function ingest\(d\) \{[\s\S]*?\n  \})",
+            r"(const TAU = [\s\S]*?function ingest\(d\) \{[\s\S]*?\n  \})",
             html,
         )
         self.assertIsNotNone(m, 'could not locate chart functions in dashboard._HTML')
@@ -227,33 +226,29 @@ function makeSvgEl() {{
 const lineEl = makeSvgEl();
 const areaEl = makeSvgEl();
 
-// Feed 3 sparse real samples at 80.0 tok/s separated by multi-second gaps.
-ingest({{ now: 1000.0, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1000.0 }} }} }});
-ingest({{ now: 1001.0, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1001.0 }} }} }});
+// 1. While decoding=true, feed sparse real samples at 80.0 tok/s across multi-second gaps.
+ingest({{ now: 1000.0, decoding: true, prefilling: false, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1000.0 }} }} }});
+ingest({{ now: 1001.0, decoding: true, prefilling: false, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1001.0 }} }} }});
 
 const tipYs = [];
-// Draw repeatedly between updates (1001.2 .. 1003.4) with NO new samples arriving.
-for (const t of [1001.0, 1001.2, 1001.5, 1002.0, 1002.8, 1003.4]) {{
+for (const t of [1001.0, 1001.25, 1001.5, 1002.0, 1002.75, 1003.4]) {{
   drawChannelSpark(live.decode, lineEl, areaEl, t);
   const segs = lineEl.d.slice(1).split(' L');
   const lastY = Number(segs[segs.length - 1].split(',')[1]);
-  tipYs.push({{ t, count: live.decode.history.length, lastY, ema: live.decode.ema }});
+  tipYs.push({{ t, lastY, ema: live.decode.ema }});
 }}
-// Arrive next real sample at 1003.5 still at 80.0 tok/s.
-ingest({{ now: 1003.5, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1003.5 }} }} }});
-drawChannelSpark(live.decode, lineEl, areaEl, 1003.5);
-const finalSegs = lineEl.d.slice(1).split(' L');
-const finalY = Number(finalSegs[finalSegs.length - 1].split(',')[1]);
-console.log(JSON.stringify({{ tipYs, finalCount: live.decode.history.length, finalY, finalEma: live.decode.ema }}));
+// 2. When scheduler explicitly signals decoding=false (idle), EMA smoothly decays toward 0.
+ingest({{ now: 1004.0, decoding: false, prefilling: false, decode_tps: 0, prefill_tps: 0, instances: {{}} }});
+for (let t = 1004.25; t <= 1016.0; t += 0.25) {{
+  drawChannelSpark(live.decode, lineEl, areaEl, t);
+}}
+console.log(JSON.stringify({{ tipYs, idleEma: live.decode.ema }}));
 """
         proc = subprocess.run([node, '-e', harness], capture_output=True, text=True, check=True)
         out = json.loads(proc.stdout)
-        # History must contain ONLY real pushed samples (2 before third push, 3 after) — zero fabricated points!
+        # While decoding=true, ema must stay at 80.0 and tip Y must NEVER dip toward 76 (zero)!
         for sample in out['tipYs']:
-            self.assertEqual(sample['count'], 2)
-            self.assertEqual(sample['ema'], 80.0)
-            # In SVG coordinates (y=76 is zero, y=6 is top), tip Y must NEVER move down toward 76 between updates!
+            self.assertAlmostEqual(sample['ema'], 80.0, places=3)
             self.assertLess(sample['lastY'], 25.0)
-        self.assertEqual(out['finalCount'], 3)
-        self.assertEqual(out['finalEma'], 80.0)
-        self.assertLess(out['finalY'], 25.0)
+        # Once decoding=false arrives, ema smoothly decays to 0.0!
+        self.assertLess(out['idleEma'], 0.1)

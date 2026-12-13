@@ -114,6 +114,21 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(meter.rates()['decode_tps'], 0.0)
         self.assertEqual(meter.rates()['prefill_tps'], 0.0)
 
+    def test_explicit_phase_flags_track_prefill_decode_and_idle(self):
+        clock = Clock()
+        meter = throughput.Meter(2.0, clock=clock)
+        self.assertFalse(meter.state()['decoding'])
+        self.assertFalse(meter.state()['prefilling'])
+        meter.set_phase('a', 'prefill')
+        self.assertTrue(meter.state()['prefilling'])
+        self.assertFalse(meter.state()['decoding'])
+        meter.set_phase('a', 'decode')
+        self.assertFalse(meter.state()['prefilling'])
+        self.assertTrue(meter.state()['decoding'])
+        meter.set_phase('a', None)
+        self.assertFalse(meter.state()['prefilling'])
+        self.assertFalse(meter.state()['decoding'])
+
 
 class SinkTests(unittest.IsolatedAsyncioTestCase):
     async def test_bound_owner_receives_tokens_observed_in_worker_threads(self):

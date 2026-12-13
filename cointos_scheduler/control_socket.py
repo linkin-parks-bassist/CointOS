@@ -412,6 +412,7 @@ def step(config, ident, body, state, *, on_chunk=None):
         if boundaries:
             end = min(boundaries)
         try:
+            throughput.phase('prefill')
             progress=call(config, 'prefill', lane=lane, tokens=tokens[:end], held=len(held),
                           max_input_tokens=chunk,
                           **({'keep_prefix':end==state.get('prompt_guard')} if info.get('prompt_guard') else {}))
@@ -509,6 +510,7 @@ def step(config, ident, body, state, *, on_chunk=None):
                             'choices': [{'index': 0, 'delta': live_delta, 'finish_reason': None}],
                         }) + '\n\n')
             try:
+                throughput.phase('decode')
                 result = call(config, 'think', on_frame=live_on_frame, lane=lane, tokens=tokens, held=len(held),
                     max_new=min(config.get('chunk_tokens', 32), remaining),
                     sampling=sampling,

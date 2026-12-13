@@ -1752,6 +1752,8 @@ async def inference(request, service):
                         await response.write_eof()
                 break
     finally:
+        if service.get('throughput') is not None:
+            service['throughput'].set_phase(instance['id'], None)
         if request_metrics:
             service.get('request_metrics', {}).pop(ident, None)
         if active_pool is not None:

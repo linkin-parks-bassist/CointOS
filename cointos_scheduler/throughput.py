@@ -33,6 +33,7 @@ class Meter:
         self._acc = {}
         self._prefill_acc = {}
         self._prefill_progress = {}
+        self._phases = {}
         self._listeners = set()
 
     def _notify(self, listeners):
@@ -42,6 +43,23 @@ class Meter:
             except RuntimeError:
                 pass  # the listener's loop has closed
 
+    def set_phase(self, owner, phase):
+        """Explicitly mark whether `owner` is currently in 'prefill', 'decode', or idle (None)."""
+        if not isinstance(owner, str) or not owner:
+            return
+        with self._lock:
+            prev = self._phases.get(owner)
+            if phase in ('prefill', 'decode'):
+                if prev == phase:
+                    return
+                self._phases[owner] = phase
+            else:
+                if owner not in self._phases:
+                    return
+                self._phases.pop(owner, None)
+            listeners = list(self._listeners)
+        self._notify(listeners)
+
     def record(self, owner, tokens, at=None):
         if not isinstance(owner, str) or not owner or type(tokens) is not int or tokens <= 0:
             return
@@ -49,6 +67,7 @@ class Meter:
         with self._lock:
             value, then = self._acc.get(owner, (0.0, at))
             self._acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
+            self._phases[owner] = 'decode'
             self._prefill_progress.pop(owner, None)
             listeners = list(self._listeners)
         self._notify(listeners)
@@ -60,13 +79,14 @@ class Meter:
         with self._lock:
             value, then = self._prefill_acc.get(owner, (0.0, at))
             self._prefill_acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
+            self._phases[owner] = 'prefill'
             if isinstance(position, (int, float)) and isinstance(total, (int, float)) and total > 0:
                 self._prefill_progress[owner] = {'position': int(min(position, total)), 'total': int(total)}
             listeners = list(self._listeners)
         self._notify(listeners)
 
     def state(self, now=None):
-        """Continuous wall-time 1-pole EMA accumulators; readers decay them smoothly to any wall time."""
+        """Continuous wall-time 1-pole EMA accumulators + explicit running phase flags."""
         now = self.clock() if now is None else now
         with self._lock:
             for owner, (value, then) in list(self._acc.items()):
@@ -79,9 +99,13 @@ class Meter:
             items = dict(self._acc)
             pf_items = dict(self._prefill_acc)
             pf_prog = dict(self._prefill_progress)
+            decoding = any(p == 'decode' for p in self._phases.values())
+            prefilling = any(p == 'prefill' for p in self._phases.values())
         out = {
             'tau_seconds': self.tau,
             'now': now,
+            'decoding': decoding,
+            'prefilling': prefilling,
             'instances': {owner: {'tokens': value, 'at': then} for owner, (value, then) in items.items()},
         }
         if pf_items:
@@ -150,3 +174,10 @@ def observe_prefill(tokens, *, position=None, total=None):
     sink = _sink.get()
     if sink is not None:
         sink[0].record_prefill(sink[1], tokens, position=position, total=total)
+
+
+def phase(name):
+    """Report explicit execution phase ('prefill', 'decode', or None) for the bound instance."""
+    sink = _sink.get()
+    if sink is not None:
+        sink[0].set_phase(sink[1], name)
