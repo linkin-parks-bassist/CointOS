@@ -118,3 +118,35 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         self.assertIn('function advanceChannel', dashboard._HTML)
         self.assertNotIn("h: 'Last request'", dashboard._HTML)
         self.assertIn('function prefillSummary', dashboard._HTML)
+
+    async def test_localhost_metrics_endpoint_exposes_decode_and_prefill_without_auth(self):
+        from unittest import mock
+        from cointos import storage as dbs
+        from cointos_scheduler.throughput import Meter
+        meter = Meter(tau_seconds=3.0, clock=lambda: 100.0)
+        meter.record('inst-a', 90, at=100.0)
+        meter.record_prefill('inst-b', 600, position=1024, total=4096, at=100.0)
+        rates = meter.rates(now=100.0)
+        self.assertAlmostEqual(rates['total_tps'], 30.0, places=2)
+        self.assertAlmostEqual(rates['prefill_total_tps'], 200.0, places=2)
+        self.assertEqual(rates['prefill']['inst-b']['position'], 1024)
+        self.assertEqual(rates['prefill']['inst-b']['total'], 4096)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {'root': dbs.initialize(Path(tmp)), 'token': 'admin-token', 'runtime_token': 'rt-tok',
+                     'config': {'scheduler_url': 'http://127.0.0.1:4212'}, 'closing': False}
+            app = web.Application(); app['service'] = state; app.router.add_route('*', '/{tail:.*}', service.handle)
+            async def fake_runtime(_service, action, _body=None):
+                if action == 'telemetry':
+                    return {'sampled_at': 100.0, 'throughput': rates, 'generation': {'running': 1}, 'memory': {'headroom_bytes': 1024}}
+                return {}
+            with mock.patch.object(service, 'runtime', side_effect=fake_runtime):
+                async with TestClient(TestServer(app)) as client:
+                    for path in ('/metrics', '/dashboard/metrics'):
+                        resp = await client.get(path)
+                        self.assertEqual(resp.status, 200)
+                        data = await resp.json()
+                        self.assertAlmostEqual(data['decode_tps'], 30.0, places=2)
+                        self.assertAlmostEqual(data['prefill_tps'], 200.0, places=2)
+                        self.assertEqual(data['prefill_instances']['inst-b']['position'], 1024)
+                        self.assertIn('host', data)

@@ -404,6 +404,28 @@ def _throughput_view(raw):
     return out
 
 
+async def metrics(service, runtime):
+    """Lightweight numeric-only throughput and host telemetry for localhost tools and agents."""
+    try:
+        tel = await runtime(service, 'telemetry')
+    except Exception:
+        tel = {}
+    if not isinstance(tel, dict):
+        tel = {}
+    tp = tel.get('throughput') if isinstance(tel.get('throughput'), dict) else {}
+    return {
+        'now': tel.get('sampled_at') or time.time(),
+        'tau_seconds': tp.get('tau_seconds', 3.0),
+        'decode_tps': tp.get('total_tps', 0.0),
+        'prefill_tps': tp.get('prefill_total_tps', 0.0),
+        'decode_instances': tp.get('instances') or {},
+        'prefill_instances': tp.get('prefill') or {},
+        'generation': tel.get('generation') or {},
+        'memory': tel.get('memory') or {},
+        'host': telemetry.host(),
+    }
+
+
 async def stream(service, request):
     """Relay the scheduler's pushed decode-throughput accumulators to the browser as server-sent events.
 

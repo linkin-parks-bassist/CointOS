@@ -3986,6 +3986,8 @@ async def handle(request):
         if parts==['dashboard','data'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
             view=await dashboard.snapshot(service,runtime);view['can_control']=bool(admin or dashboard_auth)
             return web.json_response(view,headers={'Cache-Control':'no-store'})
+        if parts in (['metrics'], ['dashboard', 'metrics']) and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
+            return web.json_response(await dashboard.metrics(service, runtime), headers={'Cache-Control':'no-store'})
         if parts==['dashboard','stream'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
             return await dashboard.stream(service,request)
         if not admin and not dashboard_auth and not metadata_auth:

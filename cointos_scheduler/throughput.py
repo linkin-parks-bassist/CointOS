@@ -93,7 +93,22 @@ class Meter:
         now, tau = state['now'], state['tau_seconds']
         per = {owner: item['tokens'] * math.exp(-max(0.0, now - item['at']) / tau) / tau
                for owner, item in state['instances'].items()}
-        return {'tau_seconds': tau, 'total_tps': sum(per.values()), 'instances': per}
+        pf_per = {}
+        for owner, item in (state.get('prefill') or {}).items():
+            rate = item['tokens'] * math.exp(-max(0.0, now - item['at']) / tau) / tau
+            entry = {'tps': rate}
+            if 'position' in item:
+                entry['position'] = item['position']
+            if 'total' in item:
+                entry['total'] = item['total']
+            pf_per[owner] = entry
+        return {
+            'tau_seconds': tau,
+            'total_tps': sum(per.values()),
+            'instances': per,
+            'prefill_total_tps': sum(v['tps'] for v in pf_per.values()),
+            'prefill': pf_per,
+        }
 
     def listen(self):
         """Return an asyncio.Event set whenever any accumulator changes."""
