@@ -98,27 +98,21 @@ class MeterTests(unittest.TestCase):
         clock.now += 40.0
         self.assertNotIn('prefill', meter.state())
 
-    def test_held_one_pole_ema_holds_last_generation_speed_when_idle(self):
+    def test_continuous_one_pole_ema_decays_naturally_toward_zero_when_idle(self):
         clock = Clock()
         meter = throughput.Meter(2.0, clock=clock)
-        feed(meter, clock, 'a', 85.0, 6.0)
-        st_active = meter.state()
-        self.assertTrue(st_active['decode_active'])
-        self.assertAlmostEqual(st_active['decode_tps'], 85.0, delta=4.0)
-        held = st_active['decode_tps']
+        feed(meter, clock, 'a', 85.0, 12.0)
+        before = meter.rates()['decode_tps']
+        self.assertAlmostEqual(before, 85.0, delta=3.0)
 
-        # After 60s of complete idle, decode_tps MUST HOLD its last value (no decay toward zero).
+        # After one tau (2s) of idle, decode_tps decays by exp(-1) — never held/pinned.
+        clock.now += 2.0
+        self.assertAlmostEqual(meter.rates()['decode_tps'], before * math.exp(-1), delta=0.5)
+
+        # After extended idle, decode_tps decays cleanly to 0.
         clock.now += 60.0
-        st_idle = meter.state()
-        self.assertFalse(st_idle['decode_active'])
-        self.assertAlmostEqual(st_idle['decode_tps'], held, places=6)
-        self.assertAlmostEqual(meter.rates()['decode_tps'], held, places=6)
-
-        # When a new burst arrives at 110 tok/s, the 1-pole EMA smoothly tracks toward 110.
-        feed(meter, clock, 'a', 110.0, 8.0)
-        st_resumed = meter.state()
-        self.assertTrue(st_resumed['decode_active'])
-        self.assertAlmostEqual(st_resumed['decode_tps'], 110.0, delta=5.0)
+        self.assertEqual(meter.rates()['decode_tps'], 0.0)
+        self.assertEqual(meter.rates()['prefill_tps'], 0.0)
 
 
 class SinkTests(unittest.IsolatedAsyncioTestCase):
