@@ -88,20 +88,29 @@ def _payload(metric, raw, elapsed):
                 live[target] = value
         if live['prefill_tokens'] is not None and live['cache_tokens'] is not None:
             live['prefill_tokens'] = max(0, live['prefill_tokens'] - live['cache_tokens'])
+    timings = message.get('timings')
+    has_timing_predicted = isinstance(timings, dict) and _integer(timings.get('predicted_n')) is not None
+    if has_timing_predicted and streaming:
+        metric['_has_exact_stream_tokens'] = True
     choices = message.get('choices')
     for choice in choices if isinstance(choices, list) else []:
         if not isinstance(choice, dict):
             continue
         part = choice.get('delta') or choice.get('message') or {}
-        if isinstance(part, dict) and any(part.get(key) for key in
-                ('content', 'reasoning', 'reasoning_content', 'tool_calls')):
+        has_output = isinstance(part, dict) and any(part.get(key) for key in
+                ('content', 'reasoning', 'reasoning_content', 'tool_calls'))
+        if has_output:
             live['phase'] = 'decode'
         logprobs = choice.get('logprobs')
         content = logprobs.get('content') if isinstance(logprobs, dict) else None
         if isinstance(content, list) and content:
+            metric['_has_exact_stream_tokens'] = True
             live['stream_tokens'] += len(content)
             live['generated_tokens'] = live['stream_tokens']
             live['phase'] = 'decode'
+        elif streaming and has_output and not metric.get('_has_exact_stream_tokens') and not has_timing_predicted:
+            live['stream_tokens'] += 1
+            live['generated_tokens'] = live['stream_tokens']
     if isinstance(progress, dict) or live['phase'] == 'decode':
         live['updated_at'] = time.time()
 

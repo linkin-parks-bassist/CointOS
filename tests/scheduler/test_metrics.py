@@ -168,6 +168,20 @@ class MetricsCollectorTests(unittest.TestCase):
         self.assertEqual(res['total_tokens'], 40)
         self.assertNotIn(secret, json.dumps(res))
 
+    def test_plain_openai_streaming_deltas_drive_live_stream_tokens(self):
+        m = metrics.new('inf-plain', instance='run-a', backend='local', location='local')
+        for chunk in (
+            b'data: {"id":"c1","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n',
+            b'data: {"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}\n\n',
+            b'data: {"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":" user"},"finish_reason":null}]}\n\n',
+            b'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}\n\n',
+            b'data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        ):
+            metrics.observe(m, chunk, 0.2)
+        self.assertEqual(m['live']['phase'], 'decode')
+        self.assertEqual(m['live']['stream_tokens'], 3)
+        self.assertEqual(m['live']['generated_tokens'], 3)
+
 
 class MetricsSnapshotTests(unittest.TestCase):
     def setUp(self):
