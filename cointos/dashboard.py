@@ -1155,32 +1155,27 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
     if (ch.ema >= 0.05) ch.lastNonzero = now;
 
-    /* Append immutable history points at STEP cadence while active or decaying to zero. */
-    if (ch.running || ch.ema > 0) {
-      if (ch.lastSampleAt === null) {
-        ch.lastSampleAt = now;
-        ch.history.push([now, ch.ema]);
-      } else if (now - ch.lastSampleAt >= STEP) {
-        const steps = Math.min(20, Math.floor((now - ch.lastSampleAt) / STEP));
-        for (let i = 1; i <= steps; i++) {
-          ch.history.push([ch.lastSampleAt + i * STEP, ch.ema]);
-        }
-        ch.lastSampleAt += steps * STEP;
-      }
-    } else if (ch.lastSampleAt !== null && ch.history.length && ch.history[ch.history.length - 1][1] > 0) {
-      ch.history.push([now, 0]);
+    /* Always append continuous immutable history points at STEP cadence (including 0 when idle),
+       so the line stays continuous across the full window and is never cut between work. */
+    if (ch.lastSampleAt === null) {
       ch.lastSampleAt = now;
+      ch.history.push([now, ch.ema]);
+    } else if (now - ch.lastSampleAt >= STEP) {
+      const steps = Math.min(480, Math.floor((now - ch.lastSampleAt) / STEP));
+      for (let i = 1; i <= steps; i++) {
+        ch.history.push([ch.lastSampleAt + i * STEP, ch.ema]);
+      }
+      ch.lastSampleAt += steps * STEP;
     }
     const cutoff = now - WINDOW_SECONDS - 1;
-    while (ch.history.length > 1 && ch.history[1][0] < cutoff) ch.history.shift();
-    if (ch.history.length === 1 && ch.history[0][0] < cutoff) ch.history.shift();
+    while (ch.history.length > 2 && ch.history[1][0] < cutoff) ch.history.shift();
     return dt;
   }
   function drawChannelSpark(ch, lineEl, areaEl, now) {
     const dt = advanceChannel(ch, now);
     const w = 600, h = 76, top = 6, left = now - WINDOW_SECONDS;
     const pts = ch.history.slice();
-    if (ch.running || ch.ema > 0) pts.push([now, ch.ema]);
+    pts.push([now, ch.ema]);
     let peak = 0;
     for (const p of pts) if (p[0] >= left && p[1] > peak) peak = p[1];
     /* Smooth continuous active scaling (no discrete step jumps). */
