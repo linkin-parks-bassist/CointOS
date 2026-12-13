@@ -131,7 +131,7 @@ def test_per_token_timings_are_cumulative_deduplicated_and_not_terminal_usage_sp
     assert other['live']['stream_tokens']==0
 
 
-def test_request_execution_without_token_counts_does_not_invent_prefill_or_tokens():
+def test_request_execution_without_token_counts_counts_streamed_chunks_and_invents_no_prefill():
     metric=metrics.new(instance='a')
     metric['live']['phase']='active'
     svc={'config':{'backends':{},'slice_seconds':5},'request_metrics':{'r':metric}}
@@ -140,11 +140,14 @@ def test_request_execution_without_token_counts_does_not_invent_prefill_or_token
     assert entry['executing']==1
     assert entry['prompt_tokens'] is None
     assert entry['generated_tokens'] is None
+    # A plain OpenAI delta chunk is one observed output event, so it is counted
+    # (6b83b29a); a prefill count the stream never reported stays absent.
     metrics.observe(metric,b'data: {"choices":[{"delta":{"content":"many words in one chunk"}}]}\n\n',1)
     entry=inference_control.snapshot(svc)['instances']['a']
     assert entry['decoding']==1
-    assert entry['generated_tokens'] is None
-    assert metric['live']['stream_tokens']==0
+    assert entry['generated_tokens']==1
+    assert entry['prompt_tokens'] is None
+    assert metric['live']['stream_tokens']==1
 
 
 def test_request_queue_age_survives_polls_and_new_arrivals_without_inventing_progress():
