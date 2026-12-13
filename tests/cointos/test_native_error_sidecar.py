@@ -241,6 +241,36 @@ def test_retryable_interruption_burst_under_a_declared_restart_window_is_collate
   launch.assert_called_once()
 
 
+def test_retryable_inference_error_under_an_inference_restart_window_is_collateral(tmp_path):
+ agent=sidecar(tmp_path)
+ window={'targets':['inference'],'reason':'engine cutover under test','expires_at':time.time()+60}
+ # The worker's own inference.error loop is what a stopped engine produces: the
+ # scheduler's engine call fails while the unit restarts. A declared window on
+ # inference explains exactly that retryable collateral.
+ details={'runtime_revision':14254636,'kind':'inference.error','reason':'inference_error',
+          'transient':True,'retrying':True,'backend':'local','failures':5}
+ summary='Native execution needs recovery (inference.error, inference_error)'
+ with patch('cointos.health_guardian.read_window',return_value=window), \
+      patch.object(agent,'_launch_neon') as launch, \
+      patch.object(agent,'_mirror_to_cointos'):
+  event=agent.emit('inference.failure','inst','critical',summary,details)
+  assert event and event['maintenance']['reason']=='engine cutover under test'
+  launch.assert_not_called()
+ # Without a window the identical loop is a real failure and wakes diagnostics.
+ with patch('cointos.health_guardian.read_window',return_value=None), \
+      patch.object(agent,'_launch_neon') as launch, \
+      patch.object(agent,'_mirror_to_cointos'):
+  assert agent.emit('inference.failure','inst','critical',summary,details) is not None
+  launch.assert_called_once()
+ # A window that does not cover inference leaves an engine restart unexplained.
+ other={'targets':['cointos'],'reason':'control plane only','expires_at':time.time()+60}
+ with patch('cointos.health_guardian.read_window',return_value=other), \
+      patch.object(agent,'_launch_neon') as launch, \
+      patch.object(agent,'_mirror_to_cointos'):
+  assert agent.emit('inference.failure','inst','critical',summary,details) is not None
+  launch.assert_called_once()
+
+
 def test_all_runtime_error_kinds_and_lifecycle_mirror_reach_diagnostics(tmp_path):
  from cointos_scheduler import lifecycle_push
  assert health.LIFECYCLE_KINDS == lifecycle_push.LIFECYCLE_KINDS
