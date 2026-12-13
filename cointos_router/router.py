@@ -49,9 +49,6 @@ def _pick_local(names, backends, default_local_backend):
         return default_local_backend
     ordered = sorted(names)
     for name in ordered:
-        if 'qfn' in _signature(name, backends[name]):
-            return name
-    for name in ordered:
         if backends[name].get('default'):
             return name
     return ordered[0]
@@ -94,28 +91,12 @@ def _pick_hosted(names, backends, tier, roles, station=None, standard_models=Non
         standard = _pick_standard(names, backends, station or {}, standard_models or {}, default_providers)
         if standard:
             return standard
-        for name in sorted(names):
-            if _provider(name, backends[name]) == 'openai' and backends[name].get('model') == 'gpt-6.1-sol':
-                return name
 
     ranked = sorted(
         names,
         key=lambda name: (_PROVIDER_RANK.get(_provider(name, backends[name]), 2), name),
     )
-    groups = {}
-    for name in ranked:
-        groups.setdefault(_provider(name, backends[name]), []).append(name)
-    group = next(
-        (groups[provider] for provider in ('opencode', 'github-copilot') if provider in groups),
-        ranked,
-    )
-    for name in (ranked if tier == 'hosted_smart' else group):
-        signature = _signature(name, backends[name])
-        if tier == 'hosted_smart' and _provider(name, backends[name]) == 'github-copilot' and backends[name].get('model') == 'claude-sonnet-5.5':
-            return name
-        if tier == 'hosted_fast' and 'deepseek' in signature and 'flash' in signature:
-            return name
-    return None
+    return ranked[0] if ranked else None
 
 
 def _tier_order(tier):

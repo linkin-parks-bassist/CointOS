@@ -6,13 +6,9 @@ Each agent has a stable identity, a private knowledge tree it keeps notes in, a 
 
 In this way one can create rather complex, responsive systems that carry out all sorts of tasks in a coordinated manner. Combining with *knowledgetrees*, agents are supplied with full-fidelity, permanent, ~zero-cost-lookup, autonomously maintained memory and configuration, so CointOS agents have, in effect, perfect memory, and can be configured, individually, to behave in any manner the user sees fit. In addition to persistent agents with identities, CointOS also has the *drones* of the hive: *ephemera*, identityless agents that appear temporarily simply to complete a task. CointOS agents, including ephemera, have the ability to spawn ephemera at will, allowing for delegation, parallelism, swarming, all of that kind of stuff.
 
-## Ask for environment improvements
+## Public-contact identities
 
-Agents can request changes whenever bugs, awkward workflows or missing capabilities impede their work. In a profile with the improvement owners installed, use CointOS `send_message(to="knowledgetrees-maintainer", text="...")` for knowledge-tree tooling issues. Describe the friction and desired behavior, adding reproduction details when available. The persistent maintainer investigates, implements, validates, deploys, commits and pushes improvements, then replies to the requester.
-
-The installer grants the inbox public-contact status on `agent.messages`, so local-only, provider-restricted, sandboxed and narrowly tooled agents with CointOS MCP access can send reports and read replies. This releases the explicitly authored report text to the hosted maintainer. Other events, files and conversation history retain their existing restrictions. The maintainer correlates replies with the report's event ID in `reply_to`.
-
-Register the owner with `.venv/bin/python scripts/install-environment-maintainers --profile cointel`. The installer defaults to the local controller at port 4222 and repositories under `~/Projects`; use `--url` and `--projects` for another installation. The identity uses `openai/gpt-6.2-astra` and globally visible, unsandboxed stations with ordinary user access and all tools. Existing protected-data boundaries apply. Repeated installation preserves its personal guidance and execution. The canonical reporting procedure is [how agents request environment improvements](.knowledge/how/do/agents/request/environment/improvements.md).
+Operators can configure persistent identities as `public_contacts` on `agent.messages` in local profile configuration (outside this repository). Local-only, provider-restricted, sandboxed, and narrowly tooled agents with CointOS MCP access can message configured public contacts and receive correlated replies (`reply_to`) without exposing unrelated events, files, or conversation history. CointOS itself is model-agnostic; identity definitions, backend choices, and maintainer setups live in local configuration rather than in the core repository.
 
 ## Concepts
 

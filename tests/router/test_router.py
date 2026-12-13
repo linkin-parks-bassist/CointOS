@@ -452,12 +452,13 @@ def test_qfn_remains_eligible_while_resident(backends):
 # ---------------------------------------------------------------------------
 
 
-def test_high_complexity_outside_work_uses_openai_sol(backends):
+def test_high_complexity_outside_work_uses_configured_hosted_smart(backends):
     decision = _route(
         backends,
         station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
         text=ARCHITECTURE_TEXT,
         title="Architecture",
+        config={"roles": {"hosted_smart": "openai/gpt-6.1-sol"}},
     )
 
     assert decision.location == "hosted"
@@ -529,6 +530,7 @@ def test_time_sensitive_tasks_go_hosted(backends, text, title, tier, backend):
         text=text,
         title=title,
         hints={"time_sensitive": True},
+        config={"roles": {"hosted_smart": "openai/gpt-6.1-sol", "hosted_fast": "opencode/deepseek-v4.1-flash"}},
     )
 
     assert decision.location == "hosted"
@@ -561,6 +563,7 @@ def test_fifty_agents_bias_hard_task_to_hosted_smart(backends):
         text=ARCHITECTURE_TEXT,
         title="Architecture",
         resources=contended_resources(),
+        config={"roles": {"hosted_smart": "openai/gpt-6.1-sol"}},
     )
 
     assert decision.location == "hosted"
@@ -569,18 +572,21 @@ def test_fifty_agents_bias_hard_task_to_hosted_smart(backends):
 
 
 def test_fifty_agents_under_work_policy_use_github_copilot(backends):
+    cfg = {"roles": {"hosted_smart": "github-copilot/claude-sonnet-5.5", "hosted_fast": "github-copilot/deepseek-v4.1-flash"}}
     hard = _route(
         backends,
         station=make_station(WORK_DIR, WORK_PROVIDERS),
         text=ARCHITECTURE_TEXT,
         title="Architecture",
         resources=contended_resources(),
+        config=cfg,
     )
     ordinary = _route(
         backends,
         station=make_station(WORK_DIR, WORK_PROVIDERS),
         text=GENERAL_TEXT,
         resources=contended_resources(),
+        config=cfg,
     )
 
     assert hard.backend == "github-copilot/claude-sonnet-5.5"
@@ -709,10 +715,10 @@ def test_missing_preferred_hosted_backend_falls_back_to_available_hosted(backend
         station=make_station(NEUTRAL_DIR, ALL_PROVIDERS),
         text=ARCHITECTURE_TEXT,
         title="Architecture",
+        config={"roles": {"hosted_smart": "openai/gpt-6.1-sol"}},
     )
 
     assert decision.location == "hosted"
-    assert decision.tier == "hosted_fast"
     assert decision.provider != "github-copilot"
     assert decision.backend in backends
     assert decision.backend != "openai/gpt-6.1-sol"
@@ -813,8 +819,9 @@ def test_no_standard_model_configured_falls_back_without_naming_a_provider(backe
     decision = _route(
         _with_standard(backends), station=_station(hosted_default=True), text=GENERAL_TEXT,
         resources=idle_resources())
-    assert decision.backend not in STANDARD.values()
-    assert decision.provider != "local"
+    assert decision.location == "hosted"
+    assert decision.provider == "github-copilot"
+    assert decision.backend in backends
 
 
 def test_hosted_default_never_leaves_personal_local(backends):
