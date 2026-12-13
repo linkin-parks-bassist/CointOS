@@ -229,7 +229,6 @@ async def advance(service, owner, request_id, api, binding, execution):
         projection = context.packet(folder, identity['definition'], events, wake,
                                     service['config'].get('global_tree'),
                                     delivered_ids=delivered_ids)
-        projection['text'] += '\n\nContext refreshed. Resume from this handoff:\n' + record['handoff']
         payload = {'id': new, 'backend': identity['backend'],
                    'station': binding(service, station, new, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),
                    'compaction': compaction, 'priority': priorities.identity(service['config'], identity['definition']),

@@ -185,6 +185,7 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         inputs = list(self.inputs['instances/new/inputs'].values())
         self.assertEqual(len(inputs), 1)
         self.assertIn('verify step 2', inputs[0]['text'])
+        self.assertEqual(inputs[0]['text'].count('Read what/is/the/plan.md; verify step 2.'), 1)
         self.assertFalse(inputs[0]['context']['preserve_native_history'])
         self.assertEqual(self.record()['state'], 'complete')
         self.assertIsNone(await self.advance('new'))
