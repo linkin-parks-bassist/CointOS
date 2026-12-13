@@ -1,11 +1,15 @@
 ---
 status: green
-revised_at: "2026-12-13T06:06:48+00:00"
+revised_at: "2026-12-13T06:09:52+00:00"
 ---
 
-On halomit, sampled Qwen4-35B-A3B-Q4_K_M decode exceeded 100 tokens/s when editing an existing Python file. Across three exact edits (1,454–1,457 generated tokens), the median was 153.82 tokens/s. Fresh writing stayed below 100. In 512-token tests with thinking disabled per request, visible Python generation reached 85.26 median tokens/s and prose reached 69.55. With default thinking enabled, those same two prompts spent the entire 512-token allowance on reasoning, at 85.08 and 75.54 median tokens/s respectively.
+Fresh sampled Python generation on halomit measured **85.26 tokens/s** and prose 69.55 (medians, three 512-token runs each, thinking off). With default thinking, these same prompts spent all 512 tokens reasoning at 85.08 and 75.54 tokens/s. Neither test establishes 100 tokens/s for new code. Report tested output separately from raw generation speed.
 
-For `qwen4-moe-dispatch` at `f029a5d`, the live scheduler ran three seeds (100–102) per prompt at temperature 0.6, top-p 0.95 and top-k 40. `cointos_scheduler/control_socket.py` reports completion tokens and decode milliseconds separately from prefill. Each code-edit request renamed a function and changed two defaults in `serve/bench_sampled_mtp.py`. All three responses reproduced the entire edited file exactly inside a Markdown fence. Long runs of unchanged code let `native/mtp-policy.h` propose up to 15 tokens at a time from previous text. The target still verifies them.
+**Copy benchmark** — 153.82 tokens/s on a function rename and two default changes in `serve/bench_sampled_mtp.py`. In each result, 1,394 of 1,402 tokens of the returned Python file matched the original in contiguous runs of six or more (99.43%, Qwen4 tokenizer, Python SequenceMatcher with autojunk off). The overlap measures similarity, not actual acceptance. The engine can propose up to 15 tokens from prior text in `native/mtp-policy.h`. Label this result as copying when reporting throughput. David wants substantive coding work measured separately.
+
+The live scheduler used Qwen4-35B-A3B-Q4_K_M at `f029a5d`, temperature 0.6, top-p 0.95 and top-k 40. The three-run tests used seeds 100–102. Rates use completion tokens and decode milliseconds from `cointos_scheduler/control_socket.py`, excluding prefill.
+
+A weighted LRU cache rewrite required expiration, heap compaction and invalidation of stale deadlines. With thinking disabled the three answers shared 7.61–10.96% of their code tokens with the starter by the same metric. All failed at least one of eleven tests. Two returned cache metadata on lookup. The third mutated an OrderedDict while iterating during heap rebuilding. A default-thinking probe at seed 100 produced no code in 4,096 tokens. No successful rewrite rate is established. See `~/.local/state/cointos/q4-cache-edit-20261213/` for `task.txt`, `measure.py`, `checks.py` and the test logs.
 
 On the two original short prompts, a separate offline screening run tested 12 draft configurations with seed 100 and 128 output tokens per prompt. It varied the number of draft vocabulary rows (16,384 to 248,320), proposal sampling with previewed uniforms, confidence gate and maximum draft depth. Full target sampling stayed enabled. The best aggregate was 83.02 tokens/s with 32,768 draft rows versus 80.83 for the production configuration. All eleven alternatives changed both fixed-seed output hashes. None was deployed. The [paired verification benchmark](does/reusing/mtp/state/speed/up/qwen4/decode/on/strix/halo.md) remains the speed comparison with identical outputs.
 
@@ -36,4 +40,12 @@ def rate(task,seed):
     return 1000*n/t['predicted_ms']
 tasks=('code','prose','edit','visiblecode','visibleprose')
 assert [round(statistics.median(rate(k,s) for s in range(100,103)),2) for k in tasks]==[85.08,75.54,153.82,85.26,69.55]
+base=root.parent/'q4-cache-edit-20261213'
+rows=json.loads((base/'measured.json').read_text())
+assert len(rows)==6 and all(r['match6']==1394 and r['new']==1402 for r in rows[:3])
+for r in rows[3:]:
+    log=(base/(r['name']+'.py.log')).read_text()
+    assert 'Ran 11 tests' in log and 'FAILED (' in log
+d=json.loads((base/'default-100.json').read_text())
+assert d['usage']['completion_tokens']==4096 and not d['choices'][0]['message']['content']
 ```
