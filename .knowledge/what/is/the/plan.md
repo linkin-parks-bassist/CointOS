@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-13T05:20:42+00:00"
+revised_at: "2026-12-13T05:30:39+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -37,7 +37,7 @@ Add automatic idle reaping (stop, preserving transcripts and state) for `complet
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 
-Optimize single-token expert projections against the [qualified scalar baseline](does/sharing/attention/keys/across/query/heads/speed/up/qwen4/decode/on/strix/halo.md). Measure the effect on [sampled MTP verification](does/fusing/expert/routing/speed/up/qwen4/mtp/verification/on/strix/halo.md) separately. Keep [batched attention](does/sharing/cache/tiles/speed/up/the/qwen4/batched/verifier/on/strix/halo.md) and Q8 experimental. VMM, hosted reliability, semantic triggers and desktop work remain deferred.
+Optimize single-token expert projections against the [qualified scalar baseline](does/sharing/attention/keys/across/query/heads/speed/up/qwen4/decode/on/strix/halo.md). Measure the effect on [sampled MTP verification](does/combining/routed/and/shared/experts/speed/up/qwen4/decode/on/strix/halo.md) separately. Keep [batched attention](does/sharing/cache/tiles/speed/up/the/qwen4/batched/verifier/on/strix/halo.md) and Q8 experimental. VMM, hosted reliability, semantic triggers and desktop work remain deferred.
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
 
