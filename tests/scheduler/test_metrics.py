@@ -182,6 +182,27 @@ class MetricsCollectorTests(unittest.TestCase):
         self.assertEqual(m['live']['stream_tokens'], 3)
         self.assertEqual(m['live']['generated_tokens'], 3)
 
+    def test_reasoning_model_stream_tokens_match_usage_completion_tokens_without_double_counting(self):
+        # 1. Plain OpenAI streaming reasoning + content deltas (no logprobs, no timings)
+        m = metrics.new('inf-reason', instance='run-a', backend='local', location='local')
+        reasoning_toks = ['First', ' think', ' step', ' one', '.']
+        content_toks = ['Answer', ':', ' 42']
+        for tok in reasoning_toks:
+            metrics.observe(m, f'data: {{"id":"r1","choices":[{{"index":0,"delta":{{"reasoning_content":"{tok}"}},"finish_reason":null}}]}}\n\n'.encode(), 0.1)
+        for tok in content_toks:
+            metrics.observe(m, f'data: {{"id":"r1","choices":[{{"index":0,"delta":{{"content":"{tok}"}},"finish_reason":null}}]}}\n\n'.encode(), 0.2)
+        expected = len(reasoning_toks) + len(content_toks)
+        metrics.observe(m, f'data: {{"id":"r1","choices":[],"usage":{{"prompt_tokens":20,"completion_tokens":{expected},"total_tokens":{20 + expected}}}}}\n\n'.encode(), 0.3)
+        self.assertEqual(m['live']['stream_tokens'], expected)
+        self.assertEqual(m['usage']['completion_tokens'], expected)
+
+        # 2. Same stream WITH per-chunk timings.predicted_n must not double-count deltas + timings
+        m2 = metrics.new('inf-reason-timings', instance='run-a', backend='local', location='local')
+        for idx, tok in enumerate(reasoning_toks + content_toks, start=1):
+            field = 'reasoning_content' if idx <= len(reasoning_toks) else 'content'
+            metrics.observe(m2, f'data: {{"id":"r2","choices":[{{"index":0,"delta":{{"{field}":"{tok}"}},"finish_reason":null}}],"timings":{{"predicted_n":{idx},"predicted_ms":{idx * 10}}}}}\n\n'.encode(), 0.1)
+        self.assertEqual(m2['live']['stream_tokens'], expected)
+
 
 class MetricsSnapshotTests(unittest.TestCase):
     def setUp(self):
