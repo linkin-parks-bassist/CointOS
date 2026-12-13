@@ -429,7 +429,12 @@ def step(config, ident, body, state, *, on_chunk=None):
         state['prefill_position'] = end
         pf_new = progress.get('prefill_tokens')
         if type(pf_new) is int and pf_new > 0:
-            throughput.observe_prefill(pf_new, position=end, total=len(tokens))
+            throughput.observe_prefill(
+                pf_new,
+                seconds=progress.get('prefill_seconds'),
+                position=end,
+                total=len(tokens),
+            )
         snapshot_end = state.get('prompt_guard') or len(tokens)
         if config.get('snapshots') and end in (*state.get('initial', []), state.get('shared'), state.get('retained'), snapshot_end):
             try:

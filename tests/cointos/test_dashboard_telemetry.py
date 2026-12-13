@@ -205,7 +205,7 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         html = dashboard._HTML
         # Extract the live chart JS functions directly from dashboard._HTML so the real code is tested.
         m = re.search(
-            r"(const TAU = [\s\S]*?function ingest\(d\) \{[\s\S]*?\n  \})",
+            r"(const TAU_ACTIVE = [\s\S]*?function ingest\(d\) \{[\s\S]*?\n  \})",
             html,
         )
         self.assertIsNotNone(m, 'could not locate chart functions in dashboard._HTML')

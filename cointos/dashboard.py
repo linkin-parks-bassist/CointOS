@@ -1118,7 +1118,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
        - While running (`ch.running === true`): track ONLY real observed rate samples —
          never infer zero or decay between updates.
        - Once NOT running (`ch.running === false`): smoothly EMA toward 0.0. */
-  const TAU = 1.5, STEP = 0.25;
+  const TAU_ACTIVE = 0.2, TAU_IDLE = 1.2, STEP = 0.1;
   function makeChannel(minScale) {
     return {
       prev: {}, lanes: {}, ema: 0, target: 0, running: false, lastAt: 0,
@@ -1143,25 +1143,25 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function advanceChannel(ch, now) {
     const dt = ch.lastDrawAt === null ? 0.016 : Math.min(0.25, Math.max(0.001, now - ch.lastDrawAt));
     ch.lastDrawAt = now;
-    const goal = ch.running ? ch.target : 0;
-    const alpha = 1 - Math.exp(-dt / TAU);
     if (ch.running) {
-      /* While running, smoothly follow real data only; never decay toward zero. */
+      /* While running, follow real pushed 10 Hz data snappily without double-EMA lag or zero decay. */
+      const alpha = 1 - Math.exp(-dt / TAU_ACTIVE);
       if (ch.target > 0) ch.ema += (ch.target - ch.ema) * alpha;
     } else if (ch.ema > 0) {
       /* Only EMA toward zero when the scheduler explicitly reports this phase is NOT running. */
-      ch.ema += (goal - ch.ema) * alpha;
+      const alpha = 1 - Math.exp(-dt / TAU_IDLE);
+      ch.ema += (0 - ch.ema) * alpha;
       if (ch.ema < 0.05) ch.ema = 0;
     }
     if (ch.ema >= 0.05) ch.lastNonzero = now;
 
-    /* Always append continuous immutable history points at STEP cadence (including 0 when idle),
+    /* Always append continuous immutable history points at STEP (10 Hz) cadence (including 0 when idle),
        so the line stays continuous across the full window and is never cut between work. */
     if (ch.lastSampleAt === null) {
       ch.lastSampleAt = now;
       ch.history.push([now, ch.ema]);
     } else if (now - ch.lastSampleAt >= STEP) {
-      const steps = Math.min(480, Math.floor((now - ch.lastSampleAt) / STEP));
+      const steps = Math.min(1200, Math.floor((now - ch.lastSampleAt) / STEP));
       for (let i = 1; i <= steps; i++) {
         ch.history.push([ch.lastSampleAt + i * STEP, ch.ema]);
       }

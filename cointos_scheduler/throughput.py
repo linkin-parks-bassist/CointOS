@@ -72,13 +72,23 @@ class Meter:
             listeners = list(self._listeners)
         self._notify(listeners)
 
-    def record_prefill(self, owner, tokens, *, position=None, total=None, at=None):
+    def record_prefill(self, owner, tokens, *, seconds=None, position=None, total=None, at=None):
         if not isinstance(owner, str) or not owner or type(tokens) is not int or tokens <= 0:
             return
         at = self.clock() if at is None else at
         with self._lock:
             value, then = self._prefill_acc.get(owner, (0.0, at))
-            self._prefill_acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
+            decayed = value * math.exp(-max(0.0, at - then) / self.tau)
+            if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds) and seconds > 0:
+                target_acc = (tokens / float(seconds)) * self.tau
+                if decayed < _PRUNE_TOKENS:
+                    next_val = target_acc
+                else:
+                    alpha = 1.0 - math.exp(-float(seconds) / self.tau)
+                    next_val = decayed + (target_acc - decayed) * alpha
+            else:
+                next_val = decayed + tokens
+            self._prefill_acc[owner] = (next_val, max(at, then))
             self._phases[owner] = 'prefill'
             if isinstance(position, (int, float)) and isinstance(total, (int, float)) and total > 0:
                 self._prefill_progress[owner] = {'position': int(min(position, total)), 'total': int(total)}
@@ -169,11 +179,11 @@ def observe(tokens):
         sink[0].record(sink[1], tokens)
 
 
-def observe_prefill(tokens, *, position=None, total=None):
+def observe_prefill(tokens, *, seconds=None, position=None, total=None):
     """Called by native transports as each prefill chunk completes."""
     sink = _sink.get()
     if sink is not None:
-        sink[0].record_prefill(sink[1], tokens, position=position, total=total)
+        sink[0].record_prefill(sink[1], tokens, seconds=seconds, position=position, total=total)
 
 
 def phase(name):

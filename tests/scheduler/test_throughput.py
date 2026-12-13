@@ -129,6 +129,12 @@ class MeterTests(unittest.TestCase):
         self.assertFalse(meter.state()['prefilling'])
         self.assertFalse(meter.state()['decoding'])
 
+    def test_prefill_with_exact_batch_seconds_reports_true_rate_on_first_chunk(self):
+        clock = Clock()
+        meter = throughput.Meter(3.0, clock=clock)
+        meter.record_prefill('a', 1024, seconds=1.0, position=1024, total=8192)
+        self.assertAlmostEqual(meter.rates()['prefill_tps'], 1024.0, delta=0.5)
+
 
 class SinkTests(unittest.IsolatedAsyncioTestCase):
     async def test_bound_owner_receives_tokens_observed_in_worker_threads(self):
