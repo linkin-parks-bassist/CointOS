@@ -374,17 +374,43 @@ async def _build_snapshot(service, runtime):
 
 
 def _throughput_view(raw):
-    """Whitelist the scheduler's decode and prefill accumulators: numbers keyed by instance id."""
+    """Whitelist the scheduler's decode and prefill accumulators with self-describing tok/s rates."""
+    import math
     raw = raw if isinstance(raw, dict) else {}
+    tau = telemetry.number(raw.get('tau_seconds'))
+    now = telemetry.number(raw.get('now'))
+    eff_tau = tau if (tau is not None and tau > 0) else 3.0
+
+    def _rate(tok, at):
+        if now is not None:
+            return tok * math.exp(-max(0.0, now - at) / eff_tau) / eff_tau
+        return tok / eff_tau
+
     items = raw.get('instances') if isinstance(raw.get('instances'), dict) else {}
-    out = {'tau_seconds': telemetry.number(raw.get('tau_seconds')), 'now': telemetry.number(raw.get('now')),
-           'instances': {ident: {'tokens': telemetry.number(item.get('tokens')), 'at': telemetry.number(item.get('at'))}
-                         for ident, item in items.items()
-                         if isinstance(ident, str) and ident and isinstance(item, dict)
-                         and telemetry.number(item.get('tokens')) is not None and telemetry.number(item.get('at')) is not None}}
+    instances = {}
+    decode_tps = 0.0
+    for ident, item in items.items():
+        if not (isinstance(ident, str) and ident and isinstance(item, dict)):
+            continue
+        tok = telemetry.number(item.get('tokens'))
+        at = telemetry.number(item.get('at'))
+        if tok is None or at is None:
+            continue
+        tps = _rate(tok, at)
+        decode_tps += tps
+        instances[ident] = {'tps': round(tps, 3), 'tokens_over_tau_window': tok, 'at': at}
+
+    out = {
+        'tau_seconds': tau,
+        'now': now,
+        'decode_tps': round(decode_tps, 3),
+        'prefill_tps': 0.0,
+        'instances': instances,
+    }
     pf_items = raw.get('prefill') if isinstance(raw.get('prefill'), dict) else {}
     if pf_items:
         pf = {}
+        prefill_tps = 0.0
         for ident, item in pf_items.items():
             if not (isinstance(ident, str) and ident and isinstance(item, dict)):
                 continue
@@ -392,7 +418,9 @@ def _throughput_view(raw):
             at = telemetry.number(item.get('at'))
             if tok is None or at is None:
                 continue
-            entry = {'tokens': tok, 'at': at}
+            tps = _rate(tok, at)
+            prefill_tps += tps
+            entry = {'tps': round(tps, 3), 'tokens_over_tau_window': tok, 'at': at}
             pos = telemetry.number(item.get('position'))
             tot = telemetry.number(item.get('total'))
             if pos is not None and tot is not None and tot > 0:
@@ -400,6 +428,7 @@ def _throughput_view(raw):
                 entry['total'] = tot
             pf[ident] = entry
         if pf:
+            out['prefill_tps'] = round(prefill_tps, 3)
             out['prefill'] = pf
     return out
 
@@ -1235,12 +1264,15 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function ingestChannel(ch, rawMap, now, resync) {
     const seen = {};
     for (const [id, x] of Object.entries(rawMap || {})) {
-      if (x && isNum(x.tokens) && isNum(x.at) && x.tokens >= 0) seen[id] = { tokens: x.tokens, at: x.at };
+      if (!x || !isNum(x.at)) continue;
+      const rawTok = isNum(x.tokens_over_tau_window) ? x.tokens_over_tau_window : (isNum(x.tokens) ? x.tokens : null);
+      const tps = isNum(x.tps) ? x.tps : (rawTok !== null ? rawTok * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau : null);
+      if (tps !== null && tps >= 0) seen[id] = { tps, at: x.at };
     }
     if (resync) {
       let totalRate = 0;
       for (const [id, x] of Object.entries(seen)) {
-        const rate = x.tokens * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau;
+        const rate = x.tps;
         ch.lanes[id] = { ema: rate, target: rate, lastAt: x.at, cadence: 1.0 };
         totalRate += rate;
         if (x.at > ch.lastAt) ch.lastAt = x.at;
@@ -1250,7 +1282,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       for (const [id, x] of Object.entries(seen)) {
         const p = ch.prev[id];
         if (!p) {
-          const rate = x.tokens / live.tau;
+          const rate = x.tps;
           const prevLane = ch.lanes[id];
           ch.lanes[id] = { ema: prevLane ? prevLane.ema : 0, target: rate, lastAt: x.at, cadence: 1.0 };
           if (x.at > ch.lastAt) ch.lastAt = x.at;
@@ -1258,9 +1290,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         }
         const gap = x.at - p.at;
         if (gap <= 0) continue;
-        /* Use the scheduler's own time-decayed EMA (tokens / tau) so sub-millisecond MTP
+        /* Use the scheduler's own pre-divided wall-clock EMA rate (tps) so sub-millisecond MTP
            or socket bursts never explode n / gap into fake multi-thousand tok/s spikes. */
-        const rate = x.tokens * Math.exp(-Math.max(0, now - x.at) / live.tau) / live.tau;
+        const rate = x.tps;
         const lane = ch.lanes[id] || { ema: 0, target: rate, lastAt: x.at, cadence: Math.max(0.1, gap) };
         lane.target = rate;
         lane.lastAt = x.at;

@@ -50,11 +50,19 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.headers['Content-Type'], 'text/event-stream')
                         name, data = await next_event(response)
                         self.assertEqual(name, 'message')
-                        self.assertEqual(data, {'tau_seconds': 2.0, 'now': 1000.0, 'instances': {'inst-a': {'tokens': 40.0, 'at': 999.5}}})
+                        import math
+                        expected_tps = round(40.0 * math.exp(-0.5 / 2.0) / 2.0, 3)
+                        self.assertEqual(data, {
+                            'tau_seconds': 2.0,
+                            'now': 1000.0,
+                            'decode_tps': expected_tps,
+                            'prefill_tps': 0.0,
+                            'instances': {'inst-a': {'tps': expected_tps, 'tokens_over_tau_window': 40.0, 'at': 999.5}},
+                        })
                         name, _ = await next_event(response)
                         self.assertEqual(name, 'offline')
                         name, data = await next_event(response)
-                        self.assertEqual((name, data['instances']['inst-a']['tokens']), ('message', 40.0))
+                        self.assertEqual((name, data['instances']['inst-a']['tokens_over_tau_window']), ('message', 40.0))
             self.assertGreaterEqual(len(seen), 2)
             self.assertEqual(seen[0], 'Bearer runtime-secret')
         finally:
