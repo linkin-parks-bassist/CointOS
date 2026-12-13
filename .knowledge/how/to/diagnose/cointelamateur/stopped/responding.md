@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T10:27:03+00:00"
+revised_at: "2026-12-13T04:54:43+00:00"
 ---
 
 Cointelamateur runs in the shared cointel profile. Use `cointos --profile cointel status`; the retired cointelamateur profile can refuse connections while the current identity is healthy. how/to/migrate/cointel/amateur.md owns deployment placement.
@@ -9,7 +9,11 @@ First check `cointos-inference`, `cointos-scheduler@cointel` and `cointos@cointe
 
 Check the payload-free /dashboard/data projection on loopback port 4222. Compare per-identity input counts, actual phase, telemetry timestamps and token progress over time. Stored instance state:idle can coexist with derived phase:running; canonical GET /instances/ID/status owns that distinction. Fresh native tool completions establish execution, not user-visible acknowledgement.
 
-For a late Telegram acknowledgement while Amateur is working, compare native inbox delivery, tool order and the outbound reply linked to the incoming event. Check the acknowledgement rule in both the admitted request and candidate continuation prefixes. A tool search or attachment inspection before the reply is an ordering failure even when inference is live. Amateur showed each pattern under Qwen3.8-Flash-Next before the 06:13 AEDT Qwen4 switch on 5 December 2026. Later Qwen4 traces also show the failure. These observations establish recurrence across both deployments; their different requests and unmatched replies do not measure relative reliability.
+Trace a late Telegram reply through the controller's `events.sqlite3` by following `events.causation` from `telegram.message` to `message.sent` and then `telegram.message.delivered`. Check the sink delivery and the final receipt's `ok` flag and message ID. Compare the time to send against the time from send to receipt. A handled `telegram_reply_state` record can have a null `reply_event_id` even when delivery succeeded. The dashboard's pending count can include older unrelated events. Check event type and age before retrying.
+
+For a slow send, inspect scheduler `state.sqlite3` metadata for inbox delivery, `context.injected`, step completion, cached and uncached token counts, first-token time and tool order. Compare the acknowledgement rule in the admitted request and continuation prefixes. A tool search before a required acknowledgement can delay replies even when inference is healthy. [[/home/david/.local/state/cointos-health/.knowledge:why/do/new/deliveries/preempt/an/in-flight/qwen4/prefill/at/chunk/boundaries.md]] explains a zero-output step when a follow-up reaches the same conversation.
+
+For example, Cointelamateur's 13 December 2026 incoming events 67867 and 67870 link to sends 67874 and 67875 after 104 and 63 seconds. Telegram receipts 67877 and 67878 arrived within two seconds of sending. The first step ended at an injection boundary with zero output. The next step used 16,243 cached and 11,171 uncached input tokens. These timings locate the wait before transport.
 
 For Gufo `invalid_messages`, inspect the locally filtered canonical request error and the preceding tool's content types. Image input can originate in a tool result even when subsequent user messages are text-only. QFN needs its matching vision projector; Gufo's image capability depends on that deployment. [[how/does/the/scheduler/recover/unsupported/image/input.md]] owns continuation through explicit image rejection. Filter status locally because full configurations contain credentials.
 
