@@ -1409,6 +1409,43 @@ def _is_finite_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
+def fetch_runtime_telemetry(runtime_url: str, runtime_token: str | None, *, timeout: float = 5.0) -> dict | None:
+    """Return one live scheduler telemetry payload, or None when unreachable."""
+    url = runtime_url.rstrip("/") + "/telemetry"
+    headers = {"Authorization": f"Bearer {runtime_token}"} if runtime_token else {}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def telemetry_instance_activity(telemetry: dict | None) -> dict[str, float]:
+    """Return each instance's last live step time from scheduler telemetry.
+
+    A native step reports ``updated_at`` while it prefills, decodes or waits on a
+    tool call, so a fresh reading is execution progress even when no event row
+    exists yet. Only instances holding running or queued work are reported, and
+    the value is the timestamp of that work, never a denormalized score.
+    """
+    activity: dict[str, float] = {}
+    instances = telemetry.get("instances") if isinstance(telemetry, dict) else None
+    if not isinstance(instances, dict):
+        return activity
+    for instance, info in instances.items():
+        if not isinstance(instance, str) or not instance or not isinstance(info, dict):
+            continue
+        if not (_is_finite_number(info.get("running")) and float(info["running"]) > 0) and not (
+            _is_finite_number(info.get("queued")) and float(info["queued"]) > 0
+        ):
+            continue
+        stamps = [float(value) for value in (info.get("updated_at"), info.get("queued_at")) if _is_finite_number(value)]
+        if stamps:
+            activity[instance] = max(stamps)
+    return activity
+
+
 def active_request_starts(runtime_db: Path | None, instance_ids: set[str]) -> dict[str, float]:
     """Return the earliest active (queued/running) request timestamp per instance."""
     if runtime_db is None or not instance_ids or not runtime_db.is_file():
@@ -1459,6 +1496,7 @@ def check_stalled_inference(
     now: float | None = None,
     runtime_db: Path | None = None,
     last_idle: dict[str, float] | None = None,
+    telemetry: dict | None = None,
 ) -> list[dict]:
     """Return active scheduler instances with running/queued work and no token progress for >= stall_seconds.
 
@@ -1473,17 +1511,16 @@ def check_stalled_inference(
     (``last_idle``), and the earliest active request start in ``runtime_db``
     so prior idle time is never mistaken for a queue stall while genuine
     queue stalls still fire at ``stall_seconds``.
+
+    ``telemetry`` accepts a payload the caller already fetched, so one probe
+    reads the live runtime once for every detector that needs it.
     """
     ts_now = time.time() if now is None else now
-    url = runtime_url.rstrip("/") + "/telemetry"
-    headers = {"Authorization": f"Bearer {runtime_token}"} if runtime_token else {}
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception:
-        return []
-    instances = data.get("instances") if isinstance(data, dict) else None
+    if telemetry is None:
+        telemetry = fetch_runtime_telemetry(runtime_url, runtime_token, timeout=timeout)
+        if telemetry is None:
+            return []
+    instances = telemetry.get("instances")
     if not isinstance(instances, dict):
         return []
     if last_idle is not None:
@@ -1602,6 +1639,7 @@ def check_hanging_requests(
     max_age_seconds: float = 900.0,
     now: float | None = None,
     scheduler_started_at: float | None = None,
+    instance_activity: dict[str, float] | None = None,
 ) -> list[dict]:
     """Return runtime requests stuck in queued/running without progress for >= max_age_seconds (read-only)."""
     if not runtime_db.is_file():
@@ -1676,6 +1714,17 @@ def check_hanging_requests(
                 if isinstance(scheduler_started_at, (int, float)) and not isinstance(scheduler_started_at, bool):
                     sched_start = float(scheduler_started_at)
                     if sched_start <= ts_now + 60.0 and (ts_now - max(started_f, sched_start)) < max_age_seconds:
+                        continue
+                # A native step in flight reports live progress in scheduler
+                # telemetry before it emits any event row: a prefill under a
+                # long compaction, a decode slice, or a tool call. An instance
+                # that stepped after this request began is executing, so its
+                # retained requests are queue latency, not wedges. A frozen
+                # reading still alerts at max_age_seconds.
+                live_at = instance_activity.get(instance) if instance_activity and isinstance(instance, str) else None
+                if _is_finite_number(live_at):
+                    live = float(live_at)
+                    if live >= started_f and (ts_now - live) < max_age_seconds:
                         continue
                 idle_seconds: float | None = None
                 if state == "running" and isinstance(instance, str) and instance:
@@ -3098,8 +3147,13 @@ class HealthSidecar:
             if ev:
                 emitted.append(ev)
 
+        runtime_token = _read_token(DEFAULT_RUNTIME_TOKEN_FILE)
+        telemetry = fetch_runtime_telemetry(DEFAULT_RUNTIME_URL, runtime_token)
         scheduler_started_at = find_scheduler_started_at(self.runtime_db)
-        hanging = check_hanging_requests(self.runtime_db, max_age_seconds=300.0, now=now, scheduler_started_at=scheduler_started_at)
+        hanging = check_hanging_requests(
+            self.runtime_db, max_age_seconds=300.0, now=now, scheduler_started_at=scheduler_started_at,
+            instance_activity=telemetry_instance_activity(telemetry),
+        )
         if hanging:
             ev = self.emit(
                 "pipeline.request_hanging",
@@ -3112,9 +3166,10 @@ class HealthSidecar:
                 emitted.append(ev)
 
         stalled = check_stalled_inference(
-            DEFAULT_RUNTIME_URL, _read_token(DEFAULT_RUNTIME_TOKEN_FILE), stall_seconds=180.0, now=now,
+            DEFAULT_RUNTIME_URL, runtime_token, stall_seconds=180.0, now=now,
             runtime_db=self.runtime_db,
             last_idle=self._last_idle_telemetry_at,
+            telemetry=telemetry,
         )
         if stalled:
             ev = self.emit(

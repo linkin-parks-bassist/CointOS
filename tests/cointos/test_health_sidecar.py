@@ -2189,6 +2189,62 @@ class HealthSidecarTests(unittest.TestCase):
                 {'req_pre_run', 'req_pre_q', 'req_recovered'},
             )
 
+    def test_hanging_requests_counts_live_native_step_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id))")
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            conn.execute('CREATE INDEX events_kind ON events(kind, seq)')
+            # A steered input admitted into one long local turn: no event row of its
+            # own, and the turn's last output is older than the alert window while a
+            # 160k-token compaction prefill still advances live telemetry.
+            conn.execute("INSERT INTO records VALUES('requests','req_steered',?)", (json.dumps({
+                'instance': 'event_live', 'state': 'running', 'admitted_at': 1000.0,
+            }),))
+            conn.execute("INSERT INTO events(owner, kind, body, at) VALUES('event_live', 'output', '{}', 1250.0)")
+            # A second instance whose retained request went silent with a frozen reading.
+            conn.execute("INSERT INTO records VALUES('requests','req_frozen',?)", (json.dumps({
+                'instance': 'event_frozen', 'state': 'running', 'admitted_at': 1000.0,
+            }),))
+            conn.commit()
+            conn.close()
+
+            # Live step after the request began -> the turn is executing, not hanging;
+            # the instance with a frozen reading still alerts.
+            hanging = health_sidecar.check_hanging_requests(
+                db, max_age_seconds=300.0, now=1600.0,
+                instance_activity={'event_live': 1550.0, 'event_frozen': 1200.0},
+            )
+            self.assertEqual({item['request_id'] for item in hanging}, {'req_frozen'})
+            # A reading that predates the request is not progress for that request.
+            hanging = health_sidecar.check_hanging_requests(
+                db, max_age_seconds=300.0, now=1600.0,
+                instance_activity={'event_live': 1200.0, 'event_frozen': 1200.0},
+            )
+            self.assertEqual({item['request_id'] for item in hanging}, {'req_steered', 'req_frozen'})
+            # Without a telemetry reading the database-only decision is unchanged.
+            hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1600.0)
+            self.assertEqual({item['request_id'] for item in hanging}, {'req_steered', 'req_frozen'})
+
+    def test_telemetry_instance_activity_reports_only_live_work(self):
+        telemetry = {'instances': {
+            'event_prefill': {'running': 1, 'queued': 1, 'updated_at': 1550.0, 'queued_at': 1400.0},
+            'event_idle': {'running': 0, 'queued': 0, 'updated_at': 1590.0},
+            'event_queued_only': {'running': 0, 'queued': 2, 'queued_at': 1500.0},
+            'event_parked': {'running': 0, 'queued': 0},
+            'event_bad': 'not-a-dict',
+        }}
+        self.assertEqual(
+            health_sidecar.telemetry_instance_activity(telemetry),
+            {'event_prefill': 1550.0, 'event_queued_only': 1500.0},
+        )
+        self.assertEqual(health_sidecar.telemetry_instance_activity(None), {})
+
     def test_run_probes_passes_scheduler_started_at_to_check_hanging_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), cooldown_seconds=0.0, dry_run=True)
@@ -2198,6 +2254,7 @@ class HealthSidecarTests(unittest.TestCase):
                  patch.object(health_sidecar, 'find_process_rss_mb', return_value=[]), \
                  patch.object(health_sidecar, 'find_process_state', return_value=[]), \
                  patch.object(health_sidecar, 'find_scheduler_started_at', return_value=23456.0) as sched_mock, \
+                 patch.object(health_sidecar, 'fetch_runtime_telemetry', return_value=None) as telemetry_mock, \
                  patch.object(health_sidecar, 'check_stuck_deliveries', return_value=[]), \
                  patch.object(health_sidecar, 'check_hanging_requests', return_value=[]) as hang_mock, \
                  patch.object(health_sidecar, 'check_runtime_push_status', return_value=(True, 'ok')), \
@@ -2209,6 +2266,8 @@ class HealthSidecarTests(unittest.TestCase):
             sched_mock.assert_called_once_with(sidecar.runtime_db)
             self.assertEqual(hang_mock.call_count, 1)
             self.assertEqual(hang_mock.call_args.kwargs.get('scheduler_started_at'), 23456.0)
+            self.assertEqual(hang_mock.call_args.kwargs.get('instance_activity'), {})
+            self.assertEqual(telemetry_mock.call_count, 1)
 
     def test_check_stuck_deliveries_excludes_intentionally_held(self):
         with tempfile.TemporaryDirectory() as tmp:
