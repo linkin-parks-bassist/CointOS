@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from cointos import external_sessions, retention, service, storage as dbs
+from cointos import expiry, external_sessions, retention, service, storage as dbs
 from cointos.router import EventRouter
 
 
@@ -131,11 +131,14 @@ class EventRouterTests(unittest.TestCase):
                 self.assertIsNotNone(ev)
 
             res = retention.prune(svc, completed_requests=set())
-            self.assertEqual(res['orphan_subscriptions_disabled'], 3)
+            self.assertNotIn('orphan_subscriptions_disabled', res)
+            async def runtime(_,action,body):
+                return [] if action=='expiry/recent' else {'done':True}
+            self.assertEqual(asyncio.run(expiry.prune(svc,runtime,now)), 1)
             with contextlib.closing(dbs.connect(root)) as db:
-                self.assertFalse(dbs.get(db, 'subscriptions', 'messages.eph_done')['enabled'])
-                self.assertFalse(dbs.get(db, 'subscriptions', 'exhaustion.eph_done')['enabled'])
-                self.assertFalse(dbs.get(db, 'subscriptions', 'job.lifecycle.eph_done')['enabled'])
+                self.assertIsNone(dbs.get(db, 'subscriptions', 'messages.eph_done'))
+                self.assertIsNone(dbs.get(db, 'subscriptions', 'exhaustion.eph_done'))
+                self.assertIsNone(dbs.get(db, 'subscriptions', 'job.lifecycle.eph_done'))
                 self.assertTrue(dbs.get(db, 'subscriptions', 'messages.eph_recent').get('enabled', True))
                 self.assertTrue(dbs.get(db, 'subscriptions', 'job.lifecycle.eph_pending_lc').get('enabled', True))
 

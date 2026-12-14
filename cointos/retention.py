@@ -14,9 +14,7 @@ FINISHED_OBLIGATION_STATES = frozenset({
 })
 RECURRING_TIMER_KEYS = ('every_seconds', 'cron', 'daily')
 TERMINAL_EPHEMERAL_STATES = frozenset({'complete', 'failed', 'deleted', 'cancelled', 'stopped'})
-IRREVERSIBLE_EPHEMERAL_STATES = frozenset({'complete', 'failed', 'deleted', 'cancelled'})
 FINISHED_TIMER_GRACE_SECONDS = 86400.0
-RETIRED_EPHEMERAL_SUBSCRIPTION_GRACE_SECONDS = 86400.0
 
 
 def _subscription_ephemeral_id(sub, known_ephemera):
@@ -288,14 +286,11 @@ def _plan(root, completed):
                     'origin_missing': origin_type is None,
                     'successor': successor,
                     'state': state,
-                    'retired_at': retired_at,
                 }
-                for item_id, parent, origin, origin_type, successor, state, retired_at in db.execute(
+                for item_id, parent, origin, origin_type, successor, state in db.execute(
                     "SELECT id, json_extract(body, '$.parent'), json_extract(body, '$.origin'),"
                     " json_type(body, '$.origin'), json_extract(body, '$.successor'),"
-                    " json_extract(body, '$.state'),"
-                    " COALESCE(json_extract(body, '$.completed_at'), json_extract(body, '$.disconnected_at'),"
-                    "          json_extract(body, '$.updated_at'), json_extract(body, '$.created_at'))"
+                    " json_extract(body, '$.state')"
                     " FROM objects WHERE kind='ephemera' AND json_valid(body)"
                 )
             ]
@@ -485,22 +480,8 @@ def _plan(root, completed):
             ]
 
             now = time.time()
-            known_ephemera = {job['id'] for job in ephemera}
             terminal_ephemera = {
                 job['id'] for job in ephemera if job.get('state') in TERMINAL_EPHEMERAL_STATES
-            }
-            irreversible_ephemera = {
-                job['id'] for job in ephemera
-                if job.get('state') in IRREVERSIBLE_EPHEMERAL_STATES
-                and (
-                    not isinstance(job.get('retired_at'), (int, float))
-                    or (now - float(job['retired_at'])) >= RETIRED_EPHEMERAL_SUBSCRIPTION_GRACE_SECONDS
-                )
-            }
-            active_delivery_subs = {
-                row[0] for row in db.execute(
-                    "SELECT DISTINCT subscription FROM deliveries WHERE status IN ('pending','admitting','sending','uncertain','evaluating')"
-                )
             }
             live_subscribed_streams = {
                 sub.get('stream')
@@ -509,17 +490,6 @@ def _plan(root, completed):
                 and sub.get('target') not in terminal_ephemera
                 and sub.get('stream')
             }
-            orphan_subscription_disables = []
-            for sub in subscriptions:
-                if not sub.get('enabled', True):
-                    continue
-                eph_id = _subscription_ephemeral_id(sub, known_ephemera)
-                if eph_id not in irreversible_ephemera:
-                    continue
-                is_lifecycle = (sub.get('id') or '').startswith('job.lifecycle.') or (sub.get('stream') or '').startswith('agent.lifecycle.')
-                if is_lifecycle and sub['id'] in active_delivery_subs:
-                    continue
-                orphan_subscription_disables.append(sub['id'])
             cursors = {
                 row[0]: json.loads(row[1])
                 for row in db.execute("SELECT id, body FROM objects WHERE kind='cursors' AND json_valid(body)")
@@ -558,7 +528,6 @@ def _plan(root, completed):
                 'ephemera_updates': ephemera_updates,
                 'ephemera_history_scrubs': ephemera_history_scrubs,
                 'probe_delete_seqs': probe_delete_seqs,
-                'orphan_subscription_disables': orphan_subscription_disables,
                 'orphan_source_disables': orphan_source_disables,
                 'finished_timer_disables': finished_timer_disables,
                 'file_keep_by_identity': file_keep_by_identity,
@@ -762,62 +731,15 @@ def _apply(root, plan, completed):
                 deleted_probes += max(cur.rowcount, 0)
             counts['health_probes_pruned'] = deleted_probes
 
-        orphan_subs = plan.get('orphan_subscription_disables') or []
         orphan_srcs = plan.get('orphan_source_disables') or []
         finished_timers = plan.get('finished_timer_disables') or []
-        if orphan_subs or orphan_srcs or finished_timers:
-            def _ephemeral_state_and_retired(eid):
-                if not eid:
-                    return None, None
-                row = db.execute(
-                    "SELECT json_extract(body, '$.state'),"
-                    " COALESCE(json_extract(body, '$.completed_at'), json_extract(body, '$.disconnected_at'),"
-                    "          json_extract(body, '$.updated_at'), json_extract(body, '$.created_at'))"
-                    " FROM objects WHERE kind='ephemera' AND id=?",
-                    (eid,),
-                ).fetchone()
-                return (row[0], row[1]) if row else (None, None)
-
+        if orphan_srcs or finished_timers:
             def _ephemeral_state(eid):
-                return _ephemeral_state_and_retired(eid)[0]
+                row = db.execute("SELECT json_extract(body,'$.state') FROM objects WHERE kind='ephemera' AND id=?",
+                                 (eid,)).fetchone()
+                return row[0] if row else None
 
-            disabled_subs = 0
             cancelled_deliveries = 0
-            now_tx = time.time()
-            if orphan_subs:
-                known_ephs_tx = {
-                    row[0] for row in db.execute("SELECT id FROM objects WHERE kind='ephemera'")
-                }
-            else:
-                known_ephs_tx = set()
-            for sub_id in orphan_subs:
-                sub = dbs.get(db, 'subscriptions', sub_id)
-                if not sub or not sub.get('enabled', True):
-                    continue
-                eph_id = _subscription_ephemeral_id(sub, known_ephs_tx)
-                eph_state, retired_at = _ephemeral_state_and_retired(eph_id)
-                if eph_state not in IRREVERSIBLE_EPHEMERAL_STATES:
-                    continue
-                if isinstance(retired_at, (int, float)) and (now_tx - float(retired_at)) < RETIRED_EPHEMERAL_SUBSCRIPTION_GRACE_SECONDS:
-                    continue
-                is_lifecycle = (sub.get('id') or '').startswith('job.lifecycle.') or (sub.get('stream') or '').startswith('agent.lifecycle.')
-                if is_lifecycle:
-                    active_row = db.execute(
-                        "SELECT 1 FROM deliveries WHERE subscription=? AND status IN ('pending','admitting','sending','uncertain','evaluating') LIMIT 1",
-                        (sub_id,),
-                    ).fetchone()
-                    if active_row is not None:
-                        continue
-                sub['enabled'] = False
-                dbs.put(db, 'subscriptions', sub_id, sub)
-                disabled_subs += 1
-                cur = db.execute(
-                    "UPDATE deliveries SET status='cancelled', error='pruned: terminal ephemeral subscription' "
-                    "WHERE subscription=? AND status='pending'",
-                    (sub_id,),
-                )
-                cancelled_deliveries += max(cur.rowcount, 0)
-
             disabled_sources = 0
             if orphan_srcs:
                 live_streams = set()
@@ -863,8 +785,6 @@ def _apply(root, plan, completed):
                     dbs.put(db, 'sources', src_id, src)
                     disabled_sources += 1
 
-            if disabled_subs:
-                counts['orphan_subscriptions_disabled'] = disabled_subs
             if disabled_sources:
                 counts['orphan_sources_disabled'] = disabled_sources
             if cancelled_deliveries:
@@ -945,7 +865,7 @@ def prune(service, completed_requests=None):
     }
     if counts.get('health_probes_pruned'):
         result['health_probes_pruned'] = counts['health_probes_pruned']
-    for key in ('orphan_sources_disabled', 'orphan_subscriptions_disabled', 'orphan_deliveries_cancelled'):
+    for key in ('orphan_sources_disabled', 'orphan_deliveries_cancelled'):
         if counts.get(key):
             result[key] = counts[key]
     return result

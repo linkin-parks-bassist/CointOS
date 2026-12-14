@@ -564,7 +564,7 @@ async def control(service, ident, action, command_id=None, authority=None, seque
         return await _control(service,ident,action,command_id,authority,sequence,result,after_requests)
 
 
-async def _control(service, ident, action, command_id=None, authority=None, sequence=None, result=None, after_requests=None):
+async def _control(service, ident, action, command_id=None, authority=None, sequence=None, result=None, after_requests=None, *, silent=False):
     with store.transaction(service['root']) as db:
         instance = store.require(db, 'instances', ident)
         if (authority is None)!=(sequence is None) or (authority is not None and (not isinstance(authority,str) or not authority or type(sequence) is not int or sequence<1)):
@@ -663,7 +663,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                         request['cancelled_by_stop']=action=='stop'
                         request['state'] = 'cancelled'
                         store.put(db, 'requests', request['id'], request)
-                        store.emit(db,ident,'request.cancelled',{'id':request['id'],'reason':action})
+                        if not silent: store.emit(db,ident,'request.cancelled',{'id':request['id'],'reason':action})
                 _sync_open_inference_state(db, ident, 'cancelled', ('running', 'paused', 'uncertain'))
             else:
                 raise ValueError('unknown instance action')
@@ -674,7 +674,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                     and _retire_backend_config(service, instance, instance['backend']) is not None):
                 instance['retire_pending'] = {'backend': instance['backend'], 'generation': instance.get('generation', 0)}
             store.put(db, 'instances', ident, instance)
-            if action != 'complete' or previous_state != 'complete':
+            if not silent and (action != 'complete' or previous_state != 'complete'):
                 store.emit(db, ident, 'instance.' + action, {'id': ident, **({'result': result} if action == 'complete' else {})})
             if authority:store.put(db,'control_versions',order_key,{'sequence':sequence})
             if command_id:store.put(db,'commands',command_id,{**command,'state':'applying'})
@@ -693,7 +693,7 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                     job['paused'] = False
         for wake in service.get('pool_wakes', {}).values():
             wake.set()
-    if action in ('stop', 'delete', 'complete') and instance.get('server_url') and privacy.diagnostics(instance):
+    if not silent and action in ('stop', 'delete', 'complete') and instance.get('server_url') and privacy.diagnostics(instance):
         password_file = service['root'] / 'instances' / ident / 'password'
         if password_file.exists():
             try:
@@ -1870,6 +1870,25 @@ async def handle(request):
             mem = memory_guard.read_meminfo()
             plan = memory_guard.evaluate_pressure(mem['mem_available_bytes'], reserve)
             return web.json_response({**mem, **plan})
+        if parts in (['expiry','recent'], ['expiry','purge']) and request.method == 'POST':
+            ids = body['ids']
+            recent = await asyncio.to_thread(retention.recent, service['root'], ids, body.get('cutoff',0))
+            if parts[1] == 'recent':
+                return web.json_response(recent)
+            with contextlib.closing(store.connect(service['root'])) as db:
+                for ident in ids:
+                    lock = service.setdefault('control_locks',{}).setdefault(ident,asyncio.Lock())
+                    async with lock:
+                        row = db.execute("""SELECT json_extract(body,'$.state'),json_extract(body,'$.pid')
+                            FROM records WHERE kind='instances' AND id=?""", (ident,)).fetchone()
+                        if row and (row[0] not in ('complete','stopped','deleted','exhausted') or row[1]):
+                            await _control(service,ident,'delete',silent=True)
+            ready = await asyncio.to_thread(retention.purge,service['root'],ids)
+            for ident in ready:
+                service.get('paused_owners',set()).discard(ident)
+                for key in ('children','retire_backoff','control_locks'):
+                    service.get(key,{}).pop(ident,None)
+            return web.json_response({'done':len(ready)==len(ids),'pending':sorted(set(ids)-set(ready))})
         if parts == ['instances']:
             if request.method == 'POST':
                 result = create(service, body)

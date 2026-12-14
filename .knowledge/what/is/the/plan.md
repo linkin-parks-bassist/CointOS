@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T05:45:06+00:00"
+revised_at: "2026-12-14T07:31:12+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -33,7 +33,6 @@ Complete privileged installation and live verification of the root-owned health 
 
 Verify the remaining clean-break rename paths on the next live session: confirm Codex spawns `cointos.codex_mcp` and a fresh ephemeral runs under `cointos_scheduler.worker`.
 
-Add automatic idle reaping (stop, preserving transcripts and state) for `completion:explicit` ephemera that finish turns without calling completion so they do not accumulate RAM and `inotify` instances.
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 

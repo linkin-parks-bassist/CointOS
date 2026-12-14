@@ -93,7 +93,7 @@ class ListBackendsUnit(unittest.TestCase):
         self.assertEqual(schema['inputSchema'], {
             'type': 'object', 'required': [], 'additionalProperties': False,
             'properties': {'station': {'type': 'string'}, 'compaction': {'type': 'boolean'},
-                           'provider': {'type': 'string'}, 'budget': {'type': 'boolean'}},
+                           'provider': {'type': 'string'}, 'budget': {'type': 'boolean'}, 'detail': {'type': 'boolean'}},
         })
         expected = spawning.public_backends(GENERATED_BACKENDS, local_only=True)
         with patch.dict(os.environ, {'COINTOS_URL': 'http://fixture', 'COINTOS_TOKEN': 'tok', 'COINTOS_TIMEOUT': '120'}), \
@@ -290,6 +290,9 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['station'], 'local-desk')
         ids = ['local-minimal', 'local-step']
         self.assertEqual([item['id'] for item in result['backends']], ids)
+        self.assertNotIn('providers',result)
+        self.assertTrue(all('usage' not in row for row in result['backends']))
+        result = await self.post('/tools/list_backends', {'station':'local-desk','budget':True,'detail':True},headers)
         self.assertEqual(result['providers']['local']['allowances'][0]['backend_ids'], ids)
         self.assertEqual(result['usage'], [{'provider': 'local', 'status': 'local'}])
         self.assertTrue(all(row['usage'] == [{'status': 'local'}] for row in result['backends']))

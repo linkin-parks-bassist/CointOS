@@ -60,6 +60,7 @@ def main():
         (home / '.config/cointos-scheduler' / f'{name}.json', config),
         (home / '.config/cointos' / f'{name}.json', {
             'scheduler_url': rurl,
+            'ephemeral_retention_seconds': 86400,
             'scheduler_token_file': str(runtime_root / 'token'),
             'global_tree': str(args.global_tree.expanduser().resolve()),
             'tool_providers': bundle.get('tool_providers', {}),

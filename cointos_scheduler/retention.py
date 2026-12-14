@@ -360,3 +360,61 @@ def maintain(root, *, interval=1800.0, db_interval=60.0, state=None, now=None):
         state['last_prune'] = now
         result['workspaces'] = prune_terminal_workspaces(root, now=now)
     return result or None
+
+
+def recent(root, ids, cutoff):
+    # Legacy scheduled ephemera were recorded with completion_mode=turn.
+    from . import store
+    with contextlib.closing(store.connect(root)) as db:
+        result = []
+        for ident in ids:
+            if not ident or Path(ident).name != ident or ident in ('.', '..'):
+                raise ValueError('invalid execution id')
+            row = db.execute("""SELECT CASE WHEN json_extract(body,'$.completion_mode')='turn' THEN 'job' ELSE json_extract(body,'$.lifetime') END,json_extract(body,'$.created_at'),
+                    json_extract(body,'$.completed_at') FROM records WHERE kind='instances' AND id=?""",
+                             (ident,)).fetchone()
+            if row and row[0] != 'job':
+                raise ValueError('expiry requires ephemeral instances')
+            latest = db.execute('SELECT at FROM events WHERE owner=? ORDER BY seq DESC LIMIT 1',
+                                (ident,)).fetchone()
+            if max((latest[0] if latest else 0), (row[1] or 0) if row else 0, (row[2] or 0) if row else 0) > cutoff:
+                result.append(ident)
+        return result
+
+
+def purge(root, ids):
+    """Forget retired executions. A busy worker or pending KV retirement retries later."""
+    from . import store
+    ready = []
+    with contextlib.closing(store.connect(root)) as db:
+        for ident in ids:
+            row = db.execute("""SELECT CASE WHEN json_extract(body,'$.completion_mode')='turn' THEN 'job' ELSE json_extract(body,'$.lifetime') END,json_extract(body,'$.retire_pending'),
+                    json_extract(body,'$.state') FROM records WHERE kind='instances' AND id=?""",
+                             (ident,)).fetchone()
+            if row and (row[0] != 'job' or row[1] or row[2] not in ('complete','deleted','stopped','exhausted')):
+                continue
+            folder = root / 'instances' / ident
+            if folder.is_symlink():
+                folder.unlink()
+            elif folder.exists():
+                if _busy(folder):
+                    continue
+                shutil.rmtree(folder)
+            ready.append(ident)
+    if ready:
+        with store.transaction(root) as db:
+            db.execute('CREATE TEMP TABLE expired(id TEXT PRIMARY KEY)')
+            db.executemany('INSERT INTO expired VALUES(?)', ((i,) for i in ready))
+            keys = [(store.digest([i,a]),) for i,a in db.execute("""SELECT json_extract(body,'$.instance'),
+                json_extract(body,'$.authority') FROM records WHERE kind='commands'
+                AND json_extract(body,'$.instance') IN expired""") if a]
+            db.executemany("DELETE FROM records WHERE kind='control_versions' AND id=?",keys)
+            db.execute("""DELETE FROM records WHERE kind='compactions' AND json_extract(body,'$.request')
+                IN (SELECT id FROM records WHERE kind='requests' AND json_extract(body,'$.instance') IN expired)""")
+            db.execute("""DELETE FROM records WHERE
+                (kind IN ('instances','contexts','context_episodes','metrics','transcripts','native_progress',
+                          'idle_snapshots') AND id IN expired)
+                OR (kind IN ('requests','inference','commands','backend_changes','native_failures','native_yields')
+                    AND json_extract(body,'$.instance') IN expired)""")
+            db.executemany('DELETE FROM events WHERE owner=?', ((i,) for i in ready))
+    return ready

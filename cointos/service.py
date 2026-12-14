@@ -100,9 +100,12 @@ def _list_ephemera(db, actor, body, *, external_sender=None):
     state_filter = body.get('state', 'active')
     if state_filter not in ('active', 'all', 'completed', 'failed', 'stopped', 'paused'):
         raise ValueError('invalid state filter')
-    limit = body.get('limit', 25)
-    if type(limit) is not int or limit < 1 or limit > 100:
-        raise ValueError('limit must be an integer between 1 and 100')
+    limit = body.get('limit')
+    offset = body.get('offset', 0)
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError('limit must be a positive integer')
+    if type(offset) is not int or offset < 0:
+        raise ValueError('offset must be a nonnegative integer')
     by_origin = {}
     for item in dbs.objects(db, 'ephemera'):
         if item.get('driver') == 'external':
@@ -126,9 +129,11 @@ def _list_ephemera(db, actor, body, *, external_sender=None):
         return st == state_filter
     filtered = [job for job in by_origin.values() if _matches_state(job)]
     filtered.sort(key=lambda item: item.get('created_at') or 0, reverse=True)
-    from . import tool_views as _tool_views
+    from .tool_results import _fields
     return {
-        'ephemera': [_tool_views.job(item) for item in filtered[:limit]],
+        'ephemera': [{**_fields(item, ('id','name','title','state','backend','created_at')),
+                      'priority': (item.get('options') or {}).get('priority', 1)}
+                     for item in filtered[offset:None if limit is None else offset+limit]],
         'total': len(filtered),
     }
 
@@ -1665,9 +1670,13 @@ async def tool(service, actor, name, body):
     if name in ('read_transcript', 'read_previous_transcript'):
         from . import transcript_cli
         transcript_cli.require_agent_selection(body)
+    if actor.get('ephemeral') and name not in ('catalog','provider_tools','version'):
+        from . import expiry
+        await asyncio.to_thread(expiry.touch, service['root'], actor['execution'])
     value = await _tool(service, actor, name, body)
     if name in ('catalog', 'provider_tools', 'version'):
         return value
+    value = tool_results.directory_view(name, value, body)
     return tool_results.present(service, actor, name, value, include_result=name == 'ephemeral_status' and body.get('include_result') is True)
 
 
@@ -1681,7 +1690,7 @@ async def _manage_event_resource(service, actor, identity, binding, name, body):
 
 
 async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=False):
-    fields = {'station', 'provider'} if usage_only else {'station', 'compaction', 'budget', 'provider'}
+    fields = {'station', 'provider'} if usage_only else {'station', 'compaction', 'budget', 'provider', 'detail'}
     unknown = sorted(set(body) - fields)
     if unknown:
         print(f'cointos.service: ignoring unknown backend lookup argument(s) {unknown}', file=sys.stderr)
@@ -1740,6 +1749,9 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=
     result = {'usage': usage, 'station': station_id}
     if usage_only:
         return result
+    if not body.get('detail'):
+        prices = {key: entry['models'] for key, entry in providers.items() if entry.get('models')}
+        return {**result, 'backends': rows, 'prices': prices}
     for row in rows:
         row['usage'] = by_backend[row['id']]
     return {**result, 'backends': rows, 'providers': providers}
@@ -1823,7 +1835,7 @@ async def _tool(service, actor, name, body):
         if name == 'list_subscriptions':
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 return [
-                    {key: row[key] for key in ('id', 'stream', 'type', 'equals', 'enabled') if key in row}
+                    {key: row[key] for key in ('id', 'stream', 'type', 'equals', 'enabled', 'delivery_mode', 'require_ack', 'action') if key in row}
                     for row in dbs.objects(db, 'subscriptions')
                     if row.get('target') == '__interactive__' and row.get('execution') == sender
                 ]
@@ -2284,7 +2296,7 @@ async def _tool(service, actor, name, body):
     if name == 'list_subscriptions':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             return [{k:v for k,v in row.items() if k in
-                     ('id','stream','enabled','type','equals','delivery_mode','condition','result_stream','result_type')}
+                     ('id','stream','enabled','type','equals','delivery_mode','condition','result_stream','result_type','require_ack','action')}
                     for row in dbs.objects(db,'subscriptions')
                     if row.get('target') == identity['id'] and
                     (row.get('execution') == actor['execution'] if actor['ephemeral'] else
@@ -3938,6 +3950,8 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
                         db.execute('UPDATE deliveries SET status=? WHERE id=?',('indeterminate',evaluation['delivery']))
         except Exception as error:
             with dbs.transaction(service['root']) as db:
+                if not dbs.get(db, 'ephemera', ephemeral['id']):
+                    continue
                 dbs.put(db,'job_observation_errors',ephemeral['id'],{'execution':ephemeral['id'],'error':str(error)})
             if raise_on_observation_error:raise
             # Unavailable runtime state remains unknown, never guessed complete or alive.
@@ -4476,6 +4490,8 @@ def migrate_priority_field(root):
 
 
 def application(root, config, url):
+    from . import expiry
+    expiry.seconds(config)
     priorities.validate(config)
     root = dbs.initialize(root)
     migrate_local_only(root)
@@ -4795,6 +4811,7 @@ def application(root, config, url):
             db.execute("UPDATE deliveries SET status='uncertain',error='controller stopped during outbound delivery' WHERE status='sending'")
         await sync_runtime_metadata(service,start_push=start_push)
         service['work_tasks']=[asyncio.create_task(work_loop(config)) for config in service['config'].get('work_observers',[])]
+        service['work_tasks'].append(asyncio.create_task(expiry.run(service, runtime)))
         service['task'] = asyncio.create_task(background())
         service['context_pressure_task'] = asyncio.create_task(context_pressure_loop())
         start_push()

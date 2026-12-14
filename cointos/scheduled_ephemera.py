@@ -214,7 +214,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
         'id': ident, 'backend': backend_name, 'station': bound,
         'compaction': True, 'title': f"{record['name']} ({job['name']})",
         'priority': priorities.for_class(service.get('config'), 'ephemera'),
-        'completion_mode': 'turn',
+        'lifetime': 'job', 'completion': 'turn',
     })
     await runtime_fn(service, f'instances/{ident}/inputs', {
         'id': request_id, **projection, 'text': job['brief'], 'mode': 'inject',

@@ -4,12 +4,12 @@ MUTATIONS = frozenset({'complete_job','refresh_context','finish_obligation','emi
     'cancel_schedule','report_result','report_evaluation','create_stream','configure_source',
     'remove_source','attachment_route','attachment_route_stop','attachment_retry'})
 RECEIPT_FIELDS = ('id','seq','state','status','accepted','ok','queued','delivery','to','stream',
-                  'type','publisher','causation','enabled','paused','outcome','error','operation','request','count','cron','daily','at','every_seconds','timezone','kind','duplicate','recorded_at','retried','succeeded','failed','skipped','location','milestone','sent','priority')
+                  'type','publisher','causation','enabled','paused','outcome','error','operation','request','count','cron','daily','at','every_seconds','timezone','kind','duplicate','recorded_at','retried','delivered','spawn','missed','succeeded','failed','skipped','location','milestone','sent','priority')
 
 
 def present(service,actor,name,value, *, include_result=False):
     if name == 'report_result' and isinstance(value,dict):
-        record=value.get('record') or {}
+        record=value.get('record') or value.get('previous') or {}
         value={'duplicate':bool(value.get('duplicate')), **{key:record[key] for key in ('location','milestone','recorded_at') if key in record}}
     if name == 'attachment_retry' and isinstance(value,list):
         states={}
@@ -34,7 +34,11 @@ def present(service,actor,name,value, *, include_result=False):
         if isinstance(result,dict):
             if 'message_id' in result:receipt['message_id']=result['message_id']
             if isinstance(result.get('chat'),dict):receipt['chat_id']=result['chat'].get('id')
+        elif isinstance(result,list):
+            receipt['message_ids']=[r['message_id'] for r in result if isinstance(r,dict) and 'message_id' in r]
         elif isinstance(result,bool):receipt['applied']=result
+        for key in ('receipt_warning','receipt_error','parameters','error'):
+            if key in value:receipt[key]=value[key]
         value=receipt
     if name == 'schedules' and isinstance(value,list):
         value=[{key:item[key] for key in ('id','enabled','paused','at','daily','cron','every_seconds','timezone','station','backend') if key in item} for item in value]
@@ -46,7 +50,75 @@ def present(service,actor,name,value, *, include_result=False):
             value.pop('result', None)
             if result is not None:
                 value['result_read'] = {'tool': 'ephemeral_status', 'id': value.get('id'), 'include_result': True}
+    if name in ('spawn_ephemeral','revive_ephemeral','control_ephemeral','list_ephemera') and isinstance(value, dict):
+        value = {k:v for k,v in value.items() if k != 'result' and v is not None}
     if name == 'list_ephemera' and isinstance(value, dict):
         value = {**value, 'ephemera': [{key: item for key, item in row.items() if key not in ('result', 'ancestors')}
                                       for row in value.get('ephemera', [])]}
+    return value
+
+
+def _fields(row, keys):
+    return {k: row[k] for k in keys if row.get(k) is not None}
+
+
+def _directory(name, rows, options):
+    """Collapse generated plumbing only after the caller's visibility checks."""
+    from collections import Counter
+    groups = Counter()
+    result = []
+    selected = options.get('stream')
+    for row in rows:
+        ident = row['id']
+        stream = (row.get('stream') or '*') if name == 'list_subscriptions' else ident
+        if selected and selected != stream:
+            continue
+        enabled = row.get('enabled', True)
+        if 'enabled' in options and enabled != options['enabled']:
+            continue
+        if selected or options.get('detail'):
+            result.append(row)
+            continue
+        if stream.startswith('agent.lifecycle.'):
+            groups['lifecycle' if enabled else 'disabled_lifecycle'] += 1
+        elif stream == 'agent.lifecycle' and ident.startswith('exhaustion.') and (row.get('equals') or {}).get('payload.job'):
+            groups['respawn' if enabled else 'disabled_respawn'] += 1
+        elif not enabled and 'enabled' not in options:
+            groups['disabled'] += 1
+        else:
+            result.append(_fields(row, ('id','stream','type','action','delivery_mode','require_ack',
+                                        'allowed_providers','enabled','result_stream','result_type')))
+            for field in ('condition', 'equals'):
+                if row.get(field):
+                    result[-1]['has_' + field] = True
+    if groups:
+        result.append({'summary': dict(groups), 'expand': {'detail': True}})
+    return result
+
+
+def directory_view(name, value, options):
+    if name in ('list_subscriptions', 'list_streams'):
+        return _directory(name, value, options)
+    if name == 'list_sources':
+        rows = []
+        for row in value:
+            if options.get('stream') and row['stream'] != options['stream']:
+                continue
+            if 'enabled' in options and row.get('enabled', True) != options['enabled']:
+                continue
+            if options.get('detail'):
+                rows.append(row)
+            else:
+                status = row.get('status') or {}
+                rows.append({**_fields(row, ('id','kind','stream','enabled')), **_fields(status, ('ok','error'))})
+        return rows
+    if name == 'list_identities' and not options.get('detail'):
+        return {'identities': [_fields(row, ('id','state')) for row in value['identities']],
+                'ephemera': [_fields(row, ('id','name','title','state','online')) for row in value['ephemera']]}
+    if name == 'attachment_status' and not options.get('detail'):
+        from collections import Counter
+        receipts = value['receipts']
+        return {'rules': [_fields(r, ('id','enabled','destination','kinds','match_captionless_only')) for r in value['rules']],
+                'counts': dict(Counter(r.get('status','unknown') for r in receipts)),
+                'failed': [_fields(r, ('id','rule_id','error')) for r in receipts if r.get('status')=='failed']}
     return value

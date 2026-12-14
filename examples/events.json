@@ -1,4 +1,5 @@
 {
+  "ephemeral_retention_seconds": 86400,
   "scheduler_url": "http://127.0.0.1:4210",
   "scheduler_token_file": "~/.local/state/cointos-scheduler/token",
   "global_tree": "~/.knowledge"

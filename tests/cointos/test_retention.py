@@ -454,7 +454,7 @@ class RetentionTests(unittest.TestCase):
                 'id': 'sub_shared_alice', 'stream': 'shared.stream', 'target': 'alice', 'enabled': True,
             })
 
-            # 3. Subscription for irreversibly complete ephemeral -> disabled & pending delivery cancelled.
+            # 3. The expiry pass owns subscriptions and their deliveries.
             dbs.put(db, 'subscriptions', 'sub_done', {
                 'id': 'sub_done', 'stream': 'agent.messages', 'target': 'eph_done', 'enabled': True,
             })
@@ -478,20 +478,20 @@ class RetentionTests(unittest.TestCase):
         result = retention.prune(self.service, completed_requests=set())
 
         self.assertEqual(result['orphan_sources_disabled'], 2)
-        self.assertEqual(result['orphan_subscriptions_disabled'], 1)
-        self.assertGreaterEqual(result['orphan_deliveries_cancelled'], 2)
+        self.assertNotIn('orphan_subscriptions_disabled', result)
+        self.assertGreaterEqual(result['orphan_deliveries_cancelled'], 1)
 
         with contextlib.closing(dbs.connect(self.root)) as db:
             self.assertFalse(dbs.get(db, 'sources', 'wake_stopped')['enabled'])
             self.assertTrue(dbs.get(db, 'sources', 'shared_src')['enabled'])
             self.assertFalse(dbs.get(db, 'sources', 'old_oneshot')['enabled'])
             self.assertTrue(dbs.get(db, 'sources', 'fresh_oneshot')['enabled'])
-            self.assertFalse(dbs.get(db, 'subscriptions', 'sub_done')['enabled'])
+            self.assertTrue(dbs.get(db, 'subscriptions', 'sub_done')['enabled'])
             self.assertEqual(
                 db.execute("SELECT status FROM deliveries WHERE id='del_wake'").fetchone()[0], 'cancelled',
             )
             self.assertEqual(
-                db.execute("SELECT status FROM deliveries WHERE id='del_done'").fetchone()[0], 'cancelled',
+                db.execute("SELECT status FROM deliveries WHERE id='del_done'").fetchone()[0], 'pending',
             )
             self.assertEqual(
                 db.execute("SELECT status FROM deliveries WHERE id='del_msg'").fetchone()[0], 'pending',

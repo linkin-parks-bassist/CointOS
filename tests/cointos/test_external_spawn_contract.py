@@ -179,7 +179,7 @@ class ExternalSpawnContractTests(unittest.TestCase):
                     local = await service.tool(svc, ext_actor, 'spawn_ephemeral', local_options)
                     self.assertEqual(local['station'], 'registered-station')
                     view = await service.tool(svc, ext_actor, 'list_backends',
-                                              {'station': 'registered-station', 'budget': True})
+                                              {'station': 'registered-station', 'budget': True, 'detail': True})
                     self.assertEqual(view['station'], 'registered-station')
                     allowance, = view['providers']['opencode-go']['allowances']
                     self.assertEqual(allowance['status'], 'unknown')
