@@ -300,8 +300,10 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS):
         receipt = payload.get('receipt') if isinstance(payload.get('receipt'), dict) else {}
         result = receipt.get('result') if isinstance(receipt.get('result'), dict) else {}
         body = payload.get('text') if isinstance(payload.get('text'), str) else str(payload.get('method', 'delivery'))
+        words = str(body).split()
+        preview = (' '.join(words[:6]) + '...') if len(words) > 6 else ' '.join(words)
         description = ('Telegram delivery of ' + str(payload.get('method', 'message')) + telegram_id(result)
-            + ': ' + str(body))
+            + ': ' + preview)
     elif event.get('type') == 'context.refreshed' and isinstance(payload, dict) and isinstance(payload.get('handoff'), str):
         description = 'Context refreshed. Resume from this handoff: ' + payload['handoff']
     elif isinstance(payload, dict) and isinstance(payload.get('text'), str):

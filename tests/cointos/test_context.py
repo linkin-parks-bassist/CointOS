@@ -79,6 +79,11 @@ class Windows(unittest.TestCase):
         receipt={'id':'evt_rc','seq':2,'at':0,'stream':'telegram.a.receipts','type':'telegram.message.delivered','publisher':'a',
             'payload':{'method':'sendMessage','text':'my reply','receipt':{'ok':True,'result':{'message_id':143}}}}
         self.assertIn('Telegram delivery of sendMessage (telegram message_id 143): my reply',context.brief(receipt,Path('/r.json')))
+        long_receipt={'id':'evt_rc2','seq':4,'at':0,'stream':'telegram.a.receipts','type':'telegram.message.delivered','publisher':'a',
+            'payload':{'method':'sendMessage','text':'One two three four five six seven eight nine ten','receipt':{'ok':True,'result':{'message_id':144}}}}
+        long_brief = context.brief(long_receipt, Path('/r2.json'))
+        self.assertIn('Telegram delivery of sendMessage (telegram message_id 144): One two three four five six...', long_brief)
+        self.assertNotIn('seven eight', long_brief)
         bare={'id':'evt_bare','seq':3,'at':0,'stream':'telegram.a.inbox','type':'telegram.message','publisher':'source:a.telegram',
             'payload':{'route':'bound','message':{'from':None,'text':None}}}
         self.assertIn('[attachment]',context.brief(bare,Path('/b.json')))
