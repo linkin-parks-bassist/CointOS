@@ -1879,9 +1879,13 @@ async def handle(request):
                 for ident in ids:
                     lock = service.setdefault('control_locks',{}).setdefault(ident,asyncio.Lock())
                     async with lock:
-                        row = db.execute("""SELECT json_extract(body,'$.state'),json_extract(body,'$.pid')
-                            FROM records WHERE kind='instances' AND id=?""", (ident,)).fetchone()
-                        if row and (row[0] not in ('complete','stopped','deleted','exhausted') or row[1]):
+                        row = db.execute("""SELECT json_extract(body,'$.state'),json_extract(body,'$.pid'),
+                            json_extract(body,'$.process_started') FROM records
+                            WHERE kind='instances' AND id=?""", (ident,)).fetchone()
+                        # Terminal records often retain the worker PID long after exit.
+                        child = service.get('children', {}).get(ident)
+                        if row and (row[0] not in ('complete','stopped','deleted','exhausted')
+                                    or process_alive(row[1],row[2]) or (child and child.poll() is None)):
                             await _control(service,ident,'delete',silent=True)
             ready = await asyncio.to_thread(retention.purge,service['root'],ids)
             for ident in ready:

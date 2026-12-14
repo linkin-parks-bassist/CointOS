@@ -44,7 +44,7 @@ def test_origin_deadline_restart_and_cleanup(tmp_path):
     with store.transaction(lower) as db:
         for i in ('old','new'):
             store.put(db,'instances',i,{'id':i,'created_at':1,'backend':'test',
-                **({'completion_mode':'turn','state':'stopped'} if i=='old' else {'lifetime':'job','state':'paused'})})
+                **({'completion_mode':'turn','state':'stopped','pid':99999999,'process_started':1} if i=='old' else {'lifetime':'job','state':'paused'})})
             store.put(db,'contexts',i,{'id':i})
         store.put(db,'requests','req',{'instance':'new'})
         db.execute("INSERT INTO events(owner,kind,body,at) VALUES('new','output','{}',10)")
