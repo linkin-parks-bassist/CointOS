@@ -35,6 +35,8 @@ class Meter:
         self._prefill_progress = {}
         self._phases = {}
         self._listeners = set()
+        self._readings = {}
+        self._samples = {}
 
     def _notify(self, listeners):
         for loop, event in listeners:
@@ -54,6 +56,7 @@ class Meter:
                     return
                 self._phases.clear()
                 self._phases[owner] = phase
+                self._samples[phase] = (self.clock(), 0)
             else:
                 if owner not in self._phases:
                     return
@@ -61,11 +64,27 @@ class Meter:
             listeners = list(self._listeners)
         self._notify(listeners)
 
+    def _sample(self, phase, at, tokens, seconds=None):
+        # Short token-count intervals for streaming transports. Native prefill
+        # receipts supply the exact measured duration for their own suffix.
+        key = phase + '_reading'
+        if seconds:
+            self._readings[key] = tokens / seconds
+            self._samples.pop(phase, None)
+            return
+        start, count = self._samples.get(phase, (at, 0))
+        if at - start >= 0.1:
+            self._readings[key] = (count + tokens) / (at - start)
+            self._samples[phase] = (at, 0)
+        else:
+            self._samples[phase] = (start, count + tokens)
+
     def record(self, owner, tokens, at=None):
         if not isinstance(owner, str) or not owner or type(tokens) is not int or tokens <= 0:
             return
         at = self.clock() if at is None else at
         with self._lock:
+            self._sample("decode", at, tokens)
             value, then = self._acc.get(owner, (0.0, at))
             self._acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
             self._phases.clear()
@@ -82,13 +101,16 @@ class Meter:
             value, then = self._prefill_acc.get(owner, (0.0, at))
             decayed = value * math.exp(-max(0.0, at - then) / self.tau)
             if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds) and seconds > 0:
+                self._sample("prefill", at, tokens, seconds)
                 target_acc = (tokens / float(seconds)) * self.tau
                 if decayed < _PRUNE_TOKENS:
                     next_val = target_acc
                 else:
                     alpha = 1.0 - math.exp(-float(seconds) / self.tau)
-                    next_val = decayed + (target_acc - decayed) * alpha
+                    # Wall-time decay already includes the measured interval.
+                    next_val = decayed + target_acc * alpha
             else:
+                self._sample("prefill", at, tokens)
                 next_val = decayed + tokens
             self._prefill_acc[owner] = (next_val, max(at, then))
             self._phases.clear()
@@ -109,12 +131,14 @@ class Meter:
                 if value * math.exp(-max(0.0, now - then) / self.tau) < _PRUNE_TOKENS:
                     del self._prefill_acc[owner]
                     self._prefill_progress.pop(owner, None)
+            readings = dict(self._readings)
             items = dict(self._acc)
             pf_items = dict(self._prefill_acc)
             pf_prog = dict(self._prefill_progress)
             decoding = any(p == 'decode' for p in self._phases.values())
             prefilling = any(p == 'prefill' for p in self._phases.values())
         out = {
+            **readings,
             'tau_seconds': self.tau,
             'now': now,
             'decoding': decoding,

@@ -30,6 +30,9 @@ def _summary(raw):
     result.update({key: _integer(raw.get(key)) for key in TOKENS})
     result.update({key: _number(raw.get(key)) for key in
                    ('wall_seconds', 'first_output_seconds', 'recorded_at','native_decode_seconds','native_prefill_seconds')})
+    if isinstance(raw.get('step_seconds'),dict):
+        result['step_seconds'] = {k: _number(v) for k,v in raw['step_seconds'].items()
+            if k in ('dispatch','info','residents','render','tokenize','select','restore','save','prefill','think','release_residents')}
     result['native_decode_tokens']=_integer(raw.get('native_decode_tokens'))
     result['native_prefill_tokens']=_integer(raw.get('native_prefill_tokens'))
     seconds=result['native_decode_seconds'];count=result['native_decode_tokens']

@@ -1,9 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-14T07:50:09+00:00"
+revised_at: "2026-12-14T08:14:23+00:00"
 ---
-
-Trace first-step stalls and repeated setup per [[how/to/measure/local/ephemeral/inference/overhead.md]]. Reconcile dashboard waiting counts with dispatch.
 
 Cover inference-keyed metrics and chunk events in expiry before removing their instance mapping.
 

@@ -200,16 +200,38 @@ class LiveTelemetryTests(unittest.TestCase):
             html = dashboard.page()
             self.assertEqual(beta_m['prefill_tps_ewma'], 700.0)
             self.assertEqual(beta_m['generation_tps_ewma'], 53.0)
-            # Live phase comes from active telemetry. Live rates come from the pushed wall-clock throughput
-            # stream: each push's new tokens are spread over the interval that produced them, then averaged
-            # over time in fixed buckets. Last request comes from completed requests; typical speeds are not shown.
             self.assertIn("{ label: 'Decoding'", html)
             self.assertIn("new EventSource('/dashboard/stream')", html)
-            self.assertIn('const t0 = x.at - Math.min(gap, SPREAD_MAX);', html)
-            self.assertIn('return [d, TAU / STEP * (1 - d)];', html)
-            self.assertIn('const TAU = 1, STEP = 0.25', html)
             self.assertNotIn('active_decode_tps', html)
             self.assertNotIn('Typical speed', html)
             self.assertNotIn('Typical decode', html)
-            self.assertIn("'Last request'", html)
+            self.assertIn('Idle · last local activity', html)
             self.assertNotIn('active · unavailable', html)
+
+
+def test_dashboard_curves_hold_between_samples_and_settle_while_hidden():
+    import subprocess
+    html = dashboard.page()
+    source = html[html.index('  const STEP ='):html.index('  function fmtPfProgress')]
+    source += html[html.index('  function ingestChannel'):html.index('  function ingest(d)')]
+    script = '''const WINDOW_SECONDS=120, isNum=Number.isFinite;
+    const assert=require('node:assert/strict');
+    ''' + source + '''
+    for (const ch of [live.decode,live.prefill]) {
+        ingestChannel(ch,{a:{at:1,tps:80}},80,true,1);
+        advanceChannel(ch,9);
+        assert(ch.ema > 79 && ch.ema <= 80);
+        ingestChannel(ch,{a:{at:1,tps:0}},0,true,11);
+        advanceChannel(ch,15);
+        assert(ch.ema > 79);
+        ingestChannel(ch,{},0,false,15);
+        advanceChannel(ch,16);
+        assert(ch.ema > 0 && ch.ema < 79);
+        const line={setAttribute(k,v){this.path=v}};
+        drawChannelSpark(ch,line,{setAttribute(){}},60);
+        assert.equal(ch.ema,0);
+        assert.equal(ch.history.find(([t])=>t>=30)[1],0);
+        assert.equal(line.path.match(/M/g).length,1);
+        assert(line.path.includes('Q') && !/NaN|Infinity| H| V/.test(line.path));
+    }'''
+    subprocess.run(['node','-e',script],check=True)

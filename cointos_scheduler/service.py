@@ -1111,6 +1111,10 @@ async def dispatch_pool(service, name):
             if job['backend']['mode'] == 'step':
                 lock = service['backend_locks'].setdefault(name, asyncio.Lock())
                 async with lock:
+                    obs = job.setdefault('step_observation', {'timing': {}})
+                    obs['stage'] = 'processing'
+                    obs['timing'].setdefault('dispatch', time.time() - job.get('queued_at', time.time()))
+                    trace = control_socket.step_observation.set(obs)
                     sink = throughput.bind(service.get('throughput'), job['owner'])
                     try:
                         result = await model.step(job['backend'], job.get('client',job['owner']), job['body'], job['native'], job['emit'])
@@ -1124,6 +1128,8 @@ async def dispatch_pool(service, name):
                             if reclaimed:
                                 result = await model.step(job['backend'], job.get('client',job['owner']), job['body'], result['state'], job['emit'])
                     finally:
+                        obs.pop('stage', None)
+                        control_socket.step_observation.reset(trace)
                         throughput.unbind(sink)
                 if result.get('blocked'):
                     job['retry_at'] = time.monotonic() + service['config']['poll_seconds']
@@ -1581,6 +1587,7 @@ async def inference(request, service):
                     active_pool, active_future = pool, future
                     service['pools'][pool][ident] = {'id': ident, 'owner': instance['id'], 'backend': backend, 'body': body,
                         'queued_at': time.time(),
+                        'step_observation': {'timing': telemetry.setdefault('step_seconds', {})},
                         'purpose': 'compaction' if compacting else 'generation',
                         'message_shapes': [{'role': m.get('role') if m.get('role') in ('system','developer','user','assistant','tool','function') else 'unknown',
                                             'kind': type(m.get('content')).__name__,

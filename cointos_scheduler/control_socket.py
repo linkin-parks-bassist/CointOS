@@ -4,6 +4,7 @@ Uses an explicitly configured, independently owned control socket. It never
 launches/kills engines or selects/releases another runtime's owner namespace.
 """
 import base64
+import contextvars
 import codecs
 import json
 from pathlib import Path
@@ -16,7 +17,26 @@ import time
 from . import chat, reasoning, store, throughput
 
 
+# A step runs in asyncio.to_thread. Attribute only numeric control timings
+# to its request, including time waiting for the engine to accept a call.
+step_observation = contextvars.ContextVar('step_observation', default=None)
+
+
 def call(config, op, *, on_frame=None, **body):
+    observation = step_observation.get()
+    if observation is None:
+        return _call(config, op, on_frame=on_frame, **body)
+    start = time.monotonic()
+    observation['stage'] = op
+    try:
+        return _call(config, op, on_frame=on_frame, **body)
+    finally:
+        timing = observation['timing']
+        timing[op] = timing.get(op, 0.0) + time.monotonic() - start
+        observation['stage'] = 'processing'
+
+
+def _call(config, op, *, on_frame=None, **body):
     if config.get('url'):
         from .native_http import call as http_call
         return http_call(config, op, on_frame=on_frame, **body)
@@ -324,6 +344,13 @@ def step(config, ident, body, state, *, on_chunk=None):
         _WEIGHTS_RESIDENT[config['model']] = True
     if state is not None and state.get('engine_identity') != info['identity']:
         raise RuntimeError('native engine changed during a retained request')
+    # This Qwen4 bridge keeps rewind checkpoints in the resident. 'save'
+    # serializes the entire hybrid state to disk, even at adjacent boundaries.
+    # Leave durable capture to idle, interruption, eviction and retirement.
+    resident_guard = (config.get('model','').lower().split('/')[-1].startswith('qwen4-35b-a3b')
+                      and config.get('prefix_selection') and info.get('prompt_guard')
+                      and info.get('resident_history') and info.get('snapshot_checkouts'))
+    eager = config.get('snapshots') and not resident_guard
     need = info.get('resident_state_bytes')
     existing = None
     if type(need) is int and need > 0:
@@ -358,7 +385,7 @@ def step(config, ident, body, state, *, on_chunk=None):
                 break
             system.append(message)
         initial = []
-        if system and config.get('snapshots'):
+        if system and eager:
             for count in range(1, len(system) + 1):
                 prefix = call(config, 'render', **chat.prepare({**conversation, 'messages': system[:count] + [{'role': 'user', 'content': ''}]}))['tokens']
                 alternate = call(config, 'render', **chat.prepare({**conversation, 'messages': system[:count] +
@@ -377,6 +404,7 @@ def step(config, ident, body, state, *, on_chunk=None):
         if count is not None:
             if type(count) is not int or not 1 <= count < len(conversation['messages']):
                 raise ValueError('invalid retained message prefix boundary')
+        if count is not None and not resident_guard:
             rendered_prefix = call(config, 'render', **chat.prepare({**conversation, 'messages':
                 conversation['messages'][:count] + [{'role': 'user', 'content': ''}]}))['tokens']
             for left, right in zip(rendered_prefix, rendered['tokens']):
@@ -420,7 +448,10 @@ def step(config, ident, body, state, *, on_chunk=None):
         # A changed prompt selects a fresh owner state; no token-count-only continuation.
         call(config, 'release_residents', owners=[native_owner])
         held = verify(call(config, 'select', lane=lane, owner=native_owner)['tokens'])
-    if config.get('snapshots', False) and len(held) < len(tokens) and (not held or info.get('snapshot_restore_owner')):
+    # A successful selection of this same request's last committed prefix
+    # needs no second search of the on-disk manifest.
+    continuing = resident_guard and held and len(held) == state.get('prefill_position')
+    if not continuing and config.get('snapshots', False) and len(held) < len(tokens) and (not held or info.get('snapshot_restore_owner')):
         restored = restore_prefix(config, lane, tokens, native_owner, len(held), info)
         if restored:
             held = restored['tokens']
@@ -434,30 +465,43 @@ def step(config, ident, body, state, *, on_chunk=None):
             end = min(boundaries)
         try:
             throughput.phase('prefill')
-            progress=call(config, 'prefill', lane=lane, tokens=tokens[:end], held=len(held),
-                          max_input_tokens=chunk,
-                          **({'keep_prefix':end==state.get('prompt_guard')} if info.get('prompt_guard') else {}))
+            # Sample inside the scheduling quantum. Keep the full token
+            # identity check at its end, before committing scheduler state.
+            pos = len(held)
+            elapsed = 0
+            processed = 0
+            while pos < end:
+                stop = min(pos + 32, end) if resident_guard else end
+                progress = call(config, 'prefill', lane=lane, tokens=tokens[:stop], held=pos,
+                                max_input_tokens=chunk,
+                                **({'keep_prefix':stop==state.get('prompt_guard')} if info.get('prompt_guard') else {}))
+                count = progress.get('prefill_tokens', 0)
+                seconds = progress.get('prefill_seconds', 0)
+                if resident_guard and (progress.get('position') != stop or count != stop - pos):
+                    raise RuntimeError('native prefill progress disagrees with requested suffix')
+                if type(count) is int and count > 0:
+                    throughput.observe_prefill(count, seconds=seconds, position=stop, total=len(tokens))
+                processed += count
+                elapsed += seconds
+                pos = stop
+            if resident_guard:
+                progress = {**progress, 'cache_tokens':len(held), 'prefill_tokens':processed,
+                            'prefill_seconds':elapsed}
         except RuntimeError as error:
             from .native_http import CacheLost
             if not isinstance(error,CacheLost):raise
             release(config,ident)
             return {'state':state,'done':False,'chunks':[],'cache_reset':True}
+        finally:
+            throughput.phase(None)
         actual = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
         if actual != tokens[:end]:
             raise RuntimeError('native prefill retained an unexpected context')
         for key in ('prefill_seconds','prefill_tokens'):
             state[key]=state.get(key,0)+progress.get(key,0)
         state['prefill_position'] = end
-        pf_new = progress.get('prefill_tokens')
-        if type(pf_new) is int and pf_new > 0:
-            throughput.observe_prefill(
-                pf_new,
-                seconds=progress.get('prefill_seconds'),
-                position=end,
-                total=len(tokens),
-            )
         snapshot_end = state.get('prompt_guard') or len(tokens)
-        if config.get('snapshots') and end in (*state.get('initial', []), state.get('shared'), state.get('retained'), snapshot_end):
+        if eager and end in (*state.get('initial', []), state.get('shared'), state.get('retained'), snapshot_end):
             try:
                 checkout = 'shared' if end == state.get('shared') else 'history' if end == state.get('retained') else 'initial:' + str(state['initial'].index(end)) if end in state.get('initial', []) else 'guard' if end == state.get('prompt_guard') else 'prefix'
                 checkpoint(config, lane, actual, checkout, native_owner)
@@ -566,6 +610,8 @@ def step(config, ident, body, state, *, on_chunk=None):
                     adjustments.append(adj)
                     print(f"cointos_scheduler.control_socket: optional setting {key}={requested!r} rejected by {engine_id}; "
                           f"falling back to {fallback!r} ({error})", file=sys.stderr)
+            finally:
+                throughput.phase(None)
         if reported:
             state['adjustments_reported'] = sorted(reported)
         new = verify(result.get('tokens'))

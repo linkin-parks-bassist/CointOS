@@ -139,7 +139,12 @@ def snapshot(service):
             decode_seconds=_num(state.get('decode_seconds'))
             active_decode_tps=generated_tokens/decode_seconds if generated_tokens>0 and decode_seconds and decode_seconds>0 else None
             chunk_tps=_num(native.get('native_chunk_tps'))
+            stage = (job.get('step_observation') or {}).get('stage')
+            if stage:
+                reading = stage == 'prefill'
             item={'instance':owner,'purpose':job.get('purpose','generation'),'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,'reading':reading,
+                  'executing':bool(stage or prompt_tokens),
+                  'decoding':stage=='think' if stage else bool(generated_tokens and not reading),
                   'queued_at':_num(job.get('queued_at')),
                   'last_step_phase':native.get('phase'),
                   'message_shapes':job.get('message_shapes',[]),
