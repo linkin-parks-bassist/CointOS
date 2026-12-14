@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T23:28:01+00:00"
+revised_at: "2026-12-14T04:48:48+00:00"
 ---
 
 `cointos/context_control.py` is the sole authority for persistent context pressure, delivery holds, save notices, refresh and continuation. Its durable `context_controls` record owns the phase: `open`, `draining`, `requested`, `creating`, `bound`, `complete`. Delivery, completion push and maintenance submit observations under the same identity lock and keep no separate warning or rollover state. Existing `context_resets` records are imported once and removed; an already-admitted notice is not reissued.
@@ -14,5 +14,9 @@ Persistent agents can call `refresh_context(id, handoff)` independently of the t
 Create and input acknowledgements replay across controller replacement. Identity and execution holds prevent progression; refresh does not resume them. Previous transcripts remain available through selected-turn reads. Backend, station, knowledge ownership, privacy and compaction settings carry forward. Incoming events target the successor.
 
 `context_reset_threshold` does not govern native compaction or terminal exhaustion; those retain the scheduler's contract. A native refusal reported as `native batch tokens or context` is a context-length error in `cointos_scheduler/model.py`, so the turn exhausts instead of replaying an impossible prompt.
+
+Maintain state and knowledge continuously. Refresh checks handoff text only. Recover omissions from prior turns, especially after automatic continuation.
+
+Scheduler `ctxrefresh_*` requests measure admission delay (`admitted_at − created_at`) and subsequent waiting and processing (`completed_at − admitted_at`). Neither isolates tree work or measures successor startup.
 
 Evidence: `context_control.py`, `service.py`, `mcp.py`, `cointos_scheduler/model.py`; generated tests in `test_context_control.py`, `test_context_rollover.py`, `test_flood_and_context_guard.py`, `test_inference_hardening.py` and the completion-push test in `test_push_pipeline.py`.
