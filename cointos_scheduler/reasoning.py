@@ -3,10 +3,10 @@ from __future__ import annotations
 import sys
 
 EFFORT_CAPS: dict[str, int] = {
-    'low': 256,
-    'medium': 384,
-    'high': 768,
-    'xhigh': 1024,
+    'low': 1024,
+    'medium': 1536,
+    'high': 3072,
+    'xhigh': 4096,
 }
 
 

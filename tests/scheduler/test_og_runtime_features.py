@@ -157,12 +157,12 @@ class ReasoningTests(unittest.TestCase):
     def test_effort_caps_and_resolve_cap(self):
         self.assertEqual(
             reasoning.EFFORT_CAPS,
-            {'low': 256, 'medium': 384, 'high': 768, 'xhigh': 1024},
+            {'low': 1024, 'medium': 1536, 'high': 3072, 'xhigh': 4096},
         )
-        self.assertEqual(reasoning.resolve_cap('LOW'), 256)
-        self.assertEqual(reasoning.resolve_cap('medium'), 384)
-        self.assertEqual(reasoning.resolve_cap('high'), 768)
-        self.assertEqual(reasoning.resolve_cap('xhigh'), 1024)
+        self.assertEqual(reasoning.resolve_cap('LOW'), 1024)
+        self.assertEqual(reasoning.resolve_cap('medium'), 1536)
+        self.assertEqual(reasoning.resolve_cap('high'), 3072)
+        self.assertEqual(reasoning.resolve_cap('xhigh'), 4096)
         self.assertEqual(reasoning.resolve_cap(512), 512)
         self.assertEqual(reasoning.resolve_cap('640'), 640)
         self.assertIsNone(reasoning.resolve_cap(None))
@@ -179,8 +179,8 @@ class ReasoningTests(unittest.TestCase):
         original = {'model': 'qwen', 'messages': [{'role': 'user', 'content': 'hi'}]}
         updated = reasoning.apply_reasoning_cap(original, effort='high')
         self.assertNotIn('reasoning_max_tokens', original)
-        self.assertEqual(updated['reasoning_max_tokens'], 768)
-        self.assertEqual(updated['reasoning']['max_tokens'], 768)
+        self.assertEqual(updated['reasoning_max_tokens'], 3072)
+        self.assertEqual(updated['reasoning']['max_tokens'], 3072)
         self.assertEqual(updated['reasoning']['effort'], 'high')
 
         overridden = reasoning.apply_reasoning_cap(original, effort='low', cap=900)

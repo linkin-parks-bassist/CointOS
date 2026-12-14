@@ -7,14 +7,14 @@ from cointos_scheduler import control_socket, reasoning
 
 class Qwen4Effort(unittest.TestCase):
     def test_presets_and_overrides(self):
-        for level, cap in [('low', 256), ('high', 768), ('xhigh', 1024), ('off', None)]:
+        for level, cap in [('low', 1024), ('high', 3072), ('xhigh', 4096), ('off', None)]:
             template, budget, sampling = reasoning.qwen4_options({'reasoning_effort': level.upper()}, {})
             self.assertEqual(template['reasoning_effort'], level)
             self.assertEqual(budget, cap)
             self.assertEqual(sampling, dict(temperature=1.0 if cap else 0.7,
                 top_p=0.95 if cap else 0.8, top_k=20, min_p=0.0,
                 repeat_penalty=1.0, presence_penalty=0.0 if cap else 1.5))
-        self.assertEqual(reasoning.qwen4_options({}, {})[1], 256)
+        self.assertEqual(reasoning.qwen4_options({}, {})[1], 1024)
         self.assertEqual(reasoning.qwen4_options({'reasoning': {'max_tokens': 42}}, {})[1], 42)
         self.assertIsNone(reasoning.qwen4_options({'enable_thinking': False}, {})[1])
 
