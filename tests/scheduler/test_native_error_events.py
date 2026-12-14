@@ -11,6 +11,25 @@ def setup(tmp_path,**extra):
  return root,inst
 
 
+def test_provider_body_size_rejection_exhausts_and_allows_a_successor(tmp_path):
+ root,inst=setup(tmp_path)
+ # OpenCode reports a gateway 413 as provider.invalid-request with the plain-text body.
+ error={'message':'Provider request failed with HTTP 413: Request Entity Too Large',
+        'response':{'body':'Request Entity Too Large\n'},'status':413,
+        'type':'provider.invalid-request'}
+ with store.transaction(root) as db:
+  assert native_events.failure(db,inst,error)
+  current=store.require(db,'instances','coin')
+  assert current['state']=='exhausted'
+  # A blocked-but-unexhausted execution can never replay the same oversized body.
+  assert not current.get('inference_blocked')
+  events=store.events(db,'coin')
+  assert sum(e['kind']=='context.exhausted' for e in events)==1
+  assert sum(e['kind']=='instance.exhausted' for e in events)==1
+  assert not any(e['kind']=='inference.failed' and e['data'].get('reason')=='invalid_request'
+                 for e in events)
+
+
 def test_native_error_without_active_request_exhausts_and_is_replay_safe(tmp_path):
  root,inst=setup(tmp_path)
  error={'message':'engine refused this request: prompt longer than the context'}

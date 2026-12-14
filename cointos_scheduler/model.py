@@ -50,7 +50,16 @@ def is_context_error(data, status=None, _depth=0):
                # remaining context with this exact wording. Unmatched, the refusal is
                # retryable and the turn replays an impossible prompt forever instead of
                # exhausting the execution so context control can bind a successor.
-               'native batch tokens or context')
+               'native batch tokens or context',
+               # A hosted gateway answers HTTP 413 when the serialized request body is
+               # over its size cap, which a long native history reaches before any
+               # token-based compaction threshold. It surfaces as
+               # provider.invalid-request, but replaying the identical retained history
+               # can never succeed: it is a size rejection, not a schema rejection.
+               # Unmatched, the execution stays inference_blocked with no exhaustion
+               # event, so no successor can bind.
+               'request entity too large','entity too large','payload too large',
+               'request body too large','body too large','content too large')
     if any(marker in msg for marker in markers):return True
     return any(noun in msg for noun in ('context length','context window','context limit','context size')) and any(
         qualifier in msg for qualifier in ('exceed','exhaust','too large','too long','overflow'))
