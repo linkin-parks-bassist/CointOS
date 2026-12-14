@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T05:44:22+00:00"
+revised_at: "2026-12-14T06:54:33+00:00"
 ---
 
 `cointos-inference` runs Qwen4-35B-A3B-Q4_K_M with MTP on 8731. The `90-native-qwen4.conf` drop-in launches `~/.local/state/cointos/qwen4-live-bJDclz/start`. That directory holds the prior Halogen QFN scheduler config in `before.json`, deployed `after.json` and probe results. All four local routes use native steps at 262144 tokens. [[why/are/local/qwen/replies/slow/during/reasoning.md]] owns effort caps and sampling.
@@ -13,7 +13,7 @@ MTP proposes deterministic IDs. The verifier samples the target row for each rea
 
 The Qwen4 scheduler configuration uses the `cointos-native-qwen4-effort-v1` namespace. The release reuses the 16 GiB `native-release-sampled-mtp-fusion/snapshots` directory by symlink and a separate `/dev/shm/qwen4-effort-1000` resident directory. GPU checkpoints without host logits are usable for suffix replay. Exact-end rewinds skip such points to obtain a distribution from an earlier anchor. Benchmarks disable resident persistence. A restored owner can occupy the initial arena, so a subsequent direct request must allocate a draft cache with its private trunk. Loaded weights count once for admission. Logical history and explicit holds remain authoritative.
 
-[[how/does/the/scheduler/restore/portable/inference/snapshots.md]] owns exact-prefix restoration. [[how/does/the/scheduler/snapshot/idle/agents/and/interrupted/generation.md]] owns idle capture and reclamation. Earlier `native-release-idle-prefix-replay/check_idle_rewind.py` qualified 811 retained and 33 prefilled tokens with 64 matching outputs across replacement. That result applies to the earlier bundle.
+[[how/does/the/scheduler/restore/portable/inference/snapshots.md]] owns exact-prefix restoration. [[how/does/the/scheduler/snapshot/idle/agents/and/interrupted/generation.md]] owns idle capture and reclamation. For Qwen4 memory accounting, compare qwen4_serve DRM resident GTT in /proc/PID/fdinfo with GGUF RSS in smaps. File mappings overlap page cache. The 262144-token bridge reports 6777044992 bytes per resident state through /control info. Avoid adding this estimate to measured GPU residency.
 
 Proof:
 
