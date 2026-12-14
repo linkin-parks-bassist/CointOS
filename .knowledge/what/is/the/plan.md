@@ -1,7 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-14T07:31:12+00:00"
+revised_at: "2026-12-14T07:50:09+00:00"
 ---
+
+Trace first-step stalls and repeated setup per [[how/to/measure/local/ephemeral/inference/overhead.md]]. Reconcile dashboard waiting counts with dispatch.
+
+Cover inference-keyed metrics and chunk events in expiry before removing their instance mapping.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 
