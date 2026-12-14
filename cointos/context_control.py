@@ -130,11 +130,13 @@ async def notify(service, record, api, *, busy=True):
             'ratio': record['ratio'], 'flush_request': record['notice']['id']}
 
 
-def request(service, identity_id, owner, handoff, operation):
+def request(service, identity_id, owner, handoff, operation=None):
     if not isinstance(handoff, str) or not handoff.strip():
         raise ValueError('refresh_context requires a nonempty handoff')
-    if not isinstance(operation, str) or not operation.strip():
-        raise ValueError('refresh_context requires a nonempty id')
+    if operation is None or (isinstance(operation, str) and not operation.strip()):
+        operation = 'refresh_' + dbs.digest([owner, handoff])[:16]
+    elif not isinstance(operation, str):
+        raise ValueError('refresh_context id must be a string when provided')
     with dbs.transaction(service['root']) as db:
         identity = dbs.require(db, 'identities', identity_id)
         if identity['state'] != 'active' or identity['instance'] != owner:

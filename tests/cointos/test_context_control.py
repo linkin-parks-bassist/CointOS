@@ -257,6 +257,12 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(receipt, await service.tool(self.svc, actor, 'refresh_context', {'id': 'handoff', 'handoff': 'GENERATED_PRIVATE_STATE'}))
             with self.assertRaisesRegex(ValueError, 'different context refresh'):
                 await service.tool(self.svc, actor, 'refresh_context', {'id': 'handoff', 'handoff': 'changed'})
+            # Omitting id auto-generates a deterministic idempotency key on a fresh execution.
+            self.setUp()
+            auto1 = await service.tool(self.svc, actor, 'refresh_context', {'handoff': 'Resume from plan.'})
+            auto2 = await service.tool(self.svc, actor, 'refresh_context', {'handoff': 'Resume from plan.'})
+            self.assertEqual(auto1, auto2)
+            self.assertTrue(auto1['id'].startswith('refresh_'))
         with self.assertRaisesRegex(ValueError, 'only the active'):
             control.request(self.svc, 'coin', 'foreign', 'text', 'handoff')
 
