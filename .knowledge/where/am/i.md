@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-10T23:58:49+00:00"
+revised_at: "2026-12-14T13:29:06+00:00"
 ---
 
 **For TTS, pronounce CointOS “Coin toss.”**
+
+**Telegram reply tracking:** Only `reply({"message_ids":[...], "text":"..."})` marks received Telegram messages handled (`send_message` alone does not; unhandled messages escalate after 10 min). Pass `text: ""` (or omit `text`) to mark handled silently without sending to Telegram. See [[how/do/agents/handle/received/telegram/messages/and/reply/tracking.md]].
 
 ![[how/do/agents/request/environment/improvements.md]]
 
