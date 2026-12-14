@@ -200,6 +200,15 @@ def matches(subscription, event):
             and all(field(event, path) == expected for path, expected in subscription.get('equals', {}).items()))
 
 
+def _is_model_facing_subscription(subscription):
+    return (
+        bool(subscription.get('target'))
+        and not subscription.get('sink')
+        and not subscription.get('condition')
+        and subscription.get('action') not in ('spawn', 'respawn')
+    )
+
+
 class PublicationConflict(ValueError):
     """The operation already belongs to a different immutable publication."""
 
@@ -244,34 +253,55 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
         dbs.get(db, 'ephemera', stream[len('agent.lifecycle.'):])
         if stream.startswith('agent.lifecycle.') else None
     )
+    matched_non_model = []
+    matched_model_by_recipient = {}
     for subscription in dbs.active_subscriptions_for_stream(db, stream) if dispatch else []:
-        if matches(subscription, event):
-            if lifecycle_origin_job is not None:
-                sub_target = subscription.get('target')
-                expected_parent = lifecycle_origin_job.get('parent')
-                expected_parent_job = lifecycle_origin_job.get('parent_job')
-                if expected_parent and sub_target and not sub_target.startswith('sink:') and sub_target != expected_parent:
-                    continue
-                if expected_parent == '__interactive__' and expected_parent_job and subscription.get('execution') != expected_parent_job:
-                    continue
-            if subscription.get('target') == '__interactive__':
-                sub_exec = dbs.get(db, 'ephemera', subscription['execution']) if subscription.get('execution') else None
-                if not sub_exec or sub_exec.get('driver') == 'external':
-                    continue
-            if allowed_provs is not None and subscription.get('target'):
-                disclosure.require_route(db,event,subscription['target'],subscription.get('execution'))
-            delivery = dbs.digest([subscription['id'], event['id']])
-            # Acknowledgement is opt-in per subscription. Sink and spawn
-            # subscriptions complete through their own receipts, so they never
-            # enter the replayable unacked queue.
-            ack_required = int(bool(subscription.get('require_ack')) and not subscription.get('sink')
-                               and not subscription.get('condition')
-                               and subscription.get('action') not in ('spawn','respawn'))
-            db.execute('INSERT OR IGNORE INTO deliveries VALUES(?,?,?,?,?,?,?)',
-                       (delivery, event['id'], subscription.get('target', 'sink:' + subscription.get('sink', '')), subscription['id'], 'pending', None, None))
-            if ack_required:
-                db.execute('INSERT OR IGNORE INTO delivery_acks(delivery,ack_required) VALUES(?,1)', (delivery,))
-            telegram_replies.track_delivery(db, event, subscription)
+        if not matches(subscription, event):
+            continue
+        if lifecycle_origin_job is not None:
+            sub_target = subscription.get('target')
+            expected_parent = lifecycle_origin_job.get('parent')
+            expected_parent_job = lifecycle_origin_job.get('parent_job')
+            if expected_parent and sub_target and not sub_target.startswith('sink:') and sub_target != expected_parent:
+                continue
+            if expected_parent == '__interactive__' and expected_parent_job and subscription.get('execution') != expected_parent_job:
+                continue
+        if subscription.get('target') == '__interactive__':
+            sub_exec = dbs.get(db, 'ephemera', subscription['execution']) if subscription.get('execution') else None
+            if not sub_exec or sub_exec.get('driver') == 'external':
+                continue
+        if allowed_provs is not None and subscription.get('target'):
+            disclosure.require_route(db,event,subscription['target'],subscription.get('execution'))
+        if _is_model_facing_subscription(subscription):
+            recipient_key = (subscription['target'], subscription.get('execution'))
+            matched_model_by_recipient.setdefault(recipient_key, []).append(subscription)
+        else:
+            matched_non_model.append(subscription)
+    selected_subscriptions = list(matched_non_model)
+    for group in matched_model_by_recipient.values():
+        acked = [sub for sub in group if sub.get('require_ack')]
+        if acked:
+            selected_subscriptions.extend(sorted(acked, key=lambda sub: sub['id']))
+        else:
+            chosen = min(
+                group,
+                key=lambda sub: (
+                    not bool(sub.get('revive_on_delivery')),
+                    sub['id'],
+                ),
+            )
+            selected_subscriptions.append(chosen)
+    for subscription in selected_subscriptions:
+        delivery = dbs.digest([subscription['id'], event['id']])
+        # Acknowledgement is opt-in per subscription. Sink and spawn
+        # subscriptions complete through their own receipts, so they never
+        # enter the replayable unacked queue.
+        ack_required = int(bool(subscription.get('require_ack')) and _is_model_facing_subscription(subscription))
+        db.execute('INSERT OR IGNORE INTO deliveries VALUES(?,?,?,?,?,?,?)',
+                   (delivery, event['id'], subscription.get('target', 'sink:' + subscription.get('sink', '')), subscription['id'], 'pending', None, None))
+        if ack_required:
+            db.execute('INSERT OR IGNORE INTO delivery_acks(delivery,ack_required) VALUES(?,1)', (delivery,))
+        telegram_replies.track_delivery(db, event, subscription)
     return event
 
 
