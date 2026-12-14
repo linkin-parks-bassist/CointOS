@@ -13,7 +13,7 @@ import hashlib
 import shutil
 import uuid
 import time
-from . import chat, store, throughput
+from . import chat, reasoning, store, throughput
 
 
 def call(config, op, *, on_frame=None, **body):
@@ -336,6 +336,11 @@ def step(config, ident, body, state, *, on_chunk=None):
         conversation = {key: body[key] for key in ('messages', 'tools') if key in body}
         template={**config.get('template',{}),**body.get('chat_template_kwargs',{})}
         if body.get('reasoning_effort') is not None:template['reasoning_effort']=body['reasoning_effort']
+        defaults = {}
+        if config.get('model', '').lower().split('/')[-1].startswith('qwen4-35b-a3b'):
+            template, cap, defaults = reasoning.qwen4_options(body, template)
+            if cap is not None:
+                conversation['reasoning_budget'] = cap
         if template:conversation['template']=template
         prepared = chat.prepare(conversation)
         rendered = call(config, 'render', **prepared)
@@ -384,6 +389,22 @@ def step(config, ident, body, state, *, on_chunk=None):
                  'reader': chat.reader(conversation, rendered['prompt'], tokenize), 'started': int(time.time()),
                  'prompt_guard':max(0,len(rendered['tokens'])-32) if info.get('prompt_guard') else 0,
                  'decode_seconds':0,'prefill_seconds':0,'prefill_tokens':0}
+        if defaults:
+            state['sampling_defaults'] = defaults
+    # The closing token must enter native KV through ordinary verified prefill.
+    # Limit each decode call so no MTP batch can cross the reasoning boundary.
+    reader = state['reader']
+    budget = reader.get('reasoning_budget')
+    decode_limit = config.get('chunk_tokens', 32)
+    if budget is not None and reader['think_end'] not in state['generated']:
+        output, _ = _resolve_output_limit(body, config)
+        available = min(budget - reader.get('reasoning_used', 0), output * 3 // 4)
+        left = available - len(state['generated'])
+        if left <= 0:
+            state['generated'].append(reader['think_end'])
+            state.pop('decoded_text', None)  # Re-decode the forced boundary before live deltas.
+        else:
+            decode_limit = min(decode_limit, left)
     tokens = state['prompt'] + state['generated']
     native_owner = owner(config, ident)
     selected = {'tokens':tokens} if config.get('prefix_selection') else {}
@@ -457,6 +478,7 @@ def step(config, ident, body, state, *, on_chunk=None):
         result = {'tokens': [], 'done': True}
     else:
         sampling, norm_adjustments = normalize_sampling(body)
+        sampling = {**state.get('sampling_defaults', {}), **sampling}
         for adj in norm_adjustments:
             if adj['setting'] not in reported:
                 reported.add(adj['setting'])
@@ -517,7 +539,7 @@ def step(config, ident, body, state, *, on_chunk=None):
             try:
                 throughput.phase('decode')
                 result = call(config, 'think', on_frame=live_on_frame, lane=lane, tokens=tokens, held=len(held),
-                    max_new=min(config.get('chunk_tokens', 32), remaining),
+                    max_new=min(decode_limit, remaining),
                     sampling=sampling,
                     max_input_tokens=config.get('read_chunk_tokens', 1024), stream=True)
                 break
@@ -547,7 +569,7 @@ def step(config, ident, body, state, *, on_chunk=None):
         if reported:
             state['adjustments_reported'] = sorted(reported)
         new = verify(result.get('tokens'))
-        if len(new) > min(config.get('chunk_tokens', 32), remaining):
+        if len(new) > min(decode_limit, remaining):
             raise RuntimeError('native step exceeded its requested token boundary')
         if result.get('held') != len(tokens) + len(new) or (not new and not result.get('done')):
             raise RuntimeError('native step receipt does not establish retained state')
@@ -560,8 +582,13 @@ def step(config, ident, body, state, *, on_chunk=None):
     state['decoded_text'] = text
     loop_stopped = False
     if not done and _repetition_loop_detected(state['generated'], text):
-        done = True
-        loop_stopped = True
+        if budget is not None and reader['think_end'] not in state['generated']:
+            # Spend the remaining output allowance on a response, even if the
+            # reasoning loop starts before its nominal budget runs out.
+            reader['reasoning_budget'] = 0
+        else:
+            done = True
+            loop_stopped = True
     parsed = chat.read(state['reader'], text, done)
     delta = {}
     for source, target in [('content', 'content'), ('reasoning', 'reasoning_content')]:

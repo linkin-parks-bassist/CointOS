@@ -109,3 +109,26 @@ def is_incomplete_response(choice: dict | None, finish_reason: str | None = None
         return False
 
     return True
+
+
+def qwen4_options(body, template):
+    """Resolve Qwen4-35B-A3B template, thinking budget and sampler together."""
+    meta = body.get('reasoning')
+    meta = meta if isinstance(meta, dict) else {}
+    level = body.get('reasoning_effort') or meta.get('effort') or template.get('reasoning_effort') or 'low'
+    level = str(level).strip().lower()
+    if body.get('enable_thinking', template.get('enable_thinking')) is False:
+        level = 'off'
+    if level not in ('low', 'high', 'xhigh', 'off'):
+        print(f'Qwen4: unknown effort {level!r}, using low', file=sys.stderr)
+        level = 'low'
+    thinking = level != 'off'
+    template = dict(template, reasoning_effort=level, enable_thinking=thinking)
+    cap = None
+    if thinking:
+        explicit = body.get('reasoning_max_tokens', meta.get('max_tokens'))
+        cap = resolve_cap(explicit) or EFFORT_CAPS[level]
+    defaults = dict(temperature=1.0 if thinking else 0.7, top_p=0.95 if thinking else 0.8,
+                    top_k=20, min_p=0.0, presence_penalty=0.0 if thinking else 1.5,
+                    repeat_penalty=1.0)
+    return template, cap, defaults
