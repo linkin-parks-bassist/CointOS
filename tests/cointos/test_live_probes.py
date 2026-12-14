@@ -1,0 +1,165 @@
+"""Tests for read-only live runtime verification probes."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+
+from cointos import live_probes, storage as dbs
+
+
+class _StubHTTP:
+    def __init__(self, routes: dict[str, tuple[int, dict]]):
+        self.routes = routes
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, payload = parent.routes.get(self.path, (404, {'error': 'not found'}))
+                body = json.dumps(payload).encode('utf-8')
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        self.server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self) -> str:
+        host, port = self.server.server_address
+        return f'http://{host}:{port}'
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class LiveProbesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='live-probes-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = dbs.initialize(Path(self.tmp.name) / 'state')
+        self.db_path = self.root / 'events.sqlite3'
+
+    def test_healthy_stack_and_db_invariants_pass(self):
+        now = time.time()
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alpha', {'id': 'alpha', 'state': 'active'})
+            dbs.put(db, 'identities', 'paused_id', {'id': 'paused_id', 'state': 'paused'})
+            dbs.put(db, 'identities', 'gone', {'id': 'gone', 'state': 'deleted'})
+            dbs.put(db, 'subscriptions', 'messages.alpha', {
+                'id': 'messages.alpha', 'stream': 'agent.messages', 'target': 'alpha', 'enabled': True,
+            })
+            # Held delivery for paused identity is tolerated.
+            db.execute(
+                "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+                ('evt_held', 'agent.messages', 'message.sent', '{}', 'sys', now - 3600, None, 'op-held', 'fp-held'),
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('d_held', 'evt_held', 'paused_id', 'messages.paused_id', 'pending', None, 'identity is inactive; delivery retained'),
+            )
+
+        inf = _StubHTTP({'/v1/models': (200, {'object': 'list', 'data': [{'id': 'generated-model'}]})})
+        self.addCleanup(inf.close)
+        sched = _StubHTTP({
+            '/health': (200, {'ok': True}),
+            '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/backends': (200, {'local': {'location': 'local', 'url': inf.url, 'available': True}}),
+        })
+        self.addCleanup(sched.close)
+        ctrl = _StubHTTP({
+            '/health': (200, {'ok': True}),
+            '/dashboard/data': (200, {
+                'now': now,
+                'counts': {'sources': {'total': 5, 'enabled': 3, 'healthy': 5, 'unhealthy': 0}},
+                'health': {'last_probe_at': now - 10.0},
+            }),
+        })
+        self.addCleanup(ctrl.close)
+
+        results = live_probes.run_probes({
+            'profile': 'test',
+            'controller_url': ctrl.url,
+            'controller_token': 'tok',
+            'scheduler_url': sched.url,
+            'scheduler_token': 'tok',
+            'db_path': self.db_path,
+            'default_local_backend': 'local',
+        })
+        self.assertTrue(all(r.ok for r in results), [(r.name, r.ok, r.detail) for r in results])
+        names = {r.name for r in results}
+        self.assertIn('inference.local', names)
+        self.assertIn('db.single_model_subscription_per_stream', names)
+        self.assertIn('db.no_deleted_identity_active_traces', names)
+        self.assertIn('db.no_stuck_active_deliveries', names)
+
+    def test_db_invariants_catch_duplicates_orphans_and_stuck_deliveries(self):
+        now = time.time()
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alpha', {'id': 'alpha', 'state': 'active'})
+            dbs.put(db, 'identities', 'gone', {'id': 'gone', 'state': 'deleted'})
+            # Duplicate model-facing subscriptions on same stream for alpha.
+            dbs.put(db, 'subscriptions', 'sub.1', {'id': 'sub.1', 'stream': 'work', 'target': 'alpha'})
+            dbs.put(db, 'subscriptions', 'sub.2', {'id': 'sub.2', 'stream': 'work', 'target': 'alpha'})
+            # Orphaned enabled subscription and source for deleted identity.
+            dbs.put(db, 'subscriptions', 'messages.gone', {'id': 'messages.gone', 'stream': 'agent.messages', 'target': 'gone'})
+            dbs.put(db, 'sources', 'schedule.gone.daily', {'id': 'schedule.gone.daily', 'owner': 'gone', 'enabled': True})
+            # Stuck pending delivery for active identity.
+            db.execute(
+                "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+                ('evt_old', 'work', 'tick', '{}', 'sys', now - 600, None, 'op-old', 'fp-old'),
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('d_stuck', 'evt_old', 'alpha', 'sub.1', 'pending', None, 'connection refused'),
+            )
+
+        by_name = {r.name: r for r in live_probes.probe_db_invariants(self.db_path, max_pending_age_seconds=60.0)}
+        self.assertFalse(by_name['db.single_model_subscription_per_stream'].ok)
+        self.assertFalse(by_name['db.no_deleted_identity_active_traces'].ok)
+        self.assertFalse(by_name['db.no_stuck_active_deliveries'].ok)
+
+    def test_stale_sidecar_and_unhealthy_source_fail_probes(self):
+        now = time.time()
+        sched = _StubHTTP({
+            '/health': (200, {'ok': True}),
+            '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/backends': (200, {'hosted': {'location': 'hosted'}}),
+        })
+        self.addCleanup(sched.close)
+        ctrl = _StubHTTP({
+            '/health': (200, {'ok': True}),
+            '/dashboard/data': (200, {
+                'now': now,
+                'counts': {'sources': {'total': 5, 'enabled': 3, 'healthy': 4, 'unhealthy': 1}},
+                'health': {'last_probe_at': now - 900.0},
+            }),
+        })
+        self.addCleanup(ctrl.close)
+
+        by_name = {
+            r.name: r
+            for r in live_probes.run_probes({
+                'profile': 'test',
+                'controller_url': ctrl.url,
+                'scheduler_url': sched.url,
+                'db_path': self.db_path,
+            })
+        }
+        self.assertFalse(by_name['controller.sources_healthy'].ok)
+        self.assertFalse(by_name['sidecar.probe_fresh'].ok)
+
+
+if __name__ == '__main__':
+    unittest.main()

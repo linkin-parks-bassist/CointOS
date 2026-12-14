@@ -1,0 +1,287 @@
+"""Read-only, metadata-only live runtime verification probes for CointOS."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, asdict
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+@dataclass
+class ProbeResult:
+    name: str
+    ok: bool
+    detail: str
+
+
+def _http_json(url: str, *, token: str | None = None, timeout: float = 5.0):
+    headers = {'Authorization': f'Bearer {token}'} if token else {}
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, json.loads(resp.read().decode('utf-8'))
+
+
+def load_profile_endpoints(profile: str = 'cointel', config_path: Path | None = None) -> dict:
+    """Resolve controller, scheduler, and read-only SQLite paths for a CointOS profile."""
+    cfg_file = config_path or (Path.home() / '.config' / 'cointos' / f'{profile}.json')
+    cfg = json.loads(cfg_file.read_text(encoding='utf-8')) if cfg_file.is_file() else {}
+    host = cfg.get('host', '127.0.0.1')
+    port = cfg.get('port', 4222)
+    controller_url = f'http://{host}:{port}'
+    state_root = Path(cfg['root']).expanduser() if cfg.get('root') else (Path.home() / '.local' / 'state' / 'cointos' / profile)
+    controller_token_file = Path(cfg['token_file']).expanduser() if cfg.get('token_file') else (state_root / 'token')
+    controller_token = controller_token_file.read_text(encoding='utf-8').strip() if controller_token_file.is_file() else (cfg.get('token') or None)
+
+    scheduler_url = str(cfg.get('scheduler_url') or 'http://127.0.0.1:4212').rstrip('/')
+    scheduler_token_file = (
+        Path(cfg['scheduler_token_file']).expanduser()
+        if cfg.get('scheduler_token_file')
+        else (Path.home() / '.local' / 'state' / 'cointos-scheduler' / profile / 'token')
+    )
+    scheduler_token = scheduler_token_file.read_text(encoding='utf-8').strip() if scheduler_token_file.is_file() else None
+    db_path = state_root / 'events.sqlite3'
+    return {
+        'profile': profile,
+        'controller_url': controller_url.rstrip('/'),
+        'controller_token': controller_token,
+        'scheduler_url': scheduler_url,
+        'scheduler_token': scheduler_token,
+        'db_path': db_path,
+        'default_local_backend': cfg.get('default_local_backend') or 'local',
+    }
+
+
+def _is_model_facing(sub: dict) -> bool:
+    return (
+        bool(sub.get('target'))
+        and not sub.get('sink')
+        and not sub.get('condition')
+        and sub.get('action') not in ('spawn', 'respawn')
+    )
+
+
+def probe_db_invariants(db_path: Path, *, max_pending_age_seconds: float = 120.0) -> list[ProbeResult]:
+    """Check metadata-only SQLite invariants without reading private message bodies."""
+    results: list[ProbeResult] = []
+    if not db_path.is_file():
+        return [ProbeResult('db.present', False, f'missing events database: {db_path}')]
+
+    conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+    try:
+        identities = {
+            row[0]: json.loads(row[1])
+            for row in conn.execute("SELECT id, body FROM objects WHERE kind='identities'")
+        }
+        subs = [json.loads(row[0]) for row in conn.execute("SELECT body FROM objects WHERE kind='subscriptions'")]
+        sources = [json.loads(row[0]) for row in conn.execute("SELECT body FROM objects WHERE kind='sources'")]
+
+        # 1. No duplicate enabled model-facing subscriptions per (target, stream) for persistent identities.
+        by_key: dict[tuple[str, str], list[str]] = {}
+        for sub in subs:
+            if not sub.get('enabled', True) or sub.get('execution') or not _is_model_facing(sub):
+                continue
+            by_key.setdefault((str(sub['target']), str(sub.get('stream', ''))), []).append(str(sub.get('id', '')))
+        dups = {k: sorted(v) for k, v in by_key.items() if len(v) > 1}
+        results.append(ProbeResult(
+            'db.single_model_subscription_per_stream',
+            not dups,
+            '0 duplicate persistent model-facing subscriptions' if not dups else f'duplicates: {dups}',
+        ))
+
+        # 2. No active operational traces (enabled subscriptions or enabled owned sources) for deleted identities.
+        deleted_ids = {iid for iid, rec in identities.items() if rec.get('state') == 'deleted'}
+        orphan_subs = [
+            sub['id'] for sub in subs
+            if sub.get('enabled', True) and sub.get('target') in deleted_ids
+        ]
+        orphan_sources = [
+            src['id'] for src in sources
+            if src.get('enabled', True) and (
+                src.get('owner') in deleted_ids
+                or any(str(src.get('id', '')).startswith(f'schedule.{iid}.') for iid in deleted_ids)
+            )
+        ]
+        results.append(ProbeResult(
+            'db.no_deleted_identity_active_traces',
+            not orphan_subs and not orphan_sources,
+            '0 orphaned traces for deleted identities'
+            if not orphan_subs and not orphan_sources
+            else f'orphan_subs={orphan_subs}, orphan_sources={orphan_sources}',
+        ))
+
+        # 3. No stuck pending/admitting deliveries for active (non-held) persistent identities.
+        active_ids = {iid for iid, rec in identities.items() if rec.get('state') == 'active'}
+        now = time.time()
+        stuck: list[tuple[str, str, str | None]] = []
+        for did, eid, target, status, error in conn.execute(
+            "SELECT id, event, target, status, error FROM deliveries WHERE status IN ('pending', 'admitting')"
+        ):
+            if target not in active_ids:
+                continue
+            ev_row = conn.execute("SELECT at FROM events WHERE id=?", (eid,)).fetchone()
+            age = (now - float(ev_row[0])) if ev_row and ev_row[0] is not None else max_pending_age_seconds + 1.0
+            if age >= max_pending_age_seconds:
+                stuck.append((did[:12], target, error))
+        results.append(ProbeResult(
+            'db.no_stuck_active_deliveries',
+            not stuck,
+            f'0 stuck active deliveries (>{int(max_pending_age_seconds)}s)' if not stuck else f'stuck={stuck}',
+        ))
+    finally:
+        conn.close()
+    return results
+
+
+def run_probes(
+    endpoints: dict,
+    *,
+    timeout: float = 5.0,
+    max_sidecar_age_seconds: float = 300.0,
+    max_pending_age_seconds: float = 120.0,
+) -> list[ProbeResult]:
+    """Run all live HTTP and read-only DB probes and return structured results."""
+    results: list[ProbeResult] = []
+    ctrl_url = endpoints['controller_url']
+    ctrl_tok = endpoints.get('controller_token')
+    sched_url = endpoints['scheduler_url']
+    sched_tok = endpoints.get('scheduler_token')
+
+    # 1. Controller /health
+    try:
+        status, body = _http_json(f'{ctrl_url}/health', timeout=timeout)
+        ok = status == 200 and bool(body.get('ok'))
+        results.append(ProbeResult('controller.health', ok, f'HTTP {status} ok={body.get("ok")}'))
+    except Exception as exc:
+        results.append(ProbeResult('controller.health', False, str(exc)))
+
+    # 2. Controller /dashboard/data (sources + health sidecar freshness)
+    try:
+        status, snap = _http_json(f'{ctrl_url}/dashboard/data', token=ctrl_tok, timeout=timeout)
+        counts = snap.get('counts') or {}
+        src = counts.get('sources') or {}
+        unhealthy = int(src.get('unhealthy', 0))
+        results.append(ProbeResult(
+            'controller.sources_healthy',
+            status == 200 and unhealthy == 0,
+            f'healthy={src.get("healthy")}/{src.get("total")} unhealthy={unhealthy}',
+        ))
+        health = snap.get('health') or {}
+        last_probe = health.get('last_probe_at')
+        now = float(snap.get('now') or time.time())
+        if isinstance(last_probe, (int, float)):
+            age = max(0.0, now - float(last_probe))
+            results.append(ProbeResult(
+                'sidecar.probe_fresh',
+                age <= max_sidecar_age_seconds,
+                f'last_probe_age={age:.1f}s (limit {int(max_sidecar_age_seconds)}s)',
+            ))
+        else:
+            results.append(ProbeResult('sidecar.probe_fresh', False, 'no last_probe_at reported'))
+    except Exception as exc:
+        results.append(ProbeResult('controller.dashboard_data', False, str(exc)))
+
+    # 3. Scheduler /health and /capabilities
+    try:
+        status, body = _http_json(f'{sched_url}/health', token=sched_tok, timeout=timeout)
+        ok = status == 200 and bool(body.get('ok', True))
+        results.append(ProbeResult('scheduler.health', ok, f'HTTP {status}'))
+    except Exception as exc:
+        results.append(ProbeResult('scheduler.health', False, str(exc)))
+
+    try:
+        status, caps = _http_json(f'{sched_url}/capabilities', token=sched_tok, timeout=timeout)
+        proto = int(caps.get('execution_protocol', 0))
+        modes = set(caps.get('input_modes') or ())
+        ok = status == 200 and proto >= 2 and {'inject', 'queue'} <= modes
+        results.append(ProbeResult('scheduler.capabilities', ok, f'protocol={proto} modes={sorted(modes)}'))
+    except Exception as exc:
+        results.append(ProbeResult('scheduler.capabilities', False, str(exc)))
+
+    # 4. Scheduler /backends + local inference /v1/models
+    try:
+        status, backends = _http_json(f'{sched_url}/backends', token=sched_tok, timeout=timeout)
+        ok = status == 200 and isinstance(backends, dict) and len(backends) > 0
+        results.append(ProbeResult('scheduler.backends', ok, f'count={len(backends) if isinstance(backends, dict) else 0}'))
+        local_urls: dict[str, str] = {}
+        if isinstance(backends, dict):
+            default_local = endpoints.get('default_local_backend') or 'local'
+            for name, info in backends.items():
+                if not isinstance(info, dict):
+                    continue
+                is_local = info.get('location') == 'local' or info.get('locality') == 'local' or name == default_local
+                url = info.get('url') or info.get('base_url')
+                if is_local and isinstance(url, str) and url and info.get('available', True):
+                    norm = url.rstrip('/')
+                    if norm not in local_urls or name == default_local:
+                        local_urls[norm] = name
+        for url, name in sorted(local_urls.items()):
+            try:
+                m_status, m_body = _http_json(f'{url}/v1/models', timeout=timeout)
+                models = m_body.get('data') if isinstance(m_body, dict) else None
+                ok_m = m_status == 200 and isinstance(models, list) and len(models) > 0
+                results.append(ProbeResult(
+                    f'inference.{name}',
+                    ok_m,
+                    f'HTTP {m_status} models={len(models) if isinstance(models, list) else 0} ({url})',
+                ))
+            except Exception as exc:
+                results.append(ProbeResult(f'inference.{name}', False, f'{url}: {exc}'))
+    except Exception as exc:
+        results.append(ProbeResult('scheduler.backends', False, str(exc)))
+
+    # 5. Read-only SQLite invariants
+    db_path = endpoints.get('db_path')
+    if db_path is not None:
+        results.extend(probe_db_invariants(Path(db_path), max_pending_age_seconds=max_pending_age_seconds))
+
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='Run read-only live runtime verification probes for CointOS.')
+    parser.add_argument('--profile', default='cointel', help='CointOS profile name (default: cointel).')
+    parser.add_argument('--config', type=Path, default=None, help='Explicit path to CointOS profile JSON.')
+    parser.add_argument('--timeout', type=float, default=5.0, help='Per-request HTTP timeout in seconds.')
+    parser.add_argument('--soak', type=float, default=0.0, help='Optional soak duration in seconds.')
+    parser.add_argument('--interval', type=float, default=15.0, help='Soak polling interval in seconds.')
+    parser.add_argument('--json', action='store_true', dest='as_json', help='Emit structured JSON output.')
+    args = parser.parse_args(argv)
+
+    endpoints = load_profile_endpoints(args.profile, args.config)
+    deadline = time.monotonic() + max(0.0, args.soak)
+    passes = 0
+    all_ok = True
+    last_results: list[ProbeResult] = []
+    while True:
+        passes += 1
+        last_results = run_probes(endpoints, timeout=args.timeout)
+        if not all(item.ok for item in last_results):
+            all_ok = False
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(args.interval, remaining))
+
+    if args.as_json:
+        print(json.dumps({
+            'ok': all_ok,
+            'passes': passes,
+            'profile': endpoints['profile'],
+            'results': [asdict(item) for item in last_results],
+        }, indent=2))
+    else:
+        for item in last_results:
+            marker = 'PASS' if item.ok else 'FAIL'
+            print(f'[{marker}] {item.name}: {item.detail}')
+        print(f'Summary: {"OK" if all_ok else "FAILED"} ({sum(i.ok for i in last_results)}/{len(last_results)} passed, {passes} pass(es))')
+    return 0 if all_ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
