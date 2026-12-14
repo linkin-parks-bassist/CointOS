@@ -184,3 +184,21 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_raw_readings_are_independent_of_phase_and_smoothed_rates():
+    clock = Clock()
+    meter = throughput.Meter(3.0, clock=clock)
+    meter.set_phase('probe', 'prefill')
+    for _ in range(20):
+        clock.now += 0.125
+        meter.record_prefill('probe', 32, seconds=0.125)
+    meter.set_phase('probe', None)
+    assert not meter.state()['prefilling']
+    assert meter.state()['prefill_reading'] == 256
+    assert abs(meter.rates()['prefill_tps'] - 256) < 0.001
+    meter.set_phase('probe', 'decode')
+    clock.now += 0.125
+    meter.record('probe', 6)
+    assert meter.state()['decode_reading'] == 48
+    assert not meter.state()['prefilling']

@@ -212,14 +212,16 @@ class LiveTelemetryTests(unittest.TestCase):
 def test_dashboard_curves_hold_between_samples_and_settle_while_hidden():
     import subprocess
     html = dashboard.page()
-    source = html[html.index('  const STEP ='):html.index('  function fmtPfProgress')]
+    source = html[html.index('  const SMOOTH ='):html.index('  function fmtPfProgress')]
     source += html[html.index('  function ingestChannel'):html.index('  function ingest(d)')]
     script = '''const WINDOW_SECONDS=120, isNum=Number.isFinite;
     const assert=require('node:assert/strict');
     ''' + source + '''
     for (const ch of [live.decode,live.prefill]) {
         ingestChannel(ch,{a:{at:1,tps:80}},80,true,1);
+        advanceChannel(ch,1);
         advanceChannel(ch,9);
+        assert(Math.abs(ch.ema - 80*(1-Math.exp(-8/SMOOTH))) < 1e-8);
         assert(ch.ema > 79 && ch.ema <= 80);
         ingestChannel(ch,{a:{at:1,tps:0}},0,true,11);
         advanceChannel(ch,15);
@@ -228,10 +230,18 @@ def test_dashboard_curves_hold_between_samples_and_settle_while_hidden():
         advanceChannel(ch,16);
         assert(ch.ema > 0 && ch.ema < 79);
         const line={setAttribute(k,v){this.path=v}};
+        drawChannelSpark(ch,line,{setAttribute(){}},16.01);
+        const saved=JSON.stringify(ch.history);
+        const tip=ch.history.at(-1);
+        const oldPath=line.path;
+        drawChannelSpark(ch,line,{setAttribute(){}},16.025);
+        assert.equal(JSON.stringify(ch.history.slice(0,-1)),saved);
+        assert.equal(ch.history.at(-2),tip);
+        assert.equal(line.path.split(' L').length,oldPath.split(' L').length+1);
         drawChannelSpark(ch,line,{setAttribute(){}},60);
         assert.equal(ch.ema,0);
         assert.equal(ch.history.find(([t])=>t>=30)[1],0);
         assert.equal(line.path.match(/M/g).length,1);
-        assert(line.path.includes('Q') && !/NaN|Infinity| H| V/.test(line.path));
+        assert(line.path.includes(' L') && !/NaN|Infinity| [QTHV]/.test(line.path));
     }'''
     subprocess.run(['node','-e',script],check=True)

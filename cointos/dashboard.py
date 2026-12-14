@@ -1115,36 +1115,36 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return cell(model, provider || (locality === 'local' ? 'this machine' : ''));
   }
 
-  // Both channels follow the same clock. Only phase transitions set a zero
-  // target. Integrate on events as well as frames so background tabs catch up.
-  const STEP = 0.1, SMOOTH = 1.2;
+  const SMOOTH = 1.2;
   function makeChannel(minScale) {
     return {lanes:{}, ema:0, reading:0, running:false, lastAt:0,
             history:[], cursor:null, lastNonzero:null, scale:minScale, minScale};
   }
   const live = {
-    tau:3, offset:0, resync:true, connected:false, known:false,
+    connected:false, known:false,
     decode:makeChannel(30), prefill:makeChannel(250), prefillProg:{},
   };
   let rateEls = [], pfRateEls = [], rafId = 0, stream = null;
 
   function displayNow() {
-    return Date.now() / 1000 - live.offset;
+    return performance.now() / 1000;
   }
   function advanceChannel(ch, now) {
-    const cutoff = now - WINDOW_SECONDS - 1;
-    if (ch.cursor === null) ch.cursor = now;
-    if (now <= ch.cursor) return;
+    const left = now - WINDOW_SECONDS;
+    if (ch.cursor === null) {
+      ch.cursor = now;
+      ch.history.push([left, 0]);
+    }
+    if (now < ch.cursor) return;
     const x = ch.running ? ch.reading : 0;
     const a = Math.exp(-(now - ch.cursor) / SMOOTH);
     ch.ema = a * ch.ema + (1 - a) * x;
     ch.cursor = now;
     if (!x && ch.ema < 0.05) ch.ema = 0;
     if (ch.ema > 0) ch.lastNonzero = now;
-    // Keep a bounded plotting resolution independent of monitor refresh.
-    if (!ch.history.length || now - ch.history.at(-1)[0] >= STEP)
-      ch.history.push([now, ch.ema]);
-    while (ch.history.length && ch.history[0][0] < cutoff) ch.history.shift();
+    if (now > ch.history.at(-1)[0]) ch.history.push([now, ch.ema]);
+    // Keep the segment crossing the left edge intact.
+    while (ch.history.length > 1 && ch.history[1][0] <= left) ch.history.shift();
   }
   function drawChannelSpark(ch, lineEl, areaEl, now) {
     advanceChannel(ch, now);
@@ -1157,18 +1157,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     ch.scale += (target - ch.scale) * (1 - Math.exp(-dt / 0.7));
     const y = v => h - 70 * v / Math.max(peak, ch.scale);
     const x = t => w * (t-left) / WINDOW_SECONDS;
-    // Quadratic segments through successive midpoints share a tangent.
-    // No overshoot, vertical edges, or breaks between readings.
-    const points = ch.history;
-    let d = 'M0,' + y(points[0]?.[1] ?? 0).toFixed(2);
-    for (let i=0; i+1<points.length; i+=2) {
-      const [t,v] = points[i], [u,z] = points[Math.min(i+2, points.length-1)];
-      if (u < left) continue;
-      const px = Math.max(0,x(t)), qx = Math.max(0,x(u));
-      d += ' Q' + px.toFixed(2) + ',' + y(v).toFixed(2) + ' ' +
-           ((px+qx)/2).toFixed(2) + ',' + y((v+z)/2).toFixed(2);
-    }
-    d += ' T600,' + y(ch.ema).toFixed(2);
+    // Project the same immutable samples at the current scroll and scale.
+    let d = '';
+    for (const [at, v] of ch.history)
+      d += (d ? ' L' : 'M') + x(at).toFixed(3) + ',' + y(v).toFixed(3);
     lineEl.setAttribute('d', d);
     areaEl.setAttribute('d', d + ' L600,76 L0,76 Z');
     return {total:ch.ema,peak};
@@ -1234,8 +1226,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
-  function ingestChannel(ch, rawMap, channelTps, isRunning, now) {
-    advanceChannel(ch, now);
+  function ingestChannel(ch, rawMap, channelTps, isRunning) {
     const lanes = {};
     let at = 0, sum = 0;
     for (const [id,x] of Object.entries(rawMap || {})) {
@@ -1250,8 +1241,14 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     ch.lastAt = Math.max(at,ch.lastAt);
   }
   function ingest(d) {
-    ingestChannel(live.decode, d.instances, d.decode_reading ?? d.decode_tps, d.decoding, d.now);
-    ingestChannel(live.prefill, d.prefill, d.prefill_reading ?? d.prefill_tps, d.prefilling, d.now);
+    // Account for elapsed time under the old input when frames are suspended.
+    if (!rafId || document.hidden) {
+      const now = displayNow();
+      advanceChannel(live.decode, now);
+      advanceChannel(live.prefill, now);
+    }
+    ingestChannel(live.decode, d.instances, d.decode_reading ?? d.decode_tps, d.decoding);
+    ingestChannel(live.prefill, d.prefill, d.prefill_reading ?? d.prefill_tps, d.prefilling);
     const nextProg = {};
     for (const [id, x] of Object.entries(d.prefill || {})) {
       if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {
@@ -1259,16 +1256,14 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       }
     }
     live.prefillProg = nextProg;
-    live.resync = false;
   }
   function openStream() {
     if (stream) return;
     stream = new EventSource('/dashboard/stream');
-    stream.onopen = () => { live.resync = true; };
     function offline() {
-      live.connected = false; live.resync = true; setStreamState();
+      live.connected = false; setStreamState();
       for (const ch of [live.decode,live.prefill]) {
-        advanceChannel(ch,displayNow()); ch.running = false; ch.reading = 0;
+        ch.running = false; ch.reading = 0;
       }
       kick();
     }
@@ -1281,8 +1276,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       let d;
       try { d = JSON.parse(ev.data); } catch (err) { return; }
       if (!d || !isNum(d.tau_seconds) || d.tau_seconds <= 0 || !isNum(d.now)) return;
-      live.offset = Date.now() / 1000 - d.now;
-      live.tau = d.tau_seconds;
       ingest(d);
       live.known = true;
       if (!live.connected) { live.connected = true; setStreamState(); }
@@ -1749,7 +1742,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     updateTimes(nowOf(data));
     rateEls = Array.from(document.querySelectorAll('[data-rate]'));
     pfRateEls = Array.from(document.querySelectorAll('[data-pf-rate]'));
-    drawLive();
     kick();
   }
 

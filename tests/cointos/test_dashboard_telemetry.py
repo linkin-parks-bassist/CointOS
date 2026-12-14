@@ -205,7 +205,7 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         html = dashboard._HTML
         # Extract the live chart JS functions directly from dashboard._HTML so the real code is tested.
         m = re.search(
-            r"(const TAU_ACTIVE = [\s\S]*?function ingest\(d\) \{[\s\S]*?\n  \})",
+            r"(const SMOOTH = [\s\S]*?function ingest\(d\) \{[\s\S]*?\n  \})",
             html,
         )
         self.assertIsNotNone(m, 'could not locate chart functions in dashboard._HTML')
@@ -226,10 +226,12 @@ function makeSvgEl() {{
 const lineEl = makeSvgEl();
 const areaEl = makeSvgEl();
 
+rafId = 1;
 // 1. While decoding=true, feed sparse real samples at 80.0 tok/s across multi-second gaps.
 ingest({{ now: 1000.0, decoding: true, prefilling: false, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1000.0 }} }} }});
 ingest({{ now: 1001.0, decoding: true, prefilling: false, decode_tps: 80.0, prefill_tps: 0, instances: {{ a: {{ tps: 80.0, at: 1001.0 }} }} }});
 
+drawChannelSpark(live.decode, lineEl, areaEl, 990);
 const tipYs = [];
 for (const t of [1001.0, 1001.25, 1001.5, 1002.0, 1002.75, 1003.4]) {{
   drawChannelSpark(live.decode, lineEl, areaEl, t);
@@ -246,9 +248,9 @@ console.log(JSON.stringify({{ tipYs, idleEma: live.decode.ema }}));
 """
         proc = subprocess.run([node, '-e', harness], capture_output=True, text=True, check=True)
         out = json.loads(proc.stdout)
-        # While decoding=true, ema must stay at 80.0 and tip Y must NEVER dip toward 76 (zero)!
+        # With sparse input the tip continues converging to the held reading.
         for sample in out['tipYs']:
-            self.assertAlmostEqual(sample['ema'], 80.0, places=3)
+            self.assertAlmostEqual(sample['ema'], 80.0, delta=0.02)
             self.assertLess(sample['lastY'], 25.0)
         # Once decoding=false arrives, ema smoothly decays to 0.0!
         self.assertLess(out['idleEma'], 0.1)
