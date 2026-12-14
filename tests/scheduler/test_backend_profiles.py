@@ -24,6 +24,7 @@ def test_matching_and_overrides_are_scoped(tmp_path):
     assert backend_profiles.preview(path)['slice_seconds'] == 5
     backend_profiles.resolve(cfg)
     assert all(b['resident_injection'] for b in cfg['backends'].values())
+    assert all('prefill_progress_tokens' not in b for b in cfg['backends'].values())
     switched = config()
     for route in switched['backends'].values():
         route.update(switched['backend_profiles']['qfn-halogen']['match'])
