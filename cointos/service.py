@@ -3599,10 +3599,17 @@ def _cleanup_deleted_identity(service, db, identity):
             db.execute("DELETE FROM objects WHERE kind='stations' AND id=?", (ident,))
             removed['stations'].append(ident)
 
-    # 6. Remove the managed identity directory under root/identities/<id> (never an external path).
+    # 6. Remove the managed identity directory under root/identities/<id> (never an external path)
+    #    unless a live identity still resolves to that same folder through its own binding.
     identities_root = (service['root'] / 'identities').resolve()
     managed_dir = (identities_root / ident).resolve()
-    if managed_dir.parent == identities_root and managed_dir.exists():
+    shared = any(
+        row.get('id') != ident
+        and row.get('state') != 'deleted'
+        and event_context.identity_directory(service['root'], row) == managed_dir
+        for row in dbs.objects(db, 'identities')
+    )
+    if not shared and managed_dir.parent == identities_root and managed_dir.exists():
         shutil.rmtree(managed_dir)
         removed['directory_removed'] = str(managed_dir)
 

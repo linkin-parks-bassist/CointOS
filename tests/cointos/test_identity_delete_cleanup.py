@@ -149,6 +149,22 @@ class IdentityDeleteCleanupTests(unittest.IsolatedAsyncioTestCase):
         with contextlib.closing(dbs.connect(self.root)) as db:
             self.assertIsNotNone(dbs.get(db, 'stations', 'ghost'))
 
+    async def test_delete_preserves_managed_directory_a_live_identity_still_owns(self):
+        _, ident_dir = self._seed_full_identity('ghost')
+        successor, _ = self._seed_full_identity('keeper')
+        successor['personal_directory'] = str(ident_dir)
+        successor['definition']['personal_directory'] = str(ident_dir)
+        successor['private_tree'] = str(ident_dir / '.knowledge')
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'keeper', successor)
+
+        res = await service.control_identity(self.state, 'ghost', 'delete', 'op-del-shared-dir')
+        self.assertIsNone(res['cleanup']['directory_removed'])
+        self.assertTrue(ident_dir.is_dir())
+        self.assertTrue((ident_dir / 'agent.json').is_file())
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            self.assertEqual(dbs.require(db, 'identities', 'keeper')['state'], 'active')
+
 
 if __name__ == '__main__':
     unittest.main()
