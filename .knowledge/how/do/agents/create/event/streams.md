@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-03T01:49:24+00:00"
+revised_at: "2026-12-14T07:05:10+00:00"
 ---
 
 Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `create_stream`, `configure_source`, `list_sources` and `remove_source` through CointOS MCP. Stream creation alone starts no producer or wake. For a folder task call:
@@ -17,10 +17,10 @@ Use unique resource IDs. Save durable handling instructions in the owning projec
 
 Persistent identities own resources and their ephemera inherit grants. Managed interactive children and external sessions need no identity row: resources belong to their stable job/session origin, protecting sources from siblings. Subscriptions use synthetic owner plus execution. External-session subscriptions are disabled on disconnect; sources remain configured. Re-registering the same session restores resource ownership; subscribe again to resume delivery. Registration notices, fresh scratch orientations and session_info explain this workflow and locate public knowledge. Refresh tools/list after controller upgrades.
 
-Source edits retain cursors for unchanged producers, reset generation/cursor for changed producers and discard stale in-flight results. Timing edits reset timer cursors while reminder streams retain ownership/locality. `remove_source` disables a producer while retaining receipts/cursors. `list_sources` returns owned summaries/status; `list_subscriptions` returns caller subscriptions, with filters, enabled state and delivery policy. Nested jobs cannot list parent subscriptions. Poll failures remain visible and retry.
+Source edits retain cursors for unchanged producers, reset generation/cursor for changed producers and discard stale in-flight results. Timing edits reset timer cursors while reminder streams retain ownership/locality. `remove_source` disables a producer while retaining receipts/cursors. `list_sources` returns owned summaries and status. `list_subscriptions` returns every caller subscription with filters, enabled state and delivery policy, including disabled lifecycle rows. It has no pagination. Nested jobs cannot list parent subscriptions. Poll failures remain visible and retry.
 
 Filesystem baselines are captured before acceptance so files arriving immediately afterward appear at the first poll. Sampling can miss changes reverted between polls. Explicit read ceilings and protected exclusions apply during configuration and polling. Omitted filesystem_roots gives ordinary user access independently of cwd. Relative paths use station cwd or the external session's registered directory. Ancestor watches prune protected subtrees; reads use no-follow descriptor traversal after resolving targets. Local-only observations require restricted streams. Configuration, subscriptions and cursors survive controller replacement.
 
-Live qualification of both stdio harnesses against the reloaded controller exposed 20 tools and passed create/configure/subscribe/native file delivery/list/disable; fixture sources were disabled afterward.
+`service.py` projects subscriptions and `mcp.py` serializes the array with `json.dumps`. A Professional sample of 652 rows included 629 lifecycle rows (536 disabled) and measured 60,021 Qwen4 tokens before client truncation. Counts vary with job history.
 
-Evidence: `test_opencode_integration.py` covers both external harnesses, file delivery, ownership, sibling isolation, protected roots, reconnect and disablement. `test_external_spawn_contract.py` covers managed interactive children; resource/source tests cover baseline races, cursor recovery and edits. Earlier bounded local QFN/OpenCode qualification demonstrated an ongoing filesystem watch across controller downtime, with accepted Telegram effects; it did not qualify all sources or actual Telegram polling.
+`test_opencode_integration.py` covers file delivery, ownership, sibling isolation, protected roots, reconnect and disablement across both external harnesses. `test_external_spawn_contract.py` covers managed interactive children. Resource and source tests cover baseline races, cursor recovery and edits. Both live stdio harnesses passed create, configure, subscribe, file delivery, list and disable. A QFN/OpenCode watch survived controller downtime.
