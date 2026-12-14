@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -3412,6 +3413,155 @@ async def _cascade_resume_descendants(service, source_key, operation, actor_iden
     return resumed
 
 
+def _cleanup_deleted_identity(service, db, identity):
+    """Remove active operational traces of a deleted persistent identity while retaining its tombstone."""
+    ident = identity['id']
+    sched_stream = 'agent.schedule.' + ident
+    sched_stream_prefix = sched_stream + '.'
+    sched_source_prefix = 'schedule.' + ident + '.'
+    removed = {
+        'subscriptions': [],
+        'sources': [],
+        'streams': [],
+        'actors': [],
+        'stations': [],
+        'backend_policies': [],
+        'context_control': [],
+        'obligations': [],
+        'task_watches': [],
+        'scheduled_ephemera': [],
+        'telegram_reply_state': 0,
+        'deliveries_cancelled': 0,
+        'public_contacts_updated': [],
+        'directory_removed': None,
+    }
+
+    # 1. Remove subscriptions targeting this identity and cancel its pending deliveries.
+    sub_ids = []
+    for sub in dbs.objects(db, 'subscriptions'):
+        sid = sub.get('id', '')
+        if (
+            sub.get('target') == ident
+            or sid in ('messages.' + ident, 'exhaustion.' + ident, 'jobs.' + ident, sched_stream)
+            or sid.startswith(sched_stream_prefix)
+        ):
+            sub_ids.append(sid)
+    for sid in sub_ids:
+        db.execute("DELETE FROM objects WHERE kind='subscriptions' AND id=?", (sid,))
+    removed['subscriptions'] = sorted(sub_ids)
+
+    cur = db.execute(
+        "UPDATE deliveries SET status='cancelled', error='identity deleted' "
+        "WHERE target=? AND status IN ('pending', 'admitting')",
+        (ident,),
+    )
+    cancelled = cur.rowcount
+    if sub_ids:
+        placeholders = ','.join('?' * len(sub_ids))
+        cur = db.execute(
+            f"UPDATE deliveries SET status='cancelled', error='identity deleted' "
+            f"WHERE subscription IN ({placeholders}) AND status IN ('pending', 'admitting')",
+            tuple(sub_ids),
+        )
+        cancelled += cur.rowcount
+    removed['deliveries_cancelled'] = cancelled
+
+    # 2. Remove sources owned by this identity along with their cursors and status.
+    source_ids = []
+    for src in dbs.objects(db, 'sources'):
+        sid = src.get('id', '')
+        if src.get('owner') == ident or sid.startswith(sched_source_prefix):
+            source_ids.append(sid)
+    for sid in source_ids:
+        db.execute("DELETE FROM objects WHERE kind IN ('sources', 'cursors', 'source_status') AND id=?", (sid,))
+    removed['sources'] = sorted(source_ids)
+
+    # 3. Remove identity from public_contacts and drop unreferenced identity-owned streams.
+    remaining_subs = dbs.objects(db, 'subscriptions')
+    active_streams = {sub.get('stream') for sub in remaining_subs if sub.get('enabled', True)}
+    for st in dbs.objects(db, 'streams'):
+        sid = st.get('id', '')
+        contacts = st.get('public_contacts')
+        if isinstance(contacts, list) and ident in contacts:
+            st['public_contacts'] = [c for c in contacts if c != ident]
+            dbs.put(db, 'streams', sid, st)
+            removed['public_contacts_updated'].append(sid)
+        is_owned = st.get('owner') == ident or sid == sched_stream or sid.startswith(sched_stream_prefix)
+        if is_owned and sid not in active_streams:
+            db.execute("DELETE FROM objects WHERE kind='streams' AND id=?", (sid,))
+            removed['streams'].append(sid)
+    removed['streams'].sort()
+    removed['public_contacts_updated'].sort()
+
+    # 4. Remove backend policy, non-ephemeral actors, context_control, obligations, watches, scheduled_ephemera, telegram_reply_state.
+    if dbs.get(db, 'backend_policies', ident) is not None:
+        db.execute("DELETE FROM objects WHERE kind='backend_policies' AND id=?", (ident,))
+        removed['backend_policies'].append(ident)
+
+    for act in dbs.objects(db, 'actors'):
+        if act.get('identity') == ident and not act.get('ephemeral'):
+            aid = act.get('id')
+            if aid:
+                db.execute("DELETE FROM objects WHERE kind='actors' AND id=?", (aid,))
+                removed['actors'].append(aid)
+    if identity.get('instance') and identity['instance'] not in removed['actors']:
+        inst_actor = dbs.get(db, 'actors', identity['instance'])
+        if inst_actor and inst_actor.get('identity') == ident and not inst_actor.get('ephemeral'):
+            db.execute("DELETE FROM objects WHERE kind='actors' AND id=?", (identity['instance'],))
+            removed['actors'].append(identity['instance'])
+    removed['actors'].sort()
+
+    for cc in dbs.objects(db, 'context_control'):
+        cid = cc.get('id', '')
+        if cid == ident or cc.get('identity') == ident:
+            db.execute("DELETE FROM objects WHERE kind='context_control' AND id=?", (cid,))
+            removed['context_control'].append(cid)
+    removed['context_control'].sort()
+
+    for kind in ('obligations', 'task_watches', 'scheduled_ephemera'):
+        for row in dbs.objects(db, kind):
+            rid = row.get('id', '')
+            if (
+                row.get('identity') == ident
+                or row.get('owner') == ident
+                or row.get('parent') == ident
+                or rid.startswith(f'obligation.{ident}.')
+                or rid.startswith(f'watch.{ident}.')
+            ):
+                db.execute("DELETE FROM objects WHERE kind=? AND id=?", (kind, rid))
+                removed[kind].append(rid)
+        removed[kind].sort()
+
+    cur = db.execute(
+        "DELETE FROM objects WHERE kind=? AND id LIKE ?",
+        (telegram_replies.KIND, ident + ':%'),
+    )
+    removed['telegram_reply_state'] = cur.rowcount
+
+    # 5. Remove dedicated station named after the identity if unused by any other non-deleted identity or active job.
+    if dbs.get(db, 'stations', ident) is not None:
+        other_identity_uses = any(
+            row.get('id') != ident and row.get('state') != 'deleted' and row.get('station') == ident
+            for row in dbs.objects(db, 'identities')
+        )
+        active_job_uses = any(
+            row.get('state') not in TERMINAL_JOB_PHASES and row.get('station') == ident
+            for row in dbs.objects(db, 'ephemera')
+        )
+        if not other_identity_uses and not active_job_uses:
+            db.execute("DELETE FROM objects WHERE kind='stations' AND id=?", (ident,))
+            removed['stations'].append(ident)
+
+    # 6. Remove the managed identity directory under root/identities/<id> (never an external path).
+    identities_root = (service['root'] / 'identities').resolve()
+    managed_dir = (identities_root / ident).resolve()
+    if managed_dir.parent == identities_root and managed_dir.exists():
+        shutil.rmtree(managed_dir)
+        removed['directory_removed'] = str(managed_dir)
+
+    return removed
+
+
 async def control_identity(service, ident, action, operation=None, *, hereditary=False):
     if isinstance(action, str) and action.strip().lower() in ('pause', 'resume', 'stop', 'delete'):
         action = action.strip().lower()
@@ -3442,6 +3592,7 @@ async def control_identity(service, ident, action, operation=None, *, hereditary
             dbs.put(db, 'identities', identity['id'], identity)
     observed = await execution_state.control(service, intent['execution'], action, operation, runtime, identity['id'])
     cascaded = []
+    cleanup = None
     source_key = 'identity:' + identity['id']
     if action == 'pause' and hereditary:
         cascaded = await _cascade_pause_descendants(service, source_key, operation, identity['id'], identity_id=identity['id'])
@@ -3450,6 +3601,13 @@ async def control_identity(service, ident, action, operation=None, *, hereditary
         _clear_delivery_backoff(service, target=identity['id'], execution=identity['instance'])
         if service.get('wake') is not None:
             service['wake'].set()
+    elif action == 'delete':
+        with dbs.transaction(service['root']) as db:
+            current_identity = dbs.require(db, 'identities', ident)
+            cleanup = _cleanup_deleted_identity(service, db, current_identity)
+        _clear_delivery_backoff(service, target=identity['id'], execution=identity['instance'])
+        if cleanup and cleanup['sources']:
+            _notify_sources(service)
     with contextlib.closing(dbs.connect(service['root'])) as db:
         identity = dbs.require(db, 'identities', ident)
     return {
@@ -3457,6 +3615,7 @@ async def control_identity(service, ident, action, operation=None, *, hereditary
         'execution_status': observed,
         **({'hereditary': True, 'cascaded': cascaded} if hereditary else {}),
         **({'resumed_descendants': cascaded} if action == 'resume' and cascaded else {}),
+        **({'cleanup': cleanup} if cleanup is not None else {}),
     }
 
 
