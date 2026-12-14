@@ -212,6 +212,32 @@ def test_worker_restart_burst_never_wakes_diagnostics(tmp_path):
   assert emit.call_args.args[4]['kind']=='request.interrupted'
 
 
+def test_backend_configuration_burst_never_wakes_diagnostics(tmp_path):
+ agent=sidecar(tmp_path)
+ # Applying a backend configuration edit stops the old runner and marks every
+ # running delivery interrupted at once; the worker retries them on the new
+ # backend. That is retained work rather than a retry loop against failure.
+ with patch.object(agent,'emit') as emit:
+  for i in range(1, health.RETRYABLE_LOOP_ALERT_THRESHOLD*3):
+   agent.handle_runtime_event({'seq':700+i,'kind':'request.interrupted','owner':'inst','data':{
+    'id':f'delivery_{i}','reason':'backend-configuration'}})
+  emit.assert_not_called()
+ assert agent._state['runtime_cursor']==700+health.RETRYABLE_LOOP_ALERT_THRESHOLD*3-1
+ # A backend fault still alerts immediately through instance.configuration_error.
+ with patch.object(agent,'emit') as emit:
+  agent.handle_runtime_event({'seq':800,'kind':'instance.configuration_error','owner':'inst','data':{
+   'error':'backend local requires a local provider'}})
+  emit.assert_called_once()
+  assert emit.call_args.args[4]['kind']=='instance.configuration_error'
+ # Unexpected worker death still reaches diagnostics at the cap.
+ with patch.object(agent,'emit') as emit:
+  for i in range(1, health.RETRYABLE_LOOP_ALERT_THRESHOLD+1):
+   agent.handle_runtime_event({'seq':900+i,'kind':'request.interrupted','owner':'other','data':{
+    'reason':'worker-exit','retrying':True,'attempts':i}})
+  emit.assert_called_once()
+  assert emit.call_args.args[4]['kind']=='request.interrupted'
+
+
 def test_retryable_interruption_burst_under_a_declared_restart_window_is_collateral(tmp_path):
  agent=sidecar(tmp_path)
  window={'targets':['inference','scheduler'],'reason':'deploy under test','expires_at':time.time()+60}
