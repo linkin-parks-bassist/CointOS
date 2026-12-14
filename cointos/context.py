@@ -340,6 +340,34 @@ def delivery_brief(directory,event,path,limit,*,current):
     finally:os.unlink(temporary)
 
 
+def immediate_message(event):
+    """Project an operator's Telegram prefix without changing the stored update."""
+    if event.get('type') != 'telegram.message' or not (event.get('publisher') or '').startswith('source:'):
+        return None
+    payload = event.get('payload')
+    if not isinstance(payload, dict) or payload.get('route') != 'bound':
+        return None
+    message = payload.get('message')
+    if not isinstance(message, dict):
+        return None
+    field = 'text' if message.get('text') is not None else 'caption'
+    text = message.get(field)
+    if not isinstance(text, str) or not text.startswith('!i'):
+        return None
+    clean = {**message, field: text[2:].lstrip()}
+    # Telegram entity offsets count UTF-16 code units.
+    entities = 'entities' if field == 'text' else 'caption_entities'
+    if entities in message:
+        shift = len(text) - len(clean[field])
+        clean[entities] = []
+        for entity in message[entities]:
+            start = entity['offset'] - shift
+            length = entity['length'] + min(0, start)
+            if length > 0:
+                clean[entities].append({**entity, 'offset': max(0, start), 'length': length})
+    return {**event, 'payload': {**payload, 'message': clean, 'event': clean}}
+
+
 def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None):
     directory = register(directory, definition, global_tree)
     config, instructions = configuration(directory, global_tree)
@@ -360,6 +388,7 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         retained.append(current)
     messages = []
     for event in retained:
+        event = immediate_message(event) or event
         path = directory / 'events' / (event['id'] + '.json')
         text = json.dumps(event, ensure_ascii=False, indent=2) + '\n'
         try:existing=path.read_text()

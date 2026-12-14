@@ -394,6 +394,29 @@ class ContextGuardTests(unittest.IsolatedAsyncioTestCase):
     def _inputs(self, calls, instance):
         return [body for path, body in calls if path == 'instances/' + instance + '/inputs']
 
+    async def test_operator_interrupt_does_not_release_ordinary_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(Path(directory))
+            state, instance, ordinary = self._seed(root)
+            calls, fake = self._runtime({'instance': instance, 'used': 900})
+            message = {'text': '!i  \n hold on', 'entities': [{'offset': 5, 'length': 4}]}
+            service.publish(state, {'stream': 'files', 'type': 'telegram.message', 'id': 'urgent',
+                'payload': {'route': 'bound', 'message': message, 'event': message}}, publisher='source:bot')
+            urgent = _pending(root)[-1]
+            with patch.object(service, 'runtime', fake):
+                self.assertIs(await service.deliver(state, ordinary), service.CONTEXT_GUARD_HELD)
+                await service.deliver(state, urgent)
+                self.assertIs(await service.deliver(state, ordinary), service.CONTEXT_GUARD_HELD)
+            notice, delivered = self._inputs(calls, instance)
+            self.assertIn('refresh_context', notice['text'])
+            self.assertIn('hold on', delivered['text'])
+            self.assertNotIn('!i', delivered['text'])
+            self.assertEqual(delivered['mode'], 'inject')
+            payload = json.loads((root/'identities/worker/events'/(urgent['event']+'.json')).read_text())['payload']
+            self.assertEqual(payload['event'], payload['message'])
+            self.assertEqual(payload['message']['entities'][0]['offset'], 0)
+            self.assertEqual(len(_pending(root)), 1)
+
     async def test_identity_reset_threshold_holds_before_generic_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             root = dbs.initialize(Path(directory))

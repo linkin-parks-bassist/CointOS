@@ -1133,7 +1133,7 @@ async def _deliver(service, row):
             return
     projection_folder=service['root']/'ephemera'/ephemeral.get('origin',recipient) if ephemeral else event_context.identity_directory(service['root'], identity)
     projection_config = None
-    if not subscription.get('condition'):
+    if not subscription.get('condition') and event_context.immediate_message(event) is None:
         # A committed context transition outranks cached low-usage observations,
         # compaction settings and delivery modes until its continuation is admitted.
         guard_subject = ephemeral if ephemeral else identity

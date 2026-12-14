@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T13:00:30+00:00"
+revised_at: "2026-12-14T05:38:39+00:00"
 ---
 
 `cointos/service.py` interleaves model-facing deliveries by logical recipient and applies both recipient and subscription burst caps. Defaults are eight attempts per recipient and six per subscription in a ten-second window, configurable through `delivery_burst_limit`, `delivery_subscription_burst_limit`, and `delivery_burst_window_seconds`.
@@ -11,7 +11,7 @@ Only subscriptions with `action: respawn` bypass pacing and run ahead of ordinar
 
 An explicit job, identity or scheduled-job hold raises `DeliveryHeld`. `_deliver_batch` refunds its reserved slots because admission was prevented. Held rows retain pending status, exact hold error and bounded failure backoff. Generic errors consume budget. Runtime state is checked on retry, preserving resume and successor handling.
 
-A context-guard hold returns `CONTEXT_GUARD_HELD`, refunds slots and records held backoff capped at 60 seconds. Stale errors are replaced once per held target/subscription. One guard classification is reused per recipient per batch; low-usage classification expires after `context_guard_cache_seconds` (default five). A durable hold in `context_control.py` overrides this cache until replacement and continuation admission. That controller also owns the single save/refresh notice. Respawn success clears only the replaced target's backoff.
+The Telegram `!i` exception in [[how/does/proactive/context/rollover/work.md]] retains ordinary pacing and explicit holds. A context-guard hold returns `CONTEXT_GUARD_HELD`, refunds slots and records held backoff capped at 60 seconds. Stale errors are replaced once per held target/subscription. One guard classification is reused per recipient per batch; low-usage classification expires after `context_guard_cache_seconds` (default five). A durable hold in `context_control.py` overrides this cache until replacement and continuation admission. That controller also owns the single save/refresh notice. Respawn success clears only the replaced target's backoff.
 
 Budget deferral leaves the full delivery pending and records a monotonic retry deadline at window reopening. Background waits use the earliest budget/backoff deadline rather than the 60-second push fallback; each tick recomputes deferrals. Repeated ticks do not reopen an active pacing window. No notification is dropped by pacing.
 
