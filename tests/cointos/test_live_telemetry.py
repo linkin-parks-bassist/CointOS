@@ -239,8 +239,14 @@ def test_dashboard_curves_hold_between_samples_and_settle_while_hidden():
         assert.equal(ch.history.at(-2),tip);
         assert.equal(line.path.split(' L').length,oldPath.split(' L').length+1);
         drawChannelSpark(ch,line,{setAttribute(){}},60);
-        assert.equal(ch.ema,0);
-        assert.equal(ch.history.find(([t])=>t>=30)[1],0);
+        assert(ch.ema < 1e-12);
+        assert(ch.history.find(([t])=>t>=30)[1] < 0.001);
+        const idleStart = ch.history.find(([t])=>t===15)[1];
+        const decay = ch.history.filter(([t])=>t>=15 && t<=43);
+        assert(decay.length >= 28*29);
+        for (const [t,v] of decay)
+            assert(Math.abs(v-idleStart*Math.exp(-(t-15)/SMOOTH)) < 1e-9);
+        assert(decay.find(([t])=>t>=21)[1] < 0.55);
         assert.equal(line.path.match(/M/g).length,1);
         assert(line.path.includes(' L') && !/NaN|Infinity| [QTHV]/.test(line.path));
     }'''

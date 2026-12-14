@@ -1135,14 +1135,18 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       ch.cursor = now;
       ch.history.push([left, 0]);
     }
-    if (now < ch.cursor) return;
+    if (now <= ch.cursor) return;
     const x = ch.running ? ch.reading : 0;
-    const a = Math.exp(-(now - ch.cursor) / SMOOTH);
-    ch.ema = a * ch.ema + (1 - a) * x;
+    const value = ch.ema, start = ch.cursor;
+    // Evaluate the same one-pole response across missed frames. Only the
+    // visible window needs points, even after a long browser suspension.
+    const sample = t => x + (value - x) * Math.exp(-(t - start) / SMOOTH);
+    for (let t = Math.max(left, start + 1/30); t < now - 0.000001; t += 1/30)
+      ch.history.push([t, sample(t)]);
+    ch.ema = sample(now);
     ch.cursor = now;
-    if (!x && ch.ema < 0.05) ch.ema = 0;
-    if (ch.ema > 0) ch.lastNonzero = now;
-    if (now > ch.history.at(-1)[0]) ch.history.push([now, ch.ema]);
+    if (ch.ema >= 0.05) ch.lastNonzero = now;
+    ch.history.push([now, ch.ema]);
     // Keep the segment crossing the left edge intact.
     while (ch.history.length > 1 && ch.history[1][0] <= left) ch.history.shift();
   }
@@ -1241,12 +1245,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     ch.lastAt = Math.max(at,ch.lastAt);
   }
   function ingest(d) {
-    // Account for elapsed time under the old input when frames are suspended.
-    if (!rafId || document.hidden) {
-      const now = displayNow();
-      advanceChannel(live.decode, now);
-      advanceChannel(live.prefill, now);
-    }
+    // Finish the previous input interval before switching rates or phases.
+    const now = displayNow();
+    advanceChannel(live.decode, now);
+    advanceChannel(live.prefill, now);
     ingestChannel(live.decode, d.instances, d.decode_reading ?? d.decode_tps, d.decoding);
     ingestChannel(live.prefill, d.prefill, d.prefill_reading ?? d.prefill_tps, d.prefilling);
     const nextProg = {};
@@ -1262,7 +1264,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     stream = new EventSource('/dashboard/stream');
     function offline() {
       live.connected = false; setStreamState();
+      const now = displayNow();
       for (const ch of [live.decode,live.prefill]) {
+        advanceChannel(ch, now);
         ch.running = false; ch.reading = 0;
       }
       kick();
