@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T07:05:10+00:00"
+revised_at: "2026-12-14T07:11:58+00:00"
 ---
 
 Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `create_stream`, `configure_source`, `list_sources` and `remove_source` through CointOS MCP. Stream creation alone starts no producer or wake. For a folder task call:
@@ -21,6 +21,6 @@ Source edits retain cursors for unchanged producers, reset generation/cursor for
 
 Filesystem baselines are captured before acceptance so files arriving immediately afterward appear at the first poll. Sampling can miss changes reverted between polls. Explicit read ceilings and protected exclusions apply during configuration and polling. Omitted filesystem_roots gives ordinary user access independently of cwd. Relative paths use station cwd or the external session's registered directory. Ancestor watches prune protected subtrees; reads use no-follow descriptor traversal after resolving targets. Local-only observations require restricted streams. Configuration, subscriptions and cursors survive controller replacement.
 
-`service.py` projects subscriptions and `mcp.py` serializes the array with `json.dumps`. A Professional sample of 652 rows included 629 lifecycle rows (536 disabled) and measured 60,021 Qwen4 tokens before client truncation. Counts vary with job history.
+`service.py` projects subscriptions and `mcp.py` serializes the array with `json.dumps`. OpenCode 2.4.5 Code Mode can filter before returning. In a synthetic native run, returning 652 lifecycle rows sent 51,200 bytes plus a truncation notice to the provider (33,567 Qwen4 tokens). Returning `.length` sent just `652`. Raw MCP size can overstate model input.
 
 `test_opencode_integration.py` covers file delivery, ownership, sibling isolation, protected roots, reconnect and disablement across both external harnesses. `test_external_spawn_contract.py` covers managed interactive children. Resource and source tests cover baseline races, cursor recovery and edits. Both live stdio harnesses passed create, configure, subscribe, file delivery, list and disable. A QFN/OpenCode watch survived controller downtime.
