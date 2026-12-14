@@ -2,7 +2,7 @@
 import math
 from pathlib import Path
 import time
-from . import memory_guard, performance, store
+from . import backend_profiles, memory_guard, performance, store
 
 FIELDS=('chunk_tokens','read_chunk_tokens','initial_prefill_chunk_tokens','slice_seconds','max_concurrent_local')
 _NATIVE_METRIC_KEYS=('generation_seconds','prefill_seconds','prefill_tokens','cache_tokens','kept_tokens','position')
@@ -22,8 +22,8 @@ def settings(service):
     first=backends[0] if backends else {}
     return {'chunk_tokens':config.get('chunk_tokens',first.get('chunk_tokens',32)),
             'read_chunk_tokens':config.get('read_chunk_tokens',first.get('read_chunk_tokens',1024)),
-            'initial_prefill_chunk_tokens':config.get('initial_prefill_chunk_tokens',
-                max(config.get('read_chunk_tokens',first.get('read_chunk_tokens',1024))*4,4096)),
+            'initial_prefill_chunk_tokens':config.get('initial_prefill_chunk_tokens', first.get('initial_prefill_chunk_tokens',
+                max(config.get('read_chunk_tokens',first.get('read_chunk_tokens',1024))*4,4096))),
             'slice_seconds':config['slice_seconds'],
             'max_concurrent_local':config.get('max_concurrent_local',4),
             'available':True,'can_control':bool(backends)}
@@ -50,8 +50,9 @@ def apply(service,body,*,persist=True):
         if backend['mode']=='step' and backend['location']=='local':backend.update({key:value for key,value in body.items() if key not in ('slice_seconds','max_concurrent_local')})
     if persist:
         with store.transaction(service['root']) as db:
-            saved=store.get(db,'settings','scheduler') or {}
-            store.put(db,'settings','scheduler',{**saved,**body})
+            key = backend_profiles.settings_key(service['config'])
+            saved=store.get(db,'settings',key) or {}
+            store.put(db,'settings',key,{**saved,**body})
             store.emit(db,'controller','scheduler.updated',body)
     return settings(service)
 

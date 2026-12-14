@@ -14,7 +14,7 @@ import sys
 import time
 
 from aiohttp import web
-from . import admission, context, history, model, scheduler, snapshot_manager, store, injection, cache_snapshots
+from . import backend_profiles, admission, context, history, model, scheduler, snapshot_manager, store, injection, cache_snapshots
 
 from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity, retention
 
@@ -738,7 +738,10 @@ def _retire_backend_config(service, instance, backend_name):
     timeout = backend.get('timeout')
     bounded = timeout if type(timeout) in (int, float) and 0 < timeout < RETIRE_TIMEOUT_SECONDS else RETIRE_TIMEOUT_SECONDS
     retire_backend = {**backend, 'timeout': bounded}
-    if privacy.policy(instance.get('privacy'))['completed_turns'] == 'discard':
+    # A terminal one-shot execution cannot resume. A full retirement
+    # snapshot can keep the native bridge busy long after the RPC timeout.
+    terminal_job = instance.get('lifetime') == 'job' and instance.get('state') in ('complete', 'deleted')
+    if (terminal_job and not backend.get('save_terminal_ephemera', True)) or privacy.policy(instance.get('privacy'))['completed_turns'] == 'discard':
         retire_backend['snapshots'] = False
     return retire_backend
 
@@ -915,7 +918,8 @@ def _admission_pool(service, name):
 
 def _dequeue_job(service, pool, ident):
     queue = service['pools'].get(pool, {})
-    queue.pop(ident, None)
+    if queue.pop(ident, None) is not None and not queue:
+        _notify_maintain(service)  # Retry idle captures deferred for this pool.
     admission_pool = service.get('admission_pools', {}).get(pool)
     if admission_pool is not None:
         promoted = admission_pool.release(ident)
@@ -1173,7 +1177,12 @@ async def dispatch_pool(service, name):
                 _dequeue_job(service, name, selected)
                 holder = None
         except Exception as error:
-            if job['backend']['mode'] == 'step':
+            # ContextInjected is a normal yield to the next input. The
+            # resident stays bound and select verifies the new exact prefix.
+            resident_yield = (isinstance(error, injection.ContextInjected)
+                              and job['backend'].get('resident_injection')
+                              and job['backend'].get('prefix_selection'))
+            if job['backend']['mode'] == 'step' and not resident_yield:
                 await cache_snapshots.capture_interrupted(service, job, name)
             if not job['future'].done():
                 job['future'].set_exception(error)
@@ -2356,6 +2365,7 @@ def application(root, config, url):
         if backend['mode'] == 'step':
             backend.setdefault('namespace', 'cointos-scheduler-' + store.digest(str(root))[:16])
             backend.setdefault('cache_directory', str(root / 'cache' / name))
+    backend_profiles.resolve(config)
     snapshots = snapshot_manager.SnapshotManager(
         root / 'snapshots' / 'ram',
         root / 'snapshots' / 'disk',
@@ -2364,7 +2374,7 @@ def application(root, config, url):
     service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set(),
                'throughput': throughput.Meter(config.get('throughput_tau_seconds', throughput.DEFAULT_TAU_SECONDS))}
     with contextlib.closing(store.connect(root)) as db:
-        settings=store.get(db,'settings','scheduler')
+        settings=store.get(db,'settings',backend_profiles.settings_key(config))
     if settings:inference_control.apply(service,settings,persist=False)
     with contextlib.closing(store.connect(root)) as db:
         service['input_notices'] = {

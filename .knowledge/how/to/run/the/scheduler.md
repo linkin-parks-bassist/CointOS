@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T14:10:19+00:00"
+revised_at: "2026-12-14T08:43:26+00:00"
 ---
 
 Install with Python 3.11+ using `python3 -m venv .venv` and `.venv/bin/pip install -e .`. The runner uses the standard OpenCode executable, defaulting to ~/.opencode/bin/opencode. A config opencode_binary may override that path. Personal and managed launchers share the official installation; updates require no source version edits or retained old binaries. Preflight does not parse or require an exact version string. Native protocol fixtures qualify compatibility. Do not use a shell wrapper that resets XDG directories.
@@ -23,4 +23,4 @@ For independently running OpenCode clients, `python -m cointos_scheduler.local_c
 
 For terminal visibility, `cointos-scheduler attach INSTANCE --root STATE_ROOT` opens the existing native TUI. how/to/view/a/native/agent/session.md owns credentials, client/session identity and lifetime. The `cointos` trial command provides explicit popup and live monitor views.
 
-Native step backends use mode=step, location=local, adapter=cointos_scheduler.control_socket, url or socket, model and namespace. The independently enabled cointos-inference service can supervise the Halogen engine directly. how/does/the/scheduler/own/native/local/inference.md owns engine setup, cache recovery, scheduler controls and qualification. Request-only APIs cannot provide safe token-boundary preemption.
+Native step backends use mode=step, location=local, adapter=cointos_scheduler.control_socket, url or socket, model and namespace. See [[how/to/configure/scheduler/backend/tuning/profiles.md]]. cointos-inference can supervise Halogen. how/does/the/scheduler/own/native/local/inference.md owns engine setup, cache recovery, scheduler controls and qualification. Request-only APIs cannot provide safe token-boundary preemption.

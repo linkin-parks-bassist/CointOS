@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-14T08:20:42+00:00"
+revised_at: "2026-12-14T08:43:26+00:00"
 ---
 
-Measure the cost of 32-token prefill calls against native progress reporting at equal cache state. Isolate snapshot contention during concurrent retirement and inference using [[how/to/measure/local/ephemeral/inference/overhead.md]].
+Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
 
 Cover inference-keyed metrics and chunk events in expiry before removing their instance mapping.
 

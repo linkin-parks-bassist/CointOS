@@ -31,6 +31,23 @@ class IdleSnapshots(unittest.IsolatedAsyncioTestCase):
         with contextlib.closing(store.connect(self.root)) as db:
             return store.get(db, 'idle_snapshots', 'agent')
 
+
+    async def test_capture_waits_for_pool_drain(self):
+        self.backend['defer_idle_saves'] = True
+        self.service.update(pools={'native': {'busy': {}}}, maintain_wake=asyncio.Event())
+        with patch.object(cache_snapshots.control_socket, 'capture_residents', return_value=[]) as capture:
+            cache_snapshots.schedule_pending(self.service)
+            self.assertFalse(self.service['idle_snapshot_tasks'])
+            await cache_snapshots.capture(self.service, 'agent')
+            self.assertEqual(self.receipt()['status'], 'pending')
+            capture.assert_not_called()
+            service._dequeue_job(self.service, 'native', 'busy')
+            self.assertTrue(self.service['maintain_wake'].is_set())
+            cache_snapshots.schedule_pending(self.service)
+            await self.service['idle_snapshot_tasks']['agent']
+            capture.assert_called_once()
+            self.assertEqual(self.receipt()['status'], 'ready')
+
     async def test_idle_capture_is_durable_and_preserves_pause(self):
         with store.transaction(self.root) as db:
             instance = store.require(db, 'instances', 'agent')

@@ -1,0 +1,31 @@
+{
+  "qwen4-native": {
+    "match": {
+      "model": "Qwen4-35B-A3B-Q4_K_M",
+      "adapter": "cointos_scheduler.control_socket",
+      "namespace": "cointos-native-qwen4-effort-v1"
+    },
+    "settings": {
+      "resident_guards": true,
+      "slice_seconds": 5,
+      "resident_injection": true,
+      "save_terminal_ephemera": false,
+      "defer_idle_saves": true,
+      "prefill_progress_tokens": 32,
+      "chunk_tokens": 128,
+      "read_chunk_tokens": 1024,
+      "initial_prefill_chunk_tokens": 2048
+    }
+  },
+  "qfn-halogen": {
+    "match": {
+      "model": "Qwen3.8-Flash-Next-Halogen",
+      "adapter": "cointos_scheduler.control_socket",
+      "namespace": "cointel"
+    },
+    "settings": {
+      "chunk_tokens": 128,
+      "read_chunk_tokens": 1024
+    }
+  }
+}

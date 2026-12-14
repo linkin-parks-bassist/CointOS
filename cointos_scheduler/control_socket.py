@@ -347,7 +347,7 @@ def step(config, ident, body, state, *, on_chunk=None):
     # This Qwen4 bridge keeps rewind checkpoints in the resident. 'save'
     # serializes the entire hybrid state to disk, even at adjacent boundaries.
     # Leave durable capture to idle, interruption, eviction and retirement.
-    resident_guard = (config.get('model','').lower().split('/')[-1].startswith('qwen4-35b-a3b')
+    resident_guard = (config.get('resident_guards')
                       and config.get('prefix_selection') and info.get('prompt_guard')
                       and info.get('resident_history') and info.get('snapshot_checkouts'))
     eager = config.get('snapshots') and not resident_guard
@@ -471,7 +471,7 @@ def step(config, ident, body, state, *, on_chunk=None):
             elapsed = 0
             processed = 0
             while pos < end:
-                stop = min(pos + 32, end) if resident_guard else end
+                stop = min(pos + config.get('prefill_progress_tokens', chunk), end) if resident_guard else end
                 progress = call(config, 'prefill', lane=lane, tokens=tokens[:stop], held=pos,
                                 max_input_tokens=chunk,
                                 **({'keep_prefix':stop==state.get('prompt_guard')} if info.get('prompt_guard') else {}))

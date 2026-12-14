@@ -35,7 +35,7 @@ def test_dispatch_and_native_phase_before_first_receipt():
 
 def test_resident_tiles_keep_guard_without_disk_save():
     config = dict(namespace='test', model='Qwen4-35B-A3B-Q4_K_M',
-                  snapshots=True, prefix_selection=True)
+                  snapshots=True, prefix_selection=True, resident_guards=True, prefill_progress_tokens=64)
     state = dict(engine_identity='test', reader={}, prompt=list(range(600)),
                  generated=[], prompt_guard=400)
     held = []
@@ -51,7 +51,7 @@ def test_resident_tiles_keep_guard_without_disk_save():
         size = len(kwargs['tokens']) - len(held)
         held[:] = kwargs['tokens']
         receipts.append((size, kwargs['keep_prefix']))
-        return dict(position=len(held), prefill_tokens=size, prefill_seconds=0.5)
+        return dict(position=len(held), prefill_tokens=size, prefill_seconds=size / 384)
 
     with patch.object(control_socket, 'call', native), \
          patch.object(control_socket, 'restore_prefix', return_value=None), \
@@ -59,6 +59,10 @@ def test_resident_tiles_keep_guard_without_disk_save():
         for _ in range(2):
             control_socket.step(config, 'probe', {}, state)
         save.assert_not_called()
-    assert max(size for size, _ in receipts) == 32
+    assert receipts[:2] == [(64, False), (64, False)]
     assert sum(size for size, _ in receipts) == state['prefill_tokens'] == 600
-    assert [i for i, (_, guard) in enumerate(receipts) if guard] == [12]
+    pos = 0
+    for size, guard in receipts:
+        pos += size
+        assert guard == (pos == 400)
+    assert sum(guard for _, guard in receipts) == 1

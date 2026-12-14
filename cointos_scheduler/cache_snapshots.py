@@ -69,8 +69,11 @@ async def capture(service, ident):
     if not backend or backend.get('adapter') != 'cointos_scheduler.control_socket' or not backend.get('snapshots'):
         return
     backend = {**backend, 'timeout': min(backend.get('timeout') or 20, 20)}
-    lock = service['backend_locks'].setdefault(pool_name(backend, command['backend']), asyncio.Lock())
+    pool = pool_name(backend, command['backend'])
+    lock = service['backend_locks'].setdefault(pool, asyncio.Lock())
     async with lock:
+        if backend.get('defer_idle_saves') and service.get('pools', {}).get(pool):
+            return  # Pending command is retried when the pool drains.
         with contextlib.closing(store.connect(service['root'])) as db:
             current = instance_metadata(db, ident)
             latest = store.get(db, 'idle_snapshots', ident)
@@ -101,6 +104,7 @@ async def capture(service, ident):
 
 
 def schedule_pending(service):
+    from .service import pool_name
     tasks = service.setdefault('idle_snapshot_tasks', {})
     now = time.time()
     retry_delay = None
@@ -113,6 +117,8 @@ def schedule_pending(service):
             backend = service['config']['backends'].get(item.get('backend'))
             if (backend and backend.get('snapshots') and backend.get('adapter') == 'cointos_scheduler.control_socket'
                     and owns(current, item) and eligible(db, current)):
+                if backend.get('defer_idle_saves') and service.get('pools', {}).get(pool_name(backend, item['backend'])):
+                    continue
                 delay = max(0, item.get('retry_at', 0) - now)
                 if delay:
                     retry_delay = delay if retry_delay is None else min(delay, retry_delay)

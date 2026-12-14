@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T08:20:22+00:00"
+revised_at: "2026-12-14T08:43:57+00:00"
 ---
 
 Use a fresh local CointOS ephemeral with no parent knowledge or event history. Have it answer each follow-up via wait_for_events(parent_message=...), ending with complete_job. Restrict scheduler observations to its instance. Compare per-request metrics by $.instance, including first_output_seconds, native_prefill_seconds, native_prefill_tokens, cached_tokens and native_decode_seconds. Count actual reasoning delta characters separately when the usage receipt reports zero reasoning tokens. Inspect only that probe's token boundaries before native state disappears. Avoid attributing the entire first-output interval to GPU work.
@@ -9,4 +9,6 @@ A Qwen4-35B-A3B-Q4_K_M low-effort probe (Chubor, event_b61b4b96d42c2e616b654548f
 
 Compare step_seconds in the scheduler metrics with wall_seconds. control_socket.py times each native operation including time waiting for the bridge. On otherwise similar 14,127-token prefills, event_e2deee2388ba0080623e872c77f42211 took 93.83 s including 40.06 s in synchronous save calls. With eager saves removed, event_32411939449e7c4328400ede693ecec2 took 35.22 s including 30.12 s prefill. This does not identify the earlier uninstrumented 49.35 s delay.
 
-A contended probe (event_52773a232b7446886cdc454957d98251) spent 88.73 s in info calls and 51.02 s restoring, with a native snapshot write observed during the stall. Actual prefill took 33.72 s for 14,133 tokens. With 32-token progress reporting, event_593e90edde28c605f20e8995118a1f09 took 56.15 s of native prefill for 14,133 tokens. Sustained phase intervals averaged 6.0–8.8 distinct prefill readings/s and 8.2–8.7 decode readings/s. Individual gaps exceeded 200 ms. Different contention and cache state prevent attributing the whole speed difference to sampling. See [[how/does/the/dashboard/smooth/live/decode/throughput/in/the/page.md]].
+A contended probe (event_52773a232b7446886cdc454957d98251) spent 88.73 s in info calls and 51.02 s restoring, with a native snapshot write observed during the stall. Actual prefill took 33.72 s for 14,133 tokens. A 32-token probe took 56.15 s of native prefill for 14,133 tokens. Fixed 64-token progress took 49.24 s for 14,129 tokens with a further 7.10 s restore and 5.57 s selection. Contention varied. The 64-token stream averaged 4.4 prefill updates/s, below the requested 5 Hz. The selected 32-token setting averaged 6–9 Hz over sustained intervals in its probe.
+
+Compare the scheduler's context.injected event with cache.snapshot.failed and the engine write counter. On event_81ad1bfe0fcdb3cf1d48cc954bf18153 the injection waited for a 20 s interrupted snapshot timeout. With the Qwen4 native profile, event_8565ca4457bfbfd78a53232a80fb26b8 yielded in a 0.95 s inference and completed the next in 7.50 s (6.28 s think), with no increase in qwen4_serve write_bytes across yield and retirement. See [[how/to/configure/scheduler/backend/tuning/profiles.md]].

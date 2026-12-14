@@ -431,3 +431,19 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
     def _get_instance(self, ident):
         with contextlib.closing(store.connect(self.state_root)) as db:
             return store.require(db, 'instances', ident)
+
+
+def test_terminal_ephemera_release_without_saving_resumable_state():
+    backend = dict(mode='step', adapter='cointos_scheduler.control_socket',
+                   namespace='test', snapshots=True, save_terminal_ephemera=False)
+    svc = {'config': {'backends': {'local': backend}}}
+    for state in ('complete', 'deleted'):
+        cfg = service._retire_backend_config(svc, dict(lifetime='job', state=state), 'local')
+        with patch.object(control_socket, 'call', return_value={
+                'owners': ['test:x', 'test:x:client:1', 'test:y']}) as call:
+            control_socket.retire(cfg, 'x')
+        assert [c.args[1] for c in call.call_args_list] == ['residents', 'release_residents']
+        assert call.call_args.kwargs['owners'] == ['test:x', 'test:x:client:1']
+    for lifetime, state in [('job', 'stopped'), ('persistent', 'complete'), ('persistent', 'deleted')]:
+        cfg = service._retire_backend_config(svc, dict(lifetime=lifetime, state=state), 'local')
+        assert cfg['snapshots']
