@@ -179,6 +179,13 @@ def save_object(service, kind, body):
             raise ValueError('existing object has different settings')
         if kind == 'streams' and existing is not None:
             return existing
+        if kind == 'subscriptions':
+            conflict = _find_conflicting_model_facing_subscription(db, body, ignore_id=ident)
+            if conflict is not None:
+                raise ValueError(
+                    f"target {body['target']} already has an enabled subscription to stream "
+                    f"{body['stream']} ({conflict['id']})"
+                )
         saved=dbs.put(db, kind, ident, body)
         # Only a new public system stream can add automatic subscriptions.
         # Repeated health-probe setup must not scan every job on the event loop.
@@ -208,6 +215,27 @@ def _is_model_facing_subscription(subscription):
         and not subscription.get('condition')
         and subscription.get('action') not in ('spawn', 'respawn')
     )
+
+
+def _find_conflicting_model_facing_subscription(db, subscription, *, ignore_id=None):
+    """Return an existing enabled model-facing subscription for the same (target, execution, stream), if any."""
+    if not subscription.get('enabled', True) or not _is_model_facing_subscription(subscription):
+        return None
+    target = subscription.get('target')
+    execution = subscription.get('execution')
+    stream = subscription.get('stream')
+    sub_id = ignore_id if ignore_id is not None else subscription.get('id')
+    for row in dbs.active_subscriptions_for_stream(db, stream):
+        if row.get('id') == sub_id:
+            continue
+        if (
+            row.get('stream') == stream
+            and row.get('target') == target
+            and row.get('execution') == execution
+            and _is_model_facing_subscription(row)
+        ):
+            return row
+    return None
 
 
 class PublicationConflict(ValueError):
@@ -1525,7 +1553,7 @@ def event_subscriptions(service, actor, body, *, remove=False):
                 existing_stream=next((row for row in existing if owned(row) and row['stream']==stream
                     and row.get('enabled',True) and not row.get('condition') and not row.get('action')
                     and not row.get('sink')
-                    and bool(row.get('require_ack'))==bool(options.get('require_ack'))),None)
+                    and ('require_ack' not in options or bool(row.get('require_ack'))==bool(options.get('require_ack')))),None)
                 if existing_stream:
                     existing_stream.update(enabled=True,**options);prepared.append(existing_stream);continue
             mandatory=next((row for row in existing if row['id']=='messages.'+actor['execution']),None)
@@ -1535,6 +1563,11 @@ def event_subscriptions(service, actor, body, *, remove=False):
             row={'id':key,'stream':stream,'target':identity['id'],'enabled':True,'equals':equals,**options}
             if actor['ephemeral']:row['execution']=actor['execution']
             if event_type is not None:row['type']=event_type
+            conflict = _find_conflicting_model_facing_subscription(db, row)
+            if conflict is not None:
+                raise ValueError(
+                    f"already subscribed to stream {stream} ({conflict['id']}); unsubscribe first before changing subscription"
+                )
             prepared.append(row)
         for row in prepared:
             if not remove:row.pop('system_default',None)
@@ -1920,6 +1953,11 @@ async def _tool(service, actor, name, body):
                             **({'equals': equals} if equals else {}),
                             **({'require_ack': True} if require_ack else {}),
                         }
+                        conflict = _find_conflicting_model_facing_subscription(db, rec)
+                        if conflict is not None:
+                            raise ValueError(
+                                f"already subscribed to stream {stream_name} ({conflict['id']}); unsubscribe first before changing subscription"
+                            )
                         dbs.put(db, 'subscriptions', sub_id, rec)
                         updated.append(rec)
             return {'subscriptions': updated}
@@ -2286,6 +2324,15 @@ async def _tool(service, actor, name, body):
                 }
                 dbs.put(db, 'subscriptions', stream, sub)
             else:
+                for row in dbs.active_subscriptions_for_stream(db, stream):
+                    if (
+                        row.get('id') != stream
+                        and row.get('target') == identity['id']
+                        and not row.get('execution')
+                        and _is_model_facing_subscription(row)
+                    ):
+                        row['enabled'] = False
+                        dbs.put(db, 'subscriptions', row['id'], row)
                 dbs.put(db, 'subscriptions', stream, {'id': stream, 'stream': stream, 'target': identity['id']})
             prior = dbs.get(db, 'sources', ident)
             schedule_keys = ('at', 'daily', 'every_seconds', 'cron', 'timezone', 'missed')
@@ -4417,6 +4464,13 @@ async def handle(request):
                         dbs.require(db, 'identities', contact)
                 current = dbs.require(db,kind,ident)
                 current.update(body)
+                if kind == 'subscriptions' and current.get('enabled', True):
+                    conflict = _find_conflicting_model_facing_subscription(db, current, ignore_id=ident)
+                    if conflict is not None:
+                        raise ValueError(
+                            f"target {current['target']} already has an enabled subscription to stream "
+                            f"{current['stream']} ({conflict['id']})"
+                        )
                 dbs.put(db,kind,ident,current)
                 if body.get('enabled') is False and kind == 'subscriptions':
                     db.execute("UPDATE deliveries SET status='cancelled',error='subscription disabled' WHERE subscription=? AND status='pending'", (ident,))

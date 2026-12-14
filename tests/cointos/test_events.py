@@ -234,10 +234,13 @@ class Events(unittest.IsolatedAsyncioTestCase):
             rows=db.execute('SELECT subscription,status FROM deliveries WHERE event=?',(event['id'],))
             self.assertEqual([tuple(row) for row in rows],[(canonical,'accepted')])
             self.assertFalse(dbs.require(db,'subscriptions',legacy)['enabled'])
+        await self.post('/tools/subscribe_events',{'streams':['agent.messages'],'require_ack':True},headers,status=400)
+        await self.post('/tools/unsubscribe_events',{'streams':['agent.messages']},headers)
         ack=await self.post('/tools/subscribe_events',{'streams':['agent.messages'],'require_ack':True},headers)
         self.assertNotEqual(ack['subscriptions'][0]['id'],canonical)
         with contextlib.closing(dbs.connect(root)) as db:
             self.assertFalse(dbs.require(db,'subscriptions',canonical).get('require_ack'))
+            self.assertFalse(dbs.require(db,'subscriptions',canonical)['enabled'])
 
     async def test_wildcard_subscribe_reuses_existing_filtered_inbox_subscription(self):
         headers=self.actor_headers('librarian')

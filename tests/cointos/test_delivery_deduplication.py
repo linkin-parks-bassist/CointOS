@@ -241,6 +241,62 @@ class DeliveryDeduplicationTests(unittest.TestCase):
 
         self.assertEqual(subs, {'watch.ack.1', 'watch.ack.2'})
 
+    def test_save_object_rejects_second_enabled_model_facing_subscription_per_stream(self):
+        state = {'root': self.root, 'config': {}}
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'work', {'id': 'work'})
+            dbs.put(db, 'identities', 'alpha', {'id': 'alpha', 'state': 'active'})
+            dbs.put(db, 'identities', 'beta', {'id': 'beta', 'state': 'active'})
+
+        service.save_object(state, 'subscriptions', {
+            'id': 'sub.alpha.1', 'stream': 'work', 'target': 'alpha',
+        })
+        with self.assertRaisesRegex(ValueError, 'already has an enabled subscription to stream work'):
+            service.save_object(state, 'subscriptions', {
+                'id': 'sub.alpha.2', 'stream': 'work', 'target': 'alpha', 'type': 'changed',
+            })
+        # Different target and non-model-facing subscriptions remain allowed.
+        service.save_object(state, 'subscriptions', {
+            'id': 'sub.beta.1', 'stream': 'work', 'target': 'beta',
+        })
+        service.save_object(state, 'subscriptions', {
+            'id': 'sub.alpha.spawn', 'stream': 'work', 'target': 'alpha', 'action': 'spawn',
+        })
+
+    def test_event_subscriptions_rejects_duplicate_stream_until_unsubscribed(self):
+        state = {'root': self.root, 'config': {}}
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'work', {'id': 'work'})
+            dbs.put(db, 'streams', 'alerts', {'id': 'alerts'})
+            dbs.put(db, 'identities', 'alpha', {
+                'id': 'alpha', 'state': 'active', 'instance': 'event_alpha',
+                'publish': ['*'], 'definition': {'subscribe': ['*']},
+            })
+        actor = {'identity': 'alpha', 'execution': 'event_alpha', 'ephemeral': False}
+
+        first = service.event_subscriptions(state, actor, {'streams': ['work'], 'type': 'created'})
+        self.assertEqual(len(first), 1)
+
+        # Plain wildcard wait/subscribe reuses existing subscription cleanly.
+        reused = service.event_subscriptions(state, actor, {'streams': ['work']})
+        self.assertEqual(reused[0]['id'], first[0]['id'])
+
+        # Different filter on the same stream is rejected while the first is enabled.
+        with self.assertRaisesRegex(ValueError, 'already subscribed to stream work'):
+            service.event_subscriptions(state, actor, {'streams': ['work'], 'type': 'updated'})
+
+        # Semantic condition trigger on the same stream is still permitted.
+        cond = service.event_subscriptions(state, actor, {
+            'streams': ['work'], 'condition': 'is urgent', 'result_stream': 'alerts',
+        })
+        self.assertEqual(len(cond), 1)
+
+        # Unsubscribing first allows subscribing with a new filter.
+        service.event_subscriptions(state, actor, {'streams': ['work']}, remove=True)
+        second = service.event_subscriptions(state, actor, {'streams': ['work'], 'type': 'updated'})
+        self.assertEqual(len(second), 1)
+        self.assertEqual(second[0]['type'], 'updated')
+
 
 if __name__ == '__main__':
     unittest.main()
