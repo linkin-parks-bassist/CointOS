@@ -37,6 +37,7 @@ class Meter:
         self._listeners = set()
         self._readings = {}
         self._samples = {}
+        self._live_prefill = None
 
     def _notify(self, listeners):
         for loop, event in listeners:
@@ -61,6 +62,18 @@ class Meter:
                 if owner not in self._phases:
                     return
                 self._phases.pop(owner, None)
+            self._live_prefill = None
+            listeners = list(self._listeners)
+        self._notify(listeners)
+
+    def prefill_sample(self, owner, rate):
+        """Publish measured layer work without crediting uncommitted tokens."""
+        if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+            return
+        with self._lock:
+            if self._phases.get(owner) != 'prefill':
+                return
+            self._live_prefill = (owner, self.clock(), rate)
             listeners = list(self._listeners)
         self._notify(listeners)
 
@@ -112,6 +125,7 @@ class Meter:
             else:
                 self._sample("prefill", at, tokens)
                 next_val = decayed + tokens
+            self._live_prefill = None
             self._prefill_acc[owner] = (next_val, max(at, then))
             self._phases.clear()
             self._phases[owner] = 'prefill'
@@ -135,6 +149,14 @@ class Meter:
             items = dict(self._acc)
             pf_items = dict(self._prefill_acc)
             pf_prog = dict(self._prefill_progress)
+            if self._live_prefill is not None:
+                owner, stamp, rate = self._live_prefill
+                if self._phases.get(owner) == 'prefill':
+                    readings['prefill_reading'] = rate
+                    # Advance the stream timestamp while preserving the exact
+                    # decayed total used by metrics until the receipt arrives.
+                    value, then = pf_items.get(owner, (0.0, stamp))
+                    pf_items[owner] = (value * math.exp(-max(0, stamp - then) / self.tau), stamp)
             decoding = any(p == 'decode' for p in self._phases.values())
             prefilling = any(p == 'prefill' for p in self._phases.values())
         out = {
@@ -204,6 +226,12 @@ def observe(tokens):
     sink = _sink.get()
     if sink is not None:
         sink[0].record(sink[1], tokens)
+
+
+def observe_prefill_sample(rate):
+    sink = _sink.get()
+    if sink is not None:
+        sink[0].prefill_sample(sink[1], rate)
 
 
 def observe_prefill(tokens, *, seconds=None, position=None, total=None):

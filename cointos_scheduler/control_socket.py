@@ -474,6 +474,7 @@ def step(config, ident, body, state, *, on_chunk=None):
                 stop = min(pos + config.get('prefill_progress_tokens', chunk), end) if resident_guard else end
                 progress = call(config, 'prefill', lane=lane, tokens=tokens[:stop], held=pos,
                                 max_input_tokens=chunk,
+                                **({'stream': True} if config.get('url') and info.get('prefill_stream') else {}),
                                 **({'keep_prefix':stop==state.get('prompt_guard')} if info.get('prompt_guard') else {}))
                 count = progress.get('prefill_tokens', 0)
                 seconds = progress.get('prefill_seconds', 0)

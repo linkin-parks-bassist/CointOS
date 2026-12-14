@@ -202,3 +202,30 @@ def test_raw_readings_are_independent_of_phase_and_smoothed_rates():
     meter.record('probe', 6)
     assert meter.state()['decode_reading'] == 48
     assert not meter.state()['prefilling']
+
+
+def test_layer_samples_move_the_graph_without_counting_uncommitted_tokens():
+    clock = Clock()
+    meter = throughput.Meter(clock=clock)
+    token = throughput.bind(meter, 'job')
+    try:
+        throughput.phase('prefill')
+        for rate in (850, 930, 880):
+            clock.now += .1
+            throughput.observe_prefill_sample(rate)
+            state = meter.state()
+            assert state['prefill_reading'] == rate
+            assert state['prefill']['job']['at'] == clock.now
+            assert meter.rates()['prefill_tps'] == 0
+        throughput.observe_prefill(256, seconds=.32, position=256, total=2048)
+        assert meter.rates()['prefill_tps'] == 800
+        clock.now += .1
+        before = meter.rates()
+        throughput.observe_prefill_sample(950)
+        assert meter.rates() == before
+        throughput.phase(None)
+        throughput.observe_prefill_sample(1200)
+        assert not meter.state()['prefilling']
+        assert meter.state()['prefill_reading'] == 800
+    finally:
+        throughput.unbind(token)

@@ -30,7 +30,11 @@ def _request(config, path, body, on_frame=None):
                     raise RuntimeError('native stream ended without its terminal receipt')
                 event=json.loads(line)
                 if 'stream' not in event:break
-                frame=event['stream'];tokens=frame.get('tokens')
+                frame=event['stream']
+                if body.get('op') == 'prefill' and 'prefill_reading' in frame:
+                    throughput.observe_prefill_sample(frame['prefill_reading'])
+                    continue
+                tokens=frame.get('tokens')
                 if not isinstance(tokens,list) or not tokens or any(type(t) is not int for t in tokens):
                     raise RuntimeError('invalid native token frame')
                 piece_bytes = base64.b64decode(frame['pieces'],validate=True)
