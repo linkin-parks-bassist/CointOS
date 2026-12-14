@@ -51,6 +51,9 @@ def call(config, op, on_frame=None, **body):
         payload={'content':body['text'],'add_special':False}
         if body.get('allow_special'):
             payload['allow_special']=True
+            # qwen4serve treats these as aliases and reads add_special first.
+            if config.get('model', '').lower().split('/')[-1].startswith('qwen4-35b-a3b'):
+                payload.pop('add_special')
         return _request(config,'/tokenize',payload)
     if op=='text':return _request(config,'/detokenize',{'tokens':body['tokens']})
     if op=='residents':op='info'

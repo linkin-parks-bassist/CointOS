@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T05:39:54+00:00"
+revised_at: "2026-12-14T05:45:06+00:00"
 ---
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
@@ -43,4 +43,4 @@ Preserve Cointelpersonal's live worker and native session throughout follow-up w
 
 Qualify the declared restart window at the next planned deployment: `cointos restart` and `scripts/install --restart` must record a guardian window with no `inference.failure`; raw `systemctl` restarts still need the operator window ([[how/to/install/cointos.md]]).
 
-Verify at the next native batch context refusal that the execution exhausts instead of retrying. Compare [[why/are/local/qwen/replies/slow/during/reasoning.md]] presets against greedy output on fixed prompts during an authorized GPU switch. Check incomplete responses.
+Verify at the next native batch context refusal that the execution exhausts instead of retrying. Check incomplete responses.

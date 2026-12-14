@@ -328,7 +328,7 @@ class ChatDialectTests(unittest.TestCase):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length))
-                allow_special = body.get("allow_special", body.get("add_special", False))
+                allow_special = body.get("add_special", body.get("allow_special", False))
                 tokens = codec.tokenize_text(body["content"], allow_special=allow_special)
                 raw = json.dumps({"tokens": tokens}).encode()
                 self.send_response(200)
@@ -342,7 +342,7 @@ class ChatDialectTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         try:
-            cfg = {"url": f"http://127.0.0.1:{port}"}
+            cfg = {"model": "Qwen4-35B-A3B-Q4_K_M", "url": f"http://127.0.0.1:{port}"}
             def http_tokenize(text, *, allow_special=False):
                 return native_http.call(
                     cfg, "tokenize", text=text,
