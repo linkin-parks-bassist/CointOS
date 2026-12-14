@@ -1,6 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-06T10:10:07+00:00"
+checked_at: '2026-12-14T01:34:29+00:00'
 ---
 
 `cointos.health_sidecar.check_kv_cache_misses` compares a local metric with the preceding local metric for the same instance, cache identity and backend. Existing cold-start, idle-expiry, engine-restart and significant prompt-shrink exclusions still apply. Its current-prompt gates require at least 16,384 prompt tokens, reuse below 50%, and at least 8,192 uncached tokens.

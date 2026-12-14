@@ -1,6 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-06T06:12:41+00:00"
+checked_at: '2026-12-14T01:34:29+00:00'
 ---
 
 `service.save_object` validates and normalizes stream settings before checking the stored object inside the existing transaction. An identical stream registration returns the stored normalized object without rewriting it or reconciling subscriptions; conflicting settings still raise `existing object has different settings`.

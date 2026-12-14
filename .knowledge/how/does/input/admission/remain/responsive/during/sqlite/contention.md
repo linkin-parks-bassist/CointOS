@@ -1,6 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-06T23:38:31+00:00"
+checked_at: '2026-12-14T01:34:28+00:00'
 ---
 
 HTTP `POST /instances/ID/inputs` awaits `submit_input_async`. Its `_persist_input` validation and durable admission transaction run through `asyncio.to_thread`, so a worker holding SQLite's writer does not freeze the controller event loop. The existing per-instance `control_locks` lock serializes this admission path with controls; SQLite remains the sole authority for accepted requests and replay.
