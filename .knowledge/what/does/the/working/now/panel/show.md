@@ -1,13 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-05T12:21:46+00:00"
+revised_at: "2026-12-15T22:22:55+00:00"
 ---
 
-Working now in `cointos/dashboard.py` (`renderNow`) has one row per persistent agent, job or interactive session that is working. Something counts as working when its phase is running or queued, it has live GPU telemetry, or the scheduler reports a native turn in progress (how/does/the/scheduler/know/what/each/agent/is/doing/right/now.md).
+In `cointos/dashboard.py`, `stateOf` resolves each snapshot for the header, Working now, agent roster and details. `workingNow` includes rows with a running, queued, waiting or retrying group. The header counts jobs separately from interactive sessions. It reports missing runtime observations when there is no stronger activity evidence.
 
-- **Who:** the name, and whether it is an agent, a job with its parent, or an interactive session.
-- **Working on:** a job's title, or a persistent agent's turn trigger: a message from someone, a finished job, a timer or a Telegram message. Under it, how long the turn has run.
-- **Doing now:** what it is doing, in words: the tool it is running, thinking, writing, waiting for the model, waiting for the GPU, reading its context, generating or retrying. Tool labels use OpenCode's built-in names (`shell`, `read`, `edit`, `write`, `grep`, `glob`, `webfetch`, `websearch`, `subagent`, `skill`, `todowrite`). `execute` is OpenCode's Code Mode, a script that calls the agent's MCP tools, so its label is "Running tool code"; the tools it calls are not visible without reading the script. Under the label is the live decode rate while generating locally, otherwise how long the current step has run. There is no trail of earlier tool names: David found it meaningless, since nearly every call is `execute`.
-- **Model**, then a Console or View button.
+Paused, interrupted, exhausted and terminal executions stay out of the work list even if older activity survives. A scheduler event wait takes precedence over a busy Code Mode call. Called tools take precedence over inference telemetry; a retry schedule is distinct from current inference. Local inference uses executing, reading and decoding counts. Scheduler input counts and cumulative tokens cannot establish prefill or decode. Input queued and Inference queued describe different queues.
 
-Durations count up each second only while someone is working. With nobody working, the panel says so. It replaced both the jobs list and the per-agent lanes that the Local inference panel used to show.
+Each row identifies the agent, job and parent, or interactive session. It shows a job title or known turn trigger, model and available console or viewer control. Doing now distinguishes tool preparation from execution. For example, `execute` shows “Running tool code” because inner MCP calls are private. The native tracker (how/does/the/scheduler/know/what/each/agent/is/doing/right/now.md) supplies thinking, writing and model wait observations. A turn without finer evidence shows “Working”. Timers advance every second while rows are present. Local decode and prefill rates appear for matching stages.
+
+`tests/cointos/test_dashboard_activity_consistency.py` exercises the page JavaScript with native events and mixed runtime observations.

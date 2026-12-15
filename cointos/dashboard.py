@@ -150,7 +150,7 @@ async def _runtime_get(service, runtime, action):
         return None
 
 
-_ACTIVITY_DOING = frozenset({'idle', 'model', 'thinking', 'writing', 'tool', 'retrying'})
+_ACTIVITY_DOING = frozenset({'idle', 'working', 'model', 'thinking', 'writing', 'preparing', 'tool', 'retrying'})
 _TOOL_NAME = re.compile(r'^[A-Za-z0-9_.:-]{1,64}$')
 
 
@@ -1309,10 +1309,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (!x) return null;
     if (isNum(x.reading) && x.reading > 0) return 'prefill';
     if (isNum(x.decoding) && x.decoding > 0) return 'decode';
-    if (isNum(x.generated_tokens) && x.generated_tokens > 0) return 'decode';
+    // Generated tokens are cumulative. running/queued count scheduler inputs, not inference.
     if (isNum(x.executing)) return x.executing > 0 ? 'active' : 'queued';
-    if (isNum(x.running) && x.running > 0) return 'prefill';
-    if (isNum(x.queued) && x.queued > 0) return 'queued';
     return 'active';
   }
   function prefillSummary(x) {
@@ -1333,21 +1331,34 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const x = liveOf(data, inst);
     const lp = livePhase(x);
     const p = s.actual_phase || 'unknown';
-    if (s.exhausted) return { label: 'Exhausted', tone: 'fault' };
     if (p === 'paused') return { label: 'Paused', tone: 'warn', hollow: true };
     if (p === 'stopped') return { label: 'Stopped', tone: 'done', hollow: true };
     if (p === 'deleted') return { label: 'Deleted', tone: 'done', hollow: true };
     if (p === 'complete') return { label: 'Complete', tone: 'done', hollow: true };
     if (p === 'failed') return { label: 'Failed', tone: 'fault' };
-    if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, rate: inst };
-    if (lp === 'prefill') return { label: 'Prefilling', tone: 'prefill', pulse: true, pfRate: inst, detail: prefillSummary(x) };
-    if (lp === 'queued') return { label: 'Waiting for GPU', tone: 'live' };
-    if (p === 'running' || lp === 'active' || (s.activity && s.activity.busy)) return { label: 'Running', tone: 'live', pulse: true };
-    if (p === 'queued') return { label: 'Queued', tone: 'live' };
+    if (p === 'cancelled') return { label: 'Cancelled', tone: 'done', hollow: true };
+    if (p === 'exhausted' || s.exhausted) return { label: 'Exhausted', tone: 'fault' };
+    if (p === 'interrupted') return { label: 'Interrupted', tone: 'warn' };
+    const a = s.activity && s.activity.busy ? s.activity : null;
+    const running = (label) => ({ label, tone: 'live', pulse: true, group: 'running' });
+    if (p === 'waiting' || (a && a.doing === 'tool' && isWait(a.tool)))
+      return { label: 'Waiting for events', tone: 'idle', group: 'waiting' };
+    if (a && a.doing === 'tool') return running(toolWords(a.tool));
+    if (a && a.doing === 'retrying') return { label: 'Retry scheduled', tone: 'warn', group: 'retrying' };
+    if (lp === 'queued') return { label: 'Inference queued', tone: 'live', group: 'queued' };
+    if (lp === 'prefill') return { label: 'Prefilling', tone: 'prefill', pulse: true, pfRate: inst, detail: prefillSummary(x), group: 'running' };
+    const streaming = (label) => ({ ...running(label), rate: lp === 'decode' ? inst : null });
+    if (a && a.doing === 'preparing') return streaming('Preparing tool call');
+    if (a && a.doing === 'thinking') return streaming('Thinking');
+    if (a && a.doing === 'writing') return streaming('Writing');
+    if (lp === 'decode') return { label: 'Decoding', tone: 'live', pulse: true, rate: inst, group: 'running' };
+    if (lp === 'active') return running('Inference in progress');
+    if (a && a.doing === 'model') return { label: 'Waiting for the model', tone: 'live', group: 'waiting' };
+    if (p === 'running' || a) return running('Working');
+    if (p === 'queued') return { label: 'Input queued', tone: 'live', group: 'queued' };
     if (p === 'idle') return { label: 'Idle', tone: 'idle', hollow: true };
     if (p === 'active') return { label: 'Open', tone: 'idle' };
     if (p === 'creating') return { label: 'Starting', tone: 'idle' };
-    if (p === 'interrupted') return { label: 'Interrupted', tone: 'warn' };
     return { label: p === 'unknown' ? 'Unknown' : p, tone: 'warn' };
   }
   function stateEl(st) {
@@ -1359,9 +1370,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (st.rate) return cell(stateEl(st), rateEl(st.rate, 'l2', 'decoding'));
     if (st.pfRate) return cell(stateEl(st), pfRateEl(st.pfRate, 'l2', st.detail, 'prefilling'));
     return cell(stateEl(st), st.detail || fallback || '');
-  }
-  function isWorking(data, c) {
-    return c.actual_phase === 'running' || c.actual_phase === 'queued' || Boolean(c.activity && c.activity.busy) || Boolean(liveOf(data, c.instance || c.id));
   }
   function isSession(c) { return c.actual_phase === 'active'; }
   function nameIndex(data) {
@@ -1393,17 +1401,25 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function renderSummary(data) {
     const parts = [];
     const ids = data.identities || [];
-    const busy = ids.filter((a) => isWorking(data, a));
-    if (busy.length) parts.push(busy.map((a) => (a.name || a.id) + ' ' + stateOf(data, a, a.instance).label.toLowerCase()).join(', '));
-    else if (ids.length) {
-      const unknown = ids.filter((a) => a.actual_phase === 'unknown').length;
-      if (unknown) parts.push(plural(unknown, 'agent') + ' state unknown');
-      else if (ids.every((a) => a.actual_phase === 'idle')) parts.push(ids.length === 1 ? 'Agent idle' : 'All ' + ids.length + ' agents idle');
+    const work = workingNow(data);
+    const busy = work.filter((w) => w.kind === 'agent');
+    if (busy.length) parts.push(busy.map((w) => (w.ref.name || w.ref.id) + ' ' + w.state.label.toLowerCase()).join(', '));
+    const unknown = (s) => stateOf(data, s, s.instance || s.id).label === 'Unknown';
+    const missing = ids.filter(unknown).length;
+    if (missing) parts.push(plural(missing, 'agent') + ' state unknown');
+    else if (!busy.length && ids.length) {
+      if (ids.every((a) => a.actual_phase === 'idle')) parts.push(ids.length === 1 ? 'Agent idle' : 'All ' + ids.length + ' agents idle');
       else parts.push('No agents working');
     }
-    const items = (data.children && data.children.items) || [];
-    const working = items.filter((c) => isWorking(data, c)).length;
-    if (working) parts.push(plural(working, 'job') + ' running');
+    for (const kind of ['job', 'session']) {
+      const groups = new Map();
+      for (const w of work.filter((w) => w.kind === kind))
+        groups.set(w.state.group, (groups.get(w.state.group) || 0) + 1);
+      for (const group of ['running', 'queued', 'waiting', 'retrying'])
+        if (groups.has(group)) parts.push(plural(groups.get(group), kind) + ' ' + group);
+    }
+    const missingJobs = ((data.children && data.children.items) || []).filter(unknown).length;
+    if (missingJobs) parts.push(plural(missingJobs, 'job') + ' state unknown');
     $('summary').textContent = parts.join(' · ');
   }
 
@@ -1568,13 +1584,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
      scheduler's content-free account of its native turn: the tool it is running, thinking, writing,
      or waiting on the model. */
   /* OpenCode's built-in tools. `execute` is its Code Mode: a script that calls the agent's MCP tools. */
-  const TOOL_WORDS = { shell: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file',
+  const TOOL_WORDS = { shell: 'Running a command', bash: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file',
     grep: 'Searching files', glob: 'Finding files', webfetch: 'Fetching a web page', websearch: 'Searching the web',
     subagent: 'Running a subagent', skill: 'Loading a skill', todowrite: 'Updating its plan', execute: 'Running tool code' };
-  const isWait = (name) => /wait_for_events$/.test(name || '');
+  const isWait = (name) => /(^|[_.:-])wait_for_events$/.test(name || '');
   function toolWords(name) {
     if (!name) return 'Using a tool';
-    if (TOOL_WORDS[name]) return TOOL_WORDS[name];
+    if (Object.hasOwn(TOOL_WORDS, name)) return TOOL_WORDS[name];
     if (isWait(name)) return 'Waiting for events';
     return 'Using ' + name.replace(/_+/g, ' ');
   }
@@ -1583,26 +1599,14 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const add = (kind, ref, inst) => {
       const live = liveOf(data, inst);
       const a = ref.activity && ref.activity.busy ? ref.activity : null;
-      if (isWorking(data, ref)) items.push({ kind: kind, ref: ref, inst: inst, live: live, a: a });
+      const state = stateOf(data, ref, inst);
+      if (state.group) items.push({ kind, ref, inst, live, a, state });
     };
     for (const a of data.identities || []) add('agent', a, a.instance);
     for (const c of (data.children && data.children.items) || []) add(isSession(c) ? 'session' : 'job', c, c.id);
     const order = { agent: 0, job: 1, session: 2 };
     const label = (w) => String(w.ref.name || w.ref.title || w.ref.id);
     return items.sort((x, y) => order[x.kind] - order[y.kind] || label(x).localeCompare(label(y)));
-  }
-  function doingNow(w) {
-    const a = w.a, ph = w.live ? livePhase(w.live) : null;
-    const st = (text, extra) => Object.assign({ label: text, tone: 'live', pulse: true }, extra || {});
-    if (ph === 'queued') return st('Waiting for the GPU', { pulse: false });
-    if (a && a.doing === 'tool') return st(toolWords(a.tool), isWait(a.tool) ? { pulse: false } : {});
-    if (a && a.doing === 'thinking') return st('Thinking');
-    if (a && a.doing === 'writing') return st('Writing');
-    if (a && a.doing === 'retrying') return st('Retrying the model', { tone: 'warn', pulse: false });
-    if (ph === 'prefill') return st('Reading its context');
-    if (ph === 'decode') return st('Generating');
-    if (a) return st('Waiting for the model');
-    return st(w.ref.actual_phase === 'queued' ? 'Queued' : 'Working');
   }
   function triggerText(tr, names) {
     if (!tr || !tr.type) return '';
@@ -1624,27 +1628,27 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const r = w.ref, a = w.a;
       const kind = w.kind === 'agent' ? 'agent' : w.kind === 'session' ? 'interactive session' : 'job for ' + parentLabel(r, names);
       const trig = triggerText(r.trigger, names);
-      const task = w.kind === 'agent' ? (trig ? trig.charAt(0).toUpperCase() + trig.slice(1) : 'Turn in progress') : jobTitle(r);
+      const task = w.kind === 'agent' ? (trig ? trig.charAt(0).toUpperCase() + trig.slice(1) : '—') : jobTitle(r);
       const taskSub = t('div', 'l2', '');
       if (a && isNum(a.turn_since)) taskSub.append(ago(a.turn_since, '', 'for ', '', 'span'));
       if (w.kind !== 'agent' && trig) taskSub.append(t('span', '', (taskSub.childNodes.length ? ' · ' : '') + trig));
       let doSub;
-      if (w.live && livePhase(w.live) === 'decode') {
+      if (w.state.rate) {
         doSub = rateEl(w.inst, 'l2', '');
-      } else if (w.live && livePhase(w.live) === 'prefill') {
+      } else if (w.state.pfRate) {
         doSub = pfRateEl(w.inst, 'l2', prefillSummary(w.live), '');
       } else {
-        doSub = a && isNum(a.since) ? ago(a.since, 'l2', 'for ', '') : t('div', 'l2', '');
+        doSub = a && !w.live && r.actual_phase !== 'waiting' && isNum(a.since) ? ago(a.since, 'l2', 'for ', '') : t('div', 'l2', '');
       }
       const cells = [cell(t('div', 'l1 who', w.kind === 'agent' ? (r.name || r.id) : (r.name || shortId(r.id))), kind), cell(task, taskSub),
-        cell(stateEl(doingNow(w)), doSub), modelCell(r.backend, r.locality)];
+        cell(stateEl(w.state), doSub), modelCell(r.backend, r.locality)];
       if (canControl) {
         cells.push(w.kind === 'agent' ? btn('Console', 'sm', () => openViewer({ identity: r.id }), 'Open the native console in a terminal')
           : w.kind === 'job' ? btn('View', 'sm', () => openViewer({ job: r.id }), 'Open this job in a terminal') : el('span'));
       }
       return row(cols, cells, 'live');
     });
-    if (!rows.length) rows.push(wideRow(cols, 'Nobody is working right now.', 'empty'));
+    if (!rows.length) rows.push(wideRow(cols, 'No current work reported.', 'empty'));
     swap($('now'), [grid(cols, rows)]);
     /* Durations count up each second while someone is working; nothing ticks otherwise. */
     if (work.length && !nowTicker) nowTicker = setInterval(() => { if (!document.hidden) updateTimes(Date.now() / 1000); }, 1000);

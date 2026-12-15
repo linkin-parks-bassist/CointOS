@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-05T12:00:18+00:00"
+revised_at: "2026-12-15T22:22:55+00:00"
 ---
 
 The loopback `/dashboard` reads top to bottom: what the GPU is doing, who is working and on what, the agent roster, and what happened recently. It shows only what someone would act on (what/information/does/david/reject/on/the/cointos/dashboard.md). Its skeleton is rigid: fixed-size panels and rows that scroll inside, with every text line cut by an ellipsis rather than wrapping (how/does/the/cointos/dashboard/keep/a/rigid/layout.md).
 
 **Data arrival.** Agent, job and host state comes from the `/dashboard/data` snapshot, sampled every three seconds while the tab is visible, and requests never overlap. Live decode throughput is pushed separately over `/dashboard/stream` (how/is/live/local/decode/throughput/measured.md).
 
-**Header.** Who is working and how many jobs are running, a connection pill, and Message, Spawn job and a More menu (pause all, resume all, rediscover models), or "Read-only".
+**Header.** Agent activity and counts of jobs and interactive sessions grouped by running, queued, waiting or retrying, a connection pill, and Message, Spawn job and a More menu (pause all, resume all, rediscover models), or "Read-only".
 
 **Local inference.** The headline is live decode throughput in tok/s, which falls to 0.0 when nothing decodes. Below it are the stream's status, local requests in progress or the last local activity, and a two-minute chart with no axis labels; its caption gives the window's peak. A side column shows GPU busy, temperature, power and clock, OS memory in use, GPU admission headroom, native model weights or explicitly labelled configured request-mode models. Scheduler health is independent of step controls: request mode shows online, while native scheduler settings offer Adjust. Request-mode prefill is shown only when observed progress supports it; decoding can be established from streamed output.
 

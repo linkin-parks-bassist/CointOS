@@ -26,11 +26,10 @@ _TURN_END = ('session.execution.succeeded', 'session.execution.failed', 'session
 _DOING = {
     'session.step.started': 'model',
     'session.reasoning.started': 'thinking',
-    'session.reasoning.ended': 'model',
+    'session.reasoning.ended': 'working',
     'session.text.started': 'writing',
-    'session.text.ended': 'model',
-    'session.tool.success': 'model',
-    'session.tool.failed': 'model',
+    'session.text.ended': 'working',
+    'session.step.ended': 'working',
     'session.retry.scheduled': 'retrying',
 }
 
@@ -42,7 +41,7 @@ def idle():
 def step(state, event, now):
     """Apply one native event to an activity record. Return the new record, or None when nothing changed.
 
-    `doing` is idle, model (waiting on the model), thinking, writing, tool or retrying.
+    Only step start establishes model wait. Keep call correlation private to the tracker.
     """
     kind = event.get('type')
     data = event.get('data') or event.get('properties') or {}
@@ -58,15 +57,41 @@ def step(state, event, now):
     if kind in _TURN_END or (kind == 'session.status' and (data.get('status') or {}).get('type') == 'idle'):
         if not cur['busy'] and cur['doing'] == 'idle':
             return None
-        cur.update(busy=False, doing='idle', tool=None, since=now, turn_since=None)
+        cur = dict(idle(), since=now)
     elif kind == 'session.execution.started':
-        cur.update(busy=True, doing='model', tool=None, since=now, turn_since=now)
-    elif kind == 'session.tool.input.started':
+        cur = dict(idle(), busy=True, doing='working', since=now, turn_since=now)
+    elif kind in ('session.tool.input.started', 'session.tool.called', 'session.tool.success', 'session.tool.failed'):
+        calls = dict(cur.get('_calls', {}))
+        key = data.get('id')
+        if not isinstance(key, str):
+            key = None
+        if kind in ('session.tool.success', 'session.tool.failed'):
+            if key not in calls:
+                return None
+            del calls[key]
+        else:
+            previous = calls.get(key)
+            name = data.get('name')
+            if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name):
+                name = previous[1] if previous else None
+            phase = 'tool' if kind == 'session.tool.called' else 'preparing'
+            calls[key] = (phase, name, now)
         start_turn()
-        name = data.get('name')
-        name = name if isinstance(name, str) and _TOOL_NAME.match(name) else None
-        cur.update(doing='tool', tool=name, since=now)
+        if calls:
+            # A parallel call can still be running while another input streams or finishes.
+            cur['_calls'] = calls
+            phase, name, since = max(calls.values(), key=lambda c: (c[0] == 'tool', c[2]))
+            cur.update(doing=phase, tool=name, since=since)
+        else:
+            cur.pop('_calls', None)
+            cur.update(doing='working', tool=None, since=now)
     elif kind in _DOING:
+        # A failed stream can abandon a partial tool input without ever calling it.
+        if kind in ('session.retry.scheduled', 'session.step.started') and cur.get('_calls'):
+            if not any(call[0] == 'tool' for call in cur['_calls'].values()):
+                cur.pop('_calls')
+        if cur.get('_calls') or (not cur['busy'] and kind.endswith('.ended')):
+            return None
         start_turn()
         if cur['doing'] != _DOING[kind] or cur['tool'] is not None:
             cur.update(doing=_DOING[kind], tool=None, since=now)
@@ -105,7 +130,7 @@ class Tracker:
         current = self.state.get(ident)
         if not current or current.get('session') != session:
             return None
-        return {key: value for key, value in current.items() if key != 'session'}
+        return {key: current[key] for key in idle()}
 
     def apply(self, ident, session, event):
         data = event.get('data') or event.get('properties') or {}
