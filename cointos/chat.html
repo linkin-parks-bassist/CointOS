@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agent chat · CointOS</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10141c;color:#edf3fb;font:16px/1.45 system-ui;display:grid;grid-template-columns:min(34vw,340px) minmax(0,1fr);height:100dvh}
+nav,main{display:flex;flex-direction:column;min-height:0;min-width:0}nav{background:#171d27;border-right:1px solid #303746}
+header,form{display:flex;align-items:center;gap:12px;padding:16px;border-bottom:1px solid #303746}header strong{flex:1;overflow-wrap:anywhere}a,button{color:#80e6ce}
+button,textarea{font:inherit;border:0;border-radius:12px;padding:11px 14px;background:#253142}button{cursor:pointer;min-height:44px}button:disabled{opacity:.5;cursor:default}
+#tree,#feed{overflow:auto;flex:1;padding:12px}#tree button{width:100%;display:block;text-align:left;color:inherit;overflow-wrap:anywhere;background:none}#tree button:hover,#tree [aria-current=true]{background:#284358}
+.children{margin-left:14px;border-left:1px solid #435369;padding-left:5px}small,#status,#notice{display:block;color:#a9b9cc;font-size:13px;overflow-wrap:anywhere}#notice,#status{padding:8px 16px}
+#feed{padding:20px max(16px,calc((100% - 780px)/2))}article{width:fit-content;max-width:88%;margin-bottom:16px;background:#202b3b;border-radius:16px 16px 16px 4px;padding:11px 16px;overflow-wrap:anywhere}article.mine{background:#134842;margin-left:auto;border-radius:16px 16px 4px}article div{white-space:pre-wrap;margin-top:5px}
+form{border-top:1px solid #303746;padding-bottom:max(16px,env(safe-area-inset-bottom))}textarea{flex:1;min-width:0;color:inherit;resize:vertical}form button{background:#80e6ce;color:#102522;font-weight:600}#back{display:none}
+@media(max-width:680px){body{grid-template-columns:100%}body:not(.open) main,body.open nav{display:none}#back{display:block}}
+</style>
+<nav><header><strong>Agents</strong><a href="/dashboard">Dashboard</a></header><div id="notice" role="status">Loading agents…</div><div id="tree"></div></nav>
+<main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong></header>
+<div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
+<form><textarea aria-label="Message" rows="2" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
+<script>
+'use strict';
+const $ = s => document.querySelector(s), feed = $('#feed'), input = $('textarea'), send = $('form button');
+const drafts = new Map(), pending = new Set();
+let selected = '', agents = [], version = 0, cursor = 0, loading = false;
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+async function request(path, data) {
+  const response = await fetch('/dashboard/chat/' + path, {cache:'no-store', signal:AbortSignal.timeout(12000),
+    ...(data ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)} : {})});
+  if (response.status === 401) throw Error('Sign in again from the dashboard launcher.');
+  if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || `Request failed (${response.status})`);
+  return response.json();
+}
+function draw() {
+  const children = new Map(), ids = new Set(agents.map(a => a.id));
+  for (const agent of agents) {
+    const key = ids.has(agent.parent) ? agent.parent : null;
+    if (!children.has(key)) children.set(key, []);
+    children.get(key).push(agent);
+  }
+  function branch(parent, root) {
+    for (const a of children.get(parent) || []) {
+      const button = element('button', a.name);
+      button.title = a.id;
+      button.append(element('small', a.state || (a.parent ? 'Ephemeral job' : 'Persistent agent')));
+      button.setAttribute('aria-current', String(selected === a.id));
+      button.onclick = () => select(a);
+      root.append(button);
+      if (children.has(a.id)) {
+        const group = element('div'); group.className = 'children'; root.append(group); branch(a.id, group);
+      }
+    }
+  }
+  $('#tree').replaceChildren(); branch(null, $('#tree'));
+}
+async function refreshTree() {
+  try {
+    const rows = await request('agents');
+    if (JSON.stringify(rows) !== JSON.stringify(agents)) {agents = rows; draw();}
+    $('#notice').textContent = agents.length ? 'Choose an agent to view its messages' : 'No agents yet';
+  } catch (err) {$('#notice').textContent = err.message;}
+}
+function select(agent) {
+  version++; selected = agent?.id || ''; cursor = 0; loading = false;
+  document.body.classList.toggle('open', !!agent);
+  $('#title').textContent = agent?.name || 'Select an agent'; feed.replaceChildren();
+  input.value = drafts.get(selected)?.text || ''; input.disabled = send.disabled = !agent || pending.has(selected);
+  $('#status').textContent = agent ? 'Loading…' : ''; draw(); refresh();
+}
+$('#back').onclick = () => select(null);
+async function refresh() {
+  if (!selected || loading) return;
+  const current = version; loading = true;
+  try {
+    const messages = await request('messages?' + new URLSearchParams({to:selected, after:cursor}));
+    if (current !== version) return;
+    const follow = !cursor || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    for (const m of messages) {
+      const bubble = element('article'); if (m.mine) bubble.className = 'mine';
+      const time = new Date(m.at*1000).toLocaleString([], {dateStyle:'short',timeStyle:'short'});
+      const label = id => agents.find(a => a.id === id)?.name || id;
+      const sender = m.mine ? 'You' : label(m.publisher);
+      const recipient = m.to_chat ? 'You' : label(m.recipient);
+      const metadata = element('small', `${sender} → ${recipient} · ${time}`);
+      metadata.title = `${m.publisher} → ${m.recipient}`;
+      bubble.append(metadata, element('div', m.text));
+      feed.append(bubble); cursor = m.seq;
+    }
+    while (feed.childElementCount > 100) feed.firstElementChild.remove();
+    if (follow) feed.scrollTop = feed.scrollHeight;
+    if (!pending.has(selected)) $('#status').textContent = drafts.get(selected)?.status || (cursor ? 'Latest 100 messages · refreshes every 4 seconds' : 'No messages yet');
+  } catch (err) {if (current === version) $('#status').textContent = err.message;}
+  finally {if (current === version) loading = false;}
+}
+input.oninput = () => drafts.set(selected, {text:input.value});
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  const to = selected, text = input.value;
+  if (!to || !text.trim() || pending.has(to)) return;
+  const id = drafts.get(to)?.id || crypto.randomUUID();
+  pending.add(to); send.disabled = input.disabled = true; $('#status').textContent = 'Sending…';
+  try {
+    await request('messages', {to,text,id});
+    drafts.set(to, {text:'', status:'Accepted · delivery unconfirmed'});
+  } catch (err) {drafts.set(to, {text,id,status:err.message + ' Retry with Send.'});}
+  finally {
+    pending.delete(to);
+    if (to === selected) {
+      input.value = drafts.get(to).text; $('#status').textContent = drafts.get(to).status;
+      send.disabled = input.disabled = false; refresh();
+    }
+  }
+};
+refreshTree();
+setInterval(() => {if (!document.hidden) refresh();}, 4000);
+setInterval(() => {if (!document.hidden) refreshTree();}, 20000);
+document.onvisibilitychange = () => {if (!document.hidden) {refreshTree(); refresh();}};
+</script>
+</html>

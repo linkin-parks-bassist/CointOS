@@ -782,6 +782,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     <div class="ctl">
       <span id="ro-pill" class="ro" hidden>Read-only</span>
       <span id="global-controls" class="ctl" hidden>
+        <a class="btn sm" href="/dashboard/chat">Chat</a>
         <button id="btn-msg-open" type="button" class="btn sm">Message</button>
         <button id="btn-spawn-open" type="button" class="btn sm">Spawn job</button>
         <details id="more-menu" class="menu">
