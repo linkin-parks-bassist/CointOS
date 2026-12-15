@@ -11,6 +11,16 @@ MAILBOX = 'dashboard-chat'
 ADDRESS = 'mailbox:' + MAILBOX
 STREAM = 'mailbox.' + MAILBOX
 HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+ASSETS = {'chat.webmanifest': 'application/manifest+json', 'chat-worker.js': 'text/javascript',
+          'chat-192.png': 'image/png', 'chat-512.png': 'image/png'}
+
+
+def asset(name):
+    headers = dict(HEADERS)
+    if name == 'chat-worker.js':
+        headers['Service-Worker-Allowed'] = '/dashboard/chat'
+    return web.Response(body=Path(__file__).with_name(name).read_bytes(),
+                        content_type=ASSETS[name], headers=headers)
 
 
 def restrict(request):
@@ -24,6 +34,7 @@ def restrict(request):
 def page():
     return web.Response(text=Path(__file__).with_name('chat.html').read_text(), content_type='text/html',
                         headers={**HEADERS, 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; "
+                                 "manifest-src 'self'; worker-src 'self'; img-src 'self'; "
                                  "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
 
 

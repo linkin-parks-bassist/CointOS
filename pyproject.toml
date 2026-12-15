@@ -28,7 +28,7 @@ include = ["cointos_scheduler*", "cointos_router*", "cointos*"]
 
 [tool.setuptools.package-data]
 cointos_scheduler = ["native_context_plugin/*.mjs", "native_context_plugin/package.json", "credential_resolver/*.mjs", "credential_resolver/package.json"]
-cointos = ["chat.html", "telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]
+cointos = ["chat.html", "chat.webmanifest", "chat-worker.js", "chat-*.png", "telegram_methods.json", "knowledge_bootstrap.md", "opencode_inbox_plugin.mjs"]
 
 [tool.pytest.ini_options]
 # Quick suite by default: synthetic, in-process providers only. `scripts/test-slow`

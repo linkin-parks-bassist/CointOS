@@ -1,0 +1,13 @@
+{
+  "name": "CointOS Agent Chat",
+  "short_name": "CointOS",
+  "start_url": "/dashboard/chat",
+  "scope": "/dashboard/chat",
+  "display": "standalone",
+  "background_color": "#10141c",
+  "theme_color": "#10141c",
+  "icons": [
+    {"src":"chat-192.png","sizes":"192x192","type":"image/png"},
+    {"src":"chat-512.png","sizes":"512x512","type":"image/png"}
+  ]
+}

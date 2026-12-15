@@ -4256,6 +4256,8 @@ async def handle(request):
             if request.method == 'GET':
                 if len(parts) == 2:
                     return chat.page()
+                if len(parts) == 3 and parts[2] in chat.ASSETS:
+                    return chat.asset(parts[2])
                 if parts[2:] == ['agents']:
                     return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
                 if parts[2:] == ['messages']:
