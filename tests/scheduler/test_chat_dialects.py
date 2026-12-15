@@ -229,6 +229,75 @@ class ChatDialectTests(unittest.TestCase):
         self.assertEqual(len(tool_calls), 1)
         self.assertEqual(json.loads(tool_calls[0]["function"]["arguments"]), {"flag": True})
 
+    def test_control_socket_step_suspends_live_stream_at_split_utf8_boundary(self):
+        prompt = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
+        prompt_tokens = _qwen38_tokenize(prompt)
+        tokens = [1, 2, 3, 4]
+        pieces = {1: b"hello ", 2: b" \xe2\x8a", 3: b"\x87", 4: b" world"}
+        held_tokens: list[int] = []
+        cursor = 0
+
+        def detokenize(ids):
+            # Intermediate detokenization of an incomplete trailing UTF-8 sequence
+            # emits U+FFFD; the completed sequence decodes to its real character.
+            return b"".join(pieces[t] for t in ids).decode("utf-8", "replace")
+
+        def fake_call(_cfg, action, **kwargs):
+            nonlocal cursor
+            if action == "info":
+                return {"identity": "fixture", "resident_switch": True, "owners": []}
+            if action == "render":
+                return {"prompt": prompt, "tokens": list(prompt_tokens)}
+            if action == "tokenize":
+                return {"tokens": _qwen38_tokenize(kwargs["text"])}
+            if action == "select":
+                return {"tokens": list(held_tokens)}
+            if action == "release_residents":
+                held_tokens.clear()
+                return {}
+            if action == "prefill":
+                held_tokens[:] = list(kwargs["tokens"])
+                return {"prefill_seconds": 0.01, "prefill_tokens": len(held_tokens)}
+            if action == "think":
+                new = tokens[cursor: cursor + kwargs["max_new"]]
+                cursor += len(new)
+                held_tokens.extend(new)
+                if kwargs.get("on_frame"):
+                    for token in new:
+                        kwargs["on_frame"]([token], pieces[token])
+                return {"tokens": new, "held": len(held_tokens),
+                        "done": cursor == len(tokens), "generation_seconds": 0.01}
+            if action == "text":
+                return {"content": detokenize(kwargs["tokens"])}
+            raise AssertionError(f"unexpected action {action}")
+
+        cfg = {"namespace": "fixture", "model": "generated", "chunk_tokens": 2, "snapshots": False}
+        body = {"messages": [{"role": "user", "content": "hi"}], "stream": True}
+        state = None
+        frames = []
+        content_deltas = []
+
+        with patch.object(control_socket, "call", side_effect=fake_call):
+            for _ in range(5):
+                result = control_socket.step(cfg, "owner", body, state, on_chunk=frames.append)
+                state = json.loads(json.dumps(result["state"]))
+                for raw in [*frames, *result["chunks"]]:
+                    payload = raw.strip()
+                    if payload.startswith("data: "):
+                        payload = payload[6:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    delta = json.loads(payload)["choices"][0]["delta"]
+                    if delta.get("content"):
+                        content_deltas.append(delta["content"])
+                frames.clear()
+                if result["done"]:
+                    break
+
+        self.assertTrue(result["done"])
+        self.assertEqual("".join(content_deltas), "hello  ⊇ world")
+        self.assertNotIn("\ufffd", "".join(content_deltas))
+
     def test_native_http_tokenize_sends_allow_special_only_for_markers_never_bos_or_data(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         import threading

@@ -549,31 +549,47 @@ def step(config, ident, body, state, *, on_chunk=None):
                 base_text = call(config, 'text', tokens=state['generated'])['content']
         for _ in range(len(OPTIONAL_SAMPLING_FALLBACKS) + 1):
             live_on_frame = None
-            if stream_live:
+            # A step boundary can split a multi-byte token sequence. The intermediate
+            # detokenization then ends in U+FFFD, which the next step's full
+            # detokenization may replace with the completed character. Never seed a
+            # live parse with that pending replacement; emit the exact final delta.
+            if stream_live and not base_text.endswith('\ufffd'):
                 inc_decoder = codecs.getincrementaldecoder('utf-8')('strict')
                 live_buf = [base_text]
                 allow_tools = bool(state['reader'].get('allow_tools', True))
+                live_suspended = [False]
 
                 def live_on_frame(_frame_tokens, piece_bytes):
+                    if live_suspended[0]:
+                        return
                     try:
                         piece_text = inc_decoder.decode(piece_bytes, final=False)
                     except UnicodeDecodeError:
+                        live_suspended[0] = True
                         return
                     if not piece_text:
                         return
-                    live_buf[0] += piece_text
-                    parsed_live = chat.read(state['reader'], live_buf[0], False)
+                    if '\ufffd' in piece_text:
+                        live_suspended[0] = True
+                        return
+                    candidate = live_buf[0] + piece_text
+                    parsed_live = chat.read(state['reader'], candidate, False)
                     live_delta = {}
+                    pending = {}
                     for source, target in [('content', 'content'), ('reasoning', 'reasoning_content')]:
                         previous = state['text' if source == 'content' else 'reasoning']
                         current = parsed_live.get(source, '')
                         if source == 'content' and allow_tools:
                             current = current.rstrip('\n')
                         if not current.startswith(previous):
-                            continue
+                            live_suspended[0] = True
+                            return
                         if len(current) > len(previous):
                             live_delta[target] = current[len(previous):]
-                            state['text' if source == 'content' else 'reasoning'] = current
+                            pending[source] = current
+                    live_buf[0] = candidate
+                    for source, current in pending.items():
+                        state['text' if source == 'content' else 'reasoning'] = current
                     if live_delta:
                         emitted_live[0] = True
                         on_chunk('data: ' + json.dumps({
