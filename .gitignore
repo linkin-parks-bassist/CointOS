@@ -9,3 +9,4 @@ dist/
 /logs
 .rocprofv3/
 .playwright-mcp/
+/.claude/settings.local.json
