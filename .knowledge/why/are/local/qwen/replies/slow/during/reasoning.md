@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T22:13:06+00:00"
+revised_at: "2026-12-14T22:36:41+00:00"
 ---
 
 Professional can spend minutes generating internal reasoning before taking any action. Check scheduler chunk delta types and elapsed time alongside Telegram receipts and execution admission. On 13 December 2026 AEDT, the 19:35:03 input preceded a 19:38:49 receipt. The generation ending just before delivery spent 214 seconds emitting 12,972 reasoning deltas. From 19:39:27 to 19:44:44 another generation emitted 20,465 reasoning deltas and no visible content or tool call. Across 83,153 reasoning characters, 33.7% of sliding 80-character windows repeated earlier text, versus 1.2% in the preceding long example. Every full window starting at offset 60,000 or later repeated. The scheduler’s yielded_for record links the interruption to the 19:44:41 Telegram delivery. Follow-up messages reached running state within two seconds.
@@ -9,6 +9,6 @@ The [[local:what/is/the/current/qwen4/native/deployment.md]] process ran Q4_K_M 
 
 CointOS native steps for Qwen4-35B-A3B now default to low. Off precloses thinking. Low, high and xhigh use local caps of 1024, 3072 and 4096 tokens, respectively (medium: 1536), with positive reasoning_max_tokens or reasoning.max_tokens overrides and a ceiling of three quarters of the output limit. The scheduler subtracts resumed reasoning, limits each native batch and prefills the tokenizer's closing token at exhaustion or detected reasoning repetition. A natural close ends budgeting. This applies to scheduler calls through control_socket.py, independently of the standalone chat endpoint.
 
-The four deployed backend entries from ~/.local/state/cointos/qwen4-effort-backends.json omit the archived body_defaults that force temperature 0.6 and top_k 40. Thinking uses the model card settings above. Off uses temperature 0.7, top_p 0.8, top_k 20 and presence penalty 1.5. Both use min_p 0 and repetition penalty 1. Explicit sampling settings override these defaults. See reasoning.py, control_socket.py and tests/scheduler/test_qwen4_effort.py.
+The four archived Qwen4 backend entries from ~/.local/state/cointos/qwen4-effort-backends.json omit the archived body_defaults that force temperature 0.6 and top_k 40. Thinking uses the model card settings above. Off uses temperature 0.7, top_p 0.8, top_k 20 and presence penalty 1.5. Both use min_p 0 and repetition penalty 1. Explicit sampling settings override these defaults. See reasoning.py, control_socket.py and tests/scheduler/test_qwen4_effort.py.
 
 Live scheduler checks at seed 42 under ~/.local/state/cointos/qwen4-live-bJDclz/ used the native MTP bridge. Low, high, xhigh, off and greedy gave the right count (11). A forced eight-token cap gave 12. A separate low request returned a valid ping(x=17) tool call. For serial scheduling, sampled low and high got BDAC with sum 31, while greedy low got the order but claimed 29. These small probes cannot establish a quality ranking. QFN and this release exceeded the driver's resident memory limit together, so switch exclusively.

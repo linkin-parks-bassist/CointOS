@@ -1,6 +1,6 @@
 {
   "container": "cointos-inference-halogen",
-  "image": "ghcr.io/peonist-ai/halogen-flash-server@sha256:3041272385d1ac88e5b842be3dbf4b99472bb079f22430c1ea3b3e0dbd1e1568",
+  "image": "ghcr.io/peonist-ai/halogen-flash-server@sha256:2a239d9f167f7e00a8de62c1b05065e11d2b98f41277b990756482cde08136d1",
   "weights": "~/.cache/halogen-models",
   "state": "~/.local/state/cointos-scheduler/inference",
   "context": 131072,

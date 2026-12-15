@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-14T12:41:38+00:00"
+revised_at: "2026-12-14T22:36:34+00:00"
 ---
 
-`cointos-inference` runs Qwen4-35B-A3B-Q4_K_M with MTP on 8731. The `90-native-qwen4.conf` drop-in launches `~/.local/state/cointos/qwen4-live-bJDclz/start`. That directory holds the prior Halogen QFN scheduler config in `before.json`, deployed `after.json` and probe results. All four local routes use native steps at 262144 tokens. [[why/are/local/qwen/replies/slow/during/reasoning.md]] owns effort caps and sampling.
+Native Qwen4 is inactive. Halogen serves Qwen3.8-Flash-Next on 8731 with 131072 tokens via the base cointos-inference unit. All four local routes use Halogen steps. `~/.local/state/cointos/flash-return-kK8Zbd/` holds the Qwen4 scheduler config and disabled override for `~/.local/state/cointos/qwen4-live-bJDclz/start`. The following details describe the retained Qwen4 build.
 
 The retained native release is `~/.local/state/cointos/qwen4-cutover-20261211T012151/native-release-progress`, built from `qwen4-moe-dispatch` commit `f303f3f` with the gfx1151 ROCm 7.14.0 SDK and pinned llama.cpp 59b716523 donor. The bridge SHA-256 is `27a9c88f7005b8f298ec4d776f884133cb3e76206293ae1bd3e27bc37016136f`. It uses its own Python source with the sibling `native-release-fast-enable` venv.
 
