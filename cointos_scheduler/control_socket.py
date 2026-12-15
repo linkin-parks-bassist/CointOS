@@ -653,12 +653,21 @@ def step(config, ident, body, state, *, on_chunk=None):
             done = True
             loop_stopped = True
     parsed = chat.read(state['reader'], text, done)
+    allow_tools = bool(state['reader'].get('allow_tools', True))
     delta = {}
     for source, target in [('content', 'content'), ('reasoning', 'reasoning_content')]:
         previous = state['text' if source == 'content' else 'reasoning']
         current = parsed.get(source, '')
+        # Live streaming withholds trailing newlines in content; keep the
+        # checkpointed text in the same form until the final frame so a
+        # following tool call (which also trims them) cannot shrink output.
+        if source == 'content' and allow_tools and not done:
+            current = current.rstrip('\n')
         if not current.startswith(previous):
-            raise RuntimeError('native decoding rewrote previously emitted output')
+            if source == 'content' and allow_tools and previous.rstrip('\n') == current:
+                current = previous
+            else:
+                raise RuntimeError('native decoding rewrote previously emitted output')
         if current[len(previous):]:
             delta[target] = current[len(previous):]
         state['text' if source == 'content' else 'reasoning'] = current

@@ -229,6 +229,145 @@ class ChatDialectTests(unittest.TestCase):
         self.assertEqual(len(tool_calls), 1)
         self.assertEqual(json.loads(tool_calls[0]["function"]["arguments"]), {"flag": True})
 
+    def test_control_socket_step_keeps_content_monotonic_when_tool_call_follows_newlines(self):
+        prompt = "<|im_start|>user\nping<|im_end|>\n<|im_start|>assistant\n"
+        prompt_tokens = _qwen38_tokenize(prompt)
+        pieces = [
+            "Checking",
+            "\n",
+            "\n",
+            "<tool_call>\n<function=ping>\n<parameter=flag>\ntrue\n</parameter>\n</function>\n</tool_call>",
+        ]
+        piece_bytes = {i + 1: piece.encode() for i, piece in enumerate(pieces)}
+        held_tokens: list[int] = []
+        cursor = 0
+
+        def fake_call(_cfg, action, **kwargs):
+            nonlocal cursor
+            if action == "info":
+                return {"identity": "fixture", "resident_switch": True, "owners": []}
+            if action == "render":
+                return {"prompt": prompt, "tokens": list(prompt_tokens)}
+            if action == "tokenize":
+                return {"tokens": _qwen38_tokenize(kwargs["text"])}
+            if action == "select":
+                return {"tokens": list(held_tokens)}
+            if action == "release_residents":
+                held_tokens.clear()
+                return {}
+            if action == "prefill":
+                held_tokens[:] = list(kwargs["tokens"])
+                return {"prefill_seconds": 0.01, "prefill_tokens": len(held_tokens)}
+            if action == "think":
+                tok = cursor + 1
+                cursor += 1
+                held_tokens.append(tok)
+                if kwargs.get("on_frame"):
+                    kwargs["on_frame"]([tok], piece_bytes[tok])
+                return {"tokens": [tok], "held": len(held_tokens),
+                        "done": cursor == len(pieces), "generation_seconds": 0.01}
+            if action == "text":
+                return {"content": b"".join(piece_bytes[t] for t in kwargs["tokens"]).decode()}
+            raise AssertionError(f"unexpected action {action}")
+
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "ping",
+                "parameters": {"type": "object", "properties": {"flag": {"type": "boolean"}}},
+            },
+        }]
+        body = {"messages": [{"role": "user", "content": "ping"}], "tools": tools, "stream": True}
+        cfg = {"namespace": "fixture", "model": "fixture", "chunk_tokens": 4, "snapshots": False}
+        state = None
+        frames = []
+        content_deltas = []
+        tool_calls = []
+
+        with patch.object(control_socket, "call", side_effect=fake_call):
+            for _ in range(len(pieces) + 3):
+                result = control_socket.step(cfg, "owner", body, state, on_chunk=frames.append)
+                state = json.loads(json.dumps(result["state"]))
+                for raw in [*frames, *result["chunks"]]:
+                    payload = raw.strip()
+                    if payload.startswith("data: "):
+                        payload = payload[6:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    delta = json.loads(payload)["choices"][0]["delta"]
+                    if delta.get("content"):
+                        content_deltas.append(delta["content"])
+                    if delta.get("tool_calls"):
+                        tool_calls.extend(delta["tool_calls"])
+                frames.clear()
+                if result["done"]:
+                    break
+
+        self.assertEqual("".join(content_deltas), "Checking")
+        self.assertEqual(len(tool_calls), 1)
+        self.assertEqual(json.loads(tool_calls[0]["function"]["arguments"]), {"flag": True})
+
+    def test_control_socket_step_emits_final_trailing_newlines_without_tool_call(self):
+        prompt = "<|im_start|>user\nping<|im_end|>\n<|im_start|>assistant\n"
+        prompt_tokens = _qwen38_tokenize(prompt)
+        pieces = ["Checking", "\n", "\n"]
+        piece_bytes = {i + 1: piece.encode() for i, piece in enumerate(pieces)}
+        held_tokens: list[int] = []
+        cursor = 0
+
+        def fake_call(_cfg, action, **kwargs):
+            nonlocal cursor
+            if action == "info":
+                return {"identity": "fixture", "resident_switch": True, "owners": []}
+            if action == "render":
+                return {"prompt": prompt, "tokens": list(prompt_tokens)}
+            if action == "tokenize":
+                return {"tokens": _qwen38_tokenize(kwargs["text"])}
+            if action == "select":
+                return {"tokens": list(held_tokens)}
+            if action == "release_residents":
+                held_tokens.clear()
+                return {}
+            if action == "prefill":
+                held_tokens[:] = list(kwargs["tokens"])
+                return {"prefill_seconds": 0.01, "prefill_tokens": len(held_tokens)}
+            if action == "think":
+                tok = cursor + 1
+                cursor += 1
+                held_tokens.append(tok)
+                if kwargs.get("on_frame"):
+                    kwargs["on_frame"]([tok], piece_bytes[tok])
+                return {"tokens": [tok], "held": len(held_tokens),
+                        "done": cursor == len(pieces), "generation_seconds": 0.01}
+            if action == "text":
+                return {"content": b"".join(piece_bytes[t] for t in kwargs["tokens"]).decode()}
+            raise AssertionError(f"unexpected action {action}")
+
+        body = {"messages": [{"role": "user", "content": "ping"}], "stream": True}
+        cfg = {"namespace": "fixture", "model": "fixture", "chunk_tokens": 4, "snapshots": False}
+        state = None
+        frames = []
+        content_deltas = []
+
+        with patch.object(control_socket, "call", side_effect=fake_call):
+            for _ in range(len(pieces) + 3):
+                result = control_socket.step(cfg, "owner", body, state, on_chunk=frames.append)
+                state = json.loads(json.dumps(result["state"]))
+                for raw in [*frames, *result["chunks"]]:
+                    payload = raw.strip()
+                    if payload.startswith("data: "):
+                        payload = payload[6:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    delta = json.loads(payload)["choices"][0]["delta"]
+                    if delta.get("content"):
+                        content_deltas.append(delta["content"])
+                frames.clear()
+                if result["done"]:
+                    break
+
+        self.assertEqual("".join(content_deltas), "Checking\n\n")
+
     def test_control_socket_step_suspends_live_stream_at_split_utf8_boundary(self):
         prompt = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
         prompt_tokens = _qwen38_tokenize(prompt)
