@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T12:41:38+00:00"
+revised_at: "2026-12-15T00:16:44+00:00"
 checked_at: "2026-12-14T01:34:31+00:00"
 ---
 
@@ -12,7 +12,7 @@ When Qwen4 advertises `prefill_stream`, the HTTP adapter requests streaming. HIP
 
 llama.cpp refuses `logprobs` when tools and streaming combine (`logprobs is not supported with tools + stream`). `model.forward` retries once without `body_defaults` logprobs, caches the rejection per target/model, and leaves client-set logprobs untouched (`080870ee`).
 
-**Delivery.** Nothing polls for it. Authenticated `GET /telemetry/stream` pushes one frame on connect, then whenever tokens or phase flags change (coalesced to at most 100 ms), with 15 s comment keepalives while idle. Frames carry `tau_seconds`, `now`, explicit `decoding`/`prefilling` booleans, and per-instance accumulators. `/telemetry` exposes `throughput` rates (including `decode_tps` and `prefill_tps`).
+**Delivery.** Authenticated `GET /telemetry/stream` pushes one frame on connect, then immediately on phase changes and every 100 ms during rate updates, with 15 s comment keepalives while idle. Frames carry `tau_seconds`, `now`, explicit `decoding`/`prefilling` booleans, and per-instance accumulators. `/telemetry` exposes `throughput` rates (including `decode_tps` and `prefill_tps`).
 
 **Dashboard.** CointOS relays the stream at loopback `GET /dashboard/stream` with self-describing `decoding`, `prefilling`, `decode_tps`, `prefill_tps`, per-instance `tps`, and `tokens_over_tau_window`, and exposes numeric-only snapshots at no-auth loopback `GET /metrics` and `GET /dashboard/metrics`. Browser smoothing is owned by `how/does/the/dashboard/smooth/live/decode/throughput/in/the/page.md`.
 
@@ -22,4 +22,4 @@ Proof:
 COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest -q -p no:warnings tests/scheduler/test_throughput.py tests/scheduler/test_request_telemetry.py tests/scheduler/test_inference_recovery.py::InferenceRecoveryTest::test_logprobs_body_default_stripped_and_cached_on_tools_stream_400 tests/cointos/test_dashboard_stream.py tests/cointos/test_dashboard_telemetry.py
 ```
 
-Tests cover steady rate, time-slicing, decay, explicit phase flags, exact first-chunk prefill rate, thread attribution, plain-delta/reasoning counting, SSE push, relay retry and projection.
+Tests cover steady rate, time-slicing, decay, explicit phase flags, exact first-chunk prefill rate, thread attribution, plain-delta/reasoning counting, SSE phase wakeups, relay retry and projection.
