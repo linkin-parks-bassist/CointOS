@@ -182,10 +182,31 @@ def run_probes(
             ))
         else:
             results.append(ProbeResult('sidecar.probe_fresh', False, 'no last_probe_at reported'))
+        alerts = health.get('alerts') or []
+        results.append(ProbeResult(
+            'sidecar.no_active_alerts',
+            len(alerts) == 0,
+            '0 active health alerts' if not alerts else f'{len(alerts)} active alert(s)',
+        ))
+        unhealthy_identities = []
+        for ident in snap.get('identities') or []:
+            if not isinstance(ident, dict):
+                continue
+            desired = ident.get('desired_state') or ident.get('state')
+            phase = ident.get('actual_phase')
+            if desired in ('stopped', 'paused', 'deleted') or phase in ('stopped', 'paused', 'deleted'):
+                continue
+            if phase in ('failed', 'exhausted', 'error', 'unknown', 'crash_loop'):
+                unhealthy_identities.append(f'{ident.get("id")}:{phase}')
+        results.append(ProbeResult(
+            'controller.identities_healthy',
+            not unhealthy_identities,
+            'all active identities healthy' if not unhealthy_identities else f'unhealthy={unhealthy_identities}',
+        ))
     except Exception as exc:
         results.append(ProbeResult('controller.dashboard_data', False, str(exc)))
 
-    # 3. Scheduler /health and /capabilities
+    # 3. Scheduler /health, /capabilities, and /telemetry
     try:
         status, body = _http_json(f'{sched_url}/health', token=sched_tok, timeout=timeout)
         ok = status == 200 and bool(body.get('ok', True))
@@ -201,6 +222,13 @@ def run_probes(
         results.append(ProbeResult('scheduler.capabilities', ok, f'protocol={proto} modes={sorted(modes)}'))
     except Exception as exc:
         results.append(ProbeResult('scheduler.capabilities', False, str(exc)))
+
+    try:
+        status, telem = _http_json(f'{sched_url}/telemetry', token=sched_tok, timeout=timeout)
+        ok = status == 200 and isinstance(telem, dict)
+        results.append(ProbeResult('scheduler.telemetry', ok, f'HTTP {status} keys={len(telem) if isinstance(telem, dict) else 0}'))
+    except Exception as exc:
+        results.append(ProbeResult('scheduler.telemetry', False, str(exc)))
 
     # 4. Scheduler /backends + local inference /v1/models
     try:

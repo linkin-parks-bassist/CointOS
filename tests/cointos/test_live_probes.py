@@ -75,6 +75,7 @@ class LiveProbesTests(unittest.TestCase):
         sched = _StubHTTP({
             '/health': (200, {'ok': True}),
             '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/telemetry': (200, {'scheduler': {'chunk_tokens': 32}}),
             '/backends': (200, {'local': {'location': 'local', 'url': inf.url, 'available': True}}),
         })
         self.addCleanup(sched.close)
@@ -82,8 +83,13 @@ class LiveProbesTests(unittest.TestCase):
             '/health': (200, {'ok': True}),
             '/dashboard/data': (200, {
                 'now': now,
+                'identities': [
+                    {'id': 'alpha', 'actual_phase': 'idle'},
+                    {'id': 'paused_id', 'desired_state': 'paused', 'actual_phase': 'paused'},
+                    {'id': 'gone', 'actual_phase': 'deleted'},
+                ],
                 'counts': {'sources': {'total': 5, 'enabled': 3, 'healthy': 5, 'unhealthy': 0}},
-                'health': {'last_probe_at': now - 10.0},
+                'health': {'last_probe_at': now - 10.0, 'alerts': []},
             }),
         })
         self.addCleanup(ctrl.close)
@@ -135,6 +141,7 @@ class LiveProbesTests(unittest.TestCase):
         sched = _StubHTTP({
             '/health': (200, {'ok': True}),
             '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/telemetry': (200, {'scheduler': {}}),
             '/backends': (200, {'hosted': {'location': 'hosted'}}),
         })
         self.addCleanup(sched.close)
@@ -142,8 +149,9 @@ class LiveProbesTests(unittest.TestCase):
             '/health': (200, {'ok': True}),
             '/dashboard/data': (200, {
                 'now': now,
+                'identities': [{'id': 'broken', 'actual_phase': 'failed'}],
                 'counts': {'sources': {'total': 5, 'enabled': 3, 'healthy': 4, 'unhealthy': 1}},
-                'health': {'last_probe_at': now - 900.0},
+                'health': {'last_probe_at': now - 900.0, 'alerts': [{'id': 'health_1'}]},
             }),
         })
         self.addCleanup(ctrl.close)
@@ -159,6 +167,8 @@ class LiveProbesTests(unittest.TestCase):
         }
         self.assertFalse(by_name['controller.sources_healthy'].ok)
         self.assertFalse(by_name['sidecar.probe_fresh'].ok)
+        self.assertFalse(by_name['sidecar.no_active_alerts'].ok)
+        self.assertFalse(by_name['controller.identities_healthy'].ok)
 
 
 if __name__ == '__main__':
