@@ -2033,15 +2033,15 @@ THROUGHPUT_KEEPALIVE_SECONDS = 15.0
 async def throughput_stream(service, request):
     """Push decode-throughput accumulators as server-sent events whenever tokens arrive.
 
-    Writes are driven by the meter's change notifications and coalesced to at
-    most one per THROUGHPUT_PUSH_INTERVAL; an idle stream carries only comment
+    Rate updates coalesce for THROUGHPUT_PUSH_INTERVAL. Phase changes wake
+    the stream immediately. An idle stream carries only comment
     keepalives, because consumers decay the last state themselves.
     """
     meter = service['throughput']
     response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store'})
     await response.prepare(request)
     listener = meter.listen()
-    changed = listener[1]
+    _, changed, phase_changed = listener
     try:
         await response.write(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
         while not service['closing']:
@@ -2051,8 +2051,14 @@ async def throughput_stream(service, request):
                 await response.write(b': keepalive\n\n')
                 continue
             changed.clear()
+            phase_changed.clear()
             await response.write(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
-            await asyncio.sleep(THROUGHPUT_PUSH_INTERVAL)
+            # A short verification between Halogen batches must not become
+            # a full interval of zero input to the dashboard EMA.
+            try:
+                await asyncio.wait_for(phase_changed.wait(), THROUGHPUT_PUSH_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
     except (ConnectionError, asyncio.CancelledError):
         pass
     finally:

@@ -39,9 +39,11 @@ class Meter:
         self._samples = {}
         self._live_prefill = None
 
-    def _notify(self, listeners):
-        for loop, event in listeners:
+    def _notify(self, listeners, *, phase_changed=False):
+        for loop, event, urgent in listeners:
             try:
+                if phase_changed:
+                    loop.call_soon_threadsafe(urgent.set)
                 loop.call_soon_threadsafe(event.set)
             except RuntimeError:
                 pass  # the listener's loop has closed
@@ -64,7 +66,7 @@ class Meter:
                 self._phases.pop(owner, None)
             self._live_prefill = None
             listeners = list(self._listeners)
-        self._notify(listeners)
+        self._notify(listeners, phase_changed=True)
 
     def prefill_sample(self, owner, rate):
         """Publish measured layer work without crediting uncommitted tokens."""
@@ -100,11 +102,12 @@ class Meter:
             self._sample("decode", at, tokens)
             value, then = self._acc.get(owner, (0.0, at))
             self._acc[owner] = (value * math.exp(-max(0.0, at - then) / self.tau) + tokens, max(at, then))
+            phase_changed = self._phases.get(owner) != 'decode'
             self._phases.clear()
             self._phases[owner] = 'decode'
             self._prefill_progress.pop(owner, None)
             listeners = list(self._listeners)
-        self._notify(listeners)
+        self._notify(listeners, phase_changed=phase_changed)
 
     def record_prefill(self, owner, tokens, *, seconds=None, position=None, total=None, at=None):
         if not isinstance(owner, str) or not owner or type(tokens) is not int or tokens <= 0:
@@ -127,12 +130,13 @@ class Meter:
                 next_val = decayed + tokens
             self._live_prefill = None
             self._prefill_acc[owner] = (next_val, max(at, then))
+            phase_changed = self._phases.get(owner) != 'prefill'
             self._phases.clear()
             self._phases[owner] = 'prefill'
             if isinstance(position, (int, float)) and isinstance(total, (int, float)) and total > 0:
                 self._prefill_progress[owner] = {'position': int(min(position, total)), 'total': int(total)}
             listeners = list(self._listeners)
-        self._notify(listeners)
+        self._notify(listeners, phase_changed=phase_changed)
 
     def state(self, now=None):
         """Continuous wall-time 1-pole EMA accumulators + explicit running phase flags."""
@@ -201,8 +205,8 @@ class Meter:
         }
 
     def listen(self):
-        """Return an asyncio.Event set whenever any accumulator changes."""
-        entry = (asyncio.get_running_loop(), asyncio.Event())
+        """Return the loop, change event and phase wakeup for one stream."""
+        entry = (asyncio.get_running_loop(), asyncio.Event(), asyncio.Event())
         with self._lock:
             self._listeners.add(entry)
         return entry

@@ -161,6 +161,28 @@ async def next_data(response):
 
 
 class StreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_batch_restart_bypasses_token_coalescing(self):
+        # Amplify the delay so the test does not rely on millisecond timing.
+        with tempfile.TemporaryDirectory() as root, patch.object(service, 'THROUGHPUT_PUSH_INTERVAL', 5):
+            app = service.application(root, {'backends': {}}, 'http://127.0.0.1')
+            meter = app['service']['throughput']
+            async with TestClient(TestServer(app)) as client:
+                response = await client.get('/telemetry/stream', headers={'Authorization': 'Bearer ' + app['service']['token']})
+                await next_data(response)
+                meter.set_phase('job', 'prefill')
+                self.assertTrue((await next_data(response))['prefilling'])
+                meter.record_prefill('job', 4096, seconds=2.4)
+                meter.set_phase('job', None)
+                idle = await next_data(response)
+                self.assertFalse(idle['prefilling'])
+                meter.set_phase('job', 'prefill')
+                resumed = await next_data(response)
+                self.assertTrue(resumed['prefilling'])
+                self.assertEqual(resumed['prefill_reading'], 4096 / 2.4)
+                meter.set_phase('job', 'decode')
+                self.assertTrue((await next_data(response))['decoding'])
+                response.close()
+
     async def test_stream_pushes_state_when_tokens_arrive_and_requires_the_token(self):
         with tempfile.TemporaryDirectory() as root, patch.object(service, 'THROUGHPUT_PUSH_INTERVAL', 0):
             app = service.application(root, {'backends': {}}, 'http://127.0.0.1')
