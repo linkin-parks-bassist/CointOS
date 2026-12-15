@@ -4212,9 +4212,41 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     await _deliver_batch(service,following,subscriptions,respect_backoff=respect_backoff)
 
 
+async def _chat(request, service, parts, body):
+    if request.method == 'GET':
+        if len(parts) == 2:
+            return chat.page()
+        if len(parts) == 3 and parts[2] in chat.ASSETS:
+            return chat.asset(parts[2])
+        if parts[2:] == ['agents']:
+            return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
+        if parts[2:] == ['messages']:
+            messages = await asyncio.to_thread(chat.history, service['root'], named(request.query['to']),
+                                               int(request.query.get('after', 0)))
+            return web.json_response(messages, headers=chat.HEADERS)
+    if request.method == 'POST' and parts[2:] == ['messages']:
+        named(body['to'])
+        named(body['id'])
+        if not isinstance(body['text'], str) or not body['text'].strip():
+            raise ValueError('Message text is required')
+        with dbs.transaction(service['root']) as db:
+            event = _replayed_message(db, chat.ADDRESS, {key: body[key] for key in ('id', 'to', 'text')})
+            if event is None:
+                payload = chat.prepare_message(db, body)
+                event = publish_tx(db, 'agent.messages', 'message.sent', payload, chat.ADDRESS, body['id'])
+        if service.get('wake') is not None:
+            service['wake'].set()
+        _notify_event(service, event)
+        return web.json_response({'accepted': True, 'id': event['id']}, headers=chat.HEADERS)
+    raise web.HTTPNotFound()
+
+
 async def handle(request):
     service = request.app['service']
     try:
+        if chat.preview(request, service.get('config', {})):
+            body = await request.json() if request.can_read_body else {}
+            return await _chat(request, service, request.path.strip('/').split('/'), body)
         if request.path=='/dashboard/login' and request.method=='GET':
             return dashboard_session.login(service,request)
         if request.path == '/dashboard' and request.method=='GET':
@@ -4253,32 +4285,7 @@ async def handle(request):
             raise web.HTTPForbidden(text='dashboard origin mismatch')
         if parts[:2] == ['dashboard', 'chat']:
             chat.restrict(request)
-            if request.method == 'GET':
-                if len(parts) == 2:
-                    return chat.page()
-                if len(parts) == 3 and parts[2] in chat.ASSETS:
-                    return chat.asset(parts[2])
-                if parts[2:] == ['agents']:
-                    return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
-                if parts[2:] == ['messages']:
-                    messages = await asyncio.to_thread(chat.history, service['root'], named(request.query['to']),
-                                                       int(request.query.get('after', 0)))
-                    return web.json_response(messages, headers=chat.HEADERS)
-            if request.method == 'POST' and parts[2:] == ['messages']:
-                named(body['to'])
-                named(body['id'])
-                if not isinstance(body['text'], str) or not body['text'].strip():
-                    raise ValueError('Message text is required')
-                with dbs.transaction(service['root']) as db:
-                    event = _replayed_message(db, chat.ADDRESS, {key: body[key] for key in ('id', 'to', 'text')})
-                    if event is None:
-                        payload = chat.prepare_message(db, body)
-                        event = publish_tx(db, 'agent.messages', 'message.sent', payload, chat.ADDRESS, body['id'])
-                if service.get('wake') is not None:
-                    service['wake'].set()
-                _notify_event(service, event)
-                return web.json_response({'accepted': True, 'id': event['id']}, headers=chat.HEADERS)
-            raise web.HTTPNotFound()
+            return await _chat(request, service, parts, body)
         if parts==['dashboard','logout'] and request.method=='POST':
             service.setdefault('dashboard_sessions',{}).pop(request.cookies.get(dashboard_session.COOKIE,''),None)
             response=web.json_response({'signed_out':True});response.del_cookie(dashboard_session.COOKIE,path='/dashboard');return response

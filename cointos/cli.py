@@ -36,7 +36,9 @@ def main():
         sub.add_argument('--token-file', type=Path, default=Path.home() / '.local/state/cointos/cointel/token')
     args = parser.parse_args()
     if args.command == 'serve':
-        web.run_app(application(args.root, json.loads(args.config.read_text()), f'http://{args.host}:{args.port}'),
+        config = json.loads(args.config.read_text())
+        path = str(args.root / 'chat.sock') if config.get('chat_preview') else None
+        web.run_app(application(args.root, config, f'http://{args.host}:{args.port}'), path=path,
                     host=args.host, port=args.port, print=None,
                     shutdown_timeout=SHUTDOWN_TIMEOUT_SECONDS)
     elif args.command in ('pause', 'resume'):

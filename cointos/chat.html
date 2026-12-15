@@ -85,6 +85,7 @@ form{border-top:1px solid #303746;padding-bottom:max(16px,env(safe-area-inset-bo
 <div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
 <form><textarea aria-label="Message" rows="2" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
 <script>
+if (location.protocol === 'https:') document.querySelector('a[href="/dashboard"]').remove();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/dashboard/chat/chat-worker.js', {scope:'/dashboard/chat'})
     .catch(error => console.warn('Chat worker unavailable', error));

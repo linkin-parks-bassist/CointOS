@@ -1,10 +1,12 @@
 """Exercise operator chat with the synthetic scheduler and real HTTP tool routes."""
 import unittest
+import tempfile
+from unittest.mock import patch
 from types import SimpleNamespace
 
-from aiohttp import web
+from aiohttp import web, ClientSession, UnixConnector
 
-from cointos import chat, context
+from cointos import chat, context, service
 from tests.cointos import test_nested_ephemera as fixtures
 
 
@@ -32,6 +34,38 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             chat.restrict(SimpleNamespace(remote='192.0.2.1', host='localhost', method='GET'))
         with self.assertRaises(web.HTTPForbidden):
             chat.restrict(SimpleNamespace(remote='127.0.0.1', host='other.invalid', method='GET'))
+
+    async def test_preview_is_chat_only(self):
+        state = self.app['service']
+        state['config']['chat_preview'] = {'host': 'host.example', 'login': 'owner@example.org'}
+        app = web.Application()
+        app['service'] = state
+        app.router.add_route('*', '/{path:.*}', service.handle)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        headers = {'Tailscale-User-Login': 'owner@example.org', 'X-Forwarded-Host': 'host.example',
+                   'X-Forwarded-Proto': 'https'}
+        path = '/dashboard/chat'
+        async with self.http.get(self.url + path, headers=headers) as response:
+            self.assertEqual(response.status, 401)
+        with tempfile.TemporaryDirectory(dir='.') as directory:
+            sock = directory + '/chat.sock'
+            await web.UnixSite(runner, sock).start()
+            async with ClientSession('http://localhost', connector=UnixConnector(path=sock)) as client:
+                self.assertEqual((await client.get(path, headers=headers)).status, 403)
+                with patch.object(chat, 'tailscaled_peer', return_value=True):
+                    for route in ('/', '/dashboard', '/dashboard/data', '/health', '/identities'):
+                        self.assertEqual((await client.get(route, headers=headers)).status, 404)
+                    for change in ({'Tailscale-User-Login': 'other@example.org'}, {'X-Forwarded-Proto': 'http'},
+                                   {'X-Forwarded-Host': 'wrong'}, {'Tailscale-Funnel-Request': '?1'}):
+                        self.assertEqual((await client.get(path, headers=headers | change)).status, 403)
+                    for suffix in ('', '/agents', *('/' + name for name in chat.ASSETS)):
+                        self.assertEqual((await client.get(path + suffix, headers=headers)).status, 200)
+                    body = {'id': 'preview-test', 'to': 'planner', 'text': 'Test'}
+                    for origin, status in [('https://wrong', 403), ('https://host.example', 200)]:
+                        result = await client.post(path + '/messages', headers=headers | {'Origin': origin}, json=body)
+                        self.assertEqual(result.status, status)
 
     async def test_tree_and_bidirectional_chat(self):
         first = await self.spawn()

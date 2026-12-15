@@ -1,5 +1,7 @@
 """Loopback operator projection over addressed events and the existing mailbox API."""
 import contextlib
+import socket
+import struct
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,6 +23,44 @@ def asset(name):
         headers['Service-Worker-Allowed'] = '/dashboard/chat'
     return web.Response(body=Path(__file__).with_name(name).read_bytes(),
                         content_type=ASSETS[name], headers=headers)
+
+
+def tailscaled_peer(peer):
+    """Match the peer to the daemon serving the system Tailscale LocalAPI."""
+    def credentials(sock):
+        return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+
+    try:
+        pid, uid, _ = credentials(peer)
+        if pid <= 0 or uid != 0:
+            return False
+        with socket.socket(socket.AF_UNIX) as daemon:
+            daemon.settimeout(0.25)
+            daemon.connect('/run/tailscale/tailscaled.sock')
+            return credentials(daemon)[:2] == (pid, uid)
+    except OSError:
+        return False
+
+
+def preview(request, config):
+    """The Unix listener must never fall through to the dashboard or admin API."""
+    peer = request.transport.get_extra_info('socket')
+    if peer.family != socket.AF_UNIX:
+        return False
+    if request.path != '/dashboard/chat' and not request.path.startswith('/dashboard/chat/'):
+        raise web.HTTPNotFound()
+    settings = config.get('chat_preview') or {}
+    host, login = settings.get('host'), settings.get('login')
+    # Serve replaces client identity headers and rewrites Host for Unix backends.
+    headers = request.headers
+    if (not host or not login or not tailscaled_peer(peer)
+            or 'Tailscale-Funnel-Request' in headers
+            or headers.getall('Tailscale-User-Login', []) != [login]
+            or headers.getall('X-Forwarded-Host', []) != [host]
+            or headers.getall('X-Forwarded-Proto', []) != ['https']
+            or (request.method != 'GET' and headers.getall('Origin', []) != ['https://' + host])):
+        raise web.HTTPForbidden(text='Chat preview unavailable')
+    return True
 
 
 def restrict(request):
