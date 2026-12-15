@@ -1,0 +1,79 @@
+"""Loopback operator projection over addressed events and the existing mailbox API."""
+import contextlib
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from aiohttp import web
+
+from . import lifecycle, storage as dbs
+
+MAILBOX = 'dashboard-chat'
+ADDRESS = 'mailbox:' + MAILBOX
+STREAM = 'mailbox.' + MAILBOX
+HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+
+
+def restrict(request):
+    if request.remote not in ('127.0.0.1', '::1') or urlsplit('//' + request.host).hostname not in (
+            '127.0.0.1', '::1', 'localhost'):
+        raise web.HTTPForbidden(text='Chat is loopback only')
+    if request.method == 'POST' and request.headers.get('Origin') != request.scheme + '://' + request.host:
+        raise web.HTTPForbidden(text='Chat origin mismatch')
+
+
+def page():
+    return web.Response(text=Path(__file__).with_name('chat.html').read_text(), content_type='text/html',
+                        headers={**HEADERS, 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; "
+                                 "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
+
+
+def agents(root):
+    with contextlib.closing(dbs.connect(root)) as db:
+        rows = db.execute("""SELECT kind, id, json_extract(body,'$.name') AS name,
+            json_extract(body,'$.state') AS state, json_extract(body,'$.parent') AS owner,
+            json_extract(body,'$.parent_job') AS parent_job, json_extract(body,'$.origin') AS origin,
+            json_extract(body,'$.successor') AS successor FROM objects
+            WHERE kind IN ('identities','ephemera') ORDER BY kind DESC, id""").fetchall()
+    origins = {row['id']: row['origin'] or row['id'] for row in rows}
+    result = []
+    for row in rows:
+        if row['state'] == 'deleted' or row['successor']:
+            continue
+        parent = origins.get(row['parent_job'], row['owner']) if row['kind'] == 'ephemera' else None
+        result.append({'id': origins[row['id']], 'name': row['name'] or origins[row['id']],
+                       'parent': parent, 'state': row['state']})
+    return result
+
+
+def target(db, address):
+    agent = dbs.get(db, 'identities', address)
+    if agent is None:
+        agent = lifecycle.current_job(db, dbs.require(db, 'ephemera', address))
+    if agent.get('state') == 'deleted':
+        raise ValueError('Agent was deleted')
+    return agent
+
+
+def history(root, address, after):
+    with contextlib.closing(dbs.connect(root)) as db:
+        agent = target(db, address)
+        origin = agent.get('origin') or agent['id']
+        aliases = [row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='ephemera'
+                   AND json_extract(body,'$.origin')=?""", (origin,))] + [origin]
+        marks = ','.join('?' for _ in aliases)
+        rows = db.execute(f"""SELECT id, seq, at, publisher, json_extract(payload,'$.to') AS recipient,
+            json_extract(payload,'$.text') AS text FROM events WHERE seq>? AND type='message.sent'
+            AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
+            AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
+            ORDER BY seq DESC LIMIT 100""", (after, STREAM, *aliases, *aliases)).fetchall()
+        return [dict(row, mine=row['publisher'] == ADDRESS, to_chat=row['recipient'] == ADDRESS) for row in reversed(rows)]
+
+
+def prepare_message(db, body):
+    recipient = target(db, body['to'])
+    if not dbs.get(db, 'mailboxes', MAILBOX):
+        if dbs.get(db, 'streams', STREAM):
+            raise ValueError('Chat mailbox stream already in use')
+        dbs.put(db, 'mailboxes', MAILBOX, {'id': MAILBOX})
+        dbs.put(db, 'streams', STREAM, {'id': STREAM})
+    return {'to': recipient['id'], 'text': body['text'], 'reply_via': ADDRESS}

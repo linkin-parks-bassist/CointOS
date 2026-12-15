@@ -167,6 +167,7 @@ cointos replies --profile NAME
 ### Local Dashboard and Private Sessions
 
 - **Web dashboard**: Run `cointos-dashboard --profile NAME`. It requests a short-lived one-time login ticket from the local CointOS controller and opens `http://127.0.0.1:<port>/dashboard` in your browser without placing bearer tokens in URLs.
+- **Agent chat**: From an authorized loopback dashboard choose **Chat** (`/dashboard/chat`). Select an agent to see its latest 100 addressed messages and send one. Agents with permission can answer using `send_message(to="mailbox:dashboard-chat", text=...)`. Acceptance confirms publication only. The phone layout is available locally; remote pairing and application-level encryption remain planned.
 - **Private local client**: Run `cointos-private [--url http://127.0.0.1:4210] [--root PATH] [--backend NAME]` to launch a standalone OpenCode session locked to a local scheduler backend with an in-memory database (`OPENCODE_DB=:memory:`) and `/dev/shm` tmpfs storage that is cleaned up on exit.
 - **Direct API calls**: Use `cointos-scheduler call ACTION --token-file PATH [--url URL] [--json BODY]`, `cointos-scheduler attach INSTANCE --root PATH`, and `cointos-service call ACTION --token-file PATH [--url URL] [--json BODY]` for low-level inspection and scripting.
 

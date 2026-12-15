@@ -1,23 +1,26 @@
 ---
 status: green
-revised_at: "2026-12-15T10:31:07+00:00"
+revised_at: "2026-12-15T23:19:55+00:00"
 ---
 
-David's vision (2026-12-15, Telegram msgs 1133, 1144, 1146, 1147), early-stage and not fully thought out; agents are expected to help develop it.
+David wants to replace Telegram as his everyday client with a native-feeling phone and desktop app. Telegram stays usable in parallel throughout rollout.
 
-Replace Telegram as David's client with a native-feeling app on his phone, plus a desktop equivalent. Likely route: a lightweight web app packaged as a native Android app. It incorporates the handy parts of the existing dashboard. It may run parallel to Telegram for a while.
+David wants a ChatGPT-style conversation with each persistent agent and recursively nested job, tree navigation, dashboard graphs and scheduled events, and Android notifications. Hosted models may assist development. General remote access requires Tailscale and end-to-end encryption. David’s own tailnet identity may preview chat over HTTPS before device pairing and application-layer encryption, provided the preview never forwards dashboard administration.
 
-Requirements as stated:
-- Works purely over Tailscale; no open internet exposure.
-- End-to-end encryption.
-- Every agent directly talk-to-able: persistents and ephemera, with a ChatGPT-app / agent-TUI-like chat interface.
-- Tree-shaped navigation: top level shows persistent agents, branching to their owned ephemera, recursively for children.
-- Dashboard view of everything going on: the hard-earned graphs, system status, and a good presentation of scheduled events.
-- One opaque, uniform messaging system underneath: David's chats, agent-to-agent messages, and any frontend all ride the same comms abstraction; the app is just one frontend plugged in alongside Telegram. Full Telegram unification may be a headache — design for it, do not force it.
-- Android notifications for incoming agent messages/events.
+## One conversation system
 
-No copyright constraints apply here; full hosted models are fair game for this work. This is a future direction, not a committed spec yet: turn it into a design and phased plan in this tree before implementation.
+Every frontend plugs into one opaque messaging abstraction. David and agents are addressable participants. Human chats, recursive job conversations and agent-to-agent exchanges use the same send, reply, history and resume operations. Only adapters know about mailboxes, Telegram IDs or future transports. The service owns authorization, address resolution, ordering and durable publication. Clients render projections and keep drafts and cursors. They never infer delivery from acceptance.
 
-Blocker: Not designed yet: E2EE key model over Tailscale, transport (existing HTTP APIs vs websocket/streaming), phone-host auth pairing, ephemera transcript streaming, packaging choice (TWA/PWA/APK wrapper), and the Android notification path under tailscale-only connectivity.
+Use an opaque logical address, stable client operation ID, sender derived from credentials, recipient, body, optional reply event ID, server sequence and timestamp. A retry returns the original event. Preserve provider restrictions, parentage, holds and retention. The reply route belongs to the conversation. Never broadcast a private reply across adapters. Telegram can retain its own handling and escalation rules until an adapter proves equivalent semantics.
 
-Next check: Design doc in progress by dispatched coordinator (2026-12-15 evening); review its design leaf when delivered.
+## Local slice
+
+The responsive page at `/dashboard/chat` uses dashboard authorization and requires loopback requests and same-origin writes. It adds no listener. `GET /dashboard/chat/agents` returns persistent roots and non-deleted jobs with immediate parent links and stable origin IDs. `GET /dashboard/chat/messages?to=ID&after=SEQ` projects the latest 100 matching `message.sent` events across replacements, including agent exchanges and outgoing user messages. It excludes model transcripts and Telegram updates. The visible page polls every four seconds. Drafts and retry IDs live in memory.
+
+`POST /dashboard/chat/messages` accepts `{id,to,text}` and returns the accepted event ID. The service publishes to `agent.messages` as `mailbox:dashboard-chat`. The delivery brief tells agents to answer via `send_message` to that mailbox. Existing grants and sandbox rules still apply. The operator can see replies without creating Telegram sends. `tests/cointos/test_chat.py` covers authorization, nested routing, replies and replay across replacement.
+
+## Remaining phases and acceptance
+
+1. Extract the common interface behind the projection. Add cursor paging and resumable SSE with sequence deduplication and HTTP catch-up after gaps. Test replacement, expired history, concurrent devices and offline retries. Keep transcript streaming separately permissioned. Map Telegram only after testing reply correlation and duplicate suppression.
+2. Pair a device locally using an expiring single-use QR challenge and explicit host confirmation. Pin the host key and bind a revocable chat-only credential. Restrict ingress to approved Tailscale peers. Require HTTPS and reviewed end-to-end encryption from device to trusted host agent gateway before remote rollout. Use an audited authenticated protocol such as Noise IK with device keys in OS secure storage, fresh session keys and replay protection. The host sees plaintext for agent delivery. Test revocation, key rotation and a hostile relay. Never forward dashboard administration or expose public listeners.
+3. Share responsive UI across desktop and Android. Start with installable web assets and choose an Android wrapper for keystore and notification integration. Keep message contents out of push notifications and offline caches. Reuse dashboard graphs and system health, with scheduled events grouped by next run, owner and last outcome.

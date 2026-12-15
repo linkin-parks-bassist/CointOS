@@ -308,6 +308,10 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS):
         description = 'Context refreshed. Resume from this handoff: ' + payload['handoff']
     elif isinstance(payload, dict) and isinstance(payload.get('text'), str):
         description = payload['text']
+        sender = event.get('publisher') or ''
+        if (event.get('stream') == 'agent.messages' and sender.startswith('mailbox:')
+                and payload.get('reply_via') == sender):
+            description = f'Reply here with send_message(to="{sender}", text=...). Message: ' + description
     elif isinstance(payload, dict) and payload.get('path'):
         description = str(payload['path'])
     else:

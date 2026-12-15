@@ -26,7 +26,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import backend_access, bundles, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
+from . import backend_access, bundles, chat, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
 
 
 def _clean_title(value):
@@ -4251,6 +4251,32 @@ async def handle(request):
             raise web.HTTPUnauthorized()
         if dashboard_auth and request.method!='GET' and request.headers.get('Origin')!=request.scheme+'://'+request.host:
             raise web.HTTPForbidden(text='dashboard origin mismatch')
+        if parts[:2] == ['dashboard', 'chat']:
+            chat.restrict(request)
+            if request.method == 'GET':
+                if len(parts) == 2:
+                    return chat.page()
+                if parts[2:] == ['agents']:
+                    return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
+                if parts[2:] == ['messages']:
+                    messages = await asyncio.to_thread(chat.history, service['root'], named(request.query['to']),
+                                                       int(request.query.get('after', 0)))
+                    return web.json_response(messages, headers=chat.HEADERS)
+            if request.method == 'POST' and parts[2:] == ['messages']:
+                named(body['to'])
+                named(body['id'])
+                if not isinstance(body['text'], str) or not body['text'].strip():
+                    raise ValueError('Message text is required')
+                with dbs.transaction(service['root']) as db:
+                    event = _replayed_message(db, chat.ADDRESS, {key: body[key] for key in ('id', 'to', 'text')})
+                    if event is None:
+                        payload = chat.prepare_message(db, body)
+                        event = publish_tx(db, 'agent.messages', 'message.sent', payload, chat.ADDRESS, body['id'])
+                if service.get('wake') is not None:
+                    service['wake'].set()
+                _notify_event(service, event)
+                return web.json_response({'accepted': True, 'id': event['id']}, headers=chat.HEADERS)
+            raise web.HTTPNotFound()
         if parts==['dashboard','logout'] and request.method=='POST':
             service.setdefault('dashboard_sessions',{}).pop(request.cookies.get(dashboard_session.COOKIE,''),None)
             response=web.json_response({'signed_out':True});response.del_cookie(dashboard_session.COOKIE,path='/dashboard');return response

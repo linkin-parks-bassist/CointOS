@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agent chat · CointOS</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10141c;color:#edf3fb;font:16px/1.45 system-ui;display:grid;grid-template-columns:clamp(320px,34vw,400px) minmax(0,1fr);height:100dvh}
+nav,main{display:flex;flex-direction:column;min-height:0;min-width:0}nav{background:#171d27;border-right:1px solid #303746}
+header,form{display:flex;align-items:center;gap:12px;padding:16px;border-bottom:1px solid #303746}header strong{flex:1;overflow-wrap:anywhere}a,button{color:#80e6ce}
+button,textarea{font:inherit;border:0;border-radius:12px;padding:11px 14px;background:#253142}button{cursor:pointer;min-height:44px}button:disabled{opacity:.5;cursor:default}
+#tree,#feed{overflow:auto;flex:1;padding:12px}
+small,#status,#notice{display:block;color:#a9b9cc;font-size:13px;overflow-wrap:anywhere}#notice,#status{padding:8px 16px}
+#notice:empty{display:none}
+header{min-height:72px;padding:12px;padding-top:max(12px,env(safe-area-inset-top))}
+nav header{background:#1d2634;font-size:20px;gap:10px}
+nav header a{display:grid;place-items:center;width:44px;height:44px;background:#293849;border-radius:14px}
+#fold{font-size:13px;font-weight:600;background:none;padding:8px}
+#tree, .children{list-style:none;margin:0}
+#tree{padding:12px 10px max(16px,env(safe-area-inset-bottom))}
+#tree>li{background:#1e2836;border-radius:16px;margin-bottom:10px;padding:3px 0;min-width:fit-content}
+.children{padding:0 0 0 26px}
+.children>li{position:relative}
+/* The 26px step places each elbow directly under the parent's disclosure. */
+.children>li::before,.children>li:not(:last-child)::after{content:"";position:absolute;left:-5px;border-left:2px solid #65829d;pointer-events:none}
+.children>li::before{top:-12px;height:37px;width:16px;border-bottom:2px solid #65829d;border-bottom-left-radius:10px}
+.children>li:not(:last-child)::after{top:16px;bottom:0}
+.row{display:flex;align-items:center;min-height:52px;border-radius:13px}
+.row button{background:none;padding:0}
+.toggle,.leaf{flex:0 0 44px;display:grid;place-items:center}
+.toggle::before,.leaf::before{content:"";border-radius:50%;background:#65829d;width:8px;height:8px}
+.toggle::before{background:none;width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;border-radius:0;transform:translateX(-2px) rotate(-45deg)}
+.toggle[aria-expanded=true]::before{transform:translateY(-2px) rotate(45deg)}
+.row .agent{display:flex;align-items:center;gap:9px;text-align:left;color:inherit;flex:1;min-height:52px;padding-right:12px;overflow-wrap:anywhere}
+.avatar{display:grid;place-items:center;flex:0 0 32px;height:32px;border-radius:11px;background:#204942;color:#95f3dc;font-weight:700}
+.name{flex:1;min-width:5ch;font-weight:650}
+.children .avatar{background:#303e5b;color:#b8ccff;border-radius:50%;flex-basis:26px;height:26px;font-size:13px}
+.children .name{font-size:15px;font-weight:500}
+.state{max-width:42%;font-size:12px;color:#bdcde1}
+.state::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#869cb8;margin-right:6px;vertical-align:1px}
+.state[data-state=active]::before,.state[data-state=running]::before{background:#68e6bd}
+.row:has([aria-current=true]){background:#284358;box-shadow:inset 3px 0 #80e6ce}
+@media(hover:hover){.row button:hover,#fold:hover{background:#ffffff10}}
+#feed{padding:20px max(16px,calc((100% - 780px)/2))}article{width:fit-content;max-width:88%;margin-bottom:16px;background:#202b3b;border-radius:16px 16px 16px 4px;padding:11px 16px;overflow-wrap:anywhere}article.mine{background:#134842;margin-left:auto;border-radius:16px 16px 4px}article div{white-space:pre-wrap;margin-top:5px}
+form{border-top:1px solid #303746;padding-bottom:max(16px,env(safe-area-inset-bottom))}textarea{flex:1;min-width:0;color:inherit;resize:vertical}form button{background:#80e6ce;color:#102522;font-weight:600}#back{display:none}
+@media(max-width:680px){
+  body{grid-template-columns:100%;font-size:19px}
+  body:not(.open) main,body.open nav{display:none}
+  header{min-height:82px}
+  nav header{font-size:25px}
+  nav header a{width:50px;height:50px}
+  nav header svg{width:26px;height:26px}
+  #fold{font-size:16px;min-height:48px}
+  #tree>li{min-width:0}
+  .children{--step:34px;padding-left:var(--step)}
+  /* Bound the gutter so even deep branches leave room for the name. */
+  .children .children .children .children{--step:0px}
+  .children>li::before,.children>li:not(:last-child)::after{left:calc(23px - var(--step))}
+  .children>li::before{top:-22px;height:60px;width:24px;border-bottom-left-radius:14px}
+  .children>li:not(:last-child)::after{top:26px}
+  .children .children .children .children>li::before{left:0;width:14px}
+  .children .children .children .children>li:not(:last-child)::after{left:0}
+  .row{align-items:flex-start}
+  .toggle,.leaf{flex-basis:48px;height:76px}
+  .toggle::before,.leaf::before{width:11px;height:11px}
+  .row .agent{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 12px;min-width:0;min-height:76px;padding:10px 10px 10px 0}
+  .avatar,.children .avatar{grid-row:span 2;width:42px;height:42px;font-size:20px}
+  .name,.children .name{min-width:0;font-size:20px;font-weight:650}
+  .state{max-width:none;font-size:16px}
+  .state::before{width:9px;height:9px}
+  #back{display:block;flex-shrink:0}
+  #title{font-size:22px}
+  small,#status,#notice{font-size:16px}
+  article{padding:14px 18px;max-width:94%;margin-bottom:20px}
+}
+</style>
+<nav aria-label="Agents"><header>
+<a href="/dashboard" aria-label="Dashboard" title="Dashboard"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+<rect x="2" y="2" width="7" height="7" rx="2"/><rect x="13" y="2" width="7" height="7" rx="2"/><rect x="2" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>
+</svg></a><strong>Agents</strong><button id="fold" hidden>Collapse all</button>
+</header><div id="notice" role="status">Loading agents…</div><ul id="tree"></ul></nav>
+<main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong></header>
+<div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
+<form><textarea aria-label="Message" rows="2" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
+<script>
+'use strict';
+const $ = s => document.querySelector(s), feed = $('#feed'), input = $('textarea'), send = $('form button');
+const drafts = new Map(), pending = new Set(), folded = new Set();
+let selected = '', agents = [], version = 0, cursor = 0, loading = false;
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+async function request(path, data) {
+  const response = await fetch('/dashboard/chat/' + path, {cache:'no-store', signal:AbortSignal.timeout(12000),
+    ...(data ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)} : {})});
+  if (response.status === 401) throw Error('Sign in again from the dashboard launcher.');
+  if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || `Request failed (${response.status})`);
+  return response.json();
+}
+function draw() {
+  const children = new Map(), ids = new Set(agents.map(a => a.id));
+  for (const agent of agents) {
+    const key = ids.has(agent.parent) ? agent.parent : null;
+    if (!children.has(key)) children.set(key, []);
+    children.get(key).push(agent);
+  }
+  const fold = $('#fold'), branches = new Map();
+  const anyExpanded = () => [...branches.keys()].some(id => !folded.has(id));
+  function updateFold() {
+    fold.hidden = !branches.size;
+    fold.textContent = anyExpanded() ? 'Collapse all' : 'Expand all';
+  }
+  fold.onclick = () => {
+    const collapse = anyExpanded();
+    for (const toggle of branches.values()) toggle(collapse);
+    updateFold();
+  };
+  function branch(parent, root) {
+    for (const a of children.get(parent) || []) {
+      const item = element('li'), row = element('div'), button = element('button');
+      root.append(item); item.append(row); row.className = 'row';
+      if (children.has(a.id)) {
+        const toggle = element('button'), group = element('ul');
+        toggle.className = 'toggle'; group.className = 'children';
+        row.append(toggle); item.append(group);
+        function setFolded(value) {
+          if (value) folded.add(a.id); else folded.delete(a.id);
+          group.hidden = value;
+          toggle.setAttribute('aria-expanded', String(!value));
+          toggle.setAttribute('aria-label', `${value ? 'Expand' : 'Collapse'} ${a.name}`);
+        }
+        branches.set(a.id, setFolded);
+        setFolded(folded.has(a.id));
+        toggle.onclick = () => {setFolded(!group.hidden); updateFold();};
+        branch(a.id, group);
+      } else {
+        const dot = element('span'); dot.className = 'leaf'; row.append(dot);
+      }
+      button.className = 'agent';
+      button.title = a.id;
+      const avatar = element('span', [...a.name][0].toUpperCase());
+      avatar.className = 'avatar'; avatar.setAttribute('aria-hidden','true');
+      const name = element('span', a.name); name.className = 'name';
+      const state = element('span', a.state || (a.parent ? 'Job' : 'Agent'));
+      state.className = 'state'; state.dataset.state = a.state || '';
+      button.append(avatar, name, state);
+      button.setAttribute('aria-current', String(selected === a.id));
+      button.onclick = () => select(a);
+      row.append(button);
+    }
+  }
+  const tree = document.createDocumentFragment();
+  branch(null, tree); $('#tree').replaceChildren(tree); updateFold();
+}
+async function refreshTree() {
+  try {
+    const rows = await request('agents');
+    if (JSON.stringify(rows) !== JSON.stringify(agents)) {agents = rows; draw();}
+    $('#notice').textContent = agents.length ? '' : 'No agents yet';
+  } catch (err) {$('#notice').textContent = err.message;}
+}
+function select(agent) {
+  version++; selected = agent?.id || ''; cursor = 0; loading = false;
+  document.body.classList.toggle('open', !!agent);
+  $('#title').textContent = agent?.name || 'Select an agent'; feed.replaceChildren();
+  input.value = drafts.get(selected)?.text || ''; input.disabled = send.disabled = !agent || pending.has(selected);
+  $('#status').textContent = agent ? 'Loading…' : ''; draw(); refresh();
+}
+$('#back').onclick = () => select(null);
+async function refresh() {
+  if (!selected || loading) return;
+  const current = version; loading = true;
+  try {
+    const messages = await request('messages?' + new URLSearchParams({to:selected, after:cursor}));
+    if (current !== version) return;
+    const follow = !cursor || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    for (const m of messages) {
+      const bubble = element('article'); if (m.mine) bubble.className = 'mine';
+      const time = new Date(m.at*1000).toLocaleString([], {dateStyle:'short',timeStyle:'short'});
+      const label = id => agents.find(a => a.id === id)?.name || id;
+      const sender = m.mine ? 'You' : label(m.publisher);
+      const recipient = m.to_chat ? 'You' : label(m.recipient);
+      const metadata = element('small', `${sender} → ${recipient} · ${time}`);
+      metadata.title = `${m.publisher} → ${m.recipient}`;
+      bubble.append(metadata, element('div', m.text));
+      feed.append(bubble); cursor = m.seq;
+    }
+    while (feed.childElementCount > 100) feed.firstElementChild.remove();
+    if (follow) feed.scrollTop = feed.scrollHeight;
+    if (!pending.has(selected)) $('#status').textContent = drafts.get(selected)?.status || (cursor ? 'Latest 100 messages · refreshes every 4 seconds' : 'No messages yet');
+  } catch (err) {if (current === version) $('#status').textContent = err.message;}
+  finally {if (current === version) loading = false;}
+}
+input.oninput = () => drafts.set(selected, {text:input.value});
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  const to = selected, text = input.value;
+  if (!to || !text.trim() || pending.has(to)) return;
+  const id = drafts.get(to)?.id || crypto.randomUUID();
+  pending.add(to); send.disabled = input.disabled = true; $('#status').textContent = 'Sending…';
+  try {
+    await request('messages', {to,text,id});
+    drafts.set(to, {text:'', status:'Accepted · delivery unconfirmed'});
+  } catch (err) {drafts.set(to, {text,id,status:err.message + ' Retry with Send.'});}
+  finally {
+    pending.delete(to);
+    if (to === selected) {
+      input.value = drafts.get(to).text; $('#status').textContent = drafts.get(to).status;
+      send.disabled = input.disabled = false; refresh();
+    }
+  }
+};
+refreshTree();
+setInterval(() => {if (!document.hidden) refresh();}, 4000);
+setInterval(() => {if (!document.hidden) refreshTree();}, 20000);
+document.onvisibilitychange = () => {if (!document.hidden) {refreshTree(); refresh();}};
+</script>
+</html>
