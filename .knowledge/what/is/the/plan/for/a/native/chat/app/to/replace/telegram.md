@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-15T23:38:05+00:00"
+revised_at: "2026-12-16T00:19:51+00:00"
 ---
 
 David wants to replace Telegram as his everyday client with a native-feeling phone and desktop app. Telegram stays usable in parallel throughout rollout.
@@ -15,12 +15,12 @@ Use an opaque logical address, stable client operation ID, sender derived from c
 
 ## Chat preview
 
-`/dashboard/chat` requires dashboard authorization over loopback. The optional `chat_preview` Unix socket accepts only tailscaled with the configured HTTPS host and exact login. Both require same-origin writes. The installable app caches only icons. `GET /dashboard/chat/agents` returns persistent roots and non-deleted jobs with immediate parent links and stable origin IDs. `GET /dashboard/chat/messages?to=ID&after=SEQ` projects the latest 100 matching `message.sent` events across replacements, including agent exchanges and outgoing user messages. It excludes model transcripts and Telegram updates. The visible page polls every four seconds. Drafts and retry IDs live in memory.
+`/dashboard/chat` requires dashboard authorization over loopback. The optional `chat_preview` Unix socket accepts only tailscaled with the configured HTTPS host and exact login. Both require same-origin writes. The installable app caches only icons. Under that route, `GET agents` returns persistent roots and non-deleted jobs with titles, parent links and stable origins. The UI collapses inactive jobs. `GET messages?to=ID&after=SEQ` combines the latest 100 addressed messages across replacements with bound Telegram updates matched by reply-tracker event ID. Transcripts stay separate. `GET stream[?to=ID]` pushes the roster and selected window via SSE, resetting on reconnect. Heartbeats never query storage. Enter sends, Shift+Enter adds a newline and drafts retain retry IDs in memory.
 
-`POST /dashboard/chat/messages` accepts `{id,to,text}` and returns the accepted event ID. The service publishes to `agent.messages` as `mailbox:dashboard-chat`. The delivery brief tells agents to answer via `send_message` to that mailbox. Existing grants and sandbox rules still apply. The operator can see replies without creating Telegram sends. `tests/cointos/test_chat.py` covers authorization, nested routing, replies and replay across replacement.
+`POST /dashboard/chat/messages` accepts `{id,to,text}` and returns the accepted event ID. The service publishes to `agent.messages` as `mailbox:dashboard-chat`. The delivery brief tells agents to answer via `send_message` to that mailbox. Existing grants and sandbox rules still apply. `tests/cointos/test_chat.py` covers authorization, nested routing, replies and replay across replacement.
 
 ## Remaining phases and acceptance
 
-1. Extract the common interface behind the projection. Add cursor paging and resumable SSE with sequence deduplication and HTTP catch-up after gaps. Test replacement, expired history, concurrent devices and offline retries. Keep transcript streaming separately permissioned. Map Telegram only after testing reply correlation and duplicate suppression.
+1. Extract the common interface. Add paging and durable resume beyond the visible window. Test replacement, expiry, concurrent devices and offline retries. Keep transcript streaming separately permissioned.
 2. Pair a device locally using an expiring single-use QR challenge and explicit host confirmation. Pin the host key and bind a revocable chat-only credential. Restrict ingress to approved Tailscale peers. Require HTTPS and reviewed end-to-end encryption from device to trusted host agent gateway before remote rollout. Use an audited authenticated protocol such as Noise IK with device keys in OS secure storage, fresh session keys and replay protection. The host sees plaintext for agent delivery. Test revocation, key rotation and a hostile relay. Never forward dashboard administration or expose public listeners.
 3. Share responsive UI across desktop and Android. Choose an Android wrapper for keystore and notification integration. Keep message contents out of push notifications and offline caches. Reuse dashboard graphs and system health, with scheduled events grouped by next run, owner and last outcome.

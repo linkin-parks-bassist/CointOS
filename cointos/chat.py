@@ -1,5 +1,7 @@
 """Loopback operator projection over addressed events and the existing mailbox API."""
+import asyncio
 import contextlib
+import json
 import socket
 import struct
 from pathlib import Path
@@ -7,7 +9,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from . import lifecycle, storage as dbs
+from . import external_sessions, lifecycle, storage as dbs
 
 MAILBOX = 'dashboard-chat'
 ADDRESS = 'mailbox:' + MAILBOX
@@ -81,7 +83,8 @@ def page():
 def agents(root):
     with contextlib.closing(dbs.connect(root)) as db:
         rows = db.execute("""SELECT kind, id, json_extract(body,'$.name') AS name,
-            json_extract(body,'$.state') AS state, json_extract(body,'$.parent') AS owner,
+            json_extract(body,'$.title') AS title, json_extract(body,'$.driver') AS driver,
+            json_extract(body,'$.pid') AS pid, json_extract(body,'$.state') AS state, json_extract(body,'$.parent') AS owner,
             json_extract(body,'$.parent_job') AS parent_job, json_extract(body,'$.origin') AS origin,
             json_extract(body,'$.successor') AS successor FROM objects
             WHERE kind IN ('identities','ephemera') ORDER BY kind DESC, id""").fetchall()
@@ -91,8 +94,13 @@ def agents(root):
         if row['state'] == 'deleted' or row['successor']:
             continue
         parent = origins.get(row['parent_job'], row['owner']) if row['kind'] == 'ephemera' else None
-        result.append({'id': origins[row['id']], 'name': row['name'] or origins[row['id']],
-                       'parent': parent, 'state': row['state']})
+        state = row['state']
+        if row['driver'] == 'external' and state == 'active' and not external_sessions.is_alive(dict(row)):
+            state = 'offline'
+        archived = row['kind'] == 'ephemera' and state not in (None, 'active', 'running', 'queued', 'creating')
+        result.append({'title': row['title'], 'archived': archived,
+                       'id': origins[row['id']], 'name': row['name'] or origins[row['id']],
+                       'parent': parent, 'state': state})
     return result
 
 
@@ -112,12 +120,58 @@ def history(root, address, after):
         aliases = [row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='ephemera'
                    AND json_extract(body,'$.origin')=?""", (origin,))] + [origin]
         marks = ','.join('?' for _ in aliases)
+        # The reply tracker binds each accepted Telegram update to its actual
+        # identity. Never infer ownership from a bot name or a raw update.
         rows = db.execute(f"""SELECT id, seq, at, publisher, json_extract(payload,'$.to') AS recipient,
             json_extract(payload,'$.text') AS text FROM events WHERE seq>? AND type='message.sent'
             AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
             AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
-            ORDER BY seq DESC LIMIT 100""", (after, STREAM, *aliases, *aliases)).fetchall()
-        return [dict(row, mine=row['publisher'] == ADDRESS, to_chat=row['recipient'] == ADDRESS) for row in reversed(rows)]
+            UNION ALL
+            SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
+                json_extract(e.payload,'$.message.caption'), '[Attachment]')
+            FROM events e JOIN objects t ON t.kind='telegram_reply_state'
+                AND t.id=? || ':' || json_extract(e.payload,'$.message.message_id')
+                AND json_extract(t.body,'$.event_id')=e.id
+            WHERE e.seq>? AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
+            ORDER BY seq DESC LIMIT 100""", (after, STREAM, *aliases, *aliases, ADDRESS, origin, origin, after)).fetchall()
+        return [dict(row, mine=row['publisher'] in (ADDRESS, 'dashboard'),
+                     to_chat=row['recipient'] in (ADDRESS, 'user')) for row in reversed(rows)]
+
+
+async def stream(request, service, router, address):
+    """Subscribe before reading so commits during a snapshot also wake us.
+
+    Reconnection starts with the complete visible window. Heartbeats only
+    check the transport; they never trigger a database read.
+    """
+    response = web.StreamResponse(headers={**HEADERS, 'Content-Type': 'text/event-stream'})
+    previous, cursor = None, 0
+    with router.subscribe(wildcard=True) as changed:
+        try:
+            while not service.get('closing') and request.transport is not None:
+                changed.clear()
+                roster = await asyncio.to_thread(agents, service['root'])
+                if address and not any(a['id'] == address for a in roster):
+                    if not response.prepared:
+                        raise web.HTTPNotFound()
+                    await response.write(b'event: removed\ndata: {}\n\n')
+                    break
+                messages = await asyncio.to_thread(history, service['root'], address, cursor) if address else []
+                if not response.prepared:
+                    await response.prepare(request)
+                if roster != previous or messages:
+                    update = {'messages': messages, 'reset': previous is None}
+                    if roster != previous:
+                        update['agents'] = roster
+                    if messages:
+                        cursor = messages[-1]['seq']
+                    await response.write(('data: ' + json.dumps(update) + '\n\n').encode())
+                    previous = roster
+                while not await router.wait(changed, timeout=15):
+                    await response.write(b': keepalive\n\n')
+        except ConnectionError:
+            pass
+    return response
 
 
 def prepare_message(db, body):

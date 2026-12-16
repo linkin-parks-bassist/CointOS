@@ -1,4 +1,6 @@
 """Exercise operator chat with the synthetic scheduler and real HTTP tool routes."""
+import asyncio
+import json
 import unittest
 import tempfile
 from unittest.mock import patch
@@ -6,7 +8,7 @@ from types import SimpleNamespace
 
 from aiohttp import web, ClientSession, UnixConnector
 
-from cointos import chat, context, service
+from cointos import chat, context, service, storage
 from tests.cointos import test_nested_ephemera as fixtures
 
 
@@ -19,7 +21,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
     child_headers = fixtures.NestedEphemera.child_headers
 
     async def test_operator_boundaries(self):
-        for suffix in ('', '/agents', '/messages?to=planner'):
+        for suffix in ('', '/agents', '/messages?to=planner', '/stream?to=planner'):
             async with self.http.get(self.url + '/dashboard/chat' + suffix) as response:
                 self.assertEqual(response.status, 401)
         self.app['service']['config']['dashboard_local_controls'] = True
@@ -62,10 +64,60 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((await client.get(path, headers=headers | change)).status, 403)
                     for suffix in ('', '/agents', *('/' + name for name in chat.ASSETS)):
                         self.assertEqual((await client.get(path + suffix, headers=headers)).status, 200)
+                    with self.subTest('preview stream'):
+                        route = path + '/stream?to=planner'
+                        self.assertEqual((await client.get(route, headers=headers | {
+                            'Tailscale-User-Login': 'other@example.org'})).status, 403)
+                        async with client.get(route, headers=headers) as stream:
+                            self.assertTrue((await self.frame(stream))['reset'])
                     body = {'id': 'preview-test', 'to': 'planner', 'text': 'Test'}
                     for origin, status in [('https://wrong', 403), ('https://host.example', 200)]:
                         result = await client.post(path + '/messages', headers=headers | {'Origin': origin}, json=body)
                         self.assertEqual(result.status, status)
+
+    async def frame(self, stream):
+        self.assertEqual(stream.content_type, 'text/event-stream')
+        self.assertEqual(stream.headers['Cache-Control'], 'no-store')
+        line = await asyncio.wait_for(stream.content.readuntil(b'\n\n'), 2)
+        return json.loads(line.removeprefix(b'data: '))
+
+    async def test_live_unified_thread_and_reconnect(self):
+        state = self.app['service']
+        with storage.transaction(state['root']) as db:
+            storage.put(db, 'subscriptions', 'planner.telegram', {
+                'id': 'planner.telegram', 'stream': 'files', 'target': 'planner'})
+        url = self.url + '/dashboard/chat/stream?to=planner'
+        async with self.http.get(url, headers=self.headers) as live:
+            self.assertEqual((await self.frame(live))['messages'], [])
+            job = await self.spawn()
+            roster = (await self.frame(live))['agents']
+            child = next(a for a in roster if a['id'] == job['id'])
+            self.assertEqual(child['title'], 'Generated nested job')
+            self.assertFalse(child['archived'])
+            for route in ('unbound', 'bound'):
+                service.publish(state, {'stream': 'files', 'type': 'telegram.message',
+                    'payload': {'route': route, 'message': {'message_id': 23, 'text': route}}},
+                    'source:fixture')
+            incoming, = (await self.frame(live))['messages']
+            self.assertTrue(incoming['mine'])
+            self.assertEqual(incoming['text'], 'bound')
+            self.assertEqual(await self.get('/dashboard/chat/messages?to=librarian'), [])
+            await self.post('/tools/reply', {'message_ids': [23], 'text': 'Reply'}, self.actor_headers('planner'))
+            reply, = (await self.frame(live))['messages']
+            self.assertTrue(reply['to_chat'])
+            self.assertFalse(reply['mine'])
+            await self.post('/dashboard/chat/messages', {'id': 'web', 'to': 'planner', 'text': 'Web'},
+                            {'Origin': self.url, **self.headers})
+            web_message, = (await self.frame(live))['messages']
+            self.assertEqual(web_message['publisher'], incoming['publisher'])
+        async with self.http.get(url, headers=self.headers) as resumed:
+            snapshot = await self.frame(resumed)
+            self.assertTrue(snapshot['reset'])
+            self.assertEqual(snapshot['messages'], [incoming, reply, web_message])
+            await self.post('/tools/complete_job', {'result': 'Done'}, self.child_headers(job))
+            await self.post('/tick', {})
+            roster = (await self.frame(resumed))['agents']
+            self.assertTrue(next(a for a in roster if a['id'] == job['id'])['archived'])
 
     async def test_tree_and_bidirectional_chat(self):
         first = await self.spawn()

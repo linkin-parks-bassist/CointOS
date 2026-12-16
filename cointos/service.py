@@ -3270,6 +3270,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         lifecycle.ensure_subscriptions(db)
         db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?", (ident,))
         record = current
+    _router(service).notify({}, deliveries_created=False)
     return execution_state.job_view(record, await execution_state.snapshot(service, ident, runtime))
 
 
@@ -4191,6 +4192,7 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
                         evaluation.update(outcome='indeterminate',reason='evaluator ended without a report')
                         dbs.put(db,'evaluations',current['id'],evaluation)
                         db.execute('UPDATE deliveries SET status=? WHERE id=?',('indeterminate',evaluation['delivery']))
+            _router(service).notify({}, deliveries_created=False)
         except Exception as error:
             with dbs.transaction(service['root']) as db:
                 if not dbs.get(db, 'ephemera', ephemeral['id']):
@@ -4218,6 +4220,9 @@ async def _chat(request, service, parts, body):
             return chat.page()
         if len(parts) == 3 and parts[2] in chat.ASSETS:
             return chat.asset(parts[2])
+        if parts[2:] == ['stream']:
+            address = named(request.query['to']) if 'to' in request.query else None
+            return await chat.stream(request, service, _router(service), address)
         if parts[2:] == ['agents']:
             return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
         if parts[2:] == ['messages']:
@@ -4318,6 +4323,7 @@ async def handle(request):
             with dbs.transaction(service['root']) as db:
                 dbs.require(db, 'identities', to)
                 event = publish_tx(db, 'agent.messages', 'message.sent', {'to': to, 'text': text}, 'dashboard', body.get('id'))
+            _notify_event(service, event)
             return web.json_response({'accepted': True, 'id': event['id'], 'to': to})
         if parts==['dashboard','spawn'] and request.method=='POST':
             text = body.get('text', '')
@@ -4571,9 +4577,11 @@ async def handle(request):
                 actor = {'identity': None, 'execution': 'mailbox:' + parts[1]}
                 with dbs.transaction(service['root']) as db:
                     dbs.require(db, 'identities', body['to'])
-                    return web.json_response(publish_tx(db, 'agent.messages', 'message.sent',
+                    event = publish_tx(db, 'agent.messages', 'message.sent',
                         {'to': body['to'], 'text': body['text'], 'reply_to': body.get('reply_to')},
-                        actor['execution'], body.get('id'), body.get('reply_to')))
+                        actor['execution'], body.get('id'), body.get('reply_to'))
+                _notify_event(service, event)
+                return web.json_response(event)
             with contextlib.closing(dbs.connect(service['root'])) as db:
                 return web.json_response(dbs.events(db, 'mailbox.' + parts[1], int(request.query.get('after', 0))))
         if parts==['controls'] and request.method=='GET':
