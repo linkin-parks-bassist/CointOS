@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-15T00:16:44+00:00"
+revised_at: "2026-12-16T22:21:27+00:00"
 checked_at: "2026-12-14T01:34:31+00:00"
 ---
 
@@ -11,6 +11,8 @@ The dashboard uses live measurements for decode and prefill. The metrics endpoin
 When Qwen4 advertises `prefill_stream`, the HTTP adapter requests streaming. HIP host callbacks mark every four completed layers of batches of at least 32 tokens. The bridge reports cumulative token equivalents (rows × fraction of 40 layers completed) and elapsed nanoseconds. The Python backend differences these over at least 80 ms. The meter publishes the latest rate and timestamp for the active owner. Only the terminal receipt credits tokens and advances prompt position. The scheduler validates position and exact token identity. A 2,048-token live probe delivered 29 rate samples in 2.66 seconds. Request-mode progress depends on backend events. Each decode frame decays the accumulator by `exp(-Δt/τ)` and adds its tokens (rate `accumulator/τ`; default `τ = 3 s`, overridden by `throughput_tau_seconds`). Time-sliced instances therefore sum to the GPU's real throughput. Hosted requests are not counted. Local request-mode forwarding parses `logprobs.content`, per-chunk `timings.predicted_n`, or (when neither is present) plain OpenAI streaming delta chunks in `metrics.py`, plus `prompt_progress` when `return_progress:true` is enabled.
 
 llama.cpp refuses `logprobs` when tools and streaming combine (`logprobs is not supported with tools + stream`). `model.forward` retries once without `body_defaults` logprobs, caches the rejection per target/model, and leaves client-set logprobs untouched (`080870ee`).
+
+**Halogen Flash Next.** Halogen 0.23.4 with cointos_scheduler/halogen_control.py advertises `token_stream` without `prefill_stream`. Its watcher consumes progress for cache handling while /control streams only think operations. Prefill rates arrive at batch completion. The chart holds the last rate during active work and decays between batches, producing a sawtooth. Long batches miss the five measurements per second goal. Check engine processed-token and time deltas and cadence before forwarding progress through the existing prefill stream. Keep final accounting on the receipt.
 
 **Delivery.** Authenticated `GET /telemetry/stream` pushes one frame on connect, then immediately on phase changes and every 100 ms during rate updates, with 15 s comment keepalives while idle. Frames carry `tau_seconds`, `now`, explicit `decoding`/`prefilling` booleans, and per-instance accumulators. `/telemetry` exposes `throughput` rates (including `decode_tps` and `prefill_tps`).
 
