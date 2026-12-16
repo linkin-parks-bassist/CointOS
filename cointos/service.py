@@ -2289,6 +2289,9 @@ async def _tool(service, actor, name, body):
         if not isinstance(body.get('message'), str) or not body['message'].strip():
             raise ValueError('schedule needs the retained user instruction')
         spawn_mode = bool(body.get('spawn'))
+        requested_backend = body.get('backend')
+        if requested_backend == 'auto':
+            requested_backend = None
         stream_name = ('agent.schedule.' + identity['id'] + '.' + supplied.removeprefix(prefix)) if spawn_mode else ('agent.schedule.' + identity['id'])
         source = {**{k: v for k, v in body.items() if k not in ('spawn', 'backend', 'station', 'instructions', 'notify_parent')},
                   'id': ident, 'owner': identity['id'], 'kind': 'timer', 'stream': stream_name, 'enabled': True, 'paused': False}
@@ -2296,12 +2299,12 @@ async def _tool(service, actor, name, body):
             raise ValueError('select one schedule: at, daily, cron or every_seconds')
         sources.timer(source, None, time.time())
         allowed_provs = spawning.effective_allowed_providers(identity)
-        if spawn_mode and body.get('backend'):
+        if spawn_mode and requested_backend:
             backends = await runtime(service, 'backends')
-            if body['backend'] not in backends:
-                raise ValueError('unknown backend: ' + str(body['backend']))
-            if not spawning.backend_permitted(body['backend'], backends[body['backend']], allowed_providers=allowed_provs):
-                raise ValueError('provider-restricted identity cannot schedule backend: ' + str(body['backend']))
+            if requested_backend not in backends:
+                raise ValueError('unknown backend: ' + str(requested_backend))
+            if not spawning.backend_permitted(requested_backend, backends[requested_backend], allowed_providers=allowed_provs):
+                raise ValueError('provider-restricted identity cannot schedule backend: ' + str(requested_backend))
         with dbs.transaction(service['root']) as db:
             stream = source['stream']
             existing_stream = spawning.normalize_providers(dbs.get(db, 'streams', stream) or {'id': stream})
@@ -2315,7 +2318,7 @@ async def _tool(service, actor, name, body):
                     'id': stream, 'stream': stream, 'target': identity['id'], 'action': 'spawn',
                     'job': {
                         'name': supplied, 'brief': body['message'],
-                        'backend': body.get('backend'), 'station_id': body.get('station'),
+                        'backend': requested_backend, 'station_id': body.get('station'),
                         'configuration': {
                             **({'instructions': body['instructions']} if body.get('instructions') else {}),
                             'notify_parent': body.get('notify_parent', True),

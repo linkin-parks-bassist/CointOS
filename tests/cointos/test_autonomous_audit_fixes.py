@@ -342,6 +342,44 @@ class AutonomousAuditFixesTests(unittest.IsolatedAsyncioTestCase):
             saved = dbs.require(db, 'sources', 'schedule.alice.t1')
         self.assertEqual(saved['owner'], 'alice')
 
+    # schedule_event spawns accept backend='auto' as the local default just like omission
+    async def test_schedule_event_spawn_normalizes_auto_to_local_default(self):
+        with dbs.transaction(self.root) as db:
+            _seed_identity(db, 'alice', 'inst_alice')
+            dbs.put(db, 'streams', 'agent.schedule.alice', {'id': 'agent.schedule.alice'})
+        actor = {'identity': 'alice', 'execution': 'inst_alice', 'ephemeral': False}
+        backends = {
+            'local': {'mode': 'step', 'location': 'local', 'model': 'QFN'},
+            'cloud': {'mode': 'opencode', 'location': 'hosted', 'provider': 'p', 'model': 'm'},
+        }
+
+        async def fake_runtime(svc, path, body=None, **kwargs):
+            if path == 'backends':
+                return backends
+            if '/status' in path:
+                ident = path.split('instances/', 1)[1].split('/status', 1)[0]
+                return {'revision': 1, 'phase': 'running', 'requests': [],
+                        'instance': {'id': ident or 'inst_alice', 'state': 'running', 'awaiting_event': False}}
+            return {}
+
+        with patch.object(service, 'runtime', side_effect=fake_runtime):
+            await service.tool(self.svc, actor, 'schedule_event', {
+                'id': 'auto-job', 'message': 'hi', 'every_seconds': 60, 'spawn': True, 'backend': 'auto'})
+            await service.tool(self.svc, actor, 'schedule_event', {
+                'id': 'omitted-job', 'message': 'hi', 'every_seconds': 60, 'spawn': True})
+            await service.tool(self.svc, actor, 'schedule_event', {
+                'id': 'explicit-job', 'message': 'hi', 'every_seconds': 60, 'spawn': True, 'backend': 'cloud'})
+            with self.assertRaisesRegex(ValueError, 'unknown backend: missing'):
+                await service.tool(self.svc, actor, 'schedule_event', {
+                    'id': 'bad-job', 'message': 'hi', 'every_seconds': 60, 'spawn': True, 'backend': 'missing'})
+
+        with contextlib.closing(dbs.connect(self.root)) as db:
+            for ident in ('auto-job', 'omitted-job'):
+                sub = dbs.require(db, 'subscriptions', 'agent.schedule.alice.' + ident)
+                self.assertIsNone(sub['job']['backend'])
+            sub = dbs.require(db, 'subscriptions', 'agent.schedule.alice.explicit-job')
+            self.assertEqual(sub['job']['backend'], 'cloud')
+
     # E16: list_streams hides local_only streams from hosted executions; control_ephemeral rejects invalid actions
     async def test_e16_list_streams_hides_local_only_and_control_ephemeral_validates_action(self):
         with dbs.transaction(self.root) as db:

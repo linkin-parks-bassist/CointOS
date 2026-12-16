@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T08:43:26+00:00"
+revised_at: "2026-12-16T10:04:12+00:00"
 ---
 
 Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
@@ -21,7 +21,6 @@ Verify automatic Codex thread binding after MCP reconnection, preserving active 
 
 Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
 
-Accept `backend="auto"` in `schedule_event` spawns; omitted backend uses the local default, but the validator rejects `auto` as unknown.
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports the remaining timing-budget offenders, including hosted recovery, health and event delivery scenarios. Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 
