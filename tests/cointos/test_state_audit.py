@@ -341,6 +341,23 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, 'binding changed on disk'):
                 context.packet(folder, definition, [ev], ev)
 
+    def test_packet_requires_spawn_stations_grant_materialized_in_agent_json(self):
+        folder = self.root / 'identities' / 'spawn_agent'
+        folder.mkdir(parents=True)
+        definition = {'id': 'spawn_agent', 'station': 'desk', 'backend': 'local',
+                      'spawn_stations': ['desk', 'project-a']}
+        config = {'id': 'spawn_agent', 'station': 'desk', 'backend': 'local',
+                  'spawn_stations': ['desk'], 'startup_knowledge': ['where/am/i.md']}
+        (folder / 'agent.json').write_text(json.dumps(config))
+        ev = {'id': 'ev_spawn', 'seq': 1, 'stream': 'agent.messages', 'type': 'message.sent',
+              'publisher': 'desk', 'at': 1.0, 'payload': {'text': 'hi'}}
+        with mock.patch('cointos.context.knowledge.bootstrap'), mock.patch('cointos.context.knowledge.startup', return_value='inst'):
+            with self.assertRaisesRegex(ValueError, 'binding changed on disk'):
+                context.packet(folder, definition, [ev], ev)
+            (folder / 'agent.json').write_text(json.dumps({**config, 'spawn_stations': ['desk', 'project-a']}))
+            pkt = context.packet(folder, definition, [ev], ev)
+            self.assertIn('ev_spawn', pkt['text'])
+
     def test_owned_stream_does_not_mutate_execution_binding(self):
         defn = {'id': 'alice', 'subscribe': ['agent.messages']}
         _seed_identity(self.root, 'alice', 'exec_alice', definition=defn)
