@@ -80,6 +80,8 @@ def validate_station_config(station, lineage, config):
     for field in ('read_paths', 'knowledge_read', 'knowledge_write'):
         value = station.get(field)
         paths.extend((field, path) for path in _paths([] if value is None else value, field))
+    if station.get('knowledge_project') is not None:
+        paths.append(('knowledge_project', _path(station['knowledge_project'], 'knowledge_project')))
 
     for roots, allowed in rules:
         if lineage & allowed:

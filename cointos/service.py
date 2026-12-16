@@ -1462,6 +1462,137 @@ def evaluation_report(service, actor, body):
         return evaluation
 
 
+def _grant_spawn_stations(service, db, identity, station_ids):
+    """Grant one or more existing stations to an identity's spawn_stations and sync agent.json."""
+    if isinstance(station_ids, str):
+        station_ids = [station_ids]
+    if not isinstance(station_ids, list) or not station_ids or any(not isinstance(s, str) or not s.strip() for s in station_ids):
+        raise ValueError('station must be a nonempty station ID or list of station IDs')
+    for sid in station_ids:
+        dbs.require(db, 'stations', named(sid))
+    defn = identity.setdefault('definition', {})
+    existing = list(defn.get('spawn_stations') or [])
+    for sid in station_ids:
+        if sid not in existing:
+            existing.append(sid)
+    defn['spawn_stations'] = existing
+    dbs.put(db, 'identities', identity['id'], identity)
+    folder = event_context.identity_directory(service['root'], identity)
+    config_path = folder / 'agent.json'
+    if config_path.is_file():
+        try:
+            cfg = json.loads(config_path.read_text())
+            if isinstance(cfg, dict):
+                cfg['spawn_stations'] = list(existing)
+                event_context.atomic(config_path, json.dumps(cfg, indent=2) + '\n')
+        except (OSError, ValueError):
+            pass
+    return list(existing)
+
+
+def _create_agent_station(service, actor, identity, body):
+    """Allow a persistent identity to create a sub-station within its already-granted directories."""
+    if actor['ephemeral']:
+        raise ValueError('create_station requires a persistent identity')
+    sid = named(body['id'])
+    raw_dir = body.get('directory')
+    if not isinstance(raw_dir, str) or not raw_dir.strip() or '\x00' in raw_dir:
+        raise ValueError('station directory must be a nonempty path string')
+    try:
+        target_dir = Path(raw_dir.strip()).expanduser().resolve(strict=True)
+    except OSError as error:
+        raise ValueError('station directory does not exist') from error
+    if not target_dir.is_dir():
+        raise ValueError('station directory must exist')
+    with dbs.transaction(service['root']) as db:
+        ident = dbs.require(db, 'identities', identity['id'])
+        granted_ids = list(dict.fromkeys([ident['station'], *(ident.get('definition') or {}).get('spawn_stations', [])]))
+        base_station = None
+        base_dir = None
+        for gid in granted_ids:
+            st = dbs.get(db, 'stations', gid)
+            if not st or st.get('sandbox') or not st.get('directory'):
+                continue
+            try:
+                st_dir = Path(st['directory']).expanduser().resolve(strict=True)
+            except OSError:
+                continue
+            if target_dir == st_dir or target_dir.is_relative_to(st_dir):
+                if base_dir is None or len(st_dir.parts) > len(base_dir.parts):
+                    base_station = st
+                    base_dir = st_dir
+        if base_station is None or base_dir is None:
+            raise ValueError('station directory must be within an already-granted non-sandbox station')
+        forbidden = list(base_station.get('forbidden_roots') or [])
+        for froot in forbidden:
+            try:
+                fpath = Path(froot).expanduser().resolve()
+            except OSError:
+                continue
+            if target_dir.is_relative_to(fpath):
+                raise ValueError('station directory overlaps forbidden root')
+        base_tools = list(base_station.get('tools', ['*']))
+        tools = body.get('tools', base_tools)
+        if not isinstance(tools, list) or any(not isinstance(t, str) for t in tools):
+            raise ValueError('tools must be a list of tool names')
+        if '*' not in base_tools and not set(tools) <= set(base_tools):
+            raise ValueError('station tools exceed base station grants')
+        record = {
+            'id': sid,
+            'directory': str(target_dir),
+            'tools': list(tools),
+            **({'forbidden_roots': forbidden} if forbidden else {}),
+        }
+        if 'agent_tools' in body and body['agent_tools'] is not None:
+            base_agent_tools = list(base_station.get('agent_tools', ['*']))
+            atools = body['agent_tools']
+            if not isinstance(atools, list) or any(not isinstance(t, str) for t in atools):
+                raise ValueError('agent_tools must be a list')
+            if '*' not in base_agent_tools and ('*' in atools or not set(atools) <= set(base_agent_tools)):
+                raise ValueError('station agent_tools exceed base station grants')
+            record['agent_tools'] = list(atools)
+        elif 'agent_tools' in base_station:
+            record['agent_tools'] = list(base_station['agent_tools'])
+        if 'knowledge' in body and body['knowledge'] is not None:
+            if not isinstance(body['knowledge'], bool):
+                raise ValueError('knowledge must be a boolean')
+            record['knowledge'] = body['knowledge']
+        if 'knowledge_project' in body and body['knowledge_project'] is not None:
+            raw_kp = body['knowledge_project']
+            if not isinstance(raw_kp, str) or not raw_kp.strip() or '\x00' in raw_kp:
+                raise ValueError('knowledge_project must be a nonempty path string')
+            kp_in = Path(raw_kp.strip()).expanduser()
+            if not kp_in.is_absolute():
+                kp_in = target_dir / kp_in
+            try:
+                kp_dir = kp_in.resolve(strict=True)
+            except OSError as error:
+                raise ValueError('configured knowledge_project does not exist') from error
+            if kp_dir.name == '.knowledge' and kp_dir.is_dir():
+                kp_dir = kp_dir.parent
+            if not (kp_dir == base_dir or kp_dir.is_relative_to(base_dir)):
+                raise ValueError('knowledge_project must be within base station directory')
+            if not (kp_dir / '.knowledge').is_dir():
+                raise ValueError('configured knowledge_project has no knowledge tree')
+            for froot in forbidden:
+                try:
+                    fpath = Path(froot).expanduser().resolve()
+                except OSError:
+                    continue
+                if kp_dir.is_relative_to(fpath):
+                    raise ValueError('knowledge_project overlaps forbidden root')
+            record['knowledge_project'] = str(kp_dir)
+        validate_station_fields(record, require_directory=True)
+        if service.get('config', {}).get('protected_roots'):
+            grants.validate_station_config(record, [ident['id']], service['config'])
+        existing = dbs.get(db, 'stations', sid)
+        if existing is not None and existing != record:
+            raise ValueError('existing station has different settings')
+        dbs.put(db, 'stations', sid, record)
+        spawn_stations = _grant_spawn_stations(service, db, ident, [sid])
+    return {**record, 'spawn_stations': spawn_stations}
+
+
 def event_subscriptions(service, actor, body, *, remove=False):
     streams=body.get('streams',[])
     if not isinstance(streams,list) or any(not isinstance(item,str) or not item for item in streams):
@@ -2179,7 +2310,7 @@ async def _tool(service, actor, name, body):
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
-        persistent_only={'refresh_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply'}
+        persistent_only={'refresh_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply','create_station'}
         return [item for item in TOOLS if allowed(item['name']) and
                 not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
@@ -2200,6 +2331,8 @@ async def _tool(service, actor, name, body):
         return await _manage_event_resource(service, actor, identity, binding, name, body)
     if name == 'ack_event':
         return ack_event(service, actor, body)
+    if name == 'create_station':
+        return _create_agent_station(service, actor, identity, body)
     for provider,adapter,catalog in providers:
         if name in {item['name'] for item in catalog}:
             with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -4686,6 +4819,12 @@ async def handle(request):
             folder = event_context.identity_directory(service['root'], identity)
             path = folder / 'context/window.json'
             return web.json_response(json.loads(path.read_text()) if path.exists() else None)
+        if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'spawn-stations' and request.method == 'POST':
+            with dbs.transaction(service['root']) as db:
+                identity = dbs.require(db, 'identities', parts[1])
+                raw = body.get('stations') if 'stations' in body else body.get('station')
+                granted = _grant_spawn_stations(service, db, identity, raw)
+            return web.json_response({'id': identity['id'], 'spawn_stations': granted})
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] in ('backend','binding') and request.method=='POST':
             async with service['delivery_lock']:
                 return web.json_response(await change_backend(service,parts[1],body))
