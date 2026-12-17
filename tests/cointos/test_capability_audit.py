@@ -347,7 +347,9 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
         view_empty = tool_views.job(record, {'phase': 'complete', 'instance': {'id': 'job1', 'result': ''}})
         self.assertEqual(view_empty['result'], '')
 
-    async def test_s10_inbox_normalizes_null_after_and_rejects_invalid_after(self):
+    async def test_s10_inbox_normalizes_null_after_and_defaults_invalid_after(self):
+        import io
+        from contextlib import redirect_stderr
         svc = _make_service(self.state)
         actor, st = self._seed_identity('alice')
         with dbs.transaction(self.state) as db:
@@ -358,9 +360,14 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(msgs), 1)
             self.assertEqual(msgs[0]['payload']['text'], 'hello')
 
+            # Optional cursor failures degrade to the default instead of failing the read.
             for bad in ('0', -1, True, 1.5):
-                with self.assertRaisesRegex(ValueError, 'non-negative integer'):
-                    await service.tool(svc, actor, 'inbox', {'after': bad})
+                buf = io.StringIO()
+                with redirect_stderr(buf):
+                    msgs = await service.tool(svc, actor, 'inbox', {'after': bad})
+                self.assertEqual(len(msgs), 1)
+                self.assertEqual(msgs[0]['payload']['text'], 'hello')
+                self.assertIn(f'ignoring unusable inbox after={bad!r}; using default 0', buf.getvalue())
 
     def test_s11_tool_catalog_revision_tracks_station_file_grants_and_isolates_provider_errors(self):
         svc = _make_service(self.state, config={

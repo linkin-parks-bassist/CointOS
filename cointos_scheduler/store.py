@@ -35,7 +35,8 @@ def initialize(root):
           json_extract(body,'$.instance'),json_extract(body,'$.state')) WHERE kind='requests';
         CREATE INDEX IF NOT EXISTS inference_state ON records(
           json_extract(body,'$.state')) WHERE kind='inference';
-        CREATE INDEX IF NOT EXISTS instances_active_maintenance ON records(id)
+        DROP INDEX IF EXISTS instances_active_maintenance;
+        CREATE INDEX IF NOT EXISTS instances_active_maintenance_v2 ON records(kind,id)
           WHERE kind='instances' AND (
             COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed')
             OR json_extract(body,'$.pid') IS NOT NULL

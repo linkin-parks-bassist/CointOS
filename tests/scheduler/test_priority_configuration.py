@@ -1,5 +1,7 @@
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 from cointos_scheduler import service, store
@@ -16,15 +18,25 @@ class PriorityConfiguration(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_configure_updates_priority_and_rejects_weight(self):
+    def test_configure_updates_priority_and_ignores_invalid_or_unknown_fields(self):
         instance = service.configure(self.service, 'coin', {'priority': 2.5})
         self.assertEqual(instance['priority'], 2.5)
-        with self.assertRaises(ValueError):
-            service.configure(self.service, 'coin', {'priority': 0})
-        with self.assertRaises(ValueError):
-            service.configure(self.service, 'coin', {'weight': 2})
-        with self.assertRaises(ValueError):
-            service.configure(self.service, 'coin', {'nice': 1})
+
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            instance = service.configure(self.service, 'coin', {'priority': 0})
+        self.assertEqual(instance['priority'], 2.5)
+        self.assertIn('ignoring unusable priority=0', buf.getvalue())
+        self.assertIn('retaining existing value', buf.getvalue())
+
+        for body, field in (({'weight': 2}, 'weight'), ({'nice': 1}, 'nice')):
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                instance = service.configure(self.service, 'coin', body)
+            self.assertEqual(instance['priority'], 2.5)
+            self.assertNotIn(field, instance)
+            self.assertIn(field, buf.getvalue())
+            self.assertIn('ignoring unknown optional configuration keys', buf.getvalue())
 
     def test_external_client_priority_overrides_client_supplied_priority(self):
         client = {'driver': 'external', 'priority': 1}

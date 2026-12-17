@@ -129,7 +129,7 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
                     "  OR json_extract(body,'$.retire_pending') IS NOT NULL)"
                 )
             )
-            self.assertIn('instances_active_maintenance', plan_active)
+            self.assertIn('instances_active_maintenance_v2', plan_active)
             self.assertNotIn('TEMP B-TREE', plan_active)
 
             plan_all = ' '.join(
@@ -142,7 +142,7 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
             plan_sidecar = ' '.join(
                 row[3] for row in db.execute(
                     "EXPLAIN QUERY PLAN SELECT at FROM events "
-                    "WHERE owner=? AND kind='output' AND at>=? ORDER BY seq DESC LIMIT 4000",
+                    "WHERE owner=? AND kind='output' AND +at>=? ORDER BY seq DESC LIMIT 4000",
                     ('live_1', 0.0),
                 )
             )
@@ -165,13 +165,21 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
             # Excess native_events
             for i in range(5):
                 store.put(db, 'native_events', f'evt_{i:04d}', {'seen': True})
-            # Protected records
-            store.put(db, 'instances', 'inst_1', {'id': 'inst_1', 'state': 'complete'})
-            store.put(db, 'requests', 'req_1', {'id': 'req_1', 'instance': 'inst_1', 'state': 'complete'})
+            # Protected live/fresh records, plus an unreachable orphaned transcript cache
+            store.put(db, 'instances', 'inst_1', {'id': 'inst_1', 'state': 'complete', 'created_at': now - 60})
+            store.put(db, 'instances', 'live_1', {'id': 'live_1', 'state': 'running', 'history': [{'role': 'user'}]})
+            store.put(db, 'requests', 'req_1', {
+                'id': 'req_1', 'instance': 'inst_1', 'state': 'complete',
+                'completed_at': now - 60, 'context': {'keep': True},
+            })
+            store.put(db, 'transcripts', 'inst_1', {'id': 'inst_1', 'messages': []})
             store.put(db, 'transcripts', 'tr_1', {'id': 'tr_1', 'messages': []})
 
         summary = retention.prune_scheduler_db(self.root, now=now, max_native_events=2)
-        self.assertEqual(summary, {'chunks': 1, 'outputs': 1, 'inference': 1, 'native_events': 3})
+        self.assertEqual(summary, {
+            'chunks': 1, 'outputs': 1, 'inference': 1, 'requests_scrubbed': 0,
+            'instances_scrubbed': 0, 'transcripts': 1, 'native_events': 3,
+        })
         with store.connect(self.root) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='chunk'").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='output'").fetchone()[0], 1)
@@ -181,8 +189,10 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
             self.assertIsNotNone(store.get(db, 'inference', 'inf_run'))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM records WHERE kind='native_events'").fetchone()[0], 2)
             self.assertIsNotNone(store.get(db, 'instances', 'inst_1'))
-            self.assertIsNotNone(store.get(db, 'requests', 'req_1'))
-            self.assertIsNotNone(store.get(db, 'transcripts', 'tr_1'))
+            self.assertEqual(store.require(db, 'instances', 'live_1')['history'], [{'role': 'user'}])
+            self.assertEqual(store.require(db, 'requests', 'req_1')['context'], {'keep': True})
+            self.assertIsNotNone(store.get(db, 'transcripts', 'inst_1'))
+            self.assertIsNone(store.get(db, 'transcripts', 'tr_1'))
 
 
 if __name__ == '__main__':

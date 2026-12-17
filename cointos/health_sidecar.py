@@ -1262,15 +1262,17 @@ def _open_tool_call(
     conclude the still-open benchmark call had returned, and flag live work.
     """
     pending: dict[str, tuple[float, float | None]] = {}
+    # Unary + on +at keeps SQLite on events_owner_kind_seq(owner, kind, seq)
+    # instead of events_kind_at plus a TEMP B-TREE sort of all owners' output.
     query = (
         "SELECT at, json_extract(body, '$.output.type'), "
         "json_extract(body, '$.output.data.id'), "
         "json_extract(body, '$.output.data.input.timeout') "
-        "FROM events WHERE owner=? AND kind='output' AND at>=? "
+        "FROM events WHERE owner=? AND kind='output' AND +at>=? "
     )
     params: list[object] = [instance, since]
     if until is not None:
-        query += "AND at<=? "
+        query += "AND +at<=? "
         params.append(until)
     query += "ORDER BY seq DESC LIMIT 4000"
     try:
