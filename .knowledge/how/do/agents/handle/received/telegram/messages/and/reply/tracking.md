@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-17T22:06:31+00:00"
+revised_at: "2026-12-17T22:20:23+00:00"
 ---
 
 `cointos/telegram_replies.py` is the single authority for tracking handled status and 10-minute escalation of received user Telegram messages (scoped to bound `telegram.message` deliveries for persistent identities; other streams are unaffected).
@@ -13,6 +13,10 @@ Treat related Telegram bursts about the same in-flight task as one request rathe
 
 During `service.tick`, `telegram_replies.check_unhandled` checks active persistent identities for any Telegram message still unhandled past `telegram_reply_timeout_seconds` (default `600` seconds / 10 minutes). It emits one batched `agent.messages` / `message.sent` escalation event (`payload.kind = "telegram.unhandled_messages"`) to the owning identity listing the unhandled `message_id`s, `event_id`s, and ages, repeating at most once per timeout interval until handled. Stopped, paused, or deleted identities are skipped.
 
-**Event presentation flags:** handled user messages are never suppressed from fresh or rolled-over context windows. `telegram_replies.event_flags(db, identity_id)` projects mutable per-event flags directly from `telegram_reply_state` (`{'handled': True|False}`), and `context.packet` / `context.brief` render them inline in the event header (e.g. `handled=true` / `handled=false`) across delivery, proactive rollover (`context_control.py`), exhaustion replacement (`lifecycle.py`), and history-inheriting child spawns (`service.py`), without mutating archived event JSON or introducing a second tracker.
+**Event presentation flags**
+
+Managed headers show `handled=true` or `handled=false` after the publisher alongside the [[how/does/event/history/enter/agent/context.md]] timestamp. Handled messages remain eligible for history. At rendering time, `telegram_replies.event_flags` reads the recipient’s `telegram_reply_state` for delivery, rollover, exhaustion replacement and history-inheriting child spawns. Archived JSON stays unchanged.
+
+`context.brief` sorts supplied flags by key and skips null values. The separate interactive renderers in `codex_inbox.py` and `opencode_inbox_plugin.mjs` show timestamps but omit flags.
 
 Evidence: `cointos/telegram_replies.py`, `cointos/service.py`, `cointos/mcp.py`, `cointos/tool_results.py`, `cointos/knowledge.py`, and `tests/cointos/test_telegram_replies.py`.
