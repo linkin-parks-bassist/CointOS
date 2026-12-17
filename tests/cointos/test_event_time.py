@@ -1,32 +1,18 @@
-"""Readable event clocks stay stable across history reuse and retries."""
-from datetime import datetime
+"""Event clocks remain available without consuming prompt space."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from cointos import context
 
 
 class EventTime(unittest.TestCase):
-    def test_occurrence_timestamp_has_date_and_timezone(self):
-        text=context.readable_time(1795600000)
-        value=datetime.fromisoformat(text)
-        self.assertIsNotNone(value.utcoffset())
-        self.assertEqual(int(value.timestamp()),1795600000)
-
-    def test_preparation_clock_is_frozen_not_a_prefix_rewrite(self):
-        event={'id':'generated','seq':1,'at':1795600000,'stream':'test','type':'test',
-               'publisher':'test','payload':{'text':'Generated event'}}
+    def test_spoken_fragment_replays_without_clock_or_path(self):
+        event = dict(id='evt_42', seq=42, at=1795600000, stream='voice', type='partial',
+                     publisher='mic', payload={'text': 'turn left'})
         with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory);path=root/'events/generated.json'
-            with patch.object(context.time,'time',return_value=1795600010):
-                first=context.delivery_brief(root,event,path,8192,current=True)
-            with patch.object(context.time,'time',return_value=1795600500):
-                self.assertEqual(context.delivery_brief(root,event,path,8192,current=True),first)
-                self.assertEqual(context.delivery_brief(root,event,path,8192,current=False),first)
-            self.assertIn('Context prepared at: '+context.readable_time(1795600010),first)
-            unseen={**event,'id':'never-delivered'}
-            historical=context.delivery_brief(root,unseen,path,8192,current=False)
-            self.assertNotIn('Context prepared at:',historical)
-            self.assertNotIn('Context prepared at:',context.brief(event,path))
+            for _ in range(2):
+                packet = context.packet(directory, {'id':'agent'}, [event], event)
+                self.assertEqual(packet['text'], '[#42 voice partial @mic] turn left')
+            self.assertEqual(json.loads((Path(directory)/'events/evt_42.json').read_text()), event)

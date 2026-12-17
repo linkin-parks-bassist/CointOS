@@ -587,6 +587,8 @@ class Events(unittest.IsolatedAsyncioTestCase):
         await self.post('/tick',{})
         read=await self.post('/tools/read_event',{'id':event['id']},self.actor_headers('librarian'))
         self.assertEqual(read['payload']['text'],text)
+        self.assertEqual(await self.post('/tools/read_event',{'id':read['seq']},self.actor_headers('librarian')),read)
+        await self.post('/tools/read_event',{'id':read['seq']},self.actor_headers('planner'),status=400)
         await self.post('/tools/read_event',{'id':event['id']},self.actor_headers('planner'),status=400)
 
     async def test_addressed_message_waits_behind_recipient_hold_without_resuming(self):

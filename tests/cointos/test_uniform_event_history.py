@@ -145,12 +145,12 @@ class UniformEventHistoryTests(unittest.IsolatedAsyncioTestCase):
         continuation = await self._run_refresh()
         history_text = '\n'.join(msg['content'] for msg in continuation['context']['history'])
         for i in range(1, 8):
-            self.assertIn(f'evt_teams_{i}', history_text)
+            self.assertIn(f'Teams message {i}', history_text)
         for i in range(1, 3):
-            self.assertIn(f'evt_outlook_{i}', history_text)
-        self.assertNotIn('evt_other', history_text)
-        self.assertNotIn('evt_child', history_text)
-        self.assertNotIn('evt_respawn', history_text)
+            self.assertIn(f'Outlook email {i}', history_text)
+        self.assertNotIn('Other identity secret', history_text)
+        self.assertNotIn('Child-only message', history_text)
+        self.assertNotIn('Respawn trigger', history_text)
 
     async def test_legacy_partial_include_still_carries_all_delivered_streams_and_archives(self):
         agent_path = self.root / 'identities' / 'prof' / 'agent.json'
@@ -180,10 +180,10 @@ class UniformEventHistoryTests(unittest.IsolatedAsyncioTestCase):
 
         continuation = await self._run_refresh()
         history_text = '\n'.join(msg['content'] for msg in continuation['context']['history'])
-        self.assertIn('evt_archive_1', history_text)
-        self.assertIn('evt_outlook_1', history_text)
+        self.assertIn('Imported v1 archive message', history_text)
+        self.assertIn('Outlook email 1', history_text)
         for i in range(1, 8):
-            self.assertIn(f'evt_teams_{i}', history_text)
+            self.assertIn(f'Teams message {i}', history_text)
 
     async def test_exclude_stream_and_stream_prefix_and_equals(self):
         agent_path = self.root / 'identities' / 'prof' / 'agent.json'
@@ -219,10 +219,10 @@ class UniformEventHistoryTests(unittest.IsolatedAsyncioTestCase):
 
         continuation = await self._run_refresh()
         history_text = '\n'.join(msg['content'] for msg in continuation['context']['history'])
-        self.assertIn('evt_teams_real', history_text)
-        self.assertNotIn('evt_teams_hb', history_text)
-        self.assertNotIn('evt_lc_child', history_text)
-        self.assertNotIn('evt_tools', history_text)
+        self.assertIn('Real Teams message', history_text)
+        self.assertNotIn('Heartbeat ping', history_text)
+        self.assertNotIn('Child tick', history_text)
+        self.assertNotIn('Tool bump', history_text)
 
     async def test_refresh_filters_local_only_events_for_hosted_identity(self):
         with dbs.transaction(self.root) as db:
@@ -240,8 +240,7 @@ class UniformEventHistoryTests(unittest.IsolatedAsyncioTestCase):
 
         continuation = await self._run_refresh()
         history_text = '\n'.join(msg['content'] for msg in continuation['context']['history'])
-        self.assertIn('evt_public', history_text)
-        self.assertNotIn('evt_local_secret', history_text)
+        self.assertIn('Public Teams event', history_text)
         self.assertNotIn('LOCAL_ONLY_SECRET_REFRESH', history_text)
 
     def test_selected_without_include_defaults_to_uniform_minus_exclude_and_validates(self):

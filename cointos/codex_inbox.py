@@ -18,10 +18,10 @@ SAFE = re.compile(r'^[A-Za-z0-9_-]+$')
 
 def event_text(event):
     payload = event.get('payload', {})
-    text = payload.get('text') if event.get('stream') == 'agent.messages' else None
-    if text is None:
+    text = payload.get('text') if isinstance(payload, dict) else None
+    if not isinstance(text, str):
         text = json.dumps(payload, sort_keys=True)
-    return f"CointOS event {event.get('type')} on {event.get('stream')}:\n{text}"
+    return f"[#{event.get('seq') or event['id']} {event.get('stream')} {event.get('type')} @{event.get('publisher','cointos')}] {text}"
 
 
 def deliver(thread, event):
@@ -40,9 +40,6 @@ def publish(root, thread, event):
     if (box/'new'/name).exists() or (box/'cur'/name).exists():
         return
     payload = event.get('payload', {})
-    text = payload.get('text') if event.get('stream') == 'agent.messages' else None
-    if text is None:
-        text = json.dumps(payload, sort_keys=True)
     message = dict(id=event['id'], **{'from': 'cointos:'+str(event.get('publisher', 'runtime'))},
                    reply_to=payload.get('reply_to'), sent_at=str(event.get('at', '')),
                    text=event_text(event))

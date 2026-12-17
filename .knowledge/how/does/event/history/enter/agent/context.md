@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-08T23:41:56+00:00"
+revised_at: "2026-12-17T21:40:19+00:00"
 ---
 
 Persistent identities own `agent.json`, a personal knowledge tree and durable event files independently of their station; `how/does/agent/startup/load/personal/knowledge/tree/instructions.md` specifies personal startup. Ephemera own job folders and explicitly delegated event scopes; a parent-tree read grant does not delegate chat/event archives or persona.
 
 Cold-start history defaults to uniform inclusion of every accepted model-facing event delivered to that agent. `context.delivered_event_ids` selects from `deliveries` and `subscriptions` (excluding sinks, condition evaluations, `spawn`/`respawn` actions and other executions' ephemeral deliveries), and `disclosure.readable` filters delivery, refresh, respawn and delegated spawns. Optional `event_history.exclude` (`stream` or `stream_prefix` plus optional `equals`) suppresses noisy operational streams such as `agent.lifecycle.` ticks that would crowd out work messages. Optional `event_history.include` is additive only for non-delivered archive streams such as `telegram.ID.history`, never a restriction on delivered events. `max_events` and `trim_events` control shared chronological batch rotation (append until threshold, then trim a front batch), always retaining the current input once. Coin bundles live-subscribe to `telegram.ID.receipts`/`telegram.message.delivered` so inbox and sent copies share one window; generated fixtures use 20/7.
 
-Descriptions retain event identity, source, type, readable ISO timestamp with timezone offset and the on-disk full-body path. Telegram briefs include `message_id` and reply quotes/text within `event_history.max_event_chars` (default 8192); on-disk payloads stay intact and `read_event` exposes only caller-owned or delegated files. A frozen `Context prepared at` timestamp under `context/event_delivery_times` is reused across history/retry and never stamped onto undelivered history, while numeric `event.at` stays unchanged and old prefixes remain stable. Event text carries observations; handling rules live in personal startup knowledge.
+Briefs use `[#42 voice partial @mic] turn left`. The number is the event sequence. Pass `read_event(id=42)` for the full record including occurrence time and original ID. String IDs still work. Reads require the caller’s own or delegated archive. Telegram briefs retain message IDs and reply context within `event_history.max_event_chars` (default 8192). History and retries omit preparation clocks and archive paths.
 
 Durable storage and selected model context are separate: rotation does not purge archives, deterministic rendering keeps reusable prefixes ahead of current data, `context/window.json` records selected IDs, and omitted `event_history` projects only the current event.
 

@@ -354,13 +354,13 @@ console.log(JSON.stringify({{ prompts, synthetics }}));
             self.assertEqual(p['delivery'], 'steer')
             self.assertTrue(p['resume'])
             self.assertNotIn('id', p)
-            self.assertIn('Event evt_abc123 | ', p['text'])
-            self.assertIn(' | agent.messages | message.sent | cointos-maintainer', p['text'])
+            self.assertIn('[#42 ', p['text'])
+            self.assertIn('agent.messages message.sent @cointos-maintainer]', p['text'])
             self.assertIn('Hello interactive session', p['text'])
             event_file = root / 'ephemera/opencode_ses_test/events/evt_abc123.json'
             self.assertTrue(event_file.is_file())
-            self.assertIn(f'Full event: {event_file}', p['text'])
-            self.assertIn('Context prepared at: ', p['text'])
+            self.assertNotIn(str(event_file), p['text'])
+            self.assertNotIn('Context prepared at: ', p['text'])
 
 
 if __name__ == '__main__':

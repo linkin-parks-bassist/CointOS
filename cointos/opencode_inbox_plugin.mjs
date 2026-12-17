@@ -1,27 +1,13 @@
 // OpenCode 2 plugin: delivers incoming CointOS messages and subscribed events as CointOS event prompts,
-// matching managed ephemera delivery (`session.prompt` with canonical `Event <id> | ...` formatting).
+// matching managed ephemera delivery (`session.prompt` with compact event formatting).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 7;
+const PLUGIN_VERSION = 8;
 const BRIEF_LIMIT = 4000;
-
-function formatLocalIso(epochSeconds) {
-  const ms = Number.isFinite(Number(epochSeconds)) ? Number(epochSeconds) * 1000 : Date.now();
-  const d = new Date(ms);
-  const pad = (n) => String(n).padStart(2, "0");
-  const offMin = -d.getTimezoneOffset();
-  const sign = offMin >= 0 ? "+" : "-";
-  const absOff = Math.abs(offMin);
-  return (
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
-    `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
-    `${sign}${pad(Math.floor(absOff / 60))}:${pad(absOff % 60)}`
-  );
-}
 
 function messageIdForEvent(sessionID, eventID) {
   const key = JSON.stringify(`${sessionID}:${eventID}`);
@@ -48,7 +34,7 @@ function claimFullEvent(root, ephemeralId, ev) {
   }
 }
 
-function formatEventPrompt(ev, fullEventPath) {
+function formatEventPrompt(ev) {
   const payload = ev?.payload;
   let body;
   if (payload && typeof payload === "object" && typeof payload.text === "string") {
@@ -61,19 +47,7 @@ function formatEventPrompt(ev, fullEventPath) {
   if (body.length > BRIEF_LIMIT) {
     body = body.slice(0, BRIEF_LIMIT - 3) + "...";
   }
-  const header = [
-    `Event ${ev?.id ?? ""}`,
-    formatLocalIso(ev?.at),
-    String(ev?.stream ?? ""),
-    String(ev?.type ?? ""),
-    String(ev?.publisher ?? "cointos"),
-  ].join(" | ");
-  const lines = [header, "", body];
-  if (fullEventPath) {
-    lines.push("", `Full event: ${fullEventPath}`);
-  }
-  lines.push(`Context prepared at: ${formatLocalIso(Date.now() / 1000)}`);
-  return lines.join("\n");
+  return `[#${ev.seq || ev.id} ${ev.stream} ${ev.type} @${ev.publisher || "cointos"}] ${body}`;
 }
 
 function sessionMeta(sessionID, directory) {
@@ -249,7 +223,7 @@ export default {
                   if (ev.id) state.seen.add(ev.id);
                   const claim = claimFullEvent(root, ephemeralId, ev);
                   if (!claim.claimed) continue;
-                  batch.push(formatEventPrompt(ev, claim.path));
+                  batch.push(formatEventPrompt(ev));
                 } catch {}
               }
               if (batch.length > 0) {

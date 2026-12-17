@@ -38,7 +38,7 @@ class Windows(unittest.TestCase):
         event=self.events(1)[0];event['payload']['text']=body
         default=context.brief(event,Path('/generated/event.json'))
         self.assertIn(body[:1000],default)
-        self.assertIn('Full event: /generated/event.json',default)
+        self.assertNotIn('/generated/',default)
         self.assertLess(len(default),len(body))
         with tempfile.TemporaryDirectory() as directory:
             config={'max_events':5,'trim_events':2,'include':[{'stream':'chat'}],'max_event_chars':12000}
@@ -103,14 +103,14 @@ class Windows(unittest.TestCase):
                 message.update(reply_to_message={'message_id': 141, **original}, quote=quote)
                 packet = context.packet(directory, {'id': 'agent'}, [event], event)
                 self.assertIn(
-                    'Yes, do that | Reply to Telegram message (telegram message_id 141)' + expected + '\n',
+                    'Yes, do that | Reply to Telegram message (telegram message_id 141)' + expected,
                     packet['text'],
                 )
 
-    def test_brief_wraps_body_with_blank_lines(self):
+    def test_compact_brief(self):
         event = self.events(1)[0]
         rendered = context.brief(event, Path('/generated/event.json'))
-        self.assertIn('\n\nmessage 1\n\nFull event: /generated/event.json', rendered)
+        self.assertEqual(rendered, '[#1 chat message.received @user] message 1')
 
     def test_changed_execution_binding_refuses_instead_of_ignoring_config(self):
         with tempfile.TemporaryDirectory() as directory:

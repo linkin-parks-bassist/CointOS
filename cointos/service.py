@@ -2513,7 +2513,14 @@ async def _tool(service, actor, name, body):
         with dbs.transaction(service['root']) as db:
             return report_dedup.record_or_check(db, identity=identity['id'], location=body['location'], milestone=body['milestone'], summary=body.get('summary', ''))
     if name == 'read_event':
-        ident = named(body['id'])
+        ref = body['id']
+        if type(ref) is int:
+            with contextlib.closing(dbs.connect(service['root'])) as db:
+                row = db.execute('SELECT id FROM events WHERE seq=?', (str(ref),)).fetchone()
+            if not row:
+                raise ValueError("event is not in this agent's delegated event archive")
+            ref = row['id']
+        ident = named(ref)
         folder = service['root'] / 'ephemera' / ephemeral.get('origin',actor['execution']) if actor['ephemeral'] else event_context.identity_directory(service['root'], identity)
         path = folder / 'events' / (ident + '.json')
         if not path.is_file():
@@ -4573,6 +4580,8 @@ async def handle(request):
                             {'error': f'session {ident} is owned by pid {owner_pid}, not {req_pid}'},
                             status=409,
                         )
+                with contextlib.closing(dbs.connect(service['root'])) as db:
+                    archive_codex = (dbs.get(db, 'ephemera', ident) or {}).get('client') == 'codex'
                 stream_token = secrets.token_hex(8)
                 owners = service.setdefault('external_inbox_owners', {})
                 owners[ident] = stream_token
@@ -4589,6 +4598,9 @@ async def handle(request):
                         gen = service.get('event_gen', 0)
                         events, high_water, target_ids, watched_streams, has_wildcard = _unread(after)
                         for ev in events:
+                            if archive_codex:
+                                path = service['root'] / 'ephemera' / ident / 'events' / (named(ev['id']) + '.json')
+                                event_context.atomic(path, json.dumps(ev))
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
                         if not events:

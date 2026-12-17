@@ -103,7 +103,7 @@ class CreateStationTests(unittest.IsolatedAsyncioTestCase):
               'publisher': 'sys', 'at': 1.0, 'payload': {'text': 'ping'}}
         with mock.patch('cointos.context.knowledge.bootstrap'), mock.patch('cointos.context.knowledge.startup', return_value='inst'):
             pkt = context.packet(self.alpha_dir, ident['definition'], [ev], ev)
-            self.assertIn('ev1', pkt['text'])
+            self.assertIn('[#1 ', pkt['text'])
 
         # Spawning on the newly created station works immediately.
         opts = spawning.resolve(

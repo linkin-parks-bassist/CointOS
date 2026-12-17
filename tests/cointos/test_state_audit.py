@@ -323,8 +323,8 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
         window = json.loads((folder / 'context' / 'window.json').read_text())['events']
         self.assertEqual(window, ['ev_other', 'ev_cur'])
         self.assertEqual(len(pkt['context']['history']), 1)
-        self.assertIn('ev_other', pkt['context']['history'][0]['content'])
-        self.assertIn('ev_cur', pkt['text'])
+        self.assertIn('other', pkt['context']['history'][0]['content'])
+        self.assertIn('current', pkt['text'])
 
     def test_packet_ignores_stale_grant_copy_but_rejects_real_binding_change(self):
         folder = self.root / 'identities' / 'grant_agent'
@@ -336,7 +336,7 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
               'publisher': 'desk', 'at': 1.0, 'payload': {'text': 'hi'}}
         with mock.patch('cointos.context.knowledge.bootstrap'), mock.patch('cointos.context.knowledge.startup', return_value='inst'):
             pkt = context.packet(folder, definition, [ev], ev)
-            self.assertIn('ev_grant', pkt['text'])
+            self.assertIn('[#1 ', pkt['text'])
             (folder / 'agent.json').write_text(json.dumps({**config, 'station': 'other'}))
             with self.assertRaisesRegex(ValueError, 'binding changed on disk'):
                 context.packet(folder, definition, [ev], ev)
@@ -353,7 +353,7 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
               'publisher': 'desk', 'at': 1.0, 'payload': {'text': 'hi'}}
         with mock.patch('cointos.context.knowledge.bootstrap'), mock.patch('cointos.context.knowledge.startup', return_value='inst'):
             pkt = context.packet(folder, definition, [ev], ev)
-            self.assertIn('ev_spawn', pkt['text'])
+            self.assertIn('[#1 ', pkt['text'])
             (folder / 'agent.json').write_text(json.dumps({**config, 'backend': 'other-backend'}))
             with self.assertRaisesRegex(ValueError, 'binding changed on disk'):
                 context.packet(folder, definition, [ev], ev)
@@ -373,7 +373,7 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             ev = {'id': 'ev1', 'seq': 1, 'stream': 'alice.work', 'type': 't', 'publisher': 'alice', 'at': 1.0, 'payload': {'text': 'hi'}}
             # Must NOT raise 'agent execution binding changed on disk'
             pkt = context.packet(folder, updated_ident['definition'], [ev], ev)
-            self.assertIn('ev1', pkt['text'])
+            self.assertIn('[#1 ', pkt['text'])
             self.assertEqual(updated_ident['definition']['subscribe'],['agent.messages'])
             self.assertTrue(service.event_subscriptions(self.svc,actor,{'streams':['alice.work']}))
 

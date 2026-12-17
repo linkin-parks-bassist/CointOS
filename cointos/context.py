@@ -2,10 +2,8 @@
 import json
 import math
 import os
-from datetime import datetime
 from pathlib import Path
 import tempfile
-import time
 from . import storage as dbs, knowledge
 
 DEFAULT_EVENT_CHARS = 8192
@@ -266,11 +264,6 @@ def window(events, config):
     return events[start:]
 
 
-def readable_time(value):
-    try:return datetime.fromtimestamp(float(value)).astimezone().isoformat(timespec='seconds')
-    except (TypeError,ValueError,OverflowError,OSError):return 'unknown'
-
-
 def telegram_id(source):
     """Telegram's own message id, so a brief alone is enough to react to or edit that message."""
     identifier = source.get('message_id') if isinstance(source, dict) else None
@@ -320,29 +313,8 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS):
     description = ' '.join(description.split())
     if len(description) > limit:
         description = description[:max(0,limit-3)] + '...' if limit>=3 else description[:limit]
-    return (
-        'Event ' + str(event.get('id', '')) + ' | ' + readable_time(event.get('at')) + ' | ' + str(event.get('stream', '')) + ' | '
-        + str(event.get('type', '')) + ' | ' + str(event.get('publisher', '')) + '\n\n' + description + '\n\nFull event: ' + str(path)
-    )
-
-
-def delivery_brief(directory,event,path,limit,*,current):
-    cached=directory/'context'/'event_delivery_times'/(event['id']+'.txt')
-    prepared=None
-    try:prepared=cached.read_text()
-    except FileNotFoundError:pass
-    text=brief(event,path,limit)
-    if prepared is not None:return text+'\nContext prepared at: '+prepared
-    if not current:return text
-    prepared=readable_time(time.time())
-    cached.parent.mkdir(parents=True,exist_ok=True)
-    fd,temporary=tempfile.mkstemp(dir=cached.parent)
-    try:
-        with os.fdopen(fd,'w') as output:output.write(prepared)
-        try:os.link(temporary,cached)
-        except FileExistsError:prepared=cached.read_text()
-        return text+'\nContext prepared at: '+prepared
-    finally:os.unlink(temporary)
+    ref = event.get('seq') or event.get('id', '')
+    return f"[#{ref} {event.get('stream','')} {event.get('type','')} @{event.get('publisher','')}] {description}"
 
 
 def immediate_message(event):
@@ -399,8 +371,8 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         try:existing=path.read_text()
         except (OSError,UnicodeError):existing=None
         if existing != text:atomic(path,text)
-        messages.append({'role': 'user', 'content': delivery_brief(directory,event,path,
-            (setting or {}).get('max_event_chars',DEFAULT_EVENT_CHARS),current=event['id']==current['id'])})
+        messages.append({'role': 'user', 'content': brief(event,path,
+            (setting or {}).get('max_event_chars',DEFAULT_EVENT_CHARS))})
     atomic(directory / 'context/window.json', json.dumps({'version': 1, 'policy': setting,
         'events': [event['id'] for event in retained]}, indent=2) + '\n')
     current_text = messages[-1]['content']
