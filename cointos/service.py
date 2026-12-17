@@ -2418,6 +2418,8 @@ async def _tool(service, actor, name, body):
                         db.execute("UPDATE deliveries SET status='cancelled',error=? WHERE event=? AND status='pending'",
                                    ('schedule paused' if name == 'pause_schedule' else 'schedule cancelled', event['id']))
                 dbs.put(db, 'sources', ident, source)
+                if name == 'cancel_schedule':
+                    db.execute("DELETE FROM objects WHERE kind='source_status' AND id=?", (ident,))
                 _notify_sources(service)
                 return {'id':ident,'enabled':False,'paused':source['paused'],'stream':source['stream']}
         if name == 'resume_schedule':

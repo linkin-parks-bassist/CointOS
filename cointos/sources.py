@@ -327,7 +327,7 @@ def timer(config, cursor, now):
         state.pop('finished',None)
         if not recurring and (due is None or due<=now):state['finished']=True
         key = 'legacy:' + str(pending.get('id', at))
-        return [observation('timer.due', {'scheduled_at': at, 'observed_at': now,
+        return [observation('timer.due', {'scheduled_at': at,
             'legacy_event': pending, 'instruction': config.get('message', '')}, key)], state
 
     due = state.get('next')
@@ -349,7 +349,7 @@ def timer(config, cursor, now):
             due = max(due, latest)
     output = []
     while due <= now:
-        output.append(observation('timer.due', {'scheduled_at': due, 'observed_at': now,
+        output.append(observation('timer.due', {'scheduled_at': due,
             **({'instruction': config['message']} if config.get('message') else {})}, due))
         next_due = following(due)
         if next_due is None:
@@ -366,7 +366,7 @@ def startup(config, cursor, now):
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     if cursor and cursor.get('boot') == boot:
         return [], cursor
-    return [observation('machine.started', {'boot_id': boot, 'observed_at': now}, boot)], {'boot': boot}
+    return [observation('machine.started', {'boot_id': boot}, boot)], {'boot': boot}
 
 
 def telegram(config, cursor, now):
