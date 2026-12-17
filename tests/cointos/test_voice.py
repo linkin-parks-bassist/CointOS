@@ -57,3 +57,30 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                         await service.tool(svc, dict(actor, execution='codex_second'), 'read_event', ref)
                     self.assertNotEqual(output.stream, dedicated.stream)
                     self.assertEqual((await asyncio.to_thread(voice.Voice, 'agent')).stream, dedicated.stream)
+
+
+class TerminalLookup(unittest.TestCase):
+    def test_detached_opencode_uses_only_foreground_opencode_parent(self):
+        import io
+        import os
+        from types import SimpleNamespace
+        from cointos import voice_focus
+
+        device = os.makedev(136, 6)
+        rows = {10: '10 (opencode) S 9 10 10 0 -1',
+                9: f'9 (opencode) S 8 9 8 {device} 9'}
+
+        def proc_stat(path):
+            return io.StringIO(rows[int(path.split('/')[2])])
+
+        with (patch('builtins.open', side_effect=proc_stat),
+              patch.object(os, 'readlink', return_value='/bin/opencode'),
+              patch.object(os.path, 'samefile', return_value=True) as same,
+              patch.object(os, 'stat', return_value=SimpleNamespace(st_rdev=device))):
+            self.assertEqual(voice_focus.foreground_tty(10), '/dev/pts/6')
+            same.assert_called_once_with('/proc/10/exe', '/proc/9/exe')
+            same.return_value = False
+            self.assertIsNone(voice_focus.foreground_tty(10))
+            same.return_value = True
+            rows[9] = f'9 (opencode) S 8 9 8 {device} 77'
+            self.assertIsNone(voice_focus.foreground_tty(10))

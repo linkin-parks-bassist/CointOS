@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-17T21:57:14+00:00"
+revised_at: "2026-12-17T22:30:58+00:00"
 ---
 
-Verify installation of the root keyboard helper and exercise the four [[how/should/voice/dictation/reach/agents.md]] bindings with live speech and a focus change.
+Exercise the four [[how/should/voice/dictation/reach/agents.md]] bindings with live speech and a focus change.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 

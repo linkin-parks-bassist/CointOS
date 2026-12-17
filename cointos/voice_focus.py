@@ -6,11 +6,18 @@ import sys
 import time
 
 
-def foreground_tty(pid):
+def foreground_tty(pid, *, server=True):
     # The MCP process may have pipes on all three standard descriptors.
     with open(f'/proc/{pid}/stat') as stat:
         fields = stat.read().rsplit(') ', 1)[1].split()
     device = int(fields[4])
+    # Standalone OpenCode registers its detached server. Only its direct
+    # OpenCode parent may supply the terminal, never an ancestor shell.
+    if not device and server and fields[0] != 'Z':
+        parent = int(fields[1])
+        if (os.path.basename(os.readlink(f'/proc/{pid}/exe')) == 'opencode'
+                and os.path.samefile(f'/proc/{pid}/exe', f'/proc/{parent}/exe')):
+            return foreground_tty(parent, server=False)
     if not device or fields[2] != fields[5]:
         return None
     path = f'/dev/pts/{os.minor(device)}'
