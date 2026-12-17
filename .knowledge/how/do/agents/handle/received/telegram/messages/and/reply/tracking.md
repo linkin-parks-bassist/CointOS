@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T13:43:58+00:00"
+revised_at: "2026-12-17T22:06:31+00:00"
 ---
 
 `cointos/telegram_replies.py` is the single authority for tracking handled status and 10-minute escalation of received user Telegram messages (scoped to bound `telegram.message` deliveries for persistent identities; other streams are unaffected).
@@ -12,5 +12,7 @@ Persistent identities mark received Telegram messages handled exclusively throug
 Treat related Telegram bursts about the same in-flight task as one request rather than acknowledging every individual message. Acknowledge the first message promptly when work takes time (an immediate complete answer counts), fold follow-ups into one consolidated `reply` passing all relevant `message_ids`, and acknowledge again only when a genuinely new question, correction, or constraint warrants it (skip extra acknowledgements when unsure). For long tasks, silently mark incorporated follow-ups handled with `reply({"message_ids": [...], "text": ""})` before the 10-minute escalation while retaining the substantive obligation. This is pure guidance over the existing `reply` tool and requires no transport debounce or new controller state.
 
 During `service.tick`, `telegram_replies.check_unhandled` checks active persistent identities for any Telegram message still unhandled past `telegram_reply_timeout_seconds` (default `600` seconds / 10 minutes). It emits one batched `agent.messages` / `message.sent` escalation event (`payload.kind = "telegram.unhandled_messages"`) to the owning identity listing the unhandled `message_id`s, `event_id`s, and ages, repeating at most once per timeout interval until handled. Stopped, paused, or deleted identities are skipped.
+
+**Event presentation flags:** handled user messages are never suppressed from fresh or rolled-over context windows. `telegram_replies.event_flags(db, identity_id)` projects mutable per-event flags directly from `telegram_reply_state` (`{'handled': True|False}`), and `context.packet` / `context.brief` render them inline in the event header (e.g. `handled=true` / `handled=false`) across delivery, proactive rollover (`context_control.py`), exhaustion replacement (`lifecycle.py`), and history-inheriting child spawns (`service.py`), without mutating archived event JSON or introducing a second tracker.
 
 Evidence: `cointos/telegram_replies.py`, `cointos/service.py`, `cointos/mcp.py`, `cointos/tool_results.py`, `cointos/knowledge.py`, and `tests/cointos/test_telegram_replies.py`.

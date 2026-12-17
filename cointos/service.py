@@ -811,8 +811,10 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         with contextlib.closing(dbs.connect(service['root'])) as db:
             events = [item for item in dbs.events(db) if disclosure.readable(db, item, options['backend_location'])] if include_history else []
             delivered_ids = None
+            event_flags = None
             if include_history:
                 delivered_ids = event_context.delivered_event_ids(db, identity)
+                event_flags = telegram_replies.event_flags(db, identity)
                 if parent_job:
                     delivered_ids |= event_context.delivered_event_ids(
                         db, identity, execution=parent_job, origin=parent_record.get('origin') if parent_record else None
@@ -820,7 +822,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         current = _idempotent_job_event(folder, request_id, identity, text, events, created_at)
         projection = await asyncio.to_thread(
             event_context.packet, folder, definition, events, current,
-            service['config'].get('global_tree'), delivered_ids=delivered_ids,
+            service['config'].get('global_tree'), delivered_ids=delivered_ids, event_flags=event_flags,
         )
         if guidance not in projection['context']['instructions']:
             projection['context']['instructions']+=guidance
@@ -1251,10 +1253,12 @@ async def _deliver(service, row):
                 delivered_ids = event_context.delivered_event_ids(
                     db, identity['id'], execution=ephemeral['id'], origin=ephemeral.get('origin')
                 )
+                event_flags = telegram_replies.event_flags(db, identity['id']) if ephemeral.get('include_history') else None
                 if ephemeral.get('include_history'):
                     delivered_ids |= event_context.delivered_event_ids(db, identity['id'])
             else:
                 delivered_ids = event_context.delivered_event_ids(db, identity['id'])
+                event_flags = telegram_replies.event_flags(db, identity['id'])
         folder=projection_folder
         definition=identity['definition'] if not ephemeral else json.loads((folder/'agent.json').read_text())
         if ephemeral:
@@ -1262,7 +1266,7 @@ async def _deliver(service, row):
             definition['context']='You are an ephemeral agent with one assigned job and no persistent persona.'
         projection=await asyncio.to_thread(
             event_context.packet,folder,definition,observations,event,
-            service['config'].get('global_tree'),delivered_ids=delivered_ids,
+            service['config'].get('global_tree'),delivered_ids=delivered_ids,event_flags=event_flags,
         )
         if ephemeral:
             guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']))

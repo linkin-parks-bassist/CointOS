@@ -165,6 +165,61 @@ class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
             dbs.put(db, 'identities', 'coin', ident)
         self.assertEqual(telegram_replies.check_unhandled(self.svc, service.publish, now=2000.0), [])
 
+    async def test_event_flags_render_handled_status_without_suppressing_events(self):
+        from cointos import context as event_context
+
+        ev1 = self._publish_tg(401, at=1000.0)
+        ev2 = self._publish_tg(402, at=1005.0)
+        with dbs.transaction(self.root) as db:
+            ev_other = service.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'coin', 'text': 'hello from peer'}, 'peer', 'op-peer-1', at=1010.0,
+            )
+            flags_before = telegram_replies.event_flags(db, 'coin')
+            delivered = {ev1['id'], ev2['id'], ev_other['id']}
+
+        self.assertEqual(flags_before[ev1['id']], {'handled': False})
+        self.assertEqual(flags_before[ev2['id']], {'handled': False})
+        self.assertNotIn(ev_other['id'], flags_before)
+
+        folder = self.root / 'identities' / 'coin'
+        definition = {
+            'id': 'coin', 'station': 'st', 'backend': 'local',
+            'event_history': {'max_events': 20, 'trim_events': 10},
+        }
+        wake = {'id': 'wake_1', 'seq': 999, 'stream': 'agent.lifecycle', 'type': 'context.refreshed',
+                'publisher': 'coin', 'at': 1020.0, 'payload': {'handoff': 'resume'}}
+
+        with mock.patch('cointos.context.knowledge.bootstrap'), mock.patch('cointos.context.knowledge.startup', return_value='inst'):
+            pkt_before = event_context.packet(
+                folder, definition, [ev1, ev2, ev_other], wake,
+                delivered_ids=delivered, event_flags=flags_before,
+            )
+            hist_before = [m['content'] for m in pkt_before['context']['history']]
+            self.assertEqual(len(hist_before), 3)
+            self.assertIn('handled=false] Telegram message received from 7 (telegram message_id 401):', hist_before[0])
+            self.assertIn('handled=false] Telegram message received from 7 (telegram message_id 402):', hist_before[1])
+            self.assertNotIn('handled=', hist_before[2])
+
+            with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+                await service.tool(self.svc, self.actor, 'reply', {'message_ids': [401], 'text': 'Answered 401'})
+
+            with contextlib.closing(dbs.connect(self.root)) as db:
+                flags_after = telegram_replies.event_flags(db, 'coin')
+            self.assertEqual(flags_after[ev1['id']], {'handled': True})
+            self.assertEqual(flags_after[ev2['id']], {'handled': False})
+
+            pkt_after = event_context.packet(
+                folder, definition, [ev1, ev2, ev_other], wake,
+                delivered_ids=delivered, event_flags=flags_after,
+            )
+            hist_after = [m['content'] for m in pkt_after['context']['history']]
+            # Handled event is NOT suppressed — all 3 events remain visible with updated flag.
+            self.assertEqual(len(hist_after), 3)
+            self.assertIn('handled=true] Telegram message received from 7 (telegram message_id 401):', hist_after[0])
+            self.assertIn('handled=false] Telegram message received from 7 (telegram message_id 402):', hist_after[1])
+            self.assertNotIn('handled=', hist_after[2])
+
 
 if __name__ == '__main__':
     unittest.main()

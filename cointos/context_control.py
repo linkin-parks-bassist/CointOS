@@ -1,7 +1,7 @@
 """One authority for context pressure, delivery holds and persistent handoffs."""
 import contextlib
 import time
-from . import context, disclosure, storage as dbs, priorities
+from . import context, disclosure, storage as dbs, priorities, telegram_replies
 
 
 CONTINUE = ('Continue unfinished work from your knowledge tree and recent events. '
@@ -221,6 +221,7 @@ async def advance(service, owner, request_id, api, binding, execution):
             all_events = dbs.events(db)
             events = [item for item in all_events if disclosure.readable(db, item, loc, prov)]
             delivered_ids = context.delivered_event_ids(db, identity['id'])
+            event_flags = telegram_replies.event_flags(db, identity['id'])
         new = execution(service, 'context-refresh:' + old)
         compaction = config.get('compaction', identity.get('compaction', True))
         wake = {'id': 'context_refresh_' + dbs.digest(old)[:24],
@@ -230,7 +231,7 @@ async def advance(service, owner, request_id, api, binding, execution):
                 'payload': {'previous': old, 'handoff': record['handoff']}}
         projection = context.packet(folder, identity['definition'], events, wake,
                                     service['config'].get('global_tree'),
-                                    delivered_ids=delivered_ids)
+                                    delivered_ids=delivered_ids, event_flags=event_flags)
         payload = {'id': new, 'backend': identity['backend'],
                    'station': binding(service, station, new, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),
                    'compaction': compaction, 'priority': priorities.identity(service['config'], identity['definition']),

@@ -84,6 +84,21 @@ def normalize_message_ids(raw):
     return normalized
 
 
+def event_flags(db, identity_id):
+    """Return mutable per-event presentation flags for identity_id from telegram_reply_state."""
+    if not identity_id:
+        return {}
+    flags = {}
+    for rec in dbs.objects(db, KIND):
+        if rec.get('identity') != identity_id:
+            continue
+        eid = rec.get('event_id')
+        if not eid:
+            continue
+        flags[eid] = {'handled': rec.get('handled_at') is not None}
+    return flags
+
+
 def resolve_event_ids(db, identity_id, message_ids):
     """Resolve any matching CointOS event IDs for the given message_ids."""
     records = [r for r in dbs.objects(db, KIND) if r.get('identity') == identity_id]

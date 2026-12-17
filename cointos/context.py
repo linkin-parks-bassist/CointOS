@@ -270,7 +270,7 @@ def telegram_id(source):
     return '' if identifier is None else ' (telegram message_id ' + str(identifier) + ')'
 
 
-def brief(event, path, limit=DEFAULT_EVENT_CHARS):
+def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None):
     payload = event.get('payload')
     if event.get('type') == 'telegram.message' and isinstance(payload, dict) and isinstance(payload.get('message'), dict):
         message = payload['message']
@@ -314,7 +314,16 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS):
     if len(description) > limit:
         description = description[:max(0,limit-3)] + '...' if limit>=3 else description[:limit]
     ref = event.get('seq') or event.get('id', '')
-    return f"[#{ref} {event.get('stream','')} {event.get('type','')} @{event.get('publisher','')}] {description}"
+    flag_text = ''
+    if isinstance(flags, dict) and flags:
+        parts = [
+            f"{k}={'true' if v is True else 'false' if v is False else v}"
+            for k, v in sorted(flags.items())
+            if v is not None
+        ]
+        if parts:
+            flag_text = ' ' + ' '.join(parts)
+    return f"[#{ref} {event.get('stream','')} {event.get('type','')} @{event.get('publisher','')}{flag_text}] {description}"
 
 
 def immediate_message(event):
@@ -345,7 +354,7 @@ def immediate_message(event):
     return {**event, 'payload': {**payload, 'message': clean, 'event': clean}}
 
 
-def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None):
+def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None):
     directory = register(directory, definition, global_tree)
     config, instructions = configuration(directory, global_tree)
     continuation = validate_continuation_seconds(config.get('continuation_seconds', DEFAULT_CONTINUATION_SECONDS))
@@ -372,7 +381,8 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         except (OSError,UnicodeError):existing=None
         if existing != text:atomic(path,text)
         messages.append({'role': 'user', 'content': brief(event,path,
-            (setting or {}).get('max_event_chars',DEFAULT_EVENT_CHARS))})
+            (setting or {}).get('max_event_chars',DEFAULT_EVENT_CHARS),
+            flags=(event_flags or {}).get(event['id']))})
     atomic(directory / 'context/window.json', json.dumps({'version': 1, 'policy': setting,
         'events': [event['id'] for event in retained]}, indent=2) + '\n')
     current_text = messages[-1]['content']
