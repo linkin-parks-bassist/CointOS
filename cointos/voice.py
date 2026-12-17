@@ -59,7 +59,29 @@ def focused(api):
                 process.kill()
     if process.returncode:
         raise ValueError(error.strip() or 'No focused agent terminal')
-    return json.loads(output)
+    target, external = json.loads(output)
+    if external and target.startswith('codex:'):
+        _, pid, prefix = target.split(':')
+        target = bind_codex(api, int(pid), prefix)
+    return target, external
+
+
+def bind_codex(api, pid, prefix):
+    # The dictation venv lacks the WebSocket dependencies of the native client.
+    python = Path(__file__).resolve().parents[1] / '.venv/bin/python'
+    result = subprocess.run([python, '-m', 'cointos.voice_codex', prefix],
+                            text=True, capture_output=True, timeout=4)
+    if result.returncode:
+        raise ValueError((result.stderr.strip() or 'Cannot resolve Codex thread').splitlines()[-1])
+    thread, directory = json.loads(result.stdout)
+    target = 'codex_' + thread
+    if not any(row['id'] == target for row in api('external_sessions')):
+        # A new thread may receive speech before its first CointOS tool call.
+        api('external_sessions', {'id': thread, 'client': 'codex', 'pid': pid,
+                                  'directory': directory, 'locality': 'hosted', 'provider': 'openai'})
+    subprocess.Popen([python, '-m', 'cointos.voice_codex', thread, str(pid)],
+                     start_new_session=True, stdin=subprocess.DEVNULL)
+    return target
 
 
 class Voice:

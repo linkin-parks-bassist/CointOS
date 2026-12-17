@@ -1,0 +1,15 @@
+--- dictatelib.py
++++ dictatelib.py
+@@ -68,8 +68,10 @@
+
+
+ def notify(msg, urgent=False):
+-    subprocess.run(["notify-send", "-a", "Dictate", "-t", "2500", *(["-u", "critical"] if urgent else []),
+-                    "Dictate", msg], check=False, stderr=subprocess.DEVNULL)
++    # Keep dictation feedback out of GNOME banners and speech out of logs.
++    if msg.startswith("Dropped after Enter"):
++        msg = "Unsent speech copied to clipboard"
++    print(f"Dictate: {msg}", flush=True)
+
+
+ OWN_SOUNDS = Path.home() / ".local/share/dictate/sounds"

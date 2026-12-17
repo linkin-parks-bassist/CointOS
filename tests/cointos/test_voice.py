@@ -84,3 +84,33 @@ class TerminalLookup(unittest.TestCase):
             same.return_value = True
             rows[9] = f'9 (opencode) S 8 9 8 {device} 77'
             self.assertIsNone(voice_focus.foreground_tty(10))
+
+
+class CodexVoice(unittest.IsolatedAsyncioTestCase):
+    async def test_short_title_needs_unique_loaded_thread_across_pages(self):
+        from unittest.mock import AsyncMock
+        from cointos.voice_codex import resolve
+        control = AsyncMock()
+        thread = '01900000-1111-7000-8000-000000000001'
+        control.rpc.side_effect = [{'data': [thread], 'nextCursor':'more'},
+                                   {'data': [thread[:-1] + '2']}]
+        with self.assertRaises(ValueError):
+            await resolve(control, thread[:-6])
+        control.rpc.side_effect = [{'data': [thread]}, {'thread':{'cwd':'/fixture'}}]
+        self.assertEqual(await resolve(control, thread[:-6]), (thread, '/fixture'))
+        control.rpc.assert_called_with('thread/read', {'threadId':thread, 'includeTurns':False})
+
+    def test_title_binds_terminal_before_first_mcp_call(self):
+        from cointos import voice_focus
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        import json
+        thread = '01900000-1111-7000-8000-000000000001'
+        with patch('os.listdir', return_value=['123']), patch('os.readlink', return_value='/bin/codex'):
+            rows = list(voice_focus.terminal_rows([], 'Working | ' + thread[:-6] + '...'))
+        self.assertEqual(rows, [(123, 'codex:123:' + thread[:-6], True)])
+        api = Mock(return_value=[])
+        result = SimpleNamespace(returncode=0, stdout=json.dumps([thread, '/fixture']))
+        with patch.object(voice.subprocess, 'run', return_value=result), patch.object(voice.subprocess, 'Popen'):
+            self.assertEqual(voice.bind_codex(api, 123, thread[:-6]), 'codex_' + thread)
+        self.assertEqual(api.call_args.args[1]['id'], thread)

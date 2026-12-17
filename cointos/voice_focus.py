@@ -1,6 +1,7 @@
 """Resolve one GNOME Terminal at keydown. Run with system Python for GI."""
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -25,13 +26,35 @@ def foreground_tty(pid, *, server=True):
         return path
 
 
-def resolve(rows, window):
+# Codex may elide the last part of the UUID in the terminal title.
+THREAD = re.compile(r'\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{4,12}(?=\.\.\.|…|\b)', re.I)
+
+
+def terminal_rows(rows, initial_title):
+    ids = set(THREAD.findall(initial_title.lower()))
+    for pid, target, external in rows:
+        if not (ids and external and target.startswith('codex_')):
+            yield pid, target, external
+    if len(ids) != 1:
+        return
+    # A shared app-server PID cannot identify the focused Codex TUI.
+    prefix = ids.pop()
+    for entry in os.listdir('/proc'):
+        if entry.isdigit():
+            try:
+                if os.path.basename(os.readlink(f'/proc/{entry}/exe')) == 'codex':
+                    yield int(entry), f'codex:{entry}:{prefix}', True
+            except OSError:
+                continue
+
+
+def resolve(rows, window, initial_title=None):
     # Save and restore the VTE title. Only a fresh, unpredictable marker counts.
     # Hold the initial accessible object even if another window gains focus.
     markers = {}
     handles = []
     try:
-        for pid, target, external in rows:
+        for pid, target, external in terminal_rows(rows, initial_title or ''):
             try:
                 tty = foreground_tty(pid)
                 if not tty:
@@ -87,6 +110,7 @@ def active_terminal():
 if __name__ == '__main__':
     try:
         window = active_terminal()
-        print(json.dumps(resolve(json.load(sys.stdin), window)))
+        initial_title = window.get_name()
+        print(json.dumps(resolve(json.load(sys.stdin), window, initial_title)))
     except ValueError as error:
         sys.exit(str(error))
