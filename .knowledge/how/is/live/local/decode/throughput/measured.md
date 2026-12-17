@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-16T22:21:27+00:00"
+revised_at: "2026-12-17T04:08:02+00:00"
 checked_at: "2026-12-14T01:34:31+00:00"
 ---
 
@@ -12,7 +12,7 @@ When Qwen4 advertises `prefill_stream`, the HTTP adapter requests streaming. HIP
 
 llama.cpp refuses `logprobs` when tools and streaming combine (`logprobs is not supported with tools + stream`). `model.forward` retries once without `body_defaults` logprobs, caches the rejection per target/model, and leaves client-set logprobs untouched (`080870ee`).
 
-**Halogen Flash Next.** Halogen 0.23.4 with cointos_scheduler/halogen_control.py advertises `token_stream` without `prefill_stream`. Its watcher consumes progress for cache handling while /control streams only think operations. Prefill rates arrive at batch completion. The chart holds the last rate during active work and decays between batches, producing a sawtooth. Long batches miss the five measurements per second goal. Check engine processed-token and time deltas and cadence before forwarding progress through the existing prefill stream. Keep final accounting on the receipt.
+**Halogen Flash Next 0.23.4.** CointOS `engine.py` hooks a frontend copy and mounts `halogen_control.py` read-only as `/halogen/tools/control.py`. Before the first token, `serve_api.py` queues `P` events with `processed`, `time_ms`, `cache` and `total`. The bridge uses progress for cache handling and streams only `think` (`token_stream` without `prefill_stream`). Batch-only prefill readings and decay between batches explain the sawtooth. Native event cadence remains unverified. Keep accounting on the terminal receipt.
 
 **Delivery.** Authenticated `GET /telemetry/stream` pushes one frame on connect, then immediately on phase changes and every 100 ms during rate updates, with 15 s comment keepalives while idle. Frames carry `tau_seconds`, `now`, explicit `decoding`/`prefilling` booleans, and per-instance accumulators. `/telemetry` exposes `throughput` rates (including `decode_tps` and `prefill_tps`).
 
