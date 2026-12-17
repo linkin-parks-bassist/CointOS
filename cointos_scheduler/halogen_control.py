@@ -171,7 +171,8 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                 # turning the probe itself into a 500 that reads as a control fault.
                 return {'error': 'engine info unavailable: the engine has not answered a capability probe'}
             return {'result': {'protocol': 1, 'epoch': epoch,
-                'version': engine.info.get('version'), 'token_stream': True, 'prompt_guard':True, 'context': engine.info['ctx'],
+                'version': engine.info.get('version'), 'token_stream': True, 'prefill_stream': True,
+                'prompt_guard':True, 'context': engine.info['ctx'],
                 'resident_state_bytes': max(1, engine.info.get('cache_mb', 58)) * 1024**2,
                 'owners':list(owners),'cache_cleanup_errors':cleanup_errors,
                 'control_operation': ({'op':control_operation['op'], 'phase':control_operation['phase'],
@@ -317,6 +318,7 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                     return False
                 async def watch():
                     nonlocal admitted, eviction_exhausted, lost, cache_seen, released
+                    last_tokens = last_ms = 0
                     wait_timeout = stall_evict
                     retry_timeout = min(DEFAULT_STALL_RETRY_SECONDS, stall_evict)
                     while True:
@@ -349,6 +351,16 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                             # previous pin before committing the replacement tail.
                             await engine.release(old_handle)
                             released = True
+                        if emit is not None and op == 'prefill' and not lost:
+                            # Halogen P positions include the cached prefix. Only
+                            # DONE credits tokens, these frames just measure speed.
+                            position, ms = event.get('processed'), event.get('time_ms')
+                            if type(position) is int and type(ms) is int:
+                                tokens = position - cache_seen
+                                if tokens > last_tokens and ms > last_ms:
+                                    rate = 1000 * (tokens - last_tokens) / (ms - last_ms)
+                                    emit({'stream': {'prefill_reading': rate}})
+                                    last_tokens, last_ms = tokens, ms
                 control_operation['phase']='waiting_slot'
                 await engine.slots.acquire()
                 control_operation['phase']='generating'
@@ -414,7 +426,7 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
     @app.post('/control')
     async def control(request: Request):
         body = await request.json()
-        if body.get('op') != 'think' or not body.get('stream'):
+        if body.get('op') not in ('think', 'prefill') or not body.get('stream'):
             return await operate(body)
         from fastapi.responses import StreamingResponse
 

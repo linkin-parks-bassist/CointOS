@@ -1,5 +1,6 @@
 """The actual frontend keeps a safe prefix while the prompt's final tokens change."""
 import asyncio
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,10 @@ class PromptGuard(unittest.IsolatedAsyncioTestCase):
                 cached=max((len(t) for t in candidates if ids[:len(t)]==t),default=0)
                 await kw['progress'].put({'cache':cached})
                 await asyncio.sleep(0)
+                if not maximum and cached:
+                    for pos, ms in [(cached, 0), (cached+12, 100), (cached+12, 100), (cached+32, 200)]:
+                        await kw['progress'].put({'cache':cached,'processed':pos,'time_ms':ms})
+                        await asyncio.sleep(0)
                 self_test.assertEqual(kw['keep_end'],bool(maximum))
                 new=[999] if maximum else []
                 self.current=[*ids,*new];self.handles[kw['keep']]=self.current
@@ -46,10 +51,17 @@ class PromptGuard(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('error',reply)
             return reply['result']
         self.assertTrue((await call('info'))['prompt_guard'])
+        self.assertTrue((await call('info'))['prefill_stream'])
         await call('select',lane=0,owner='generated')
         original=list(range(100))
         await call('prefill',lane=0,tokens=original[:68],held=0,max_input_tokens=1024,keep_prefix=True)
-        await call('prefill',lane=0,tokens=original,held=68,max_input_tokens=1024,keep_prefix=False)
+        responses = SimpleNamespace(StreamingResponse=lambda events, media_type: events)
+        with patch.dict('sys.modules', {'fastapi.responses': responses}):
+            stream = await routes['/control'](Request(dict(op='prefill', stream=True,
+                lane=0,tokens=original,held=68,max_input_tokens=1024,keep_prefix=False)))
+            frames = [json.loads(line) async for line in stream]
+        self.assertEqual(frames[:-1], [{'stream': {'prefill_reading': rate}} for rate in (120, 200)])
+        self.assertEqual(frames[-1]['result']['prefill_tokens'], 32)
         await call('think',lane=0,tokens=original,held=100,max_new=1,max_input_tokens=1024)
         # An incoming event replaces four generation-prompt tokens. The generated
         # tail and full old prompt cannot be selected, but the safe pin still can.
