@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-17T06:10:31+00:00"
+revised_at: "2026-12-17T21:46:46+00:00"
 ---
+
+Resolve the focused session for the [[how/should/voice/dictation/reach/agents.md]] hotkey, then test subscription changes and delivery of incremental speech across sessions.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
