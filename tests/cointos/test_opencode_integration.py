@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import tempfile
+from datetime import datetime
 import unittest
 import pytest
 
@@ -354,7 +355,7 @@ console.log(JSON.stringify({{ prompts, synthetics }}));
             self.assertEqual(p['delivery'], 'steer')
             self.assertTrue(p['resume'])
             self.assertNotIn('id', p)
-            self.assertIn('[#42 ', p['text'])
+            self.assertIn(f'[#42 {datetime.fromtimestamp(1796970000).astimezone().isoformat()} ', p['text'])
             self.assertIn('agent.messages message.sent @cointos-maintainer]', p['text'])
             self.assertIn('Hello interactive session', p['text'])
             event_file = root / 'ephemera/opencode_ses_test/events/evt_abc123.json'

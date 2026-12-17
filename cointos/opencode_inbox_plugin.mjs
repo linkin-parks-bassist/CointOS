@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 8;
+const PLUGIN_VERSION = 9;
 const BRIEF_LIMIT = 4000;
 
 function messageIdForEvent(sessionID, eventID) {
@@ -34,6 +34,20 @@ function claimFullEvent(root, ephemeralId, ev) {
   }
 }
 
+function formatLocalIso(epochSeconds) {
+  const d = new Date(Number(epochSeconds) * 1000);
+  if (epochSeconds == null || epochSeconds === "" || !Number.isFinite(d.getTime())) return "time-unknown";
+  const pad = (n) => String(n).padStart(2, "0");
+  const offMin = -d.getTimezoneOffset();
+  const sign = offMin >= 0 ? "+" : "-";
+  const absOff = Math.abs(offMin);
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
+    `${sign}${pad(Math.floor(absOff / 60))}:${pad(absOff % 60)}`
+  );
+}
+
 function formatEventPrompt(ev) {
   const payload = ev?.payload;
   let body;
@@ -47,7 +61,7 @@ function formatEventPrompt(ev) {
   if (body.length > BRIEF_LIMIT) {
     body = body.slice(0, BRIEF_LIMIT - 3) + "...";
   }
-  return `[#${ev.seq || ev.id} ${ev.stream} ${ev.type} @${ev.publisher || "cointos"}] ${body}`;
+  return `[#${ev.seq || ev.id} ${formatLocalIso(ev.at)} ${ev.stream} ${ev.type} @${ev.publisher || "cointos"}] ${body}`;
 }
 
 function sessionMeta(sessionID, directory) {

@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import tempfile
+from datetime import datetime
 import unittest
 from cointos import context
 
@@ -110,7 +111,7 @@ class Windows(unittest.TestCase):
     def test_compact_brief(self):
         event = self.events(1)[0]
         rendered = context.brief(event, Path('/generated/event.json'))
-        self.assertEqual(rendered, '[#1 chat message.received @user] message 1')
+        self.assertEqual(rendered, f'[#1 {datetime.fromtimestamp(1).astimezone().isoformat()} chat message.received @user] message 1')
 
     def test_changed_execution_binding_refuses_instead_of_ignoring_config(self):
         with tempfile.TemporaryDirectory() as directory:

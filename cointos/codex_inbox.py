@@ -11,6 +11,7 @@ import time
 import urllib.parse
 import urllib.request
 
+from .context import occurrence_time
 from .codex_steer import SteeringUnavailable
 
 SAFE = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -21,7 +22,7 @@ def event_text(event):
     text = payload.get('text') if isinstance(payload, dict) else None
     if not isinstance(text, str):
         text = json.dumps(payload, sort_keys=True)
-    return f"[#{event.get('seq') or event['id']} {event.get('stream')} {event.get('type')} @{event.get('publisher','cointos')}] {text}"
+    return f"[#{event.get('seq') or event['id']} {occurrence_time(event)} {event.get('stream')} {event.get('type')} @{event.get('publisher','cointos')}] {text}"
 
 
 def deliver(thread, event):

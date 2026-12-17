@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+from datetime import datetime
 import unittest
 from unittest.mock import patch
 from cointos import codex_inbox, interactive_mcp, mcp
@@ -23,11 +24,11 @@ class CodexInboxTests(unittest.TestCase):
             codex_inbox.publish(root, 'thread', self.event())
             self.assertEqual(list((root/'thread/new').iterdir()), [])
             message = json.loads(next((root/'thread/cur').iterdir()).read_text())
-            self.assertEqual(message['text'], '[#1 agent.messages message.sent @worker] Result ready')
+            self.assertEqual(message['text'], f'[#1 {datetime.fromtimestamp(1).astimezone().isoformat()} agent.messages message.sent @worker] Result ready')
 
     def test_event_text_omits_repeated_boilerplate_footer(self):
         rendered = codex_inbox.event_text(self.event())
-        self.assertEqual(rendered, '[#1 agent.messages message.sent @worker] Result ready')
+        self.assertEqual(rendered, f'[#1 {datetime.fromtimestamp(1).astimezone().isoformat()} agent.messages message.sent @worker] Result ready')
         self.assertNotIn('external event observation', rendered)
         self.assertNotIn('send_message', rendered)
         self.assertNotIn('ephemeral_status', rendered)
@@ -35,7 +36,7 @@ class CodexInboxTests(unittest.TestCase):
             id='evt_2', seq=2, stream='agent.lifecycle.job', type='ephemeral.complete',
             payload={'job': 'j1', 'state': 'complete'},
         ))
-        self.assertEqual(other, '[#2 agent.lifecycle.job ephemeral.complete @cointos] {"job": "j1", "state": "complete"}')
+        self.assertEqual(other, '[#2 time-unknown agent.lifecycle.job ephemeral.complete @cointos] {"job": "j1", "state": "complete"}')
 
     def test_stream_steers_then_commits_cursor(self):
         stop = threading.Event()

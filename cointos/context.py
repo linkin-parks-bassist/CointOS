@@ -1,4 +1,5 @@
 """Agent folders and deterministic, batch-rotating event projections."""
+from datetime import datetime
 import json
 import math
 import os
@@ -264,6 +265,14 @@ def window(events, config):
     return events[start:]
 
 
+def occurrence_time(event):
+    """Render the original event clock, including the offset in effect then."""
+    try:
+        return datetime.fromtimestamp(float(event.get('at'))).astimezone().isoformat(timespec='seconds')
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 'time-unknown'
+
+
 def telegram_id(source):
     """Telegram's own message id, so a brief alone is enough to react to or edit that message."""
     identifier = source.get('message_id') if isinstance(source, dict) else None
@@ -323,7 +332,7 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None):
         ]
         if parts:
             flag_text = ' ' + ' '.join(parts)
-    return f"[#{ref} {event.get('stream','')} {event.get('type','')} @{event.get('publisher','')}{flag_text}] {description}"
+    return f"[#{ref} {occurrence_time(event)} {event.get('stream','')} {event.get('type','')} @{event.get('publisher','')}{flag_text}] {description}"
 
 
 def immediate_message(event):
