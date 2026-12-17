@@ -2,6 +2,7 @@
 import math
 from cointos_router import route as route_model, alternatives
 from cointos_router import policy as router_policy
+from cointos_router import resources as resource_policy
 from . import context, priorities
 
 PERSONA = (
@@ -160,7 +161,7 @@ def agent_backends(config, backends):
 
 
 def backend_catalog(config, parent, stations, backends, *, station_id=None,
-                    compaction=True):
+                    compaction=True, resources=None):
     station, parent_station = spawn_station(parent, stations, station_id)
     allowed = effective_allowed_providers(parent)
     directory_rules = (config.get('router') or {}).get('directory_rules')
@@ -174,6 +175,17 @@ def backend_catalog(config, parent, stations, backends, *, station_id=None,
             continue
         if not router_policy.provider_directory_error(provider, station.get('directory')):
             visible[name] = {**info, 'provider': provider}
+    if resources is not None:
+        definition = parent.get('definition') if isinstance(parent.get('definition'), dict) else {}
+        default_local = definition.get('default_local_backend') or config.get('default_local_backend')
+        if default_local not in visible or visible[default_local].get('location') != 'local':
+            parent_backend = parent.get('backend')
+            default_local = (
+                parent_backend if parent_backend in visible
+                and visible[parent_backend].get('location') == 'local' else None
+            )
+        visible, _ = resource_policy.filter_local_by_resources(
+            visible, resources, default_local_backend=default_local)
     return public_backends(visible)
 
 

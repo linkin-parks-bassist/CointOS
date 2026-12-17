@@ -104,6 +104,12 @@ def progress(service,job,result):
         cache[owner]=entry
 
 
+def resource_snapshot(service):
+    """Router resource facts from live scheduler telemetry (configured catalog entries excluded)."""
+    from cointos_router import from_telemetry
+    return from_telemetry(snapshot(service))
+
+
 def snapshot(service):
     jobs=[]
     by_owner={}

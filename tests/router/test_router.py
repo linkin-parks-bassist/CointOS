@@ -671,6 +671,19 @@ def test_from_telemetry_parses_snapshot_shape():
     assert snapshot.live_ewma_tps == 68.5
 
 
+def test_from_telemetry_ignores_configured_catalog_models():
+    resources = from_telemetry({
+        'memory': {'models': [
+            {'id': 'Qwen3.8-Flash-Next-Halogen', 'weights_bytes': 60 * GiB, 'source': 'native'},
+            {'id': 'Lemonade/Other-70B', 'weights_bytes': None, 'source': 'configured'},
+        ]},
+        'generation': {}, 'instances': {},
+    })
+    assert [model['id'] for model in resources.resident_models] == [
+        'Qwen3.8-Flash-Next-Halogen'
+    ]
+
+
 def test_from_telemetry_handles_none():
     snapshot = from_telemetry(None)
 

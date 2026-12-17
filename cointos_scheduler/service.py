@@ -1858,7 +1858,8 @@ async def handle(request):
             return web.json_response(providers)
         if parts == ['backends', 'discover'] and request.method == 'POST':
             from . import discovery
-            summary = await asyncio.to_thread(discovery.merge_discovered, service['config'])
+            resources = await asyncio.to_thread(inference_control.resource_snapshot, service)
+            summary = await asyncio.to_thread(discovery.merge_discovered, service['config'], resources)
             for backend in service['config']['backends'].values():
                 model.validate(backend)
             store.atomic_json(service['root'] / 'controller.json', {'url': service['url'], 'config': service['config']})
@@ -2365,7 +2366,8 @@ def application(root, config, url):
                           if backend_provider(name, info) not in REMOVED_PROVIDERS}
     if config.get('opencode_discovery'):
         from . import discovery
-        discovery.merge_discovered(config)
+        discovery.merge_discovered(
+            config, resources=discovery.configured_resources(config.get('backends', {})))
     for name, backend in config['backends'].items():
         model.validate(backend)
         if backend['mode'] == 'step':

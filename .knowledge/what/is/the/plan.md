@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-17T04:12:40+00:00"
+revised_at: "2026-12-17T06:10:31+00:00"
 ---
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
@@ -21,9 +21,6 @@ Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/st
 
 Verify automatic Codex thread binding after MCP reconnection, preserving active sessions and protected workers.
 
-Integrate `cointos_router` resource visibility into CointOS backend discovery and `list_backends` so a resident large local model such as QFN suppresses competing local backends (for example `Lemonade/*` via `opencode_discovery`) instead of advertising them.
-
-
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports the remaining timing-budget offenders, including hosted recovery, health and event delivery scenarios. Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
 
 Finish remaining event-driven conversions (`suspended_tool` disconnects, browser dashboard push). Deliver incoming events at safe native boundaries.
@@ -37,7 +34,6 @@ Obtain hosted backends' context and output sizes from the provider instead of th
 Complete privileged installation and live verification of the root-owned health guardian when desktop sudo authorization is available. Exercise the system-manager maintenance window with that installed guardian.
 
 Verify the remaining clean-break rename paths on the next live session: confirm Codex spawns `cointos.codex_mcp` and a fresh ephemeral runs under `cointos_scheduler.worker`.
-
 
 Investigate any recurrence of the independent engine outage using `control_operation` phase/age and container logs captured before replacement. Distinguish normal bounded operation time from an indefinite stall.
 

@@ -1916,9 +1916,19 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=
     local_id = service.get('config', {}).get('spawn_local_backend')
     action = 'backends?' + urlencode({'observe_local': local_id}) if local_id and provider in (None, 'local') else 'backends'
     backends = await runtime(service, action)
+    resources = None
+    local_candidates = [
+        info for info in spawning.agent_backends(service.get('config', {}), backends).values()
+        if info.get('location') == 'local'
+    ]
+    if len(local_candidates) > 1:
+        try:
+            resources = from_telemetry(await runtime(service, 'telemetry'))
+        except Exception as error:
+            print(f'cointos.service: local backend resource telemetry unavailable: {error}', file=sys.stderr)
     rows = spawning.backend_catalog(
         service.get('config', {}), parent, stations, backends, station_id=station_id,
-        compaction=compaction,
+        compaction=compaction, resources=resources,
     )
     if provider is not None:
         rows = [row for row in rows if row['provider'] == provider]

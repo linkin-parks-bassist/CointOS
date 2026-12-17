@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from cointos_router.policy import REMOVED_PROVIDERS
+from cointos_router.resources import ResourceSnapshot, filter_local_by_resources
 
 DEFAULT_EXCLUDE_PROVIDERS = ('cointos', 'runtime', 'runtime-local')
 COPILOT_MODELS_URL = 'https://api.githubcopilot.com/models'
@@ -200,9 +201,40 @@ def discover_opencode(config):
     return discovered
 
 
-def merge_discovered(config):
+def configured_resources(backends):
+    """Configured local step engines are the resident-model view available at startup."""
+    models = []
+    for name, info in (backends or {}).items():
+        if not isinstance(info, dict):
+            continue
+        if info.get('location') != 'local' or info.get('mode') != 'step':
+            continue
+        models.append({'id': info.get('model') or name, 'weights_bytes': info.get('weights_bytes')})
+    return ResourceSnapshot(resident_models=models)
+
+
+def _suppress_competing_local(config, discovered, resources):
+    if resources is None or not discovered:
+        return discovered
+    explicit = config.get('backends') if isinstance(config.get('backends'), dict) else {}
+    backends = {**explicit}
+    for name, entry in discovered.items():
+        backends.setdefault(name, entry)
+    default_local = config.get('default_backend')
+    if default_local not in backends or backends[default_local].get('location') != 'local':
+        default_local = next(
+            (name for name, info in explicit.items()
+             if isinstance(info, dict) and info.get('location') == 'local'), None)
+    permitted, _ = filter_local_by_resources(
+        backends, resources, default_local_backend=default_local)
+    return {name: entry for name, entry in discovered.items() if name in permitted}
+
+
+def merge_discovered(config, resources=None):
     """Discover OpenCode models and merge into config['backends'] without clobbering explicit entries."""
     discovered = discover_opencode(config)
+    if resources is not None:
+        discovered = _suppress_competing_local(config, discovered, resources)
     backends = config.setdefault('backends', {})
     # Remove stale previously-discovered entries
     for name in [k for k, v in backends.items() if isinstance(v, dict) and v.get('discovered') and k not in discovered]:

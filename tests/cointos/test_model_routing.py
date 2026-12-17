@@ -13,7 +13,7 @@ HOSTED_FAST = 'opencode/deepseek-v4.1-flash'
 HOSTED_SMART = 'github-copilot/claude-sonnet-5.5'
 
 BACKENDS = {
-    LOCAL_QFN: {'location': 'local', 'model': 'QFN'},
+    LOCAL_QFN: {'location': 'local', 'model': 'QFN', 'default': True},
     LOCAL_ALT: {'location': 'local', 'model': 'local-alt'},
     HOSTED_FAST: {
         'location': 'hosted', 'provider': 'opencode', 'model': 'deepseek-v4.1-flash',

@@ -77,6 +77,59 @@ class OpencodeDiscoveryTests(unittest.TestCase):
             self.assertIn('local', config['backends'])
             self.assertIn('github-copilot/gemini-4-neon', config['backends'])
 
+    def test_discovered_competing_local_is_suppressed_by_resident_large_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / 'opencode'
+            fake_bin.write_text('#!/bin/sh\n')
+            cfg_home = root / 'config'
+            (cfg_home / 'opencode').mkdir(parents=True)
+            (cfg_home / 'opencode/opencode.json').write_text(json.dumps({
+                'providers': {
+                    'Lemonade': {
+                        'package': '@opencode/ai/providers/openai-compatible',
+                        'settings': {'baseURL': 'http://127.0.0.1:13305/api/v1'},
+                        'models': {'Qwen3.8-27B-GGUF': {'name': 'Qwen3.8'}},
+                    }
+                }
+            }))
+            fake_out = '\n'.join([
+                'github-copilot/gemini-4-neon',
+                'Lemonade/Qwen3.8-27B-GGUF',
+            ])
+            config = {
+                'opencode_discovery': {
+                    'binary': str(fake_bin),
+                    'xdg_config_home': str(cfg_home),
+                    'xdg_data_home': str(root / 'data'),
+                },
+                'backends': {
+                    'local': {
+                        'mode': 'step', 'location': 'local',
+                        'adapter': 'cointos_scheduler.control_socket',
+                        'model': 'Qwen3.8-Flash-Next-Halogen',
+                        'weights_bytes': 60 * 1024 ** 3,
+                    },
+                },
+            }
+            fake_proc = type('Proc', (), {'returncode': 0, 'stdout': fake_out})()
+            with patch.object(discovery.subprocess, 'run', return_value=fake_proc):
+                summary = discovery.merge_discovered(
+                    config, resources=discovery.configured_resources(config['backends']))
+
+            self.assertEqual(summary['discovered'], 1)
+            self.assertIn('github-copilot/gemini-4-neon', config['backends'])
+            self.assertNotIn('Lemonade/Qwen3.8-27B-GGUF', config['backends'])
+            self.assertIn('local', config['backends'])
+
+            # A small resident local model does not suppress the competing local recipe.
+            config['backends']['local']['weights_bytes'] = 1024 ** 3
+            with patch.object(discovery.subprocess, 'run', return_value=fake_proc):
+                summary = discovery.merge_discovered(
+                    config, resources=discovery.configured_resources(config['backends']))
+            self.assertIn('Lemonade/Qwen3.8-27B-GGUF', config['backends'])
+            self.assertEqual(summary['discovered'], 2)
+
     def test_sync_credential_copies_only_selected_provider_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'src.db'

@@ -33,8 +33,15 @@ def from_telemetry(snapshot):
     if isinstance(instances, dict):
         instances = instances.values()
     active = sum(1 for item in instances if isinstance(item, dict) and item.get('active'))
+    # Scheduler telemetry also lists configured local backends so the
+    # dashboard can name them. Configuration alone does not establish
+    # resident weights, so those entries are not resident-model facts.
+    models = [
+        model for model in (memory.get('models') or [])
+        if isinstance(model, dict) and model.get('source') != 'configured'
+    ]
     return ResourceSnapshot(
-        resident_models=list(memory.get('models') or []),
+        resident_models=models,
         headroom_bytes=memory.get('headroom_bytes'),
         server_used_bytes=memory.get('server_used_bytes'),
         server_limit_bytes=memory.get('server_limit_bytes'),

@@ -119,6 +119,7 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         self.instances = {}
         self.requests = {}
         self.runtime_calls = []
+        self.runtime_telemetry = {'memory': {'models': []}, 'generation': {}, 'instances': {}}
         # Mirror cointos-scheduler GET /backends (which strips only *key* fields, leaving url/headers/etc.).
         self.runtime_backends = {
             name: {k: v for k, v in value.items() if 'key' not in k}
@@ -131,6 +132,8 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
             self.runtime_calls.append((request.method, path, body))
             if path == ['backends']:
                 return web.json_response(self.runtime_backends)
+            if path == ['telemetry']:
+                return web.json_response(self.runtime_telemetry)
             if path == ['backends', 'budget']:
                 return web.json_response({'local': {'allowances': [{'backend_ids': body['backend_ids'],
                                                                     'status': 'local'}]}})
@@ -281,6 +284,38 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         self.assertIn('automatic',ids)
         self.assertNotIn('other',ids)
         self.assertNotIn('child',ids)
+
+    async def test_resident_large_local_model_suppresses_competing_local_catalog(self):
+        headers = self.actor_headers('open-agent')
+        self.runtime_telemetry = {
+            'memory': {
+                'models': [
+                    {'id': 'generated-local-step', 'weights_bytes': 8 * 1024 ** 3, 'source': 'native'},
+                    # Configuration-only catalog entries do not count as resident models.
+                    {'id': 'generated-local-min', 'weights_bytes': None, 'source': 'configured'},
+                ],
+                'headroom_bytes': 1024 ** 3,
+            },
+            'generation': {}, 'instances': {},
+        }
+        result = await self.post('/tools/list_backends', {}, headers)
+        self.assertEqual([item['id'] for item in result], ['hosted-primary', 'local-step'])
+
+        # With no large resident model both local backends remain advertised.
+        self.runtime_telemetry = {'memory': {'models': []}, 'generation': {}, 'instances': {}}
+        result = await self.post('/tools/list_backends', {}, headers)
+        self.assertEqual(
+            [item['id'] for item in result],
+            ['hosted-primary', 'local-minimal', 'local-step'],
+        )
+
+        # Unknown resident model still leaves one local choice (the caller's default).
+        self.runtime_telemetry = {
+            'memory': {'models': [{'id': 'qfn', 'weights_bytes': 8 * 1024 ** 3}]},
+            'generation': {}, 'instances': {},
+        }
+        result = await self.post('/tools/list_backends', {}, headers)
+        self.assertEqual([item['id'] for item in result], ['hosted-primary', 'local-step'])
 
     async def test_budget_queries_only_models_visible_at_target_station(self):
         headers = self.actor_headers('open-agent')
