@@ -35,10 +35,21 @@ class GuardianTests(unittest.TestCase):
                 ('yes', 'active', 1010, ['sidecar'], False),
             ]:
                 record = dict(targets=targets, reason='test', expires_at=expiry)
-                run.return_value = subprocess.CompletedProcess([], 0,
-                    f'Transient={transient}\nActiveState={active}\nDescription={json.dumps(record)}\n')
+                run.side_effect = [
+                    subprocess.CompletedProcess([], 0,
+                        'cointos-maintenance-1000-demo.service loaded active running test\n'),
+                    subprocess.CompletedProcess([], 0,
+                        f'Transient={transient}\nActiveState={active}\nDescription={json.dumps(record)}\n'),
+                ]
                 self.assertEqual(read_window(1000, 'demo', True), record if valid else None)
                 self.assertIn('--system', run.call_args.args[0])
+
+    def test_window_returns_none_without_show_when_unit_is_not_active(self):
+        with patch('cointos.health_guardian.subprocess.run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, '')
+            self.assertIsNone(read_window(1000, 'demo', False))
+            self.assertEqual(run.call_count, 1)
+            self.assertIn('list-units', run.call_args.args[0])
 
     def test_guardian_holds_clean_inactive_but_recovers_failure(self):
         run = Mock(side_effect=[subprocess.CompletedProcess([], 3, 'inactive'),

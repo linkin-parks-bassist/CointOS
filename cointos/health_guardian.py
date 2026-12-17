@@ -35,9 +35,18 @@ def window_unit(uid, profile):
 
 def read_window(uid, profile, system):
     manager = '--system' if system else '--user'
+    unit = window_unit(uid, profile)
     try:
+        listed = subprocess.run(
+            ['/usr/bin/systemctl', manager, 'list-units', '--plain',
+             '--no-legend', '--state=active', 'cointos-maintenance-*'],
+            capture_output=True, text=True, timeout=3)
+        if listed.returncode or not any(
+                line.split(None, 1)[0] == unit
+                for line in listed.stdout.splitlines() if line.strip()):
+            return None
         result = subprocess.run(
-            ['/usr/bin/systemctl', manager, 'show', window_unit(uid, profile),
+            ['/usr/bin/systemctl', manager, 'show', unit,
              '-p', 'ActiveState', '-p', 'Description', '-p', 'Transient'],
             capture_output=True, text=True, timeout=3)
         props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
