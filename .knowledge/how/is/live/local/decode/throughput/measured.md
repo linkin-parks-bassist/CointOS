@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-17T04:08:02+00:00"
+revised_at: "2026-12-17T04:12:40+00:00"
 checked_at: "2026-12-14T01:34:31+00:00"
 ---
 
@@ -12,7 +12,7 @@ When Qwen4 advertises `prefill_stream`, the HTTP adapter requests streaming. HIP
 
 llama.cpp refuses `logprobs` when tools and streaming combine (`logprobs is not supported with tools + stream`). `model.forward` retries once without `body_defaults` logprobs, caches the rejection per target/model, and leaves client-set logprobs untouched (`080870ee`).
 
-**Halogen Flash Next 0.23.4.** CointOS `engine.py` hooks a frontend copy and mounts `halogen_control.py` read-only as `/halogen/tools/control.py`. Before the first token, `serve_api.py` queues `P` events with `processed`, `time_ms`, `cache` and `total`. The bridge uses progress for cache handling and streams only `think` (`token_stream` without `prefill_stream`). Batch-only prefill readings and decay between batches explain the sawtooth. Native event cadence remains unverified. Keep accounting on the terminal receipt.
+**Halogen Flash Next 0.23.4.** `engine.py` mounts the CointOS bridge `halogen_control.py` as `/halogen/tools/control.py`. It advertises `prefill_stream` and emits `prefill_reading` from positive deltas of `processed − cache` and `time_ms` on frontend `P` events. Only the receipt credits tokens. A live 2,048-token probe yielded five readings in 1.336 seconds. Dashboard gaps reached 420 ms. Native cadence limits the 5 Hz target.
 
 **Delivery.** Authenticated `GET /telemetry/stream` pushes one frame on connect, then immediately on phase changes and every 100 ms during rate updates, with 15 s comment keepalives while idle. Frames carry `tau_seconds`, `now`, explicit `decoding`/`prefilling` booleans, and per-instance accumulators. `/telemetry` exposes `throughput` rates (including `decode_tps` and `prefill_tps`).
 
@@ -21,7 +21,7 @@ llama.cpp refuses `logprobs` when tools and streaming combine (`logprobs is not 
 Proof:
 
 ```bash
-COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest -q -p no:warnings tests/scheduler/test_throughput.py tests/scheduler/test_request_telemetry.py tests/scheduler/test_inference_recovery.py::InferenceRecoveryTest::test_logprobs_body_default_stripped_and_cached_on_tools_stream_400 tests/cointos/test_dashboard_stream.py tests/cointos/test_dashboard_telemetry.py
+COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest -q -p no:warnings tests/scheduler/test_halogen_prompt_guard.py tests/scheduler/test_throughput.py tests/scheduler/test_request_telemetry.py tests/scheduler/test_inference_recovery.py::InferenceRecoveryTest::test_logprobs_body_default_stripped_and_cached_on_tools_stream_400 tests/cointos/test_dashboard_stream.py tests/cointos/test_dashboard_telemetry.py
 ```
 
 Tests cover steady rate, time-slicing, decay, explicit phase flags, exact first-chunk prefill rate, thread attribution, plain-delta/reasoning counting, SSE phase wakeups, relay retry and projection.

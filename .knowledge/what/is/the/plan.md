@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-17T04:08:07+00:00"
+revised_at: "2026-12-17T04:12:40+00:00"
 ---
 
-Check [Halogen prefill cadence](how/is/live/local/decode/throughput/measured.md) against 5 Hz before streaming rates through the CointOS bridge.
+Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
 Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
 
