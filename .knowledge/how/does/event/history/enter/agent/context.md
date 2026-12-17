@@ -1,13 +1,15 @@
 ---
 status: green
-revised_at: "2026-12-17T22:11:24+00:00"
+revised_at: "2026-12-17T22:40:39+00:00"
 ---
 
 Persistent identities own `agent.json`, a personal knowledge tree and durable event files independently of their station; `how/does/agent/startup/load/personal/knowledge/tree/instructions.md` specifies personal startup. Ephemera own job folders and explicitly delegated event scopes; a parent-tree read grant does not delegate chat/event archives or persona.
 
 Cold-start history defaults to uniform inclusion of every accepted model-facing event delivered to that agent. `context.delivered_event_ids` selects from `deliveries` and `subscriptions` (excluding sinks, condition evaluations, `spawn`/`respawn` actions and other executions' ephemeral deliveries), and `disclosure.readable` filters delivery, refresh, respawn and delegated spawns. Optional `event_history.exclude` (`stream` or `stream_prefix` plus optional `equals`) suppresses noisy operational streams such as `agent.lifecycle.` ticks that would crowd out work messages. Optional `event_history.include` is additive only for non-delivered archive streams such as `telegram.ID.history`, never a restriction on delivered events. `max_events` and `trim_events` control shared chronological batch rotation (append until threshold, then trim a front batch), always retaining the current input once. Coin bundles live-subscribe to `telegram.ID.receipts`/`telegram.message.delivered` so inbox and sent copies share one window; generated fixtures use 20/7.
 
-Briefs use `[#42 2026-11-25T20:46:40+11:00 voice partial @mic] turn left`. Every managed, Codex and OpenCode header shows the sequence and original occurrence time with local date, seconds and UTC offset. Missing or invalid clocks display `time-unknown`. Pass `read_event(id=42)` for the full record including the original ID. String IDs still work. Reads require the caller’s own or delegated archive. Telegram briefs retain message IDs and reply context within `event_history.max_event_chars` (default 8192). History and retries omit preparation clocks and archive paths.
+Briefs use `[#42 2026-11-25T20:46:40+11:00 Voice @system] turn left`. Every managed, Codex and OpenCode header shows the sequence and original occurrence time with local date, seconds and UTC offset. Missing or invalid clocks display `time-unknown`. Pass `read_event(id=42)` for the full record including the original ID. String IDs still work. Reads require the caller’s own or delegated archive. Telegram briefs retain message IDs and reply context within `event_history.max_event_chars` (default 8192). History and retries omit preparation clocks and archive paths.
+
+`context.brief` and `event_display.py` render readable fields, preserve paragraphs and label voice fragments. Job lifecycle events show the transition and job results show the report once, with a name and title when available. Full stream and type identifiers, execution IDs and runtime metadata remain in the archive. Interactive inbox SSE clients request `brief=1` for the same rendering. The display field stays out of archived JSON.
 
 Durable storage and selected model context are separate: rotation does not purge archives, deterministic rendering keeps reusable prefixes ahead of current data, `context/window.json` records selected IDs, and omitted `event_history` projects only the current event.
 

@@ -1,11 +1,12 @@
 """Agent folders and deterministic, batch-rotating event projections."""
 from datetime import datetime
 import json
+from contextlib import closing
 import math
 import os
 from pathlib import Path
 import tempfile
-from . import storage as dbs, knowledge
+from . import storage as dbs, knowledge, event_display
 
 DEFAULT_EVENT_CHARS = 8192
 DEFAULT_CONTINUATION_SECONDS = 900
@@ -279,9 +280,12 @@ def telegram_id(source):
     return '' if identifier is None else ' (telegram message_id ' + str(identifier) + ')'
 
 
-def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None):
+def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None):
     payload = event.get('payload')
-    if event.get('type') == 'telegram.message' and isinstance(payload, dict) and isinstance(payload.get('message'), dict):
+    heading = None
+    if event_display.job_id(event):
+        heading, description = event_display.job_brief(event, job or {})
+    elif event.get('type') == 'telegram.message' and isinstance(payload, dict) and isinstance(payload.get('message'), dict):
         message = payload['message']
         sender = message.get('from') if isinstance(message.get('from'), dict) else {}
         body = message.get('text')
@@ -318,8 +322,8 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None):
     elif isinstance(payload, dict) and payload.get('path'):
         description = str(payload['path'])
     else:
-        description = dbs.canonical(payload)
-    description = ' '.join(description.split())
+        description = event_display.fields(payload)
+    description = description.strip() if '\n' in description else ' '.join(description.split())
     if len(description) > limit:
         description = description[:max(0,limit-3)] + '...' if limit>=3 else description[:limit]
     ref = event.get('seq') or event.get('id', '')
@@ -332,7 +336,13 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None):
         ]
         if parts:
             flag_text = ' ' + ' '.join(parts)
-    return f"[#{ref} {occurrence_time(event)} {event.get('stream','')} {event.get('type','')} @{event.get('publisher','')}{flag_text}] {description}"
+    if (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
+            and event.get('publisher') == 'system'):
+        heading = 'Voice'
+    if heading is None:
+        heading = f"{event.get('stream','')} {event.get('type','')}"
+    header = f"[#{ref} {occurrence_time(event)} {heading} @{event.get('publisher') or 'cointos'}{flag_text}]"
+    return header + ('\n' if '\n' in description else ' ') + description
 
 
 def immediate_message(event):
@@ -363,7 +373,7 @@ def immediate_message(event):
     return {**event, 'payload': {**payload, 'message': clean, 'event': clean}}
 
 
-def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None):
+def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None, job_root=None):
     directory = register(directory, definition, global_tree)
     config, instructions = configuration(directory, global_tree)
     continuation = validate_continuation_seconds(config.get('continuation_seconds', DEFAULT_CONTINUATION_SECONDS))
@@ -381,6 +391,11 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     if not retained or retained[-1]['id'] != current['id']:
         retained = [event for event in retained if event['id'] != current['id']]
         retained.append(current)
+    jobs = {}
+    ids = {event_display.job_id(item) for item in retained if item.get('publisher') == 'runtime'} - {None}
+    if ids and job_root:
+        with closing(dbs.connect(job_root)) as db:
+            jobs = {key: dbs.get(db, 'ephemera', key) for key in ids}
     messages = []
     for event in retained:
         event = immediate_message(event) or event
@@ -391,7 +406,7 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         if existing != text:atomic(path,text)
         messages.append({'role': 'user', 'content': brief(event,path,
             (setting or {}).get('max_event_chars',DEFAULT_EVENT_CHARS),
-            flags=(event_flags or {}).get(event['id']))})
+            flags=(event_flags or {}).get(event['id']), job=jobs.get(event_display.job_id(event)))})
     atomic(directory / 'context/window.json', json.dumps({'version': 1, 'policy': setting,
         'events': [event['id'] for event in retained]}, indent=2) + '\n')
     current_text = messages[-1]['content']

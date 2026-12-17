@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-17T22:30:58+00:00"
+revised_at: "2026-12-17T22:40:40+00:00"
 ---
 
-Exercise the four [[how/should/voice/dictation/reach/agents.md]] bindings with live speech and a focus change.
+Verify [[how/should/voice/dictation/reach/agents.md]] with live speech across a mid-recording focus change and the dedicated Cointelamateur bindings.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 

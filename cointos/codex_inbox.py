@@ -11,18 +11,14 @@ import time
 import urllib.parse
 import urllib.request
 
-from .context import occurrence_time
+from .context import brief
 from .codex_steer import SteeringUnavailable
 
 SAFE = re.compile(r'^[A-Za-z0-9_-]+$')
 
 
 def event_text(event):
-    payload = event.get('payload', {})
-    text = payload.get('text') if isinstance(payload, dict) else None
-    if not isinstance(text, str):
-        text = json.dumps(payload, sort_keys=True)
-    return f"[#{event.get('seq') or event['id']} {occurrence_time(event)} {event.get('stream')} {event.get('type')} @{event.get('publisher','cointos')}] {text}"
+    return event.get('brief') or brief(event, None)
 
 
 def deliver(thread, event):
@@ -63,7 +59,7 @@ def follow(url, token, identity, thread, stop, *, root=None, initial_after=0):
         cursor = state/(identity+'.json')
         after = json.loads(cursor.read_text())['after'] if cursor.exists() else initial_after
         while not stop.is_set():
-            query = urllib.parse.urlencode(dict(follow=1, after=after))
+            query = urllib.parse.urlencode(dict(follow=1, brief=1, after=after))
             request = urllib.request.Request(url.rstrip('/')+'/external_sessions/'+urllib.parse.quote(identity)+'/inbox?'+query,
                                              headers={'Authorization': 'Bearer '+token})
             try:

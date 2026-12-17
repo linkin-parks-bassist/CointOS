@@ -85,6 +85,9 @@ def bind_codex(api, pid, prefix):
 
 
 class Voice:
+    BATCH_WORDS = 5
+    IDLE_SECONDS = 4.0
+
     def __init__(self, target):
         self.endpoint = _events_endpoint()
         if target == 'focused':
@@ -95,6 +98,8 @@ class Voice:
             external = False
         self.target = target
         self.recording = secrets.token_hex(12)
+        self.pending = []
+        self.deadline = None
         # A stable channel per recipient lets the final batch drain after keyup.
         # Deleting a subscription cancels its pending deliveries.
         key = ('session.' if external else 'agent.') + target
@@ -118,13 +123,31 @@ class Voice:
         return call(*self.endpoint, path, body, timeout=2)
 
     def type(self, chunk):
-        if not chunk.strip():
+        words = chunk.split()
+        if not words:
             return
+        self.flush_if_idle()
+        self.pending.extend(words)
+        self.deadline = time.monotonic() + self.IDLE_SECONDS
+        while len(self.pending) >= self.BATCH_WORDS:
+            self.flush()
+
+    def flush_if_idle(self):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            self.flush()
+
+    def flush(self):
+        if not self.pending:
+            return
+        chunk = ' '.join(self.pending[:self.BATCH_WORDS])
         event = {'id': 'speech_' + secrets.token_hex(12), 'stream': self.stream, 'type': 'words',
-                 'payload': {'text': chunk.strip(), 'recording': self.recording}}
+                 'payload': {'text': chunk, 'recording': self.recording}}
         for attempt in range(3):
             try:
                 self.api('events', event)
+                del self.pending[:self.BATCH_WORDS]
+                if not self.pending:
+                    self.deadline = None
                 return
             except OSError:
                 if attempt == 2:

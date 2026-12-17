@@ -120,3 +120,36 @@ class Windows(unittest.TestCase):
             path=Path(directory)/'agent.json';config=json.loads(path.read_text());config['backend']='hosted';path.write_text(json.dumps(config))
             with self.assertRaisesRegex(ValueError,'rebind'):
                 context.packet(directory,definition,self.events(1),self.events(1)[0])
+
+
+class HumanReadableEvents(unittest.TestCase):
+    def test_job_report_displays_once_and_retains_raw_archive(self):
+        from cointos import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            root = storage.initialize(Path(tmp))
+            folder = root / 'agent'
+            job = 'event_123456789abcdef'
+            with storage.transaction(root) as db:
+                storage.put(db, 'ephemera', job, {'id':job, 'name':'Iris', 'title':'Flight renderer'})
+            text = 'Restored the navigation overlay.\n\nAll checks passed.'
+            result = {'request':{'id':'private-request-id'}, 'output':{'text':text},
+                      'status':{'instance':{'result':text}}, 'input_counts':{'failed':0}}
+            event = dict(id='evt_42', seq=42, at=1795600000, stream='agent.jobs',
+                         type='ephemeral.complete', publisher='runtime', payload={'job':job, 'result':result})
+            rendered = context.packet(folder, {'id':'agent'}, [event], event, job_root=root)['text']
+            self.assertIn('Job result @runtime]\nIris — Flight renderer\n\n' + text, rendered)
+            self.assertEqual(rendered.count(text), 1)
+            self.assertNotIn(job, rendered)
+            self.assertNotIn('private-request-id', rendered)
+            self.assertEqual(json.loads((folder/'events/evt_42.json').read_text()), event)
+
+    def test_failure_and_nested_fields(self):
+        event = dict(seq=9, stream='agent.lifecycle.j', type='ephemeral.failed', publisher='runtime',
+                     payload={'job':'j', 'details':{'runtime_revision':88, 'reason':'No disk space'}})
+        text = context.brief(event, None, job={'name':'Iris'})
+        self.assertIn('Job failed @runtime]\nIris\nReason: No disk space', text)
+        self.assertNotIn('runtime_revision', text)
+        event.update(stream='agent.jobs', payload={'job':'j','result':{'request':{'error':'Timeout'}}})
+        self.assertIn('Error: Timeout', context.brief(event, None))
+        event.update(stream='checks', type='done', payload={'tests':{'passed':3,'failed':1}})
+        self.assertIn('Tests:\n  Passed: 3\n  Failed: 1', context.brief(event, None))

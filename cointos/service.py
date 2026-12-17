@@ -822,7 +822,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         current = _idempotent_job_event(folder, request_id, identity, text, events, created_at)
         projection = await asyncio.to_thread(
             event_context.packet, folder, definition, events, current,
-            service['config'].get('global_tree'), delivered_ids=delivered_ids, event_flags=event_flags,
+            service['config'].get('global_tree'), delivered_ids=delivered_ids, event_flags=event_flags, job_root=service['root'],
         )
         if guidance not in projection['context']['instructions']:
             projection['context']['instructions']+=guidance
@@ -1266,7 +1266,7 @@ async def _deliver(service, row):
             definition['context']='You are an ephemeral agent with one assigned job and no persistent persona.'
         projection=await asyncio.to_thread(
             event_context.packet,folder,definition,observations,event,
-            service['config'].get('global_tree'),delivered_ids=delivered_ids,event_flags=event_flags,
+            service['config'].get('global_tree'),delivered_ids=delivered_ids,event_flags=event_flags, job_root=service['root'],
         )
         if ephemeral:
             guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']))
@@ -4612,6 +4612,13 @@ async def handle(request):
                             if archive_codex:
                                 path = service['root'] / 'ephemera' / ident / 'events' / (named(ev['id']) + '.json')
                                 event_context.atomic(path, json.dumps(ev))
+                            if request.query.get('brief') == '1':
+                                job = None
+                                key = event_context.event_display.job_id(ev)
+                                if key and ev.get('publisher') == 'runtime':
+                                    with contextlib.closing(dbs.connect(service['root'])) as db:
+                                        job = dbs.get(db, 'ephemera', key)
+                                ev = dict(ev, brief=event_context.brief(ev, None, job=job))
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
                         if not events:

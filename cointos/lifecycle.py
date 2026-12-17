@@ -366,7 +366,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
                 event_flags = telegram_replies.event_flags(db, current['id'])
                 projection = context.packet(context.identity_directory(service['root'], current), current['definition'],
                                             events, event, service['config'].get('global_tree'),
-                                            delivered_ids=delivered_ids, event_flags=event_flags)
+                                            delivered_ids=delivered_ids, event_flags=event_flags, job_root=service['root'])
             projection['text'] += '\n' + continuation
             admission = {'id': 'respawn_' + event['id'], 'mode': 'inject', **projection}
             with dbs.transaction(service['root']) as db:

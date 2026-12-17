@@ -186,6 +186,13 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(events_b), 1)
                     self.assertEqual(events_b[0]['type'], 'ephemeral.failed')
                     self.assertEqual(events_b[0]['payload']['job'], 'event_child_of_beta')
+                    feed = await client.get(f"/external_sessions/{sess_b['id']}/inbox?follow=1&brief=1",
+                                            headers=headers)
+                    frame = await asyncio.wait_for(feed.content.readuntil(b'\n\n'), 2)
+                    feed.close()
+                    rendered = json.loads(frame.split(b'data: ')[1])
+                    self.assertIn('Job failed', rendered.pop('brief'))
+                    self.assertEqual(rendered, events_b[0])
 
         asyncio.run(run())
 

@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 9;
+const PLUGIN_VERSION = 10;
 const BRIEF_LIMIT = 4000;
 
 function messageIdForEvent(sessionID, eventID) {
@@ -198,7 +198,7 @@ export default {
         while (!state.abort.signal.aborted) {
           try {
             const res = await fetch(
-              `${url}/external_sessions/${encodeURIComponent(ephemeralId)}/inbox?follow=1&after=${state.after}&pid=${process.pid}`,
+              `${url}/external_sessions/${encodeURIComponent(ephemeralId)}/inbox?follow=1&brief=1&after=${state.after}&pid=${process.pid}`,
               { headers: { Authorization: `Bearer ${token}` }, signal: state.abort.signal },
             );
             if (res.status === 409) {
@@ -231,13 +231,13 @@ export default {
                 const dataLine = block.split("\n").find(l => l.startsWith("data: "));
                 if (!dataLine) continue;
                 try {
-                  const ev = JSON.parse(dataLine.slice(6));
+                  const { brief, ...ev } = JSON.parse(dataLine.slice(6));
                   if (Number(ev.seq) > state.after) state.after = Number(ev.seq);
                   if (ev.id && state.seen.has(ev.id)) continue;
                   if (ev.id) state.seen.add(ev.id);
                   const claim = claimFullEvent(root, ephemeralId, ev);
                   if (!claim.claimed) continue;
-                  batch.push(formatEventPrompt(ev));
+                  batch.push(brief || formatEventPrompt(ev));
                 } catch {}
               }
               if (batch.length > 0) {

@@ -36,7 +36,7 @@ class CodexInboxTests(unittest.TestCase):
             id='evt_2', seq=2, stream='agent.lifecycle.job', type='ephemeral.complete',
             payload={'job': 'j1', 'state': 'complete'},
         ))
-        self.assertEqual(other, '[#2 time-unknown agent.lifecycle.job ephemeral.complete @cointos] {"job": "j1", "state": "complete"}')
+        self.assertEqual(other, '[#2 time-unknown Job completed @cointos] Job j1')
 
     def test_stream_steers_then_commits_cursor(self):
         stop = threading.Event()

@@ -253,7 +253,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
             if method == 'POST' and path == ['instances', self.parent_exec, 'inputs']
         ]
         self.assertEqual(len(parent_inputs), 1)
-        self.assertIn('ephemeral.complete', json.dumps(parent_inputs[0]))
+        self.assertIn('Job completed', json.dumps(parent_inputs[0]))
 
     async def test_self_refresh_completion_push_admits_continuation_without_new_event(self):
         await self._wait_sse_connected(1)
@@ -505,7 +505,7 @@ class RealRuntimeEventsPushPipelineTest(unittest.IsolatedAsyncioTestCase):
 
                     with contextlib.closing(runtime_store.connect(root / 'runtime')) as db:
                         parent_reqs_before = [
-                            r for r in runtime_store.all_records(db, 'requests') if r['instance'] == parent_exec and 'ephemeral.complete' in r.get('text','')
+                            r for r in runtime_store.all_records(db, 'requests') if r['instance'] == parent_exec and 'Job completed' in r.get('text','')
                         ]
                     self.assertEqual(len(parent_reqs_before), 1)
 
@@ -536,7 +536,7 @@ class RealRuntimeEventsPushPipelineTest(unittest.IsolatedAsyncioTestCase):
                         ]
                     with contextlib.closing(runtime_store.connect(root / 'runtime')) as db:
                         parent_reqs_after = [
-                            r for r in runtime_store.all_records(db, 'requests') if r['instance'] == parent_exec and 'ephemeral.complete' in r.get('text','')
+                            r for r in runtime_store.all_records(db, 'requests') if r['instance'] == parent_exec and 'Job completed' in r.get('text','')
                         ]
                     self.assertEqual(sum(e['type']=='ephemeral.complete' for e in lifecycle_events), 1)
                     self.assertEqual(len(deliveries_after), 1)

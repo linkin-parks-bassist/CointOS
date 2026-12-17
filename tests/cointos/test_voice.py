@@ -33,8 +33,9 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                      patch.object(voice, 'focused', return_value=('codex_first', True)) as focus:
                     output = await asyncio.to_thread(voice.Voice, 'focused')
                     focus.return_value = ('codex_second', True)
-                    for text in ('turn', ' left'):
+                    for text in ('turn', ' left at the next', ' corner'):
                         await asyncio.to_thread(output.type, text)
+                    await asyncio.to_thread(output.flush)
                     async def first_batch():
                         while True:
                             frame = await feed.content.readuntil(b'\n\n')
@@ -44,10 +45,11 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     feed.close()
                     dedicated = await asyncio.to_thread(voice.Voice, 'agent')
                     await asyncio.to_thread(dedicated.type, 'direct')
+                    await asyncio.to_thread(dedicated.flush)
                     focus.assert_called_once()
                     self.assertEqual(await api('external_sessions/codex_second/inbox'), [])
                     events = await api('external_sessions/codex_first/inbox')
-                    self.assertEqual([e['payload']['text'] for e in events], ['turn','left'])
+                    self.assertEqual([e['payload']['text'] for e in events], ['turn left at the next','corner'])
                     self.assertEqual({e['type'] for e in events}, {'words'})
                     self.assertEqual(len({e['payload']['recording'] for e in events}), 1)
                     actor = {'external':True, 'execution':'codex_first'}
@@ -114,3 +116,32 @@ class CodexVoice(unittest.IsolatedAsyncioTestCase):
         with patch.object(voice.subprocess, 'run', return_value=result), patch.object(voice.subprocess, 'Popen'):
             self.assertEqual(voice.bind_codex(api, 123, thread[:-6]), 'codex_' + thread)
         self.assertEqual(api.call_args.args[1]['id'], thread)
+
+
+class VoiceBatch(unittest.TestCase):
+    def test_word_limit_silence_reset_and_stop(self):
+        sent = []
+        def api(path, body=None):
+            if path == 'identities':
+                return [{'id':'agent'}]
+            if path == 'events':
+                sent.append(body['payload']['text'])
+
+        with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'):
+            output = voice.Voice('agent')
+            with patch.object(voice.time, 'monotonic') as clock:
+                clock.return_value = 0
+                output.type('one two')
+                clock.return_value = 3
+                output.type(' three')
+                clock.return_value = 6.99
+                output.flush_if_idle()
+                self.assertEqual(sent, [])
+                clock.return_value = 7
+                output.flush_if_idle()
+                self.assertEqual(sent, ['one two three'])
+                output.type('a b c d e f g h i j k')
+                self.assertEqual(sent[1:], ['a b c d e', 'f g h i j'])
+                output.flush()
+                output.flush()
+                self.assertEqual(sent[3:], ['k'])
