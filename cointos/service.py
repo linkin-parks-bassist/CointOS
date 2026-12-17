@@ -1962,6 +1962,21 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=
     return {**result, 'backends': rows, 'providers': providers}
 
 
+def read_archived_event(service, folder, body):
+    ref = body['id']
+    if type(ref) is int:
+        with contextlib.closing(dbs.connect(service['root'])) as db:
+            row = db.execute('SELECT id FROM events WHERE seq=?', (str(ref),)).fetchone()
+        if not row:
+            raise ValueError("event is not in this agent's delegated event archive")
+        ref = row['id']
+    ident = named(ref)
+    path = folder / 'events' / (ident + '.json')
+    if not path.is_file():
+        raise ValueError("event is not in this agent's delegated event archive")
+    return json.loads(path.read_text())
+
+
 async def _tool(service, actor, name, body):
     catalog_request=name in ('catalog','provider_tools','version')
     if actor.get('external'):
@@ -1988,13 +2003,15 @@ async def _tool(service, actor, name, body):
             allowed = {
                 'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_streams',
                 'create_stream', 'configure_source', 'remove_source', 'list_sources',
-                'send_message', 'inbox', 'emit_event', 'ack_event',
+                'send_message', 'inbox', 'emit_event', 'ack_event', 'read_event',
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
                 'spawn_ephemeral', 'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
             return [item for item in mcp_module.TOOLS if item['name'] in allowed]
         if name in ('create_stream','configure_source','list_sources','remove_source'):
             return await _manage_event_resource(service, actor, identity, binding, name, body)
+        if name == 'read_event':
+            return read_archived_event(service, service['root'] / 'ephemera' / sender, body)
         if name == 'session_info':
             from .external_sessions import resource_guidance
             return {
@@ -2101,6 +2118,7 @@ async def _tool(service, actor, name, body):
                             )
                         dbs.put(db, 'subscriptions', sub_id, rec)
                         updated.append(rec)
+            _notify_event(service)
             return {'subscriptions': updated}
         if name == 'ack_event':
             return ack_event(service, actor, body)
@@ -2513,19 +2531,8 @@ async def _tool(service, actor, name, body):
         with dbs.transaction(service['root']) as db:
             return report_dedup.record_or_check(db, identity=identity['id'], location=body['location'], milestone=body['milestone'], summary=body.get('summary', ''))
     if name == 'read_event':
-        ref = body['id']
-        if type(ref) is int:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
-                row = db.execute('SELECT id FROM events WHERE seq=?', (str(ref),)).fetchone()
-            if not row:
-                raise ValueError("event is not in this agent's delegated event archive")
-            ref = row['id']
-        ident = named(ref)
         folder = service['root'] / 'ephemera' / ephemeral.get('origin',actor['execution']) if actor['ephemeral'] else event_context.identity_directory(service['root'], identity)
-        path = folder / 'events' / (ident + '.json')
-        if not path.is_file():
-            raise ValueError("event is not in this agent's delegated event archive")
-        return json.loads(path.read_text())
+        return read_archived_event(service, folder, body)
     if name == 'list_subscriptions':
         with contextlib.closing(dbs.connect(service['root'])) as db:
             return [{k:v for k,v in row.items() if k in
@@ -4806,8 +4813,17 @@ async def handle(request):
                                 body['file'] = True
                         elif body.get('kind') == 'timer':
                             sources.timer(body, None, time.time())
-                        if kind == 'subscriptions':
-                            if body.get('sink'):
+                    if kind == 'subscriptions':
+                        with contextlib.closing(dbs.connect(service['root'])) as db:
+                            if body.get('target') == '__interactive__':
+                                job = dbs.require(db, 'ephemera', named(body['execution']))
+                                if job.get('driver') != 'external' or job.get('state') != 'active':
+                                    raise ValueError('expected an active interactive session')
+                                stream = dbs.require(db, 'streams', body['stream'])
+                                if not spawning.provider_permitted(job.get('backend_location', 'hosted'),
+                                        job.get('provider'), spawning.effective_allowed_providers(stream)):
+                                    raise ValueError('stream provider policy refuses subscription')
+                            elif body.get('sink'):
                                 dbs.require(db, 'sinks', body['sink'])
                                 if body.get('target') or body.get('condition'):
                                     raise ValueError('sink subscriptions cannot also target/evaluate an identity')
@@ -4823,6 +4839,8 @@ async def handle(request):
                     with dbs.transaction(service['root']) as db:
                         return web.json_response(dbs.put(db, kind, body['id'], body))
                 saved = save_object(service, kind, body)
+                if kind == 'subscriptions' and body.get('target') == '__interactive__':
+                    _notify_event(service)
                 if kind == 'sources':
                     _notify_sources(service)
                 return web.json_response(saved)

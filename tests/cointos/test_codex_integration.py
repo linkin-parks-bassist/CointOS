@@ -46,7 +46,7 @@ class CodexIntegrationTests(unittest.TestCase):
                 self.assertEqual({t['name'] for t in cx_catalog}, {
                     'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_streams',
                     'create_stream', 'configure_source', 'remove_source', 'list_sources',
-                    'send_message', 'inbox', 'emit_event', 'ack_event', 'spawn_ephemeral',
+                    'send_message', 'inbox', 'emit_event', 'ack_event', 'read_event', 'spawn_ephemeral',
                     'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
                     'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
                 })

@@ -16,7 +16,7 @@ class ViewerWindow(unittest.TestCase):
     def tearDown(self):self.temp.cleanup()
 
     def test_pending_launch_and_claimed_window_prevent_duplicate_popups(self):
-        with patch.object(windows.shutil,'which',return_value='/generated/terminal'),patch.object(windows,'desktop_environment',return_value={}),patch.object(windows.subprocess,'run') as popen:
+        with patch.object(windows.shutil,'which',return_value='/generated/terminal'),patch('cointos_scheduler.viewer.desktop_environment',return_value={}),patch.object(windows.subprocess,'run') as popen:
             self.assertTrue(windows.popup(self.path,'Generated',['generated-command']))
             self.assertFalse(windows.popup(self.path,'Generated',['generated-command']))
             ticket=json.loads(self.path.read_text())['ticket']
@@ -36,7 +36,7 @@ class ViewerWindow(unittest.TestCase):
     def test_reopening_different_view_replaces_only_verified_owner(self):
         old={'pid':123,'start':'generated-start','title':'Generated','kind':'monitor'}
         self.path.write_text(json.dumps(old))
-        with patch.object(windows,'_live',side_effect=[True,True,True,False]),patch.object(windows.os,'kill') as kill,patch.object(windows.time,'sleep'),patch.object(windows.shutil,'which',return_value='/generated/terminal'),patch.object(windows,'desktop_environment',return_value={}),patch.object(windows.subprocess,'run') as popen:
+        with patch.object(windows,'_live',side_effect=[True,True,True,False]),patch.object(windows.os,'kill') as kill,patch.object(windows.time,'sleep'),patch.object(windows.shutil,'which',return_value='/generated/terminal'),patch('cointos_scheduler.viewer.desktop_environment',return_value={}),patch.object(windows.subprocess,'run') as popen:
             self.assertTrue(windows.popup(self.path,'Generated',['generated-command'],'tui'))
         kill.assert_called_once_with(123,signal.SIGTERM);popen.assert_called_once()
         self.assertNotEqual(json.loads(self.path.read_text()).get('ticket'),old.get('ticket'))
@@ -47,7 +47,7 @@ class ViewerWindow(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text())['ticket'],'new')
 
     def test_terminal_launch_failure_removes_pending_reservation(self):
-        with patch.object(windows.shutil,'which',return_value='/generated/terminal'),patch.object(windows,'desktop_environment',return_value={}),patch.object(windows.subprocess,'run',side_effect=subprocess.CalledProcessError(1,['generated-terminal'])):
+        with patch.object(windows.shutil,'which',return_value='/generated/terminal'),patch('cointos_scheduler.viewer.desktop_environment',return_value={}),patch.object(windows.subprocess,'run',side_effect=subprocess.CalledProcessError(1,['generated-terminal'])):
             with self.assertRaises(subprocess.CalledProcessError):
                 windows.popup(self.path,'Generated',['generated-command'])
         self.assertEqual(json.loads(self.path.read_text()),{})

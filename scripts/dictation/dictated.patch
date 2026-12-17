@@ -1,0 +1,81 @@
+--- dictated
++++ dictated
+@@ -341,7 +341,7 @@
+                         cur_start, committed, prev = start, [], []
+                     hyp = strip_fillers(clean(self.engine.transcribe(self._samples(start - PAD, self.total)))
+                                         .split())
+-                    if not committed and could_be_command(hyp):
++                    if not self.source.startswith("voice") and not committed and could_be_command(hyp):
+                         prev = hyp  # might be a voice command: type nothing until the phrase ends
+                         continue
+                     stable = 0
+@@ -362,6 +362,11 @@
+                 final = strip_fillers(raw_final)
+                 # Skip what partials already typed; align because the final pass may re-tokenize.
+                 cut = align_cut(committed, final) if committed else 0
++                if self.source.startswith("voice"):
++                    self._emit(final[cut:], not committed)
++                    self._end_phrase()
++                    committed, prev, cur_start = [], [], None
++                    continue
+                 action = command_of(raw_final)
+                 if not action and ends_with_scratch(raw_final) and not self.discard:
+                     print(f"{time.strftime('%T')} voice command: scratch (end of phrase)", flush=True)
+@@ -388,6 +393,9 @@
+                 committed, prev, cur_start = [], [], None
+             print(f"{time.strftime('%T')} session ended ({self.source}, {time.time() - self.t0:.1f}s, "
+                   f"stop={'requested' if self.stop_evt.is_set() else 'capture ended'})", flush=True)
++            if self.source.startswith("voice"):
++                notify("Voice off · " + self.kb.target)
++                return
+             if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
+                 if self.dropped:
+                     to_clipboard(" ".join([self.text()] + self.dropped).strip())
+@@ -404,6 +412,7 @@
+             notify(f"Dictation error: {ex}"[:300], urgent=True)
+             raise
+         finally:
++            self.stop_evt.set()
+             self.done.set()
+
+     def stop(self, enter=None):
+@@ -429,6 +438,30 @@
+     def handle(self, req):
+         cmd = req.get("cmd")
+         with self.lock:
++            if cmd == "voice":
++                mode = "voice-toggle" if req.get("toggle") else "voice-hold"
++                binding = req["target"]
++                if self.busy():
++                    if self.session.source == mode and self.session.kb.binding == binding:
++                        if mode == "voice-toggle" or not req.get("down"):
++                            self.session.stop()
++                            return {"ok": True, "state": "stopping"}
++                    elif req.get("down"):
++                        notify("Dictation already active. Stop it before switching targets.")
++                    return {"ok": True, "state": "busy"}
++                if not req.get("down"):
++                    return {"ok": True, "state": "idle"}
++                try:
++                    from cointos.voice import Voice
++                    output = Voice(binding)
++                    output.binding = binding
++                    self.session = Session(self.engine, output, False, mode)
++                except Exception as error:
++                    notify("Voice unavailable: " + str(error)[:180], urgent=True)
++                    raise
++                sound("start")
++                notify("Voice on · " + output.target)
++                return {"ok": True, "state": "recording", "target": output.target}
+             if cmd == "toggle":
+                 print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
+                 if self.recording():
+@@ -478,6 +511,8 @@
+                                 print(f"{time.strftime('%T')} hold session stopped", flush=True)
+                     threading.Thread(target=later, daemon=True).start()
+                 return {"ok": True}
++            if cmd == "start" and self.busy() and self.session.source.startswith("voice"):
++                return {"ok": True, "state": "busy"}
+             if cmd == "start":  # agent launcher: fresh session, typing held until the TUI is ready
+                 print(f"{time.strftime('%T')} start ({req.get('label', '')}, ready in {req.get('ready_in', 0)}s)",
+                       flush=True)

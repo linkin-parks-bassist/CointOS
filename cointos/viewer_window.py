@@ -9,7 +9,6 @@ import shutil
 import signal
 import subprocess
 import time
-from cointos_scheduler.viewer import desktop_environment
 
 
 @contextmanager
@@ -45,6 +44,7 @@ def _focus(title):
 
 
 def popup(path,title,command,kind='tui',if_closed=False):
+    from cointos_scheduler.viewer import desktop_environment
     path=Path(path)
     with _lock(path):
         old=_read(path)

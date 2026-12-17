@@ -1,8 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-17T21:46:39+00:00"
+revised_at: "2026-12-17T21:57:14+00:00"
 ---
 
-The planned focus-sensitive hotkey should connect the existing incremental dictation daemon ([[global:how/to/dictate/with/speech/to/text.md]]) to native CointOS stream subscriptions. The focused agent subscribes to receive words or short batches and unsubscribes to stop receiving them. Publish speech directly without a voice-start event. The publisher need not address an agent.
+Both hold and toggle pin one recipient at recording start. Ctrl+Pause holds for the focused GNOME Terminal and Ctrl+Scroll Lock toggles. Shift with the same two keys selects Cointelamateur directly. Bare keys retain ordinary [[global:how/to/dictate/with/speech/to/text.md]]. The mappings require the installed root helper to match `scripts/dictation/dictate-hotkeyd`. The user daemon patch is installed with a `dictate.service` drop-in adding this checkout to PYTHONPATH. Root helper activation and physical testing remain unverified.
 
-Interactive sessions already register as ephemera in `cointos/external_sessions.py`. The remaining routing question is how to identify the exact session when several tabs or threads share a window. Verify that mapping before enabling delivery. Capturing focus once per recording is a proposal. The hotkey binding and behavior on focus changes remain open.
+`cointos/voice_focus.py` samples the active GNOME Terminal frame via AT-SPI at startup. It temporarily saves, marks and restores candidate foreground TTY titles using VTE escapes to match the frame without reading terminal text. Candidate identities come from registered persistent viewers, explicit Codex threads and the OpenCode active-session file. Missing or ambiguous bindings fail visibly. Shared desktop threads without a dedicated terminal cannot be selected this way.
+
+`cointos/voice.py` ensures a stable native inject stream and subscription per recipient. Each recording publishes only incremental words with a recording ID. Stop flushes the final words and leaves the subscription available to drain, since removing it cancels pending deliveries. The next target uses a different stream. External disconnect disables subscriptions. Voice mode bypasses keyboard output, clipboard and dictation editing commands. The daemon's ten-minute default recording limit applies.
+
+Run `scripts/dictation/check-controls` for simulated daemon controls and `tests/cointos/test_voice.py` for subscription isolation, immediate SSE delivery and archive lookup.

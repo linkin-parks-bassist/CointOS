@@ -1,0 +1,59 @@
+import asyncio
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from aiohttp.test_utils import TestClient, TestServer
+from cointos import external_sessions, service, storage, voice
+
+
+class VoiceRoute(unittest.IsolatedAsyncioTestCase):
+    async def test_pinned_session_and_dedicated_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = storage.initialize(Path(directory) / 'state')
+            token = Path(directory) / 'scheduler'
+            token.write_text('fixture')
+            app = service.application(root, {'scheduler_url':'http://127.0.0.1:1',
+                'scheduler_token_file':str(token), 'poll_seconds':999}, 'http://127.0.0.1:4222')
+            svc = app['service']
+            for name in ('first', 'second'):
+                external_sessions.register(svc, {'id': name, 'client':'codex', 'directory':directory,
+                    'locality':'hosted', 'pid':123}, lambda *_:'fixture')
+            with storage.transaction(root) as db:
+                storage.put(db,'identities','agent',{'id':'agent','state':'paused'})
+            async with TestClient(TestServer(app)) as client:
+                endpoint = (str(client.make_url('/')).rstrip('/'), svc['token'])
+                async def api(path):
+                    return await asyncio.to_thread(voice.call, *endpoint, path)
+                feed = await client.get('/external_sessions/codex_first/inbox?follow=1',
+                    headers={'Authorization':'Bearer ' + svc['token']})
+                await asyncio.wait_for(feed.content.readuntil(b'\n\n'), 2)
+                with patch.object(voice, '_events_endpoint', return_value=endpoint), \
+                     patch.object(voice, 'focused', return_value=('codex_first', True)) as focus:
+                    output = await asyncio.to_thread(voice.Voice, 'focused')
+                    focus.return_value = ('codex_second', True)
+                    for text in ('turn', ' left'):
+                        await asyncio.to_thread(output.type, text)
+                    async def first_batch():
+                        while True:
+                            frame = await feed.content.readuntil(b'\n\n')
+                            if b'data: ' in frame:
+                                return frame
+                    self.assertIn(b'turn', await asyncio.wait_for(first_batch(), 2))
+                    feed.close()
+                    dedicated = await asyncio.to_thread(voice.Voice, 'agent')
+                    await asyncio.to_thread(dedicated.type, 'direct')
+                    focus.assert_called_once()
+                    self.assertEqual(await api('external_sessions/codex_second/inbox'), [])
+                    events = await api('external_sessions/codex_first/inbox')
+                    self.assertEqual([e['payload']['text'] for e in events], ['turn','left'])
+                    self.assertEqual({e['type'] for e in events}, {'words'})
+                    self.assertEqual(len({e['payload']['recording'] for e in events}), 1)
+                    actor = {'external':True, 'execution':'codex_first'}
+                    ref = {'id': events[0]['seq']}
+                    self.assertEqual(await service.tool(svc, actor, 'read_event', ref), events[0])
+                    with self.assertRaises(ValueError):
+                        await service.tool(svc, dict(actor, execution='codex_second'), 'read_event', ref)
+                    self.assertNotEqual(output.stream, dedicated.stream)
+                    self.assertEqual((await asyncio.to_thread(voice.Voice, 'agent')).stream, dedicated.stream)

@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+"""Hold-to-dictate key helper (root). Forwards ONLY press/release of two remapped keys to the user's
+dictation daemon: Pause/Break -> KEY_MACRO1 (dictate while held), Scroll Lock -> KEY_MACRO2 (dictate
+while held, press Enter on release). The remap is /etc/udev/hwdb.d/70-dictate-pause.hwdb; those
+keycodes are ignored by GNOME/xkb, so the keys do nothing else. It also reports that Enter was pressed
+(no key contents), which ends launcher/toggle dictation. No other key events leave this process."""
+import glob
+import json
+import os
+import selectors
+import socket
+import time
+
+import evdev
+from evdev import ecodes as e
+
+KEYS = {e.KEY_MACRO1: False, e.KEY_MACRO2: True}   # keycode -> press Enter on release
+SOCK = f"/run/user/{os.environ.get('DICTATE_UID', '1000')}/dictate/ctl.sock"
+
+
+def send(code, down):
+    # Resolve modifiers only on keydown. Release follows the original binding.
+    if down:
+        target = ("focused" if mods_down & {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL} else
+                  "cointelamateur" if mods_down & {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT} else None)
+        held[code] = target
+    else:
+        target = held.pop(code)
+    if target:
+        toggle = KEYS[code]
+        if down or not toggle:
+            request({"cmd": "voice", "target": target, "toggle": toggle, "down": down})
+    else:
+        request({"cmd": "hold", "down": down, "enter": KEYS[code]})
+
+
+def request(req):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(3)
+            s.connect(SOCK)
+            s.sendall((json.dumps(req) + "\n").encode())
+            s.recv(4096)
+    except OSError as ex:
+        print(f"dictated unreachable: {ex}", flush=True)
+
+
+sel = selectors.DefaultSelector()
+watched = {}
+
+
+def scan():
+    for path in glob.glob("/dev/input/event*"):
+        if path in watched:
+            continue
+        try:
+            dev = evdev.InputDevice(path)
+        except OSError:
+            continue
+        caps = dev.capabilities().get(e.EV_KEY, [])
+        if any(k in caps for k in KEYS) and not dev.name.startswith("dictate-"):
+            watched[path] = dev
+            sel.register(dev, selectors.EVENT_READ)
+            print(f"watching {path} ({dev.name})", flush=True)
+        else:
+            dev.close()
+
+
+def drop(dev):
+    sel.unregister(dev)
+    watched.pop(dev.path, None)
+    try:
+        dev.close()
+    except OSError:
+        pass
+
+
+MODS = {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL, e.KEY_LEFTMETA, e.KEY_RIGHTMETA, e.KEY_LEFTALT, e.KEY_RIGHTALT,
+        e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT}
+mods_down = set()   # only modifier state is tracked, to report bare Enter (not Ctrl+Super+Return, Shift+Enter)
+held = {}
+scan()
+while True:
+    for key, _ in sel.select(timeout=3):
+        dev = key.fileobj
+        try:
+            for ev in dev.read():
+                if ev.type == e.EV_KEY and ev.code in MODS:
+                    (mods_down.add if ev.value else mods_down.discard)(ev.code)
+                    continue
+                if ev.type == e.EV_KEY and ev.code in (e.KEY_ENTER, e.KEY_KPENTER) and ev.value == 1:
+                    if not mods_down:
+                        request({"cmd": "enter_pressed"})
+                    continue
+                if ev.type == e.EV_KEY and ev.code in KEYS and ev.value in (0, 1):
+                    down = ev.value == 1
+                    if (ev.code in held) != down:
+                        print(f"{time.strftime('%T')} {e.KEY[ev.code]} {'down' if down else 'up'}", flush=True)
+                        send(ev.code, down)
+        except OSError:  # unplugged
+            drop(dev)
+            mods_down.clear()
+            for code in list(held):
+                send(code, False)
+    scan()

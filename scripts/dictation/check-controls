@@ -1,0 +1,40 @@
+#!/home/david/.local/share/dictate/venv/bin/python
+"""Exercise the installed daemon without starting capture or publishing speech."""
+from pathlib import Path
+import runpy
+import sys
+import threading
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+module = runpy.run_path(str(Path.home() / '.local/bin/dictated'))
+Daemon, Session = module['Daemon'], module['Session']
+
+
+class Output:
+    def __init__(self, target):
+        self.target = target
+
+
+def silent_session(self, engine, kb, enter, source):
+    self.source, self.kb, self.enter = source, kb, enter
+    self.stop_evt = threading.Event()
+    self.done = threading.Event()
+
+
+daemon = Daemon.__new__(Daemon)
+daemon.lock = threading.Lock()
+daemon.session = daemon.engine = None
+with (patch('cointos.voice.Voice', Output),
+      patch.object(Session, '__init__', silent_session),
+      patch.dict(Daemon.handle.__globals__, notify=lambda *a: None, sound=lambda *a: None)):
+    for binding in ('focused', 'cointelamateur'):
+        for toggle in (True, False):
+            request = dict(cmd='voice', target=binding, down=True, toggle=toggle)
+            assert daemon.handle(request)['state'] == 'recording'
+            current = daemon.session
+            assert current.kb.target == binding
+            assert daemon.handle(dict(request, down=toggle))['state'] == 'stopping'
+            assert current.stop_evt.is_set() and daemon.session is current
+            current.done.set()
+print('All four voice controls passed without microphone access')

@@ -1,0 +1,85 @@
+"""Resolve one GNOME Terminal at keydown. Run with system Python for GI."""
+import json
+import os
+import secrets
+import sys
+import time
+
+
+def foreground_tty(pid):
+    # The MCP process may have pipes on all three standard descriptors.
+    with open(f'/proc/{pid}/stat') as stat:
+        fields = stat.read().rsplit(') ', 1)[1].split()
+    device = int(fields[4])
+    if not device or fields[2] != fields[5]:
+        return None
+    path = f'/dev/pts/{os.minor(device)}'
+    if os.stat(path).st_rdev == device:
+        return path
+
+
+def resolve(rows, window):
+    # Save and restore the VTE title. Only a fresh, unpredictable marker counts.
+    # Hold the initial accessible object even if another window gains focus.
+    markers = {}
+    handles = []
+    try:
+        for pid, target, external in rows:
+            try:
+                tty = foreground_tty(pid)
+                if not tty:
+                    continue
+                if tty not in markers:
+                    marker = 'voice-' + secrets.token_hex(12)
+                    fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+                    os.write(fd, f'\033[22;2t\033]2;{marker}\007'.encode())
+                    handles.append(fd)
+                    markers[tty] = (marker, set())
+                markers[tty][1].add((target, external))
+            except OSError:
+                continue
+        deadline = time.monotonic() + .45
+        while markers and time.monotonic() < deadline:
+            time.sleep(.015)
+            title = window.get_name() or ''
+            for marker, targets in markers.values():
+                if marker in title:
+                    if len(targets) != 1:
+                        raise ValueError('Multiple sessions share this terminal')
+                    return next(iter(targets))
+        raise ValueError('No bound agent in the focused terminal')
+    finally:
+        for fd in handles:
+            try:
+                os.write(fd, b'\033[23;2t')
+            except OSError:
+                pass
+            os.close(fd)
+
+
+def active_terminal():
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+    Atspi.set_timeout(250, 500)
+    desktop = Atspi.get_desktop(0)
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        try:
+            if app.get_name() not in ('gnome-terminal-server', 'Terminal', 'GNOME Terminal'):
+                continue
+            for child in range(app.get_child_count()):
+                frame = app.get_child_at_index(child)
+                if frame.get_state_set().contains(Atspi.StateType.ACTIVE):
+                    return frame
+        except Exception:
+            continue
+    raise ValueError('Focus a GNOME Terminal agent first')
+
+
+if __name__ == '__main__':
+    try:
+        window = active_terminal()
+        print(json.dumps(resolve(json.load(sys.stdin), window)))
+    except ValueError as error:
+        sys.exit(str(error))
