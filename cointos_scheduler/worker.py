@@ -1249,6 +1249,7 @@ def work(root, ident):
                     last_error = None
                     router_exhausted = False
                     stall_terminal = False
+                    missing_after_resubmit = False
                     try:
                         need_wait = True
                         if request.get('recovery'):
@@ -1414,6 +1415,10 @@ def work(root, ident):
                                 injected_outcomes = {key: reconcile_native_request(final, {'id': key})[0] for key in active_injected}
                                 if scoped == 'exhausted' or 'exhausted' in injected_outcomes.values() or is_terminal_context_exhausted(last_assistant):
                                     state = 'exhausted'
+                                elif scoped == 'missing' and request.get('native_inbox') == 'enqueued':
+                                    state = 'interrupted'
+                                    missing_after_resubmit = True
+                                    last_error = 'steered input missing from native history after resubmission'
                                 elif scoped == 'interrupted' or interrupted(final):
                                     state = 'interrupted'
                                     last_error = str(native_turn_error(final[last_user + 1:]) or 'turn interrupted before completion')
@@ -1492,7 +1497,7 @@ def work(root, ident):
                                 if current.get('inference_failure') in ('access_refused', 'model_unavailable', 'invalid_request'):
                                     last_error = current.get('last_error') or last_error
                                 terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted',
-                                    retrying=False if (router_exhausted or stall_terminal) else None)
+                                    retrying=False if (router_exhausted or stall_terminal or missing_after_resubmit) else None)
                                 # Report a deliberate cancellation as such, never as the
                                 # stale backend failure that preceded it.
                                 if inference_health.category(last_error or 'turn interrupted') == 'interrupted':
@@ -1538,6 +1543,7 @@ def work(root, ident):
                             current = store.require(db, 'requests', request['id'])
                             if current['state'] != 'cancelled':
                                 inference_health.success(db, instance)
+                                current.pop('native_inbox', None)
                                 current.update(state='complete', completed_at=time.time())
                                 for transient in ('recovery', 'retry_at', 'last_error', 'attempts', 'inference_failure'):
                                     current.pop(transient, None)
@@ -1546,6 +1552,15 @@ def work(root, ident):
                             for inj_id in active_injected:
                                 inj_req = store.get(db, 'requests', inj_id)
                                 if inj_req and inj_req['state'] != 'cancelled':
+                                    # A steer acknowledgement can precede native inbox drain.
+                                    # Reconcile the same message ID before resubmitting it.
+                                    if injected_outcomes[inj_id] == 'missing' and inj_req.get('native_inbox') != 'delivered':
+                                        inj_req.update(state='interrupted', recovery=True,
+                                                       last_error='steered input missing from native history')
+                                        store.put(db, 'requests', inj_id, inj_req)
+                                        store.emit(db, ident, 'request.interrupted', {
+                                            'id': inj_id, 'error': inj_req['last_error'], 'retrying': True, 'retry_in': 0})
+                                        continue
                                     inj_req.update(state='complete', completed_at=time.time())
                                     for transient in ('recovery', 'retry_at', 'last_error', 'attempts', 'inference_failure', 'native_inbox'):
                                         inj_req.pop(transient, None)

@@ -330,6 +330,48 @@ class WorkerRecoveryTests(unittest.TestCase):
         self.assertEqual(len(interrupted_ev), 1)
         self.assertTrue(interrupted_ev[0]['data']['retrying'])
 
+    def test_steer_ack_without_native_input_recovers_only_missing_prompt(self):
+        self._exercise_steer('missing')
+
+    def test_late_native_input_is_not_replayed(self):
+        self._exercise_steer('late')
+
+    def test_missing_steer_after_resubmission_surfaces_failure(self):
+        self._exercise_steer('absent')
+
+    def _exercise_steer(self, outcome):
+        root, inst = _setup_instance(self.root, 'lost-steer', lifetime='job')
+        _add_request(root, 'lost-steer', 'first', 'Initial prompt')
+        _add_request(root, 'lost-steer', 'next', 'Next fragment')
+        messages, prompts = [], []
+
+        def fake_native(url, pw, action, body=None, **kwargs):
+            if action.endswith('/prompt'):
+                prompts.append((body['id'], body.get('delivery')))
+                if body.get('delivery') != 'steer' and (outcome != 'absent' or len(prompts) == 1):
+                    messages.extend([{'type': 'user', 'id': body['id']},
+                                     {'type': 'assistant', 'finish': 'stop'}])
+            if action.endswith('/export'):
+                snapshot = list(messages)
+                if outcome == 'late' and len(prompts) == 2 and len(messages) == 2:
+                    messages.extend([{'type': 'user', 'id': prompts[-1][0]},
+                                     {'type': 'assistant', 'finish': 'stop'}])
+                return {'data': {'info': {'id': inst['session']}, 'messages': snapshot}}
+            return {}
+
+        with patch.object(worker, 'launch', return_value=(_make_proc(lambda: False), 'http://127.0.0.1:9994', {})), \
+                patch.object(worker, 'native', side_effect=fake_native), patch.object(worker, 'observe'):
+            worker.work(root, 'lost-steer')
+        first, second = map(worker.request_message_id, ('first', 'next'))
+        expected = [(first, None), (second, 'steer')]
+        if outcome != 'late':
+            expected.append((second, None))
+        self.assertEqual(prompts, expected)
+        with contextlib.closing(store.connect(root)) as db:
+            self.assertEqual(store.require(db, 'requests', 'first')['state'], 'complete')
+            expected_state = 'failed' if outcome == 'absent' else 'complete'
+            self.assertEqual(store.require(db, 'requests', 'next')['state'], expected_state)
+
     def test_restart_with_running_request_missing_from_native_sends_prompt_not_synthetic(self):
         root, inst = _setup_instance(self.root, 'crash-before-prompt', poll_seconds=0.01)
         # Worker previously crashed after marking req-1 running, before /prompt reached OpenCode.

@@ -111,7 +111,7 @@ class NativeBlockingWait(unittest.TestCase):
     system='\n'.join(str(m.get('content','')) for m in payloads[0]['messages'] if m['role'] in ('system','developer'))
     self.assertIn(worker.NATIVE_HARNESS.strip(),system)
     self.assertNotIn('You are an AI agent running in OpenCode,',system)
-    self.assertIn('Code Mode tools',system);self.assertIn('generated.wait_for_events',system)
+    self.assertIn('Code Mode tools',system);self.assertIn('generated (1 tool',system);self.assertIn('search(',system)
     self.assertIn('execute',[tool['function']['name'] for tool in payloads[0]['tools']])
     results=[m for m in payloads[1]['messages'] if m.get('role')=='tool']
     self.assertTrue(results)
