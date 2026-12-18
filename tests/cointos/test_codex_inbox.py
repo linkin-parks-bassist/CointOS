@@ -46,7 +46,7 @@ class CodexInboxTests(unittest.TestCase):
         self.assertTrue(codex_inbox.addressed_voice('thread', speech))
         self.assertFalse(codex_inbox.addressed_voice('sibling', speech))
         self.assertFalse(codex_inbox.addressed_voice('thread', dict(speech, publisher='worker')))
-        self.assertFalse(codex_inbox.addressed_voice('thread', dict(self.event(), brief='Voice @system')))
+        self.assertFalse(codex_inbox.addressed_voice('thread', dict(self.event(), brief='User (via voice transcription):')))
         frames = b''.join(('data: '+json.dumps(e)+'\n\n').encode()
                           for e in (self.event(), speech, self.event(3)))
         delivered = []

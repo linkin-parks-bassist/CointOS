@@ -47,7 +47,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     async def read_brief():
                         frame = await asyncio.wait_for(first_batch(), 2)
                         return json.loads(frame.split(b'data: ', 1)[1])['brief']
-                    self.assertIn('Voice @system] turn left at the next', await read_brief())
+                    self.assertIn('] User (via voice transcription): turn left at the next', await read_brief())
                     self.assertEqual(await read_brief(), 'corner')
                     feed.close()
                     dedicated = await asyncio.to_thread(voice.Voice, 'agent')

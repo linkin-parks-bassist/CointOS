@@ -389,10 +389,11 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         if parts:
             flag_text = ' ' + ' '.join(parts)
     if voice:
-        heading = 'Voice'
-    if heading is None:
-        heading = f"{event.get('stream','')} {event.get('type','')}"
-    header = f"[#{ref} {occurrence_time(event)} {heading} @{event.get('publisher') or 'cointos'}{flag_text}]"
+        header = f"[#{ref} {occurrence_time(event)}{flag_text}] User (via voice transcription):"
+    else:
+        if heading is None:
+            heading = f"{event.get('stream','')} {event.get('type','')}"
+        header = f"[#{ref} {occurrence_time(event)} {heading} @{event.get('publisher') or 'cointos'}{flag_text}]"
     return header + ('\n' if '\n' in description else ' ') + description
 
 
