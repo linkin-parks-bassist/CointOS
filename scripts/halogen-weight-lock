@@ -86,16 +86,19 @@ def file_bounds(path: Path) -> tuple[int, int]:
             vec = (ctypes.c_ubyte * pages)()
             if libc.mincore(ctypes.c_void_p(addr), ctypes.c_size_t(size), vec) != 0:
                 raise OSError(ctypes.get_errno(), f"mincore failed: {path}")
-            resident = [i for i in range(pages) if vec[i] & 1]
+            bit0 = bytes(1 if value & 1 else 0 for value in range(256))
+            resident = bytes(vec).translate(bit0)
         finally:
             libc.munmap(ctypes.c_void_p(addr), size)
     finally:
         os.close(fd)
-    if not resident:
+    first = resident.find(b"\x01")
+    if first < 0:
         raise RuntimeError(f"no resident pages in {path}")
+    last = resident.rfind(b"\x01")
     # The payload is one contiguous resident span; holes inside it still belong
     # to the range and mlock() faults them back in.
-    return resident[0] * PAGE_SIZE, (resident[-1] + 1) * PAGE_SIZE
+    return first * PAGE_SIZE, (last + 1) * PAGE_SIZE
 
 
 def plan_chunks(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> list[list[tuple[Path, int, int]]]:
