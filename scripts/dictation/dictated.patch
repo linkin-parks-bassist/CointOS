@@ -1,5 +1,14 @@
 --- dictated
 +++ dictated
+@@ -195,7 +195,7 @@
+             ["pw-record", "--rate", str(RATE), "--channels", "1", "--format", "s16",
+              "-P", "media.role=Communication", "-P", "node.name=dictate", "-P", "media.name=Dictation", "-"],
+             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+-        self.vad = engine.vad()
++        self.vad = engine.vad(kb.PAUSE_SECONDS) if source.startswith("voice") else engine.vad()
+         threading.Thread(target=self._capture, daemon=True).start()
+         threading.Thread(target=self._worker, daemon=True).start()
+
 @@ -319,7 +319,12 @@
          try:
              while True:
@@ -23,7 +32,19 @@
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
                      stable = 0
-@@ -362,6 +367,12 @@
+@@ -349,6 +354,11 @@
+                         if norm(a) != norm(b):
+                             break
+                         stable += 1
++                    # Commit a terminal word once two passes agree on its punctuation.
++                    if (self.source.startswith("voice") and hyp and stable == len(hyp) - 1
++                            and len(prev) == len(hyp) and prev[-1] == hyp[-1]
++                            and self.kb.sentence_end(hyp[-1])):
++                        stable += 1
+                     if stable > len(committed):
+                         self._emit(hyp[len(committed):stable], not committed)
+                         committed = hyp[:stable]
+@@ -362,6 +372,12 @@
                  final = strip_fillers(raw_final)
                  # Skip what partials already typed; align because the final pass may re-tokenize.
                  cut = align_cut(committed, final) if committed else 0
@@ -36,7 +57,7 @@
                  action = command_of(raw_final)
                  if not action and ends_with_scratch(raw_final) and not self.discard:
                      print(f"{time.strftime('%T')} voice command: scratch (end of phrase)", flush=True)
-@@ -388,6 +399,10 @@
+@@ -388,6 +404,10 @@
                  committed, prev, cur_start = [], [], None
              print(f"{time.strftime('%T')} session ended ({self.source}, {time.time() - self.t0:.1f}s, "
                    f"stop={'requested' if self.stop_evt.is_set() else 'capture ended'})", flush=True)
@@ -47,7 +68,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -404,6 +419,7 @@
+@@ -404,6 +424,7 @@
              notify(f"Dictation error: {ex}"[:300], urgent=True)
              raise
          finally:
@@ -55,7 +76,7 @@
              self.done.set()
 
      def stop(self, enter=None):
-@@ -429,6 +445,30 @@
+@@ -429,6 +450,30 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -86,7 +107,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +518,8 @@
+@@ -478,6 +523,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}

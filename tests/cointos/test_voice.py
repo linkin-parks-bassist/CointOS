@@ -205,3 +205,21 @@ class VoiceBatch(unittest.TestCase):
             output.flush()
             output.flush()
             self.assertEqual(' '.join(sent[3:]).split(), words)
+
+    def test_sentence_endings_inside_one_commit_and_across_commits(self):
+        sent = []
+        def api(path, body=None):
+            if path == 'identities':
+                return [{'id':'agent'}]
+            if path == 'events':
+                sent.append(body['payload']['text'])
+
+        with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'):
+            output = voice.Voice('agent')
+            output.type('Ask Dr. Jones, about version 3.1')
+            self.assertEqual(sent, [])
+            output.type('today. “Really?” Yes! Then... maybe')
+            self.assertEqual(sent, ['Ask Dr. Jones, about version 3.1 today.', '“Really?”', 'Yes!'])
+            output.phrase_end()
+            self.assertEqual(sent[-1], 'Then... maybe')
+            self.assertIsNone(output.deadline)

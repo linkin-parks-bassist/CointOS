@@ -90,6 +90,7 @@ def voice_stream(target, external):
 
 
 class Voice:
+    PAUSE_SECONDS = 5.0
     MAX_WORDS = 40
     MAX_BATCH_SECONDS = 15.0
 
@@ -126,14 +127,27 @@ class Voice:
     def api(self, path, body=None):
         return call(*self.endpoint, path, body, timeout=2)
 
+    @staticmethod
+    def sentence_end(word):
+        token = word.rstrip("\"'”’)]}")
+        if token.endswith(('!', '?')):
+            return True
+        if not token.endswith('.') or token.endswith('..'):
+            return False
+        if token.lower() in {'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'vs.', 'e.g.', 'i.e.'}:
+            return False
+        return not (len(token) >= 2 and token[-2].isalpha()
+                    and (len(token) == 2 or token[-3] == '.'))
+
     def type(self, chunk):
         words = chunk.split()
         if not words:
             return
         self.flush_if_idle()
-        self.pending.extend(words)
-        while len(self.pending) >= self.MAX_WORDS:
-            self.flush(self.MAX_WORDS)
+        for word in words:
+            self.pending.append(word)
+            if self.sentence_end(word) or len(self.pending) >= self.MAX_WORDS:
+                self.flush()
         if self.pending and self.deadline is None:
             self.deadline = time.monotonic() + self.MAX_BATCH_SECONDS
 
@@ -144,16 +158,16 @@ class Voice:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             self.flush()
 
-    def flush(self, count=None):
+    def flush(self):
         if not self.pending:
             return
-        chunk = ' '.join(self.pending[:count])
+        chunk = ' '.join(self.pending)
         event = {'id': 'speech_' + secrets.token_hex(12), 'stream': self.stream, 'type': 'words',
                  'payload': {'text': chunk, 'recording': self.recording}}
         for attempt in range(3):
             try:
                 self.api('events', event)
-                del self.pending[:count]
+                self.pending.clear()
                 self.deadline = None
                 return
             except OSError:
