@@ -151,7 +151,7 @@ class LiveProbesTests(unittest.TestCase):
                 'now': now,
                 'identities': [{'id': 'broken', 'actual_phase': 'failed'}],
                 'counts': {'sources': {'total': 5, 'enabled': 3, 'healthy': 4, 'unhealthy': 1}},
-                'health': {'last_probe_at': now - 900.0, 'alerts': [{'id': 'health_1'}]},
+                'health': {'last_probe_at': now - 900.0, 'alerts': [{'type': 'memory.high', 'count': 3}]},
             }),
         })
         self.addCleanup(ctrl.close)
@@ -168,6 +168,7 @@ class LiveProbesTests(unittest.TestCase):
         self.assertFalse(by_name['controller.sources_healthy'].ok)
         self.assertFalse(by_name['sidecar.probe_fresh'].ok)
         self.assertFalse(by_name['sidecar.no_active_alerts'].ok)
+        self.assertIn('memory.high(x3)', by_name['sidecar.no_active_alerts'].detail)
         self.assertFalse(by_name['controller.identities_healthy'].ok)
 
 

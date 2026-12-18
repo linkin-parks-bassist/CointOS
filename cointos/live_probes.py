@@ -183,10 +183,14 @@ def run_probes(
         else:
             results.append(ProbeResult('sidecar.probe_fresh', False, 'no last_probe_at reported'))
         alerts = health.get('alerts') or []
+        alert_summary = ', '.join(
+            f"{a.get('type', 'unknown')}(x{a.get('count', 1)})" if isinstance(a, dict) else str(a)
+            for a in alerts[:5]
+        )
         results.append(ProbeResult(
             'sidecar.no_active_alerts',
             len(alerts) == 0,
-            '0 active health alerts' if not alerts else f'{len(alerts)} active alert(s)',
+            '0 active health alerts' if not alerts else f'{len(alerts)} active alert(s): {alert_summary}',
         ))
         unhealthy_identities = []
         for ident in snap.get('identities') or []:
