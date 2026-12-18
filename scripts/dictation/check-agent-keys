@@ -5,7 +5,8 @@ scope = {}
 source = Path(__file__).with_name('dictate-hotkeyd').read_text()
 exec(source.split('\nscan()\n')[0], scope)
 e = scope['e']
-for key, target in [(e.KEY_A, 'cointelamateur'), (e.KEY_P, 'cointelpersonal'), (e.KEY_W, 'cointelprofessional')]:
+assert e.KEY_P not in scope['AGENTS']
+for key, target in [(e.KEY_A, 'cointelamateur'), (e.KEY_Q, 'cointelpersonal'), (e.KEY_W, 'cointelprofessional')]:
     for toggle in (False, True):
         calls = []
         scope['request'] = calls.append

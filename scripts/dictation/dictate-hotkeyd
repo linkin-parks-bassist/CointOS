@@ -35,7 +35,7 @@ def send(code, down):
         request({"cmd": "hold", "down": down, "enter": KEYS[code]})
 
 
-AGENTS = {e.KEY_A: "cointelamateur", e.KEY_W: "cointelprofessional", e.KEY_P: "cointelpersonal"}
+AGENTS = {e.KEY_A: "cointelamateur", e.KEY_W: "cointelprofessional", e.KEY_Q: "cointelpersonal"}
 
 
 def agent_key(code, down):

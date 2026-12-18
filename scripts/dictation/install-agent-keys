@@ -15,7 +15,7 @@ backup=Path.home()/'.local/state/dictate/agent-keys-before-voice.json'
 if not backup.exists():
  backup.write_text(json.dumps(old,indent=2))
 paths=[x for x in before if x not in [base+n+'/' for n in names]]
-for letter,agent in [('a','Amateur'),('w','Professional'),('p','Personal')]:
+for letter,agent in [('a','Amateur'),('w','Professional'),('q','Personal')]:
  for toggle in (False,True):
   mode='toggle' if toggle else 'hold'
   name='voice-'+agent.lower()+'-'+mode

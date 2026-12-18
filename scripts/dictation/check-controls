@@ -4,7 +4,7 @@ from pathlib import Path
 import runpy
 import sys
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 module = runpy.run_path(str(Path.home() / '.local/bin/dictated'))
@@ -19,7 +19,8 @@ class Output:
         self.target = target
 
 
-def silent_session(self, engine, kb, enter, source):
+def silent_session(self, engine, kb, enter, source, proc=None):
+    assert proc is capture.return_value
     self.source, self.kb, self.enter = source, kb, enter
     self.stop_evt = threading.Event()
     self.done = threading.Event()
@@ -28,10 +29,11 @@ def silent_session(self, engine, kb, enter, source):
 daemon = Daemon.__new__(Daemon)
 daemon.lock = threading.Lock()
 daemon.session = daemon.engine = None
+capture = Mock()
 with (patch('cointos.voice_indicator.show'),
       patch('cointos.voice.Voice', Output),
       patch.object(Session, '__init__', silent_session),
-      patch.dict(Daemon.handle.__globals__, notify=lambda *a: None, sound=lambda *a: None)):
+      patch.dict(Daemon.handle.__globals__, recorder=capture, notify=lambda *a: None, sound=lambda *a: None)):
     for binding in ('focused', 'cointelamateur', 'cointelprofessional', 'cointelpersonal'):
         for toggle in (True, False):
             request = dict(cmd='voice', target=binding, down=True, toggle=toggle)
@@ -41,6 +43,15 @@ with (patch('cointos.voice_indicator.show'),
             assert daemon.handle(dict(request, down=toggle))['state'] == 'stopping'
             assert current.stop_evt.is_set() and daemon.session is current
             current.done.set()
+    with patch('cointos.voice.Voice', side_effect=ValueError('no target')):
+        try:
+            daemon.handle(request)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('accepted missing target')
+        capture.return_value.kill.assert_called_once()
+        capture.return_value.communicate.assert_called_once()
 print('All eight voice controls passed without microphone access')
 
 for source in ('voice-hold', 'voice-toggle', 'hold', 'toggle'):
@@ -60,7 +71,6 @@ for source in ('voice-hold', 'voice-toggle', 'hold', 'toggle'):
 print('Voice preserves casing and keyboard phrase corrections still apply')
 
 # Let the final decoder correct provisional words, including a missing negation.
-from unittest.mock import Mock
 from cointos.voice import Voice
 engine = Mock()
 engine.transcribe.side_effect = ['Hello. I use this', 'Hello. I use that', "Hello. I don't use that."]
@@ -101,7 +111,6 @@ with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.v
 print('Voice buffer remains bounded after ten minutes')
 
 # Simulate a long physical hold and a split PCM sample without opening the mic.
-from unittest.mock import Mock
 with patch('subprocess.Popen') as recorder, patch('threading.Thread.start'), \
         patch('cointos.voice_indicator.meter') as meter:
     session = Session(Mock(), Mock(), False, 'voice-hold')
