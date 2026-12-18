@@ -2,4 +2,4 @@
 set -eu
 cd "$HOME/.local/share/dictate/sounds"
 # Keep the keyboard cue's long wake-up silence intact.
-ffmpeg -loglevel error -y -i start.oga -af 'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.015' -c:a libvorbis voice-start.oga
+ffmpeg -loglevel error -y -i start.oga -af 'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0' -c:a libvorbis voice-start.oga

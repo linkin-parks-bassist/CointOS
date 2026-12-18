@@ -30,7 +30,8 @@ daemon = Daemon.__new__(Daemon)
 daemon.lock = threading.Lock()
 daemon.session = daemon.engine = None
 capture = Mock()
-with (patch('cointos.voice_indicator.show'),
+with (patch('subprocess.Popen') as player,
+      patch('cointos.voice_indicator.show'),
       patch('cointos.voice.Voice', Output),
       patch.object(Session, '__init__', silent_session),
       patch.dict(Daemon.handle.__globals__, recorder=capture, notify=lambda *a: None, sound=lambda *a: None)):
