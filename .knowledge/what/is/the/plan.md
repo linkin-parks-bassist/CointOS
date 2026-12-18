@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-18T11:35:46+00:00"
+revised_at: "2026-12-18T11:42:56+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Verify horizontal expansion, stable internal spacing and the silent stop cue with live speech. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
+Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Verify centered horizontal expansion, stable internal spacing and the silent stop cue with live speech. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 

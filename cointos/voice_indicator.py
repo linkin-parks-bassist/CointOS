@@ -77,7 +77,7 @@ def main():
         }
     """)
     Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    # Anchor the status and first row. Grow right, then down once.
+    # Translate the strip as one unit around the work area midpoint.
     display = window.get_display()
     monitor = display.get_primary_monitor() or display.get_monitor(0)
     area = monitor.get_workarea()
@@ -86,7 +86,9 @@ def main():
     status_label.set_size_request(status_width, -1)
     extent = 0
     status_label.set_ellipsize(Pango.EllipsizeMode.END)
-    window.move(area.x + (area.width - width)//2, area.y + area.height - 88)
+    def center(w, rect):
+        w.move(area.x + (area.width - rect.width) // 2, area.y + area.height - 88)
+    window.connect('size-allocate', center)
     timer = None
     def hide():
         nonlocal timer
