@@ -83,6 +83,36 @@ def verify(tokens):
     return tokens
 
 
+def _rebind(config, ident, lane, expected):
+    """Reassert this execution's owner after a foreign client rebinds the engine.
+
+    The native engine binds one owner at a time, and its per-call admission lock
+    cannot cover the scheduler's separate select and prefill/think calls. A direct
+    ``/v1`` chat request or another control client can therefore stash this
+    execution's image between those calls. The failed operation commits nothing,
+    so selecting the same owner again and retrying is lossless when the exact
+    retained tokens are still present.
+    """
+    from .native_http import CacheLost
+    retained = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
+    if retained != expected:
+        raise CacheLost(
+            f'native control: reselect retained {len(retained)} of {len(expected)} expected tokens'
+        )
+    return retained
+
+
+def _call_bound(config, ident, binding_lane, expected, op, *, on_frame=None, **body):
+    """Run one owner-bound native operation, retrying once after a foreign rebind."""
+    try:
+        return call(config, op, on_frame=on_frame, **body)
+    except RuntimeError as error:
+        if 'requires the bound owner' not in str(error):
+            raise
+        _rebind(config, ident, binding_lane, expected)
+        return call(config, op, on_frame=on_frame, **body)
+
+
 def _prefill_chunk(config, state):
     read = config.get('read_chunk_tokens', 1024)
     if state and state.get('generated'):
@@ -493,7 +523,8 @@ def step(config, ident, body, state, *, on_chunk=None):
             processed = 0
             while pos < end:
                 stop = min(pos + config.get('prefill_progress_tokens', chunk), end) if resident_guard else end
-                progress = call(config, 'prefill', lane=lane, tokens=tokens[:stop], held=pos,
+                progress = _call_bound(config, ident, lane, tokens[:pos], 'prefill',
+                                lane=lane, tokens=tokens[:stop], held=pos,
                                 max_input_tokens=chunk,
                                 **({'stream': True} if config.get('url') and info.get('prefill_stream') else {}),
                                 **({'keep_prefix':stop==state.get('prompt_guard')} if info.get('prompt_guard') else {}))
@@ -620,7 +651,8 @@ def step(config, ident, body, state, *, on_chunk=None):
                         }) + '\n\n')
             try:
                 throughput.phase('decode')
-                result = call(config, 'think', on_frame=live_on_frame, lane=lane, tokens=tokens, held=len(held),
+                result = _call_bound(config, ident, lane, tokens, 'think', on_frame=live_on_frame,
+                    lane=lane, tokens=tokens, held=len(held),
                     max_new=min(decode_limit, remaining),
                     sampling=sampling,
                     max_input_tokens=config.get('read_chunk_tokens', 1024), stream=True)
