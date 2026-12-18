@@ -107,6 +107,29 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
             store.put(db, 'instances', 'gone', {'id': 'gone', 'state': 'deleted', 'created_at': 1.0})
         self.assertEqual(self.prune()['pruned'], [])
 
+    def test_expiry_covers_inference_keyed_metrics_and_chunk_events_before_deleting_mapping(self):
+        self.instance('old', 'complete', lifetime='job')
+        with store.transaction(self.root) as db:
+            store.put(db, 'inference', 'inf_old', {'id': 'inf_old', 'instance': 'old', 'state': 'complete'})
+            store.put(db, 'inference', 'inf_keep', {'id': 'inf_keep', 'instance': 'keep', 'state': 'complete'})
+            store.put(db, 'metrics', 'inf_old', {'id': 'inf_old', 'instance': 'old', 'state': 'complete'})
+            store.put(db, 'metrics', 'orphan_metric', {'id': 'orphan_metric', 'instance': 'old', 'state': 'complete'})
+            store.put(db, 'metrics', 'inf_keep', {'id': 'inf_keep', 'instance': 'keep', 'state': 'complete'})
+            store.put(db, 'instances', 'keep', {'id': 'keep', 'state': 'complete', 'lifetime': 'job'})
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('inf_old', 'chunk', '{}', 1.0))
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('old', 'chunk', '{}', 1.0))
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('inf_keep', 'chunk', '{}', 1.0))
+            db.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)", ('keep', 'chunk', '{}', 1.0))
+        self.assertEqual(retention.purge(self.root, ['old']), ['old'])
+        with store.connect(self.root) as db:
+            self.assertIsNone(store.get(db, 'inference', 'inf_old'))
+            self.assertIsNotNone(store.get(db, 'inference', 'inf_keep'))
+            self.assertIsNone(store.get(db, 'metrics', 'inf_old'))
+            self.assertIsNone(store.get(db, 'metrics', 'orphan_metric'))
+            self.assertIsNotNone(store.get(db, 'metrics', 'inf_keep'))
+            self.assertEqual([row[0] for row in db.execute('SELECT owner FROM events ORDER BY owner')],
+                             ['inf_keep', 'keep'])
+
     def test_active_instance_metadata_and_events_owner_kind_seq_avoid_temp_btree_and_full_scans(self):
         with store.transaction(self.root) as db:
             for i in range(5):

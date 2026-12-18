@@ -411,10 +411,17 @@ def purge(root, ids):
             db.executemany("DELETE FROM records WHERE kind='control_versions' AND id=?",keys)
             db.execute("""DELETE FROM records WHERE kind='compactions' AND json_extract(body,'$.request')
                 IN (SELECT id FROM records WHERE kind='requests' AND json_extract(body,'$.instance') IN expired)""")
+            db.execute("""CREATE TEMP TABLE expired_inference AS
+                SELECT id FROM records WHERE kind='inference'
+                AND json_extract(body,'$.instance') IN expired""")
             db.execute("""DELETE FROM records WHERE
-                (kind IN ('instances','contexts','context_episodes','metrics','transcripts','native_progress',
+                (kind IN ('instances','contexts','context_episodes','transcripts','native_progress',
                           'idle_snapshots') AND id IN expired)
+                OR (kind='metrics' AND (id IN expired
+                    OR id IN (SELECT id FROM expired_inference)
+                    OR json_extract(body,'$.instance') IN expired))
                 OR (kind IN ('requests','inference','commands','backend_changes','native_failures','native_yields')
                     AND json_extract(body,'$.instance') IN expired)""")
-            db.executemany('DELETE FROM events WHERE owner=?', ((i,) for i in ready))
+            db.execute("""DELETE FROM events WHERE owner IN (SELECT id FROM expired)
+                OR owner IN (SELECT id FROM expired_inference)""")
     return ready
