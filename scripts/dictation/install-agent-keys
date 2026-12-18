@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+"""Reserve the six voice accelerators after installing dictate-hotkeyd."""
+from gi.repository import Gio
+from pathlib import Path
+import json
+root=Gio.Settings.new('org.gnome.settings-daemon.plugins.media-keys')
+key='custom-keybindings'
+base='/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/'
+def binding(name):
+ return Gio.Settings.new_with_path('org.gnome.settings-daemon.plugins.media-keys.custom-keybinding',base+name+'/')
+names=['agent-'+x for x in ('opencode','work-opencode','work-local','claude','cointos-personal')]
+before=root.get_strv(key)
+old={name:{k:binding(name).get_string(k) for k in ('name','command','binding')} for name in names}
+backup=Path.home()/'.local/state/dictate/agent-keys-before-voice.json'
+if not backup.exists():
+ backup.write_text(json.dumps(old,indent=2))
+paths=[x for x in before if x not in [base+n+'/' for n in names]]
+for letter,agent in [('a','Amateur'),('w','Professional'),('p','Personal')]:
+ for toggle in (False,True):
+  mode='toggle' if toggle else 'hold'
+  name='voice-'+agent.lower()+'-'+mode
+  b=binding(name)
+  # GNOME consumes the accelerator. The evdev helper handles press and release.
+  b.set_string('name','Voice '+agent+' '+mode)
+  b.set_string('command','/usr/bin/true')
+  b.set_string('binding','<Control><Alt>'+('<Shift>' if toggle else '')+letter)
+  if base+name+'/' not in paths:paths.append(base+name+'/')
+root.set_strv(key,paths)
+for name in names:
+ for k in old[name]:binding(name).reset(k)
+Gio.Settings.sync()
+assert root.get_strv(key)==paths
+print('GNOME reserved six shortcuts and removed five agent launcher bindings')

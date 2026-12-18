@@ -28,7 +28,7 @@ daemon.session = daemon.engine = None
 with (patch('cointos.voice.Voice', Output),
       patch.object(Session, '__init__', silent_session),
       patch.dict(Daemon.handle.__globals__, notify=lambda *a: None, sound=lambda *a: None)):
-    for binding in ('focused', 'cointelamateur'):
+    for binding in ('focused', 'cointelamateur', 'cointelprofessional', 'cointelpersonal'):
         for toggle in (True, False):
             request = dict(cmd='voice', target=binding, down=True, toggle=toggle)
             assert daemon.handle(request)['state'] == 'recording'
@@ -37,4 +37,40 @@ with (patch('cointos.voice.Voice', Output),
             assert daemon.handle(dict(request, down=toggle))['state'] == 'stopping'
             assert current.stop_evt.is_set() and daemon.session is current
             current.done.set()
-print('All four voice controls passed without microphone access')
+print('All eight voice controls passed without microphone access')
+
+for source in ('voice-hold', 'voice-toggle', 'hold', 'toggle'):
+    session = Session.__new__(Session)
+    session.source = source
+    session.discard = False
+    session.ready_at = 0
+    session.cur = ''
+    for last, text, keyboard in [('t', 'David said', 'david said'), ('.', 'and then', 'And then')]:
+        session.last_char = last
+        chunks = []
+        session.kb = Output('fixture')
+        session.kb.type = chunks.append
+        session._emit(text.split(), True)
+        expected = text if source.startswith('voice') else keyboard
+        assert chunks == [' ' + expected], (source, chunks)
+print('Voice preserves casing and keyboard phrase corrections still apply')
+
+# Let the final decoder correct provisional words, including a missing negation.
+from unittest.mock import Mock
+from cointos.voice import Voice
+engine = Mock()
+engine.transcribe.side_effect = ['Hello. I use this', 'Hello. I use that', "Hello. I don't use that."]
+with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.voice._events_endpoint'):
+    output = Voice('agent')
+    with patch('subprocess.Popen'), patch('threading.Thread.start'):
+        session = Session(engine, output, False, 'voice-hold')
+    session.total = module['RATE']
+    session.speech_start = 0
+    for item in ['partial', 'partial', (0, session.total), None]:
+        session.q.put(item)
+    output.api = Mock()
+    with patch.dict(Session._worker.__globals__, notify=lambda *a: None):
+        session._worker()
+    assert [call.args[1]['payload']['text'] for call in output.api.call_args_list] == [
+        'Hello.', "I don't use that."]
+print('Final correction preserved and the earlier sentence sent just once')

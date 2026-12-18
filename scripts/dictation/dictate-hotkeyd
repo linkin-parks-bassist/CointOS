@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Hold-to-dictate key helper (root). Forwards ONLY press/release of two remapped keys to the user's
+"""Hold-to-dictate key helper (root). Forwards agent voice controls and two remapped keys to the user's
 dictation daemon: Pause/Break -> KEY_MACRO1 (dictate while held), Scroll Lock -> KEY_MACRO2 (dictate
 while held, press Enter on release). The remap is /etc/udev/hwdb.d/70-dictate-pause.hwdb; those
 keycodes are ignored by GNOME/xkb, so the keys do nothing else. It also reports that Enter was pressed
@@ -32,6 +32,24 @@ def send(code, down):
             request({"cmd": "voice", "target": target, "toggle": toggle, "down": down})
     else:
         request({"cmd": "hold", "down": down, "enter": KEYS[code]})
+
+
+AGENTS = {e.KEY_A: "cointelamateur", e.KEY_W: "cointelprofessional", e.KEY_P: "cointelpersonal"}
+
+
+def agent_key(code, down):
+    if down:
+        if code in held or not (mods_down & {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL}
+                                and e.KEY_LEFTALT in mods_down):
+            return
+        toggle = bool(mods_down & {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT})
+        held[code] = toggle
+    elif code in held:
+        toggle = held.pop(code)
+    else:
+        return
+    if down or not toggle:
+        request({"cmd": "voice", "target": AGENTS[code], "toggle": toggle, "down": down})
 
 
 def request(req):
@@ -92,6 +110,9 @@ while True:
                     if not mods_down:
                         request({"cmd": "enter_pressed"})
                     continue
+                if ev.type == e.EV_KEY and ev.code in AGENTS and ev.value in (0, 1):
+                    agent_key(ev.code, ev.value == 1)
+                    continue
                 if ev.type == e.EV_KEY and ev.code in KEYS and ev.value in (0, 1):
                     down = ev.value == 1
                     if (ev.code in held) != down:
@@ -101,5 +122,5 @@ while True:
             drop(dev)
             mods_down.clear()
             for code in list(held):
-                send(code, False)
+                (agent_key if code in AGENTS else send)(code, False)
     scan()

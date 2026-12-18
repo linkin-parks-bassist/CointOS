@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+"""Test chord routing without opening input devices or a dictation socket."""
+from pathlib import Path
+scope = {}
+source = Path(__file__).with_name('dictate-hotkeyd').read_text()
+exec(source.split('\nscan()\n')[0], scope)
+e = scope['e']
+for key, target in [(e.KEY_A, 'cointelamateur'), (e.KEY_P, 'cointelpersonal'), (e.KEY_W, 'cointelprofessional')]:
+    for toggle in (False, True):
+        calls = []
+        scope['request'] = calls.append
+        send = scope['agent_key']
+        send(key, True)
+        send(key, False)
+        assert not calls
+        scope['mods_down'].update([e.KEY_LEFTCTRL, e.KEY_LEFTALT])
+        if toggle:
+            scope['mods_down'].add(e.KEY_RIGHTSHIFT)
+        send(key, True)
+        scope['mods_down'].clear()
+        send(key, False)
+        assert calls == [dict(cmd='voice', target=target, down=down, toggle=toggle)
+                         for down in ([True] if toggle else [True, False])]
+print('All six direct agent chords passed')

@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-18T11:09:44+00:00"
+revised_at: "2026-12-18T11:17:26+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in fresh and idle Codex and OpenCode terminals, at sentence endings, after five seconds of silence and during uninterrupted speech up to the word and time caps, across a ten-second speech gap, a mid-recording focus change and the dedicated Cointelamateur bindings.
+Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in fresh and idle Codex and OpenCode terminals, at sentence endings, after five seconds of silence and during uninterrupted speech up to the word and time caps, across a ten-second speech gap, a mid-recording focus change and all three direct agent letter bindings. Verify capitalization and corrections during continuous speech.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
