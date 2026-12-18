@@ -43,6 +43,16 @@ class EventResourcesTests(unittest.TestCase):
         with dbs.transaction(self.root) as db:
             return dbs.require(db, 'actors', 'exec_' + name), dbs.require(db, 'identities', name), dbs.require(db, 'stations', 'st')
 
+    def test_stream_burst_interval(self):
+        actor, ident, binding = self._actor()
+        def create(seconds):
+            return event_resources.manage(self.service, actor, ident, binding, 'create_stream',
+                                          {'id':'notes.alice', 'burst_seconds':seconds})
+        self.assertEqual(create(10)['burst_seconds'], 10)
+        for invalid in (-1, True, '10', float('inf')):
+            with self.assertRaises(ValueError):
+                create(invalid)
+
     def test_create_stream_replay_and_cross_owner(self):
         actor, ident, binding = self._actor()
         first = event_resources.manage(self.service, actor, ident, binding, 'create_stream', {'id': 'notes.alice'})

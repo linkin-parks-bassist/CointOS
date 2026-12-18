@@ -11,6 +11,40 @@ class Windows(unittest.TestCase):
         return [{'id':'evt_'+str(i),'seq':i,'at':i,'stream':'chat','type':'message.received',
             'publisher':'user','payload':{'text':'message '+str(i)}} for i in range(1,n+1)]
 
+    def test_burst_resets_on_gap_different_event_recording_flags_and_reconnect(self):
+        burst = context.Burst()
+        def render(at, *, flags=None, recording='a', **changes):
+            event = dict(self.events(1)[0], at=at, **changes)
+            event['payload']['recording'] = recording
+            return context.brief(event, None, burst=burst, burst_seconds=10, flags=flags)
+        self.assertTrue(render(1).startswith('[#'))
+        self.assertEqual(render(10.99), 'message 1')
+        self.assertEqual(render(19), 'message 1')
+        self.assertTrue(render(29).startswith('[#'))
+        for changes in ({'stream':'other'}, {'type':'other'}, {'publisher':'other'}, {'recording':'b'}):
+            self.assertTrue(render(30, **changes).startswith('[#'))
+            self.assertTrue(render(31).startswith('[#'))
+        self.assertIn('handled=false]', render(32, flags={'handled':False}))
+        self.assertTrue(render(33).startswith('[#'))
+        burst = context.Burst()
+        self.assertTrue(render(34).startswith('[#'))
+
+    def test_stream_burst_history_preserves_archives_and_default_headers(self):
+        from cointos import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            root = storage.initialize(Path(tmp)/'state')
+            folder = Path(tmp)/'agent'
+            definition = {'id':'test','event_history':{'max_events':10,'trim_events':2,'include':[{'stream':'chat'}]}}
+            events = self.events(3)
+            for seconds in (None, 10, 0):
+                if seconds is not None:
+                    with storage.transaction(root) as db:
+                        storage.put(db, 'streams', 'chat', {'id':'chat', 'burst_seconds':seconds})
+                result = context.packet(folder, definition, events, events[-1], job_root=root)
+                self.assertTrue(result['context']['history'][0]['content'].startswith('[#'))
+                self.assertEqual(result['text'].startswith('[#'), not seconds)
+                self.assertEqual(json.loads((folder/'events/evt_3.json').read_text()), events[-1])
+
     def test_batch_rotation_matches_coin_and_preserves_retained_prefix(self):
         config={'max_events':20,'trim_events':7,'include':[{'stream':'chat'}]}
         self.assertEqual(len(context.window(self.events(19),config)),19)

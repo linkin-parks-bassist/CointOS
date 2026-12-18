@@ -280,7 +280,41 @@ def telegram_id(source):
     return '' if identifier is None else ' (telegram message_id ' + str(identifier) + ')'
 
 
-def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None):
+def validate_burst_seconds(value):
+    if type(value) not in (float, int) or value < 0 or not math.isfinite(value):
+        raise ValueError('burst_seconds must be a finite nonnegative number')
+    return value
+
+
+def burst_settings(db, events):
+    return {stream: (dbs.get(db, 'streams', stream) or {}).get('burst_seconds')
+            for stream in {ev.get('stream') for ev in events} if stream}
+
+
+class Burst:
+    """One renderer per recipient projection or live inbox connection."""
+    def __init__(self):
+        self.previous = None
+
+    def continues(self, event, seconds, flags):
+        stream = event.get('stream', '')
+        publisher = event.get('publisher')
+        kind = event.get('type')
+        payload = event.get('payload')
+        recording = payload.get('recording') if isinstance(payload, dict) else None
+        if seconds is None and publisher == 'system' and kind == 'words' and stream.startswith('voice.'):
+            seconds = 10
+        at = event.get('at')
+        previous = self.previous
+        self.previous = None
+        if not seconds or flags or not isinstance(at, (float, int)):
+            return False
+        key = (stream, kind, publisher, recording)
+        self.previous = (key, at)
+        return previous is not None and previous[0] == key and 0 <= at - previous[1] < seconds
+
+
+def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst=None, burst_seconds=None):
     payload = event.get('payload')
     heading = None
     if event_display.job_id(event):
@@ -326,6 +360,8 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None):
     description = description.strip() if '\n' in description else ' '.join(description.split())
     if len(description) > limit:
         description = description[:max(0,limit-3)] + '...' if limit>=3 else description[:limit]
+    if burst is not None and burst.continues(event, burst_seconds, flags) and description:
+        return description
     ref = event.get('seq') or event.get('id', '')
     flag_text = ''
     if isinstance(flags, dict) and flags:
@@ -393,9 +429,12 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         retained.append(current)
     jobs = {}
     ids = {event_display.job_id(item) for item in retained if item.get('publisher') == 'runtime'} - {None}
-    if ids and job_root:
+    settings = {}
+    burst = Burst()
+    if job_root and (ids or len(retained) > 1):
         with closing(dbs.connect(job_root)) as db:
             jobs = {key: dbs.get(db, 'ephemera', key) for key in ids}
+            settings = burst_settings(db, retained)
     messages = []
     for event in retained:
         event = immediate_message(event) or event
@@ -406,6 +445,7 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         if existing != text:atomic(path,text)
         messages.append({'role': 'user', 'content': brief(event,path,
             (setting or {}).get('max_event_chars',DEFAULT_EVENT_CHARS),
+            burst=burst, burst_seconds=settings.get(event.get('stream')),
             flags=(event_flags or {}).get(event['id']), job=jobs.get(event_display.job_id(event)))})
     atomic(directory / 'context/window.json', json.dumps({'version': 1, 'policy': setting,
         'events': [event['id'] for event in retained]}, indent=2) + '\n')

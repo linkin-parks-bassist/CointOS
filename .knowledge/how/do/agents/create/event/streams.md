@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-14T07:31:12+00:00"
+revised_at: "2026-12-18T04:36:16+00:00"
 ---
 
-Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `create_stream`, `configure_source`, `list_sources` and `remove_source` through CointOS MCP. Stream creation alone starts no producer or wake. For a folder task call:
+Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `create_stream`, `configure_source`, `list_sources` and `remove_source` through CointOS MCP. Stream creation alone starts no producer or wake. Set `burst_seconds: 10` on `create_stream` to suppress repeated headers for adjacent events as described in [[how/does/event/history/enter/agent/context.md]]. Zero keeps every header. For a folder task call:
 
 ```json
 {"name":"create_stream","arguments":{"id":"project.files"}}

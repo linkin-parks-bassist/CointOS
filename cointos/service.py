@@ -165,6 +165,8 @@ def save_object(service, kind, body):
     ident = named(body['id'])
     if kind in ('stations', 'streams', 'identities'):
         body = spawning.normalize_providers(body)
+    if kind == 'streams' and 'burst_seconds' in body:
+        event_context.validate_burst_seconds(body['burst_seconds'])
     if kind in ('streams', 'subscriptions') and 'delivery_mode' in body:
         event_context.validate_delivery_mode(body['delivery_mode'])
     if kind == 'subscriptions' and 'require_ack' in body and not isinstance(body['require_ack'], bool):
@@ -4555,6 +4557,8 @@ async def handle(request):
         if len(parts) == 3 and parts[0] == 'external_sessions' and parts[2] == 'inbox' and request.method == 'GET':
             ident = named(parts[1])
             after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))
+            burst = event_context.Burst()
+            settings = {}
             def _unread(cursor):
                 with contextlib.closing(dbs.connect(service['root'])) as db:
                     eph = dbs.get(db, 'ephemera', ident) or {}
@@ -4580,6 +4584,8 @@ async def handle(request):
                     if not subs:
                         matched = [ev for ev in dbs.events(db, 'agent.messages', cursor)
                                    if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
+                        if matched and request.query.get('brief') == '1':
+                            settings.update(event_context.burst_settings(db, matched))
                         return matched, high_water, target_ids, (), False
                     streams = {sub.get('stream') for sub in subs}
                     has_wildcard = None in streams or '*' in streams
@@ -4599,6 +4605,8 @@ async def handle(request):
                                    or any(matches(sub, ev) for sub in subs)
                                )]
                     watched_streams = tuple(s for s in streams if isinstance(s, str) and s and s != '*')
+                    if matched and request.query.get('brief') == '1':
+                        settings.update(event_context.burst_settings(db, matched))
                     return matched, high_water, target_ids, watched_streams, has_wildcard
             if request.query.get('follow') == '1':
                 req_pid_raw = request.query.get('pid')
@@ -4642,7 +4650,8 @@ async def handle(request):
                                 if key and ev.get('publisher') == 'runtime':
                                     with contextlib.closing(dbs.connect(service['root'])) as db:
                                         job = dbs.get(db, 'ephemera', key)
-                                ev = dict(ev, brief=event_context.brief(ev, None, job=job))
+                                ev = dict(ev, brief=event_context.brief(
+                                    ev, None, job=job, burst=burst, burst_seconds=settings.get(ev['stream'])))
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
                         if not events:

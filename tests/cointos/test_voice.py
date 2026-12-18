@@ -26,7 +26,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                 endpoint = (str(client.make_url('/')).rstrip('/'), svc['token'])
                 async def api(path):
                     return await asyncio.to_thread(voice.call, *endpoint, path)
-                feed = await client.get('/external_sessions/codex_first/inbox?follow=1',
+                feed = await client.get('/external_sessions/codex_first/inbox?follow=1&brief=1',
                     headers={'Authorization':'Bearer ' + svc['token']})
                 await asyncio.wait_for(feed.content.readuntil(b'\n\n'), 2)
                 with patch.object(voice, '_events_endpoint', return_value=endpoint), \
@@ -41,7 +41,12 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                             frame = await feed.content.readuntil(b'\n\n')
                             if b'data: ' in frame:
                                 return frame
-                    self.assertIn(b'turn', await asyncio.wait_for(first_batch(), 2))
+                    import json
+                    async def read_brief():
+                        frame = await asyncio.wait_for(first_batch(), 2)
+                        return json.loads(frame.split(b'data: ', 1)[1])['brief']
+                    self.assertIn('Voice @system] turn left at the next', await read_brief())
+                    self.assertEqual(await read_brief(), 'corner')
                     feed.close()
                     dedicated = await asyncio.to_thread(voice.Voice, 'agent')
                     await asyncio.to_thread(dedicated.type, 'direct')
