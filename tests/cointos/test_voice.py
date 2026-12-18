@@ -201,7 +201,8 @@ class VoiceBatch(unittest.TestCase):
             output.type('speech')
             self.assertEqual(len(sent), 2)
             clock.return_value = 21
-            output.flush_if_idle()
+            self.assertEqual(len(sent), 2)
+            output.phrase_end()
             self.assertEqual(sent[-1], 'ongoing speech')
             words = [str(i) for i in range(83)]
             output.type(' '.join(words))
@@ -233,7 +234,7 @@ class VoiceBatch(unittest.TestCase):
             self.assertEqual(sent[-1], 'Then... maybe')
             self.assertEqual(updates[-1], ('live', 'agent\nThen... maybe'))
             self.assertIn('Jones', str(updates))
-            self.assertIsNone(output.deadline)
+            self.assertEqual(output.pending, [])
 
     def test_preview_waits_for_correction_except_at_hard_caps(self):
         batches = []
@@ -251,11 +252,13 @@ class VoiceBatch(unittest.TestCase):
             output.preview(['No.'], ['No.', 'stop'])
             self.assertEqual(batches, [])
             clock.return_value = 15
-            self.assertEqual(output.flush_if_idle(), ['No.'])
+            output.preview(['No.', 'stop'], ['No.', 'stop', 'here'])
+            self.assertEqual(batches, [])
+            self.assertEqual(output.pending, ['No.', 'stop'])
             words = [str(i) for i in range(43)]
             self.assertEqual(output.preview(words, words), words[:40])
             self.assertEqual(output.pending, words[40:])
-            self.assertEqual(batches, ['No.', ' '.join(words[:40])])
+            self.assertEqual(batches, [' '.join(words[:40])])
 
 
 def test_mic_envelope_tracks_speech_without_changing_with_packet_size():

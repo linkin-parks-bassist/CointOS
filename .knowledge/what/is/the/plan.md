@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-18T12:10:44+00:00"
+revised_at: "2026-12-18T15:02:54+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Measure hotkey-to-cue latency and verify first-syllable capture and cue audibility after speaker suspension. Assess grouping short sentences from a single correction pass. Check name spacing, centered expansion and immediate disappearance on stop. Check whether the HP receiver exposes any independent evidence of continued physical hold after its reported release. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
+Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Measure hotkey-to-cue latency and verify first-syllable capture and cue audibility after speaker suspension. Check continuous speech across detector boundaries and assess grouping short sentences from a single correction pass. Check name spacing, centered expansion and immediate disappearance on stop. Check whether the HP receiver exposes any independent evidence of continued physical hold after its reported release. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 

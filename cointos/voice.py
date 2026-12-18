@@ -92,7 +92,6 @@ def voice_stream(target, external):
 class Voice:
     PAUSE_SECONDS = 5.0
     MAX_WORDS = 40
-    MAX_BATCH_SECONDS = 15.0
 
     def __init__(self, target):
         self.endpoint = _events_endpoint()
@@ -114,7 +113,6 @@ class Voice:
         self._displayed = None
         self.recording = secrets.token_hex(12)
         self.pending = []
-        self.deadline = None
         # A stable channel per recipient lets the final batch drain after keyup.
         # Deleting a subscription cancels its pending deliveries.
         self.stream = voice_stream(target, external)
@@ -164,15 +162,13 @@ class Voice:
         self._displayed = None
 
     def preview(self, stable, draft):
-        # Provisional punctuation does not publish. Only the hard caps can
+        # Provisional punctuation does not publish. Only the word cap can
         # commit a partial before the final decoder revises it.
         self.pending = list(stable)
         sent = []
         while len(self.pending) >= self.MAX_WORDS:
             sent.extend(self.pending[:self.MAX_WORDS])
             self.flush(self.MAX_WORDS)
-        if self.pending and self.deadline is None:
-            self.deadline = time.monotonic() + self.MAX_BATCH_SECONDS
         self.progress(' '.join(draft[len(sent):]))
         return sent
 
@@ -180,26 +176,15 @@ class Voice:
         words = chunk.split()
         if not words:
             return
-        self.flush_if_idle()
         for word in words:
             self.pending.append(word)
             if self.sentence_end(word) or len(self.pending) >= self.MAX_WORDS:
                 self.flush()
-        if self.pending and self.deadline is None:
-            self.deadline = time.monotonic() + self.MAX_BATCH_SECONDS
         if self.pending:
             self.progress()
 
     def phrase_end(self):
         self.flush()
-
-    def flush_if_idle(self):
-        if self.deadline is not None and time.monotonic() >= self.deadline:
-            sent = self.pending.copy()
-            self.flush()
-            self.deadline = None
-            return sent
-        return []
 
     def flush(self, count=None):
         if not self.pending:
@@ -211,7 +196,6 @@ class Voice:
             try:
                 self.api('events', event)
                 del self.pending[:count]
-                self.deadline = None
                 self.progress(chunk)
                 return
             except OSError:

@@ -121,21 +121,7 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -319,7 +352,12 @@
-         try:
-             while True:
-                 try:
--                    item = self.q.get(timeout=PARTIAL_EVERY)
-+                    timeout = PARTIAL_EVERY
-+                    if self.source.startswith("voice"):
-+                        committed.extend(self.kb.flush_if_idle())
-+                        if self.kb.deadline is not None:
-+                            timeout = min(timeout, max(0, self.kb.deadline - time.monotonic()))
-+                    item = self.q.get(timeout=timeout)
-                 except queue.Empty:
-                     item = "partial"
-                 if item == "partial":
-@@ -341,7 +379,7 @@
+@@ -341,7 +374,7 @@
                          cur_start, committed, prev = start, [], []
                      hyp = strip_fillers(clean(self.engine.transcribe(self._samples(start - PAD, self.total)))
                                          .split())
@@ -144,7 +130,7 @@
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
                      stable = 0
-@@ -349,6 +387,11 @@
+@@ -349,6 +382,11 @@
                          if norm(a) != norm(b):
                              break
                          stable += 1
@@ -156,7 +142,7 @@
                      if stable > len(committed):
                          self._emit(hyp[len(committed):stable], not committed)
                          committed = hyp[:stable]
-@@ -356,12 +399,20 @@
+@@ -356,12 +394,19 @@
                      continue
                  if item is None:
                      break
@@ -171,7 +157,6 @@
                  cut = align_cut(committed, final) if committed else 0
 +                if self.source.startswith("voice"):
 +                    self.kb.pending.clear()
-+                    self.kb.deadline = None
 +                    self.kb.type(" ".join(final[cut:]))
 +                    self.kb.phrase_end()
 +                    committed, prev, cur_start = [], [], None
@@ -179,7 +164,7 @@
                  action = command_of(raw_final)
                  if not action and ends_with_scratch(raw_final) and not self.discard:
                      print(f"{time.strftime('%T')} voice command: scratch (end of phrase)", flush=True)
-@@ -386,8 +437,9 @@
+@@ -386,8 +431,9 @@
                       "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
                       "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
@@ -191,7 +176,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,12 +453,18 @@
+@@ -401,12 +447,18 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -210,7 +195,7 @@
          if enter:
              self.enter = True
          self.stop_evt.set()
-@@ -429,6 +487,47 @@
+@@ -429,6 +481,47 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -258,7 +243,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +577,8 @@
+@@ -478,6 +571,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}
