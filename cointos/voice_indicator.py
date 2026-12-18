@@ -30,9 +30,13 @@ class Envelope:
     def __init__(self):
         self.value = 0.0
 
-    def step(self, rms, seconds):
+    @staticmethod
+    def amplitude(rms):
         db = 20 * math.log10(max(1e-6, rms))
-        target = min(1.0, max(0.0, (db + 55) / 43))
+        return min(1.0, max(0.0, (db + 55) / 43))
+
+    def step(self, rms, seconds):
+        target = self.amplitude(rms)
         tau = 0.003 if target > self.value else 0.085
         self.value += (target - self.value) * -math.expm1(-seconds / tau)
         return round(100 * self.value)

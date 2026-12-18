@@ -1,6 +1,7 @@
 """Dictation output for a single, pinned CointOS subscription."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import secrets
 import subprocess
@@ -202,3 +203,38 @@ class Voice:
                 if attempt == 2:
                     raise
                 time.sleep(.1)
+
+
+class VoicePause:
+    """Measure quiet in captured samples, using Parakeet token times for calibration."""
+
+    def __init__(self, rate, envelope):
+        self.rate = rate
+        self.envelope = envelope
+        self.threshold = .04
+        self.quiet = 0
+
+    def calibrate(self, samples, result):
+        import statistics
+
+        levels = []
+        radius = int(.08 * self.rate)
+        for token, seconds in zip(result.tokens, result.timestamps):
+            if not any(c.isalnum() for c in token):
+                continue
+            center = round(seconds * self.rate)
+            window = samples[max(0, center - radius):center + radius]
+            if len(window):
+                level = self.envelope.amplitude(math.sqrt(float(window.dot(window)) / len(window)))
+                if level > .04:
+                    levels.append(level)
+        if levels:
+            # The meter spans 43 dB. Leave room for softer syllables.
+            self.threshold = max(.04, statistics.median(levels) - 18 / 43)
+
+    def update(self, count):
+        if self.envelope.value >= self.threshold:
+            self.quiet = 0
+        else:
+            self.quiet += count
+        return self.quiet >= Voice.PAUSE_SECONDS * self.rate

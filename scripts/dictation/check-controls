@@ -124,3 +124,39 @@ with patch('subprocess.Popen') as recorder, patch('threading.Thread.start'), \
     attack, release = [call.args[0] for call in meter.call_args_list]
     assert 0 < release < attack <= 100
 print('Held voice follows PCM levels beyond ten minutes')
+
+# Decoder rollover alone must never publish an unfinished phrase.
+engine = Mock()
+engine.transcribe.side_effect = ['we were', 'still speaking.']
+with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.voice._events_endpoint'):
+    output = Voice('agent')
+with patch('subprocess.Popen'), patch('threading.Thread.start'):
+    session = Session(engine, output, False, 'voice-toggle')
+engine.vad.assert_not_called()
+output.api = Mock()
+for _ in range(31):
+    session._voice_audio(np.full(rate, .1, dtype=np.float32))
+assert session.q.qsize() == 1
+session._voice_segment()
+session.q.put(None)
+session._worker()
+output.api.assert_called_once()
+assert output.api.call_args.args[1]['payload']['text'] == 'we were still speaking.'
+print('Continuous speech crosses the decoder window without a forced event')
+
+from types import SimpleNamespace
+from cointos.voice import VoicePause
+from cointos.voice_indicator import Envelope
+envelope = Envelope()
+pause = VoicePause(1000, envelope)
+audio = np.array([.001] * 500 + [.1] * 500)
+pause.calibrate(audio, SimpleNamespace(tokens=['.', ' word'], timestamps=[.2, .7]))
+assert envelope.amplitude(.01) < pause.threshold < envelope.amplitude(.02)
+envelope.value = envelope.amplitude(.01)
+assert not pause.update(4999)
+envelope.value = envelope.amplitude(.02)
+assert not pause.update(1)
+envelope.value = 0
+assert not pause.update(4999)
+assert pause.update(1)
+print('Timed word calibration and five seconds of quiet passed')

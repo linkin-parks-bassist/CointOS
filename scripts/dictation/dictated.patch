@@ -1,6 +1,28 @@
 --- dictated
 +++ dictated
-@@ -168,10 +168,20 @@
+@@ -1,5 +1,5 @@
+ #!/home/david/.local/share/dictate/venv/bin/python
+-"""Live dictation daemon: keeps Parakeet-TDT 0.6B (CPU, sherpa-onnx) + Silero VAD loaded.
++"""Live dictation daemon: keeps Parakeet-TDT 0.6B (CPU, sherpa-onnx) loaded.
+
+ While a session is active it records the PipeWire default source and streams text into the focused
+ window: the in-progress phrase is re-decoded every ~0.3 s and words are typed once two consecutive
+@@ -134,11 +134,13 @@
+         self.transcribe(np.zeros(RATE, dtype=np.float32))
+         print(f"dictated: Parakeet loaded in {time.time() - t:.1f}s ({THREADS} threads)", flush=True)
+
+-    def transcribe(self, samples):
++    def transcribe(self, samples, calibrate=None):
+         with self.lock:
+             s = self.rec.create_stream()
+             s.accept_waveform(RATE, samples)
+             self.rec.decode_stream(s)
++            if calibrate is not None:
++                calibrate(samples, s.result)
+             return s.result.text
+
+     @staticmethod
+@@ -168,10 +170,20 @@
          return " ".join(t.strip() for t in out if t.strip())
 
 
@@ -22,7 +44,7 @@
          self.engine, self.kb, self.enter, self.source = engine, kb, enter, source
          self.auto_send = auto_send               # press Enter after AUTO_SEND s of silence
          self.phrases = []                        # exact text typed per finished phrase (for "scratch that")
-@@ -180,6 +190,7 @@
+@@ -180,6 +192,7 @@
          self.discard = False                     # set when the user pressed Enter: type nothing more
          self.dropped = []
          self.buf = np.zeros(RATE * 30, dtype=np.float32)
@@ -30,7 +52,7 @@
          self.total = 0
          self.buf_lock = threading.Lock()
          self.q = queue.Queue()            # finished segments (start, end) or None at end
-@@ -191,30 +202,42 @@
+@@ -191,41 +204,91 @@
          self.stop_evt = threading.Event()
          self.done = threading.Event()
          self.t0 = time.time()
@@ -42,8 +64,11 @@
 +        self.proc = proc if proc is not None else recorder(source)
 +        if source.startswith("voice"):
 +            from cointos.voice_indicator import Envelope, meter
++            from cointos.voice import VoicePause
 +            self.envelope, self.meter = Envelope(), meter
-+        self.vad = engine.vad(kb.PAUSE_SECONDS) if source.startswith("voice") else engine.vad()
++            self.pause = VoicePause(RATE, self.envelope)
++        else:
++            self.vad = engine.vad()
          threading.Thread(target=self._capture, daemon=True).start()
          threading.Thread(target=self._worker, daemon=True).start()
 
@@ -53,7 +78,7 @@
 -            if self.total + len(f) > len(self.buf):
 -                self.buf = np.concatenate([self.buf, np.zeros(max(len(self.buf), len(f)), dtype=np.float32)])
 -            self.buf[self.total:self.total + len(f)] = f
-+            # Retain enough audio for the 25 s VAD segment and padding.
++            # Retain the active decoder window when compacting.
 +            pos = self.total - self.offset
 +            if pos + len(f) > len(self.buf):
 +                if self.source.startswith("voice"):
@@ -76,14 +101,42 @@
              seg = self.vad.front
 -            self.q.put((seg.start, seg.start + len(seg.samples)))
 +            end = seg.start + len(seg.samples)
-+            if self.source.startswith("voice"):
-+                self.q.put((seg.start, end, self._samples(seg.start - PAD, end + PAD)))
-+            else:
-+                self.q.put((seg.start, end))
++            self.q.put((seg.start, end))
              self.vad.pop()
              self.speech_start = None
 
-@@ -222,10 +245,18 @@
++    def _voice_segment(self, continuing=False):
++        start = self.speech_start
++        if start is None:
++            return
++        self.speech_start = None
++        end = self.total
++        audio = self._samples(start, end)
++        if continuing:
++            # Prefer a trough between words when rotating the decoder window.
++            block = RATE // 25
++            tail = audio[-2 * RATE:].reshape(-1, block)
++            trough = int(np.argmin(np.mean(tail * tail, axis=1)))
++            end -= 2 * RATE - trough * block - block // 2
++            audio = audio[:end - start]
++        self.q.put((start, end, audio, continuing))
++        if continuing:
++            self.speech_start = end
++
++    def _voice_audio(self, samples):
++        self._append(samples)
++        rms = float(np.linalg.norm(samples)) / len(samples)**.5
++        self.meter(self.envelope.step(rms, len(samples) / RATE))
++        quiet = self.pause.update(len(samples))
++        if self.speech_start is None and not self.pause.quiet:
++            self.speech_start = max(0, self.total - len(samples) - LEAD)
++        if quiet:
++            self._voice_segment()
++        elif self.speech_start is not None and self.total - self.speech_start >= 28 * RATE:
++            # Bound decoder memory without creating an event boundary.
++            self._voice_segment(continuing=True)
++
+     def _capture(self):
          pending = b""
          frame = WINDOW * 2
          try:
@@ -94,17 +147,30 @@
                  if not chunk:
                      break
 +                if self.source.startswith("voice"):
-+                    if len(pending) % 2:
-+                        chunk = pending[-1:] + chunk
-+                        pending = pending[:-1]
-+                    samples = np.frombuffer(chunk, dtype=np.int16, count=len(chunk)//2)
-+                    if len(samples):
-+                        rms = float(np.linalg.norm(samples.astype(np.float32))) / (32768 * len(samples)**0.5)
-+                        self.meter(self.envelope.step(rms, len(samples) / RATE))
++                    chunk = pending + chunk
++                    n = len(chunk) // 2
++                    pending = chunk[2*n:]
++                    if n:
++                        self._voice_audio(np.frombuffer(chunk, dtype=np.int16, count=n).astype(np.float32) / 32768)
++                    continue
                  pending += chunk
                  n = (len(pending) // frame) * frame
                  if not n:
-@@ -271,12 +302,14 @@
+@@ -254,8 +317,11 @@
+             if self.proc.returncode not in (0, None, -2, 130) and not self.total:
+                 err = self.proc.stderr.read().decode(errors="replace").strip()
+                 notify(f"Recording failed: {err[:200] or self.proc.returncode}", urgent=True)
+-            self.vad.flush()
+-            self._drain_vad()
++            if self.source.startswith("voice"):
++                self._voice_segment()
++            else:
++                self.vad.flush()
++                self._drain_vad()
+             self.q.put(None)
+
+     # ------------------------------------------------------------------ text
+@@ -271,12 +337,14 @@
              self.dropped.extend(words)
              return
          text = " ".join(words)
@@ -121,16 +187,34 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -341,7 +374,7 @@
+@@ -316,6 +384,7 @@
+         committed = []      # words of the current phrase already typed
+         prev = []           # previous partial hypothesis (words)
+         cur_start = None
++        carry = []
+         try:
+             while True:
+                 try:
+@@ -339,9 +408,15 @@
+                         continue
+                     if start != cur_start:
                          cur_start, committed, prev = start, [], []
-                     hyp = strip_fillers(clean(self.engine.transcribe(self._samples(start - PAD, self.total)))
-                                         .split())
+-                    hyp = strip_fillers(clean(self.engine.transcribe(self._samples(start - PAD, self.total)))
+-                                        .split())
 -                    if not committed and could_be_command(hyp):
++                    if self.source.startswith("voice"):
++                        audio = self._samples(start, self.total)
++                        if start != self.speech_start:
++                            continue
++                        text = self.engine.transcribe(audio, self.pause.calibrate)
++                    else:
++                        text = self.engine.transcribe(self._samples(start - PAD, self.total))
++                    hyp = carry + strip_fillers(clean(text).split())
 +                    if not self.source.startswith("voice") and not committed and could_be_command(hyp):
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
                      stable = 0
-@@ -349,6 +382,11 @@
+@@ -349,6 +424,11 @@
                          if norm(a) != norm(b):
                              break
                          stable += 1
@@ -142,7 +226,7 @@
                      if stable > len(committed):
                          self._emit(hyp[len(committed):stable], not committed)
                          committed = hyp[:stable]
-@@ -356,12 +394,19 @@
+@@ -356,12 +436,25 @@
                      continue
                  if item is None:
                      break
@@ -150,21 +234,28 @@
 +                s, e = item[:2]
                  t = time.time()
 -                raw_final = clean(self.engine.transcribe(self._samples(s - PAD, e + PAD))).split()
-+                samples = item[2] if len(item) == 3 else self._samples(s - PAD, e + PAD)
+-                final = strip_fillers(raw_final)
++                samples = item[2] if len(item) >= 3 else self._samples(s - PAD, e + PAD)
 +                raw_final = clean(self.engine.transcribe(samples)).split()
-                 final = strip_fillers(raw_final)
++                final = carry + strip_fillers(raw_final)
                  # Skip what partials already typed; align because the final pass may re-tokenize.
                  cut = align_cut(committed, final) if committed else 0
 +                if self.source.startswith("voice"):
 +                    self.kb.pending.clear()
-+                    self.kb.type(" ".join(final[cut:]))
-+                    self.kb.phrase_end()
++                    carry = final[cut:]
++                    if len(item) == 4 and item[3]:
++                        self.kb.preview(carry, carry)
++                        carry = self.kb.pending.copy()
++                    else:
++                        self.kb.type(" ".join(carry))
++                        self.kb.phrase_end()
++                        carry = []
 +                    committed, prev, cur_start = [], [], None
 +                    continue
                  action = command_of(raw_final)
                  if not action and ends_with_scratch(raw_final) and not self.discard:
                      print(f"{time.strftime('%T')} voice command: scratch (end of phrase)", flush=True)
-@@ -386,8 +431,9 @@
+@@ -386,8 +479,9 @@
                       "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
                       "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
@@ -176,7 +267,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,12 +447,18 @@
+@@ -401,12 +495,18 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -195,7 +286,7 @@
          if enter:
              self.enter = True
          self.stop_evt.set()
-@@ -429,6 +481,47 @@
+@@ -429,6 +529,47 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -243,7 +334,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +571,8 @@
+@@ -478,6 +619,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}
