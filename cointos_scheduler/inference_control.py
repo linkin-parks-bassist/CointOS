@@ -261,6 +261,7 @@ def snapshot(service):
         if b['mode']!='step':continue
         w=b.get('weights_bytes')
         weights[name]=w
+        info={}
         is_resident=b.get('weights_resident') is True or _control_socket._WEIGHTS_RESIDENT.get(name) is True
         if not is_resident and name not in _control_socket._WEIGHTS_RESIDENT and b.get('url'):
             try:
@@ -268,15 +269,16 @@ def snapshot(service):
                 is_resident=bool(info.get('weights_resident') is True)
                 _control_socket._WEIGHTS_RESIDENT[name]=is_resident
             except Exception:
-                pass
-        resident_models[name]=is_resident
-        if not is_resident:
-            unloaded_weights[name]=w
+                info={}
+        reserved_weight=_control_socket.reserved_weight_bytes(b,{**info,'weights_resident':is_resident})
+        resident_models[name]=reserved_weight == 0
+        if reserved_weight:
+            unloaded_weights[name]=reserved_weight
     reserved=max((b.get('reserve_bytes',0) for b in service['config']['backends'].values() if b['location']=='local'),default=0)
     available=None
     try:
-        available=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
-    except (OSError,ValueError,StopIteration):pass
+        available=_control_socket.available_bytes()
+    except (OSError,ValueError,RuntimeError):pass
     perf_state=service.get('native_performance',{})
     tracker_snap=service['perf_tracker'].snapshot() if 'perf_tracker' in service else {}
     admission_pools={pool_name:pool.status() for pool_name,pool in service.get('admission_pools',{}).items()}
@@ -300,5 +302,5 @@ def snapshot(service):
             'models':[{'id':name,'weights_bytes':weights.get(name),'memory_bytes':None,
                        'weights_reclaimable':(False if resident_models.get(name) else True) if b['mode']=='step' else None,
                        'source':'native' if b['mode']=='step' else 'configured'} for name,b in local_backends.items()],
-            'accounting':'OS MemAvailable minus unloaded model weights and host reserve; resident weights are already reflected in MemAvailable.'},
+            'accounting':'OS MemAvailable minus model weights still counted as reclaimable and host reserve; resident or locked weights are already reflected in MemAvailable.'},
         'requests':jobs}

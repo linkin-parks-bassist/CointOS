@@ -1,9 +1,23 @@
 import tempfile
 import unittest
 from unittest import mock
-from cointos_scheduler import service,inference_control
+from cointos_scheduler import control_socket as control, service, inference_control
 
 class Controls(unittest.TestCase):
+    def test_snapshot_headroom_does_not_double_count_locked_weights(self):
+        gib = 1024 ** 3
+        backend = {'mode': 'step', 'location': 'local', 'model': 'fixture',
+                   'adapter': 'cointos_scheduler.control_socket', 'url': 'http://engine',
+                   'weights_bytes': 66 * gib, 'reserve_bytes': 12 * gib}
+        svc = {'config': {'backends': {'local': backend}, 'slice_seconds': 5}, 'pools': {}}
+        with mock.patch.object(control, 'call', return_value={'identity': 'fixture'}), \
+             mock.patch.object(control, 'available_bytes', return_value=20 * gib), \
+             mock.patch.object(control, 'locked_bytes', return_value=66 * gib), \
+             mock.patch.dict(control._WEIGHTS_RESIDENT, {}, clear=True):
+            snap = inference_control.snapshot(svc)
+        self.assertEqual(snap['memory']['headroom_bytes'], 20 * gib - 12 * gib)
+        self.assertFalse(snap['memory']['models'][0]['weights_reclaimable'])
+
     def test_snapshot_reports_last_request_mode_usage(self):
         svc={'config':{'backends':{},'slice_seconds':5},'pools':{},
              'instance_usage':{'generated':{'prompt_tokens':90000,'completion_tokens':100,

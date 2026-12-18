@@ -355,8 +355,8 @@ def step(config, ident, body, state, *, on_chunk=None):
     existing = None
     if type(need) is int and need > 0:
         existing = call(config, 'residents').get('owners', [])
-        unloaded_weights=0 if info.get('weights_resident') is True else config.get('weights_bytes',0)
-        room=available_bytes()-unloaded_weights-config.get('reserve_bytes',0)
+        reserved_weights=reserved_weight_bytes(config,info)
+        room=available_bytes()-reserved_weights-config.get('reserve_bytes',0)
         if owner(config, ident) not in existing and room < need:
             return {'state': state, 'done': False, 'chunks': [], 'blocked': 'waiting for physical resident memory'}
     if state is None:
@@ -746,11 +746,39 @@ def unspill(config, name):
     disk.unlink()
 
 
-def available_bytes():
+def meminfo_bytes(field):
+    prefix = field + ':'
     for line in Path('/proc/meminfo').read_text().splitlines():
-        if line.startswith('MemAvailable:'):
+        if line.startswith(prefix):
             return int(line.split()[1]) * 1024
-    raise RuntimeError('physical memory availability is unknown')
+    return None
+
+
+def available_bytes():
+    value = meminfo_bytes('MemAvailable')
+    if value is None:
+        raise RuntimeError('physical memory availability is unknown')
+    return value
+
+
+def locked_bytes():
+    try:
+        return meminfo_bytes('Mlocked') or 0
+    except (OSError, ValueError):
+        return 0
+
+
+def reserved_weight_bytes(config, info=None):
+    """Weight bytes not already excluded from OS MemAvailable.
+
+    MemAvailable still counts reclaimable weights, so reserve those. Once the
+    host mlock pin makes them unevictable, MemAvailable already omits them and
+    subtracting the configured size again would double-count locked RAM.
+    """
+    if (info or {}).get('weights_resident') is True:
+        return 0
+    weights = config.get('weights_bytes', 0) or 0
+    return max(0, weights - locked_bytes())
 
 
 def retire(config, ident):

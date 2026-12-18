@@ -4,10 +4,57 @@ import socketserver
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from cointos_scheduler import control_socket as control
 
 
 class NativeControl(unittest.TestCase):
+    def test_reserved_weight_bytes_accounts_for_host_locked_weights(self):
+        gib = 1024 ** 3
+        config = {'weights_bytes': 66 * gib}
+        with patch.object(control, 'locked_bytes', return_value=65 * gib):
+            self.assertEqual(control.reserved_weight_bytes(config, {}), gib)
+            self.assertEqual(control.reserved_weight_bytes(config, {'weights_resident': True}), 0)
+        with patch.object(control, 'locked_bytes', return_value=0):
+            self.assertEqual(control.reserved_weight_bytes(config, {}), 66 * gib)
+
+    def test_locked_weights_do_not_block_cold_resident_admission(self):
+        gib = 1024 ** 3
+        config = {'namespace': 'fixture', 'model': 'fixture', 'weights_bytes': 66 * gib,
+                  'reserve_bytes': 12 * gib, 'chunk_tokens': 16}
+        info = {'resident_switch': True, 'identity': 'fixture',
+                'resident_state_bytes': 58 * 1024 ** 2}
+        body = {'messages': [{'role': 'user', 'content': 'fixture'}], 'stream': False}
+
+        def call(_config, op, **_kwargs):
+            if op == 'info':
+                return info
+            if op == 'residents':
+                return {'owners': []}
+            raise RuntimeError('entered native work')
+
+        with patch.object(control, 'available_bytes', return_value=20 * gib), \
+             patch.object(control, 'locked_bytes', return_value=65 * gib), \
+             patch.object(control, 'call', side_effect=call):
+            with self.assertRaisesRegex(RuntimeError, 'entered native work'):
+                control.step(config, 'cold', body, None)
+
+        called = []
+        def reclaimable_call(_config, op, **_kwargs):
+            called.append(op)
+            if op == 'info':
+                return info
+            if op == 'residents':
+                return {'owners': []}
+            raise AssertionError(op)
+
+        with patch.object(control, 'available_bytes', return_value=20 * gib), \
+             patch.object(control, 'locked_bytes', return_value=0), \
+             patch.object(control, 'call', side_effect=reclaimable_call):
+            result = control.step(config, 'cold', body, None)
+        self.assertEqual(result['blocked'], 'waiting for physical resident memory')
+        self.assertEqual(called, ['info', 'residents'])
+
     def test_actual_control_wire_steps_residents_shared_prefix_and_snapshot_spill(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
