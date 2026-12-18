@@ -69,7 +69,8 @@ class TerminalLookup(unittest.TestCase):
         from cointos import voice_focus
         frame = Mock()
         frame.get_name.side_effect = ['busy', 'voice-marker']
-        with patch.object(voice_focus, 'foreground_tty', return_value='/dev/pts/6'), \
+        with patch('os.listdir', return_value=[]), \
+             patch.object(voice_focus, 'foreground_tty', return_value='/dev/pts/6'), \
              patch.object(voice_focus.secrets, 'token_hex', return_value='marker'), \
              patch.object(voice_focus.time, 'monotonic', side_effect=[0, 0, .01, .2, .2, .21]), \
              patch.object(voice_focus.time, 'sleep'), patch('os.open', return_value=5), \
@@ -117,6 +118,34 @@ class CodexVoice(unittest.IsolatedAsyncioTestCase):
         control.rpc.side_effect = [{'data': [thread]}, {'thread':{'cwd':'/fixture'}}]
         self.assertEqual(await resolve(control, thread[:-6]), (thread, '/fixture'))
         control.rpc.assert_called_with('thread/read', {'threadId':thread, 'includeTurns':False})
+
+    async def test_old_codex_title_matches_only_one_exact_loaded_name(self):
+        from unittest.mock import AsyncMock
+        from cointos.voice_focus import thread_prefix
+        from cointos.voice_codex import resolve
+        prefix = thread_prefix('⠋ Inspect events | project')
+        self.assertEqual(prefix, thread_prefix('Inspect events | project'))
+        self.assertNotIn('Inspect', prefix)
+        self.assertFalse(thread_prefix('Inspect... | project'))
+        control = AsyncMock()
+        page = {'data': ['one', 'two']}
+        hit = {'thread': {'name': 'Inspect events', 'cwd': '/fixture'}}
+        other = {'thread': {'name': 'Inspect', 'cwd': '/fixture'}}
+        control.rpc.side_effect = [page, other, hit]
+        self.assertEqual((await resolve(control, prefix))[1], '/fixture')
+        for row in (hit, other):
+            control.rpc.side_effect = [page, row, row]
+            with self.assertRaises(ValueError):
+                await resolve(control, prefix)
+
+    def test_codex_name_cannot_override_thread_field(self):
+        from cointos import voice_focus
+        prefix = '01900000-1111-7000'
+        other = '02900000-2222-7000-8000-000000000001'
+        self.assertEqual(voice_focus.thread_prefix(f'⠋ {prefix}… | review {other}'), prefix)
+        with patch('os.listdir', return_value=['123']), patch('os.readlink', return_value='/bin/codex'):
+            rows = list(voice_focus.terminal_rows([(50, 'codex_old', True)], ''))
+        self.assertEqual(rows, [(123, 'codex:123:', True)])
 
     def test_title_binds_terminal_before_first_mcp_call(self):
         from cointos import voice_focus

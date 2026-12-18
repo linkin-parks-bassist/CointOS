@@ -1,4 +1,5 @@
 """Resolve one GNOME Terminal at keydown. Run with system Python for GI."""
+import hashlib
 import json
 import os
 import re
@@ -27,18 +28,29 @@ def foreground_tty(pid, *, server=True):
 
 
 # Codex may elide the last part of the UUID in the terminal title.
-THREAD = re.compile(r'\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{1,12}(?=\.\.\.|…|\b)', re.I)
+THREAD = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}(?:-[0-9a-f]{4}){0,2}(?:-[0-9a-f]{1,12})?(?:\.\.\.|…)?', re.I)
+
+
+def thread_prefix(title):
+    # Older running TUIs have "activity name | project" without thread-id.
+    # Keep the window title out of argv and diagnostics.
+    first, sep, rest = title.partition(' | ')
+    if first == 'Working' and THREAD.fullmatch(rest.partition(' | ')[0]):
+        first = rest.partition(' | ')[0]
+    field = re.sub(r'^[\u2800-\u28ff]\s*', '', first.strip())
+    if THREAD.fullmatch(field):
+        return field.lower().rstrip('.…')
+    if field and sep and not field.endswith(('...', '…')):
+        return 'name-' + hashlib.sha256(field.encode()).hexdigest()
+    return ''
 
 
 def terminal_rows(rows, initial_title):
-    ids = set(THREAD.findall(initial_title.lower()))
+    prefix = thread_prefix(initial_title)
     for pid, target, external in rows:
-        if not (ids and external and target.startswith('codex_')):
+        if not (external and target.startswith('codex_')):
             yield pid, target, external
-    if len(ids) != 1:
-        return
-    # A shared app-server PID cannot identify the focused Codex TUI.
-    prefix = ids.pop()
+    # Verify the foreground TUI even if its title hasn't populated yet.
     for entry in os.listdir('/proc'):
         if entry.isdigit():
             try:
@@ -83,7 +95,10 @@ def resolve(rows, window, initial_title=None):
                 if marker in title:
                     if len(targets) != 1:
                         raise ValueError('Multiple sessions share this terminal')
-                    return next(iter(targets))
+                    target, external = next(iter(targets))
+                    if external and target.startswith('codex:') and target.endswith(':'):
+                        raise ValueError('Focused Codex terminal has no readable thread ID or full name')
+                    return target, external
             if time.monotonic() >= retry:
                 # A TUI spinner can overwrite the probe before GNOME sees it.
                 for fd, (marker, _) in zip(handles, markers.values()):
