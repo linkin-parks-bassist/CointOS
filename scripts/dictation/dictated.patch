@@ -149,7 +149,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,9 +435,13 @@
+@@ -401,12 +435,18 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -163,7 +163,12 @@
              self.done.set()
 
      def stop(self, enter=None):
-@@ -429,6 +467,36 @@
++        if self.source.startswith("voice") and self.kb.indicator:
++            self.kb.indicator("off", "")
+         if enter:
+             self.enter = True
+         self.stop_evt.set()
+@@ -429,6 +469,36 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -200,7 +205,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +546,8 @@
+@@ -478,6 +548,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}

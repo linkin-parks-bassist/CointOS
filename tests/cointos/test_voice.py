@@ -32,6 +32,8 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                 with patch.object(voice, '_events_endpoint', return_value=endpoint), \
                      patch.object(voice, 'focused', return_value=('codex_first', True)) as focus:
                     output = await asyncio.to_thread(voice.Voice, 'focused')
+                    sessions = await api('external_sessions')
+                    self.assertEqual(output.label, next(row['name'] for row in sessions if row['id'] == 'codex_first'))
                     focus.return_value = ('codex_second', True)
                     for text in ('turn', ' left at the next'):
                         await asyncio.to_thread(output.type, text)
@@ -221,15 +223,15 @@ class VoiceBatch(unittest.TestCase):
             updates = []
             output.indicator = lambda state, label: updates.append((state, label))
             output.progress()
-            self.assertEqual(updates[-1], ('live', 'Listening · agent · 0 sent'))
+            self.assertEqual(updates[-1], ('live', 'agent'))
             output.type('Ask Dr. Jones, about version 3.1')
-            self.assertIn('6 pending', updates[-1][1])
+            self.assertEqual(updates[-1], ('live', 'agent'))
             self.assertEqual(sent, [])
             output.type('today. “Really?” Yes! Then... maybe')
             self.assertEqual(sent, ['Ask Dr. Jones, about version 3.1 today.', '“Really?”', 'Yes!'])
             output.phrase_end()
             self.assertEqual(sent[-1], 'Then... maybe')
-            self.assertEqual(updates[-1], ('live', 'Listening · agent · 4 sent\nThen... maybe'))
+            self.assertEqual(updates[-1], ('live', 'agent\nThen... maybe'))
             self.assertIn('Jones', str(updates))
             self.assertIsNone(output.deadline)
 

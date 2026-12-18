@@ -104,9 +104,13 @@ class Voice:
             external = False
         self.target = target
         self.indicator = None
-        self.published = 0
-        self.label = ('Codex' if target.startswith('codex_') else
-                      'OpenCode' if target.startswith('opencode_') else target)
+        self.label = target
+        if external:
+            try:
+                self.label = next((row.get('name') for row in self.api('external_sessions')
+                                   if row['id'] == target), None) or ''
+            except (OSError, ValueError):
+                self.label = ''
         self._displayed = None
         self.recording = secrets.token_hex(12)
         self.pending = []
@@ -146,9 +150,7 @@ class Voice:
 
     def progress(self, draft=''):
         if self.indicator:
-            label = f'Listening · {self.label} · {self.published} sent'
-            if self.pending:
-                label += f' · {len(self.pending)} pending'
+            label = self.label or 'Listening'
             if draft:
                 label += '\n' + draft[-110:]
             if self._displayed != label:
@@ -158,12 +160,7 @@ class Voice:
     def finish(self):
         self.flush()
         if self.indicator:
-            if self.published:
-                tail = (self._displayed or '').partition('\n')[2]
-                self.indicator('off', f'Voice off · {self.label} · {self.published} sent' +
-                               ('\n' + tail if tail else ''))
-            else:
-                self.indicator('error', 'Voice off · No speech sent')
+            self.indicator('off', '')
         self._displayed = None
 
     def preview(self, stable, draft):
@@ -213,7 +210,6 @@ class Voice:
         for attempt in range(3):
             try:
                 self.api('events', event)
-                self.published += 1
                 del self.pending[:count]
                 self.deadline = None
                 self.progress(chunk)

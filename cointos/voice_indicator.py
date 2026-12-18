@@ -58,13 +58,17 @@ def main():
     continuation.set_no_show_all(True)
     strip.pack_start(status_label, False, False, 0)
     strip.pack_start(drafts, True, True, 0)
-    window.add(strip)
+    strip.set_halign(Gtk.Align.CENTER)
+    strip.set_valign(Gtk.Align.START)
+    canvas = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    canvas.add(strip)
+    window.add(canvas)
     css = Gtk.CssProvider()
     css.load_from_data(b"""
         window { background: transparent; }
         #voice-strip {
-            background-color: rgba(9, 52, 155, 0.74);
-            border: 1px solid rgba(172, 224, 255, 0.40);
+            background-color: rgba(4, 23, 59, 0.80);
+            border: 1px solid rgba(127, 179, 234, 0.32);
             border-radius: 18px;
             padding: 0 14px;
         }
@@ -77,18 +81,17 @@ def main():
         }
     """)
     Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    # Translate the strip as one unit around the work area midpoint.
+    # Center the strip inside a stationary transparent, click-through window.
     display = window.get_display()
     monitor = display.get_primary_monitor() or display.get_monitor(0)
     area = monitor.get_workarea()
     width = min(1200, area.width - 48)
-    status_width = min(362, width // 2)
+    status_width = min(180, width // 2)
     status_label.set_size_request(status_width, -1)
     extent = 0
     status_label.set_ellipsize(Pango.EllipsizeMode.END)
-    def center(w, rect):
-        w.move(area.x + (area.width - rect.width) // 2, area.y + area.height - 88)
-    window.connect('size-allocate', center)
+    canvas.set_size_request(width, 70)
+    window.move(area.x + (area.width - width) // 2, area.y + area.height - 88)
     timer = None
     def hide():
         nonlocal timer
@@ -103,7 +106,11 @@ def main():
         if timer:
             GLib.source_remove(timer)
             timer = None
-        color = {'error':'#ffb6a8', 'ready':'#ffe491', 'off':'#c7dfff'}.get(state,'#65d6ff')
+        if state == 'off':
+            return hide()
+        if state == 'live' and not window.get_visible():
+            return False  # Final decoding may finish after key release.
+        color = {'error':'#ffb6a8', 'ready':'#ffe491'}.get(state,'#65d6ff')
         status, _, draft = message.partition("\n")
         if state == 'error':
             status, draft = 'Voice off', status.split(' · ', 1)[-1]
@@ -128,9 +135,11 @@ def main():
         else:
             draft_label.set_text(draft)
             continuation.set_text('')
+        if not window.get_visible():
+            window.move(area.x + (area.width - width) // 2, area.y + area.height - 88)
         window.show_all()
-        if state in ('error', 'off'):
-            timer = GLib.timeout_add(4000 if state == 'error' else 1600, hide)
+        if state == 'error':
+            timer = GLib.timeout_add(4000, hide)
     def read():
         for line in sys.stdin:
             GLib.idle_add(update, *json.loads(line))
