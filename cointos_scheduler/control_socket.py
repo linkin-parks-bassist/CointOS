@@ -330,6 +330,27 @@ def _apply_sampling_fallback(sampling: dict, key: str, fallback: object) -> None
         sampling[key] = fallback
 
 
+def _close_early_thought(config, state, text, limit):
+    """Replace premature EOS with a verified close, leaving room for an answer."""
+    generated = state['generated']
+    has_end = text.endswith(chat.END_OF_TURN)
+    if len(generated) - int(has_end) + 1 >= limit:
+        return False
+    marker = state['reader'].get('think_close_marker', '</think>')
+    close = verify(call(config, 'tokenize', text=marker, allow_special=True)['tokens'])
+    if len(close) != 1 or call(config, 'text', tokens=close)['content'] != marker:
+        raise RuntimeError('cannot verify closing token for unfinished native reasoning')
+    if has_end:
+        if call(config, 'text', tokens=generated[-1:])['content'] not in chat.END_OF_TURN:
+            raise RuntimeError('cannot isolate end token after unfinished native reasoning')
+        generated.pop()
+    # The next step verifies the new prefix and prefills the closing token.
+    generated.extend(close)
+    state.pop('decoded_text', None)
+    state['recovered_thought'] = True
+    return True
+
+
 def step(config, ident, body, state, *, on_chunk=None):
     lane = config.get('lane', 0)
     info = call(config, 'info')
@@ -653,6 +674,15 @@ def step(config, ident, body, state, *, on_chunk=None):
             done = True
             loop_stopped = True
     parsed = chat.read(state['reader'], text, done)
+    if (done and result['done'] and not loop_stopped and reader.get('thinking')
+            and parsed['reasoning'] and not parsed['content'].strip() and not parsed['tool_calls']
+            and len(state['generated']) < limit):
+        if state.get('recovered_thought'):
+            raise RuntimeError('native generation ended without an answer after closing reasoning')
+        if parsed['phase'] == 'reasoning' and _close_early_thought(config, state, text, limit):
+            done = False
+            adjustments.append({'setting': 'reasoning', 'requested': 'auto', 'applied': 'close',
+                                'reason': 'native generation stopped inside reasoning before an answer'})
     allow_tools = bool(state['reader'].get('allow_tools', True))
     delta = {}
     for source, target in [('content', 'content'), ('reasoning', 'reasoning_content')]:
