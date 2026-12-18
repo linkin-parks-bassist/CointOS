@@ -33,7 +33,7 @@ class Envelope:
     def step(self, rms, seconds):
         db = 20 * math.log10(max(1e-6, rms))
         target = min(1.0, max(0.0, (db + 55) / 43))
-        tau = 0.003 if target > self.value else 0.055
+        tau = 0.003 if target > self.value else 0.085
         self.value += (target - self.value) * -math.expm1(-seconds / tau)
         return round(100 * self.value)
 
@@ -79,7 +79,7 @@ def main():
     mode = 'ready'
 
     def draw_dot(widget, cr):
-        rgb = {'ready': (1, .84, .45), 'error': (1, .54, .5)}.get(mode, (.32, 1, .62))
+        rgb = {'ready': (1, .84, .45), 'error': (1, .54, .5)}.get(mode, (.26, 1, .49))
         alpha = .15 + .85 * level if mode == 'live' else 1.0
         cr.set_source_rgba(*rgb, alpha)
         cr.arc(10, 17, 5, 0, math.tau)
