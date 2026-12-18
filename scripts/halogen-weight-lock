@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Pin Halogen's file-backed trunk weights in host RAM without restarting inference.
+"""Pin a native engine's file-backed model weights in host RAM.
 
-Halogen registers the checkpoint and draft-head mmaps with KFD as SVM ranges.
-Those pages are clean file cache unless HALOGEN_WEIGHTS_LOCK=1 mlock()s them.
-When kswapd reclaims them, KFD's MMU notifier evicts the GPU queues and
+Halogen and native Qwen4 register their checkpoint mmaps with KFD as SVM
+ranges. Those pages are clean file cache unless mlock()s them. When kswapd
+reclaims them, KFD's MMU notifier evicts the GPU queues and
 svm_range_restore_work refaults them, creating a reclaim/refault livelock.
+
+Defaults match the Halogen deployment. Native Qwen4 sets WEIGHT_LOCK_* env
+vars (comm, model directory/files, ready RSS, sparse resident locking and an
+optional byte cap).
 
 mlock() is accounted per process against RLIMIT_MEMLOCK (16 GiB for the user on
 halomit), so the payload is split into page-aligned chunks assigned to separate
-worker processes. Workers share the same page-cache folios as flash_serve and
-keep the mappings locked until stopped.
+worker processes. Workers share the same page-cache folios as the engine worker
+and keep the mappings locked until stopped.
 """
 from __future__ import annotations
 
@@ -21,25 +25,37 @@ import sys
 import time
 from pathlib import Path
 
-MODELS = Path(os.environ.get("HALOGEN_MODELS_DIR", Path.home() / ".cache/halogen-models"))
-MODEL_FILES = (
-    "qwen38-flash-next-v2.hgn",
-    "qwen38-flash-next-drafter-r2.hgn",
+ENGINE_COMM = os.environ.get("WEIGHT_LOCK_COMM", "flash_serve")
+MODELS = Path(os.environ.get(
+    "WEIGHT_LOCK_MODELS_DIR",
+    os.environ.get("HALOGEN_MODELS_DIR", Path.home() / ".cache/halogen-models"),
+))
+MODEL_FILES = tuple(
+    name.strip()
+    for name in os.environ.get(
+        "WEIGHT_LOCK_MODEL_FILES",
+        "qwen38-flash-next-v2.hgn,qwen38-flash-next-drafter-r2.hgn",
+    ).split(",")
+    if name.strip()
 )
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 DEFAULT_CHUNK_GIB = 13
-READY_RSS_GIB = 48
+READY_RSS_GIB = float(os.environ.get("WEIGHT_LOCK_READY_GIB", "64"))
+SPARSE = os.environ.get("WEIGHT_LOCK_SPARSE", "0").lower() in ("1", "true", "yes")
+MAX_LOCK_BYTES = int(float(os.environ.get("WEIGHT_LOCK_MAX_GIB", "0")) * 1024 ** 3)
+REFRESH_SECONDS = float(os.environ.get("WEIGHT_LOCK_REFRESH_SECONDS", "0"))
+MIN_TOPUP_BYTES = int(float(os.environ.get("WEIGHT_LOCK_MIN_TOPUP_MIB", "16")) * 1024 ** 2)
 
 
-def find_flash_serve_rss_kb() -> int | None:
-    """Return VmRSS (KiB) of a loaded flash_serve process, else None."""
+def find_engine_rss_kb(comm: str) -> int | None:
+    """Return the largest VmRSS (KiB) among processes with this comm."""
     best = None
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
         try:
-            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
-            if comm != "flash_serve":
+            name = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            if name != comm:
                 continue
             for line in (entry / "status").read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("VmRSS:"):
@@ -52,11 +68,16 @@ def find_flash_serve_rss_kb() -> int | None:
 
 
 def wait_for_loaded_engine() -> None:
+    last_rss = None
     while True:
-        rss = find_flash_serve_rss_kb()
+        rss = find_engine_rss_kb(ENGINE_COMM)
         if rss is not None and rss >= READY_RSS_GIB * 1024 * 1024:
-            return
-        time.sleep(2)
+            if last_rss is not None and abs(rss - last_rss) <= 64 * 1024:
+                return
+            last_rss = rss
+        else:
+            last_rss = None
+        time.sleep(1)
 
 
 def _libc():
@@ -101,6 +122,43 @@ def file_bounds(path: Path) -> tuple[int, int]:
     return first * PAGE_SIZE, (last + 1) * PAGE_SIZE
 
 
+def file_resident_spans(path: Path) -> list[tuple[Path, int, int]]:
+    """Return only currently resident page-aligned spans of a file.
+
+    Qwen4's mmap contains an untouched multi-GiB gap plus a largely resident
+    weight region. Locking only resident runs avoids faulting the gap into RAM.
+    """
+    size = path.stat().st_size
+    pages = (size + PAGE_SIZE - 1) // PAGE_SIZE
+    libc = _libc()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        addr = libc.mmap(None, size, 1, 1, fd, 0)  # PROT_READ, MAP_SHARED
+        if addr in (None, ctypes.c_void_p(-1).value):
+            raise OSError(ctypes.get_errno(), f"mmap failed: {path}")
+        try:
+            vec = (ctypes.c_ubyte * pages)()
+            if libc.mincore(ctypes.c_void_p(addr), ctypes.c_size_t(size), vec) != 0:
+                raise OSError(ctypes.get_errno(), f"mincore failed: {path}")
+            data = bytes(vec)
+        finally:
+            libc.munmap(ctypes.c_void_p(addr), size)
+    finally:
+        os.close(fd)
+    spans: list[tuple[Path, int, int]] = []
+    start = None
+    for index, value in enumerate(data):
+        if value & 1:
+            if start is None:
+                start = index
+        elif start is not None:
+            spans.append((path, start * PAGE_SIZE, index * PAGE_SIZE))
+            start = None
+    if start is not None:
+        spans.append((path, start * PAGE_SIZE, pages * PAGE_SIZE))
+    return spans
+
+
 def plan_chunks(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> list[list[tuple[Path, int, int]]]:
     chunks: list[list[tuple[Path, int, int]]] = []
     current: list[tuple[Path, int, int]] = []
@@ -123,6 +181,14 @@ def plan_chunks(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> list[li
     return chunks
 
 
+MAP_SHARED = 1
+MAP_POPULATE = 0x8000
+
+
+def _mmap_shared(libc, length: int, fd: int, offset: int):
+    return libc.mmap(None, length, 1, MAP_SHARED | MAP_POPULATE, fd, offset)
+
+
 def worker(segments: list[tuple[Path, int, int]], ready_fd: int) -> None:
     libc = _libc()
     mappings = []
@@ -130,12 +196,15 @@ def worker(segments: list[tuple[Path, int, int]], ready_fd: int) -> None:
         for path, start, end in segments:
             length = end - start
             fd = os.open(path, os.O_RDONLY)
-            addr = libc.mmap(None, length, 1, 1, fd, start)  # PROT_READ, MAP_SHARED
+            try:
+                addr = _mmap_shared(libc, length, fd, start)
+            finally:
+                os.close(fd)
             if addr in (None, ctypes.c_void_p(-1).value):
                 raise OSError(ctypes.get_errno(), f"mmap failed: {path}@{start}")
+            mappings.append((addr, length))
             if libc.mlock(ctypes.c_void_p(addr), length) != 0:
                 raise OSError(ctypes.get_errno(), f"mlock failed: {path}@{start}+{length}")
-            mappings.append((addr, length, fd))
         total = sum(end - start for _, start, end in segments)
         os.write(ready_fd, f"{os.getpid()} {total}\n".encode())
         os.close(ready_fd)
@@ -147,11 +216,124 @@ def worker(segments: list[tuple[Path, int, int]], ready_fd: int) -> None:
             pass
         os._exit(1)
     finally:
-        for addr, length, fd in mappings:
+        for addr, length in mappings:
             try:
                 libc.munmap(ctypes.c_void_p(addr), length)
-            finally:
-                os.close(fd)
+            except Exception:
+                pass
+
+
+def cap_spans(spans: list[tuple[Path, int, int]], limit: int | None) -> list[tuple[Path, int, int]]:
+    if not limit or not spans:
+        return spans
+    ordered = sorted(spans, key=lambda span: -(span[2] - span[1]))
+    capped: list[tuple[Path, int, int]] = []
+    total = 0
+    for path, start, end in ordered:
+        room = limit - total
+        if room <= 0:
+            break
+        take = min(end - start, room)
+        capped.append((path, start, start + take))
+        total += take
+    return capped
+
+
+def subtract_locked(spans: list[tuple[Path, int, int]],
+                    locked: dict[Path, list[tuple[int, int]]]) -> list[tuple[Path, int, int]]:
+    """Return the parts of spans not already covered by locked intervals."""
+    out: list[tuple[Path, int, int]] = []
+    for path, start, end in spans:
+        pos = start
+        for locked_start, locked_end in locked.get(path, ()):
+            if locked_end <= pos:
+                continue
+            if locked_start >= end:
+                break
+            if locked_start > pos:
+                out.append((path, pos, min(locked_start, end)))
+            pos = max(pos, locked_end)
+            if pos >= end:
+                break
+        if pos < end:
+            out.append((path, pos, end))
+    return out
+
+
+def add_locked(locked: dict[Path, list[tuple[int, int]]],
+               spans: list[tuple[Path, int, int]]) -> None:
+    for path, start, end in spans:
+        intervals = locked.setdefault(path, [])
+        intervals.append((start, end))
+        intervals.sort()
+        merged: list[tuple[int, int]] = []
+        for item_start, item_end in intervals:
+            if merged and item_start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], item_end))
+            else:
+                merged.append((item_start, item_end))
+        locked[path] = merged
+
+
+def collect_spans(limit: int | None = None) -> list[tuple[Path, int, int]]:
+    spans: list[tuple[Path, int, int]] = []
+    for name in MODEL_FILES:
+        path = MODELS / name
+        if SPARSE:
+            spans.extend(file_resident_spans(path))
+        else:
+            spans.append((path, *file_bounds(path)))
+    return cap_spans(spans, limit)
+
+
+def kill_children(children: list[int]) -> None:
+    for pid in children:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for pid in children:
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+
+
+def lock_spans(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> tuple[list[int], int]:
+    chunks = plan_chunks(spans, chunk_bytes)
+    r_fd, w_fd = os.pipe()
+    children: list[int] = []
+    try:
+        for segments in chunks:
+            pid = os.fork()
+            if pid == 0:
+                os.close(r_fd)
+                worker(segments, w_fd)
+                os._exit(0)
+            children.append(pid)
+        os.close(w_fd)
+        ready = b""
+        while ready.count(b"\n") < len(children):
+            data = os.read(r_fd, 4096)
+            if not data:
+                break
+            ready += data
+        os.close(r_fd)
+        if ready.count(b"\n") != len(children):
+            raise RuntimeError(f"only {ready.count(b'\\n')} of {len(children)} workers ready")
+        total = sum(int(line.split()[1]) for line in ready.splitlines())
+        return children, total
+    except BaseException:
+        try:
+            os.close(w_fd)
+        except OSError:
+            pass
+        try:
+            os.close(r_fd)
+        except OSError:
+            pass
+        kill_children(children)
+        raise
 
 
 def main() -> int:
@@ -165,56 +347,57 @@ def main() -> int:
             chunk_bytes = max(PAGE_SIZE, (limit * 85 // 100) // PAGE_SIZE * PAGE_SIZE)
     else:
         limit = resource.RLIM_INFINITY
-    print(f"halogen-weight-lock: models={MODELS} chunk={chunk_bytes / 1024**3:.2f} GiB "
-          f"memlock_limit={limit / 1024**3:.2f} GiB", flush=True)
+    print(f"weight-lock: comm={ENGINE_COMM} models={MODELS} files={list(MODEL_FILES)} "
+          f"sparse={SPARSE} chunk={chunk_bytes / 1024**3:.2f} GiB "
+          f"memlock_limit={limit / 1024**3:.2f} GiB max_gib={MAX_LOCK_BYTES / 1024**3:.1f} "
+          f"refresh={REFRESH_SECONDS:.0f}s", flush=True)
     while True:
         wait_for_loaded_engine()
+        children: list[int] = []
+        locked: dict[Path, list[tuple[int, int]]] = {}
+        locked_bytes = 0
         try:
-            spans = [(MODELS / name, *file_bounds(MODELS / name)) for name in MODEL_FILES]
-            chunks = plan_chunks(spans, chunk_bytes)
-            r_fd, w_fd = os.pipe()
-            children = []
-            for segments in chunks:
-                pid = os.fork()
-                if pid == 0:
-                    os.close(r_fd)
-                    worker(segments, w_fd)
-                    os._exit(0)
-                children.append(pid)
-            os.close(w_fd)
-            ready = b""
-            while ready.count(b"\n") < len(children):
-                data = os.read(r_fd, 4096)
-                if not data:
-                    break
-                ready += data
-            os.close(r_fd)
-            if ready.count(b"\n") != len(children):
-                raise RuntimeError(f"only {ready.count(b'\\n')} of {len(children)} workers ready")
-            total = sum(int(line.split()[1]) for line in ready.splitlines())
-            print(f"halogen-weight-lock: locked {total / 1024**3:.2f} GiB "
-                  f"across {len(children)} worker(s)", flush=True)
+            spans = collect_spans(MAX_LOCK_BYTES)
+            if not spans:
+                raise RuntimeError(f"no resident weight pages in {MODELS}")
+            children, locked_bytes = lock_spans(spans, chunk_bytes)
+            add_locked(locked, spans)
+            print(f"weight-lock: locked {locked_bytes / 1024**3:.2f} GiB "
+                  f"across {len(children)} worker(s) for {ENGINE_COMM}", flush=True)
+            next_refresh = time.monotonic() + REFRESH_SECONDS if REFRESH_SECONDS > 0 else None
         except Exception as error:
-            print(f"halogen-weight-lock: setup failed: {error}", flush=True)
+            print(f"weight-lock: setup failed: {error}", flush=True)
+            kill_children(children)
             time.sleep(5)
             continue
         try:
             while True:
-                time.sleep(5)
+                time.sleep(1)
                 if any(os.waitpid(pid, os.WNOHANG) != (0, 0) for pid in children):
                     raise RuntimeError("a lock worker exited")
+                if next_refresh is None or time.monotonic() < next_refresh:
+                    continue
+                next_refresh = time.monotonic() + REFRESH_SECONDS
+                remaining = None if not MAX_LOCK_BYTES else MAX_LOCK_BYTES - locked_bytes
+                if remaining is not None and remaining < MIN_TOPUP_BYTES:
+                    continue
+                try:
+                    new_spans = cap_spans(subtract_locked(collect_spans(None), locked), remaining)
+                    new_bytes = sum(end - start for _, start, end in new_spans)
+                    if new_bytes < MIN_TOPUP_BYTES:
+                        continue
+                    new_children, new_locked = lock_spans(new_spans, chunk_bytes)
+                    children.extend(new_children)
+                    add_locked(locked, new_spans)
+                    locked_bytes += new_locked
+                    print(f"weight-lock: topped up {new_locked / 1024**3:.2f} GiB; "
+                          f"total {locked_bytes / 1024**3:.2f} GiB across {len(children)} worker(s)",
+                          flush=True)
+                except Exception as error:
+                    print(f"weight-lock: refresh failed: {error}", flush=True)
         except Exception as error:
-            print(f"halogen-weight-lock: {error}; restarting workers", flush=True)
-            for pid in children:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            for pid in children:
-                try:
-                    os.waitpid(pid, 0)
-                except ChildProcessError:
-                    pass
+            print(f"weight-lock: {error}; restarting workers", flush=True)
+            kill_children(children)
             time.sleep(2)
 
 
