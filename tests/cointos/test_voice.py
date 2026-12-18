@@ -191,7 +191,37 @@ class VoiceBatch(unittest.TestCase):
                 output.flush_if_idle()
                 self.assertEqual(sent, ['one two three'])
                 output.type('a b c d e f g h i j k')
-                self.assertEqual(sent[1:], ['a b c d e', 'f g h i j'])
+                self.assertEqual(sent[1:], ['a b c d e'])
+                output.phrase_end()
+                self.assertEqual(sent[2:], ['f g h i j k'])
+                output.type('last words')
+                output.phrase_end()
+                self.assertEqual(len(sent), 3)
                 output.flush()
                 output.flush()
-                self.assertEqual(sent[3:], ['k'])
+                self.assertEqual(sent[3:], ['last words'])
+
+    def test_continuous_speech_rate_pause_and_cap(self):
+        for rate in (2, 4, 7):
+            sent = []
+            def api(path, body=None):
+                if path == 'identities':
+                    return [{'id':'agent'}]
+                if path == 'events':
+                    sent.append(body['payload']['text'].split())
+
+            with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'), \
+                    patch.object(voice.time, 'monotonic') as clock:
+                output = voice.Voice('agent')
+                for i in range(65):
+                    clock.return_value = i / rate
+                    output.type(str(i))
+                self.assertEqual([len(chunk) for chunk in sent[:2]], [5, min(rate * 4, 20)])
+                output.flush()
+                self.assertEqual(sum(sent, []), list(map(str, range(65))))
+                clock.return_value += 5
+                output.type('a b c d e')
+                self.assertEqual(sent[-1], list('abcde'))
+                output.type(' '.join(['word'] * 46))
+                output.phrase_end()
+                self.assertEqual([len(chunk) for chunk in sent[-3:]], [20, 20, 6])

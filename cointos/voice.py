@@ -90,7 +90,9 @@ def voice_stream(target, external):
 
 
 class Voice:
-    BATCH_WORDS = 5
+    FIRST_WORDS = 5
+    MAX_WORDS = 20
+    MAX_BATCH_SECONDS = 4.0
     IDLE_SECONDS = 4.0
 
     def __init__(self, target):
@@ -104,6 +106,8 @@ class Voice:
         self.target = target
         self.recording = secrets.token_hex(12)
         self.pending = []
+        self.opening = True
+        self.last_word = None
         self.deadline = None
         # A stable channel per recipient lets the final batch drain after keyup.
         # Deleting a subscription cancels its pending deliveries.
@@ -131,27 +135,43 @@ class Voice:
         if not words:
             return
         self.flush_if_idle()
+        now = time.monotonic()
+        if self.last_word is None or now - self.last_word >= self.IDLE_SECONDS:
+            self.opening = True
+        self.last_word = now
         self.pending.extend(words)
-        self.deadline = time.monotonic() + self.IDLE_SECONDS
-        while len(self.pending) >= self.BATCH_WORDS:
+        if self.opening:
+            if len(self.pending) < self.FIRST_WORDS:
+                self.deadline = now + self.IDLE_SECONDS
+                return
+            self.flush(self.FIRST_WORDS)
+            self.opening = False
+        # A fixed time window admits more words as the speaker speeds up.
+        while len(self.pending) >= self.MAX_WORDS:
+            self.flush(self.MAX_WORDS)
+        if self.pending and self.deadline is None:
+            self.deadline = now + self.MAX_BATCH_SECONDS
+
+    def phrase_end(self):
+        # Silero has finalized a phrase. Avoid sending tiny trailing fragments.
+        if len(self.pending) >= self.FIRST_WORDS:
             self.flush()
 
     def flush_if_idle(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:
             self.flush()
 
-    def flush(self):
+    def flush(self, count=None):
         if not self.pending:
             return
-        chunk = ' '.join(self.pending[:self.BATCH_WORDS])
+        chunk = ' '.join(self.pending[:count])
         event = {'id': 'speech_' + secrets.token_hex(12), 'stream': self.stream, 'type': 'words',
                  'payload': {'text': chunk, 'recording': self.recording}}
         for attempt in range(3):
             try:
                 self.api('events', event)
-                del self.pending[:self.BATCH_WORDS]
-                if not self.pending:
-                    self.deadline = None
+                del self.pending[:count]
+                self.deadline = None
                 return
             except OSError:
                 if attempt == 2:
