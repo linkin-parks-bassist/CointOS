@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-18T11:45:49+00:00"
+revised_at: "2026-12-18T11:51:28+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Verify centered horizontal expansion, stable internal spacing and immediate disappearance on stop with live speech. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
+Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Check the green dot’s response to live speech, name spacing, centered expansion and immediate disappearance on stop. Check whether the HP receiver exposes any independent evidence of continued physical hold after its reported release. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 

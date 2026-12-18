@@ -1,5 +1,7 @@
 """Non-focusing dictation status. Drafts travel through an anonymous pipe."""
 import json
+import math
+import select
 import os
 from pathlib import Path
 import subprocess
@@ -23,6 +25,34 @@ def show(state, label):
             _process = None
 
 
+class Envelope:
+    """Map RMS amplitude to a smoothed meter with sample-time attack/release."""
+    def __init__(self):
+        self.value = 0.0
+
+    def step(self, rms, seconds):
+        db = 20 * math.log10(max(1e-6, rms))
+        target = min(1.0, max(0.0, (db + 55) / 43))
+        tau = 0.008 if target > self.value else 0.105
+        self.value += (target - self.value) * -math.expm1(-seconds / tau)
+        return round(100 * self.value)
+
+
+def meter(value):
+    # Never wait for the UI from the capture thread. A full pipe drops a frame.
+    if not _lock.acquire(False):
+        return
+    try:
+        if _process and _process.poll() is None:
+            fd = _process.stdin.fileno()
+            if select.select([], [fd], [], 0)[1]:
+                os.write(fd, b'["level",%d]\n' % value)
+    except OSError:
+        pass
+    finally:
+        _lock.release()
+
+
 def main():
     import sys
     import gi
@@ -41,6 +71,24 @@ def main():
     window.set_resizable(False)
     strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
     strip.set_name('voice-strip')
+    dot = Gtk.DrawingArea()
+    dot.set_size_request(20, 34)
+    dot.set_valign(Gtk.Align.START)
+    dot.set_margin_end(5)
+    level = 0.0
+    mode = 'ready'
+
+    def draw_dot(widget, cr):
+        rgb = {'ready': (1, .84, .45), 'error': (1, .54, .5)}.get(mode, (.32, 1, .62))
+        cr.set_source_rgba(*rgb, .24 * level)
+        cr.arc(10, 17, 5 + 5 * level, 0, math.tau)
+        cr.fill()
+        cr.set_source_rgba(*rgb, .82 + .18 * level)
+        cr.arc(10, 17, 3.5 + 3 * level, 0, math.tau)
+        cr.fill()
+
+    dot.connect('draw', draw_dot)
+    strip.pack_start(dot, False, False, 0)
     status_label = Gtk.Label()
     draft_label = Gtk.Label()
     continuation = Gtk.Label()
@@ -70,13 +118,13 @@ def main():
             background-color: rgba(4, 23, 59, 0.80);
             border: 1px solid rgba(127, 179, 234, 0.32);
             border-radius: 18px;
-            padding: 0 14px;
+            padding: 0 12px 0 8px;
         }
-        label { color: white; font: 600 13px Sans; min-height: 34px; }
+        label { color: white; font: 500 14px "IBM Plex Sans"; min-height: 34px; }
         #draft label { font: 15px Sans; }
         #draft {
-            margin-left: 13px;
-            padding-left: 13px;
+            margin-left: 9px;
+            padding-left: 9px;
             border-left: 1px solid rgba(218, 244, 255, 0.40);
         }
     """)
@@ -86,8 +134,6 @@ def main():
     monitor = display.get_primary_monitor() or display.get_monitor(0)
     area = monitor.get_workarea()
     width = min(1200, area.width - 48)
-    status_width = min(180, width // 2)
-    status_label.set_size_request(status_width, -1)
     extent = 0
     status_label.set_ellipsize(Pango.EllipsizeMode.END)
     canvas.set_size_request(width, 70)
@@ -102,7 +148,12 @@ def main():
         status_label.set_text("")
         return False
     def update(state, message):
-        nonlocal timer, extent
+        nonlocal timer, extent, level, mode
+        if state == 'level':
+            if mode == 'live' and window.get_visible():
+                level = message / 100
+                dot.queue_draw()
+            return False
         if timer:
             GLib.source_remove(timer)
             timer = None
@@ -110,17 +161,21 @@ def main():
             return hide()
         if state == 'live' and not window.get_visible():
             return False  # Final decoding may finish after key release.
-        color = {'error':'#ffb6a8', 'ready':'#ffe491'}.get(state,'#65d6ff')
+        if mode != state:
+            mode, level = state, 0.0
+            dot.queue_draw()
         status, _, draft = message.partition("\n")
         if state == 'error':
             status, draft = 'Voice off', status.split(' · ', 1)[-1]
-        status_label.set_markup(f'<span foreground="{color}">●</span>  {GLib.markup_escape_text(status)}')
+        status_label.set_text(status)
+        status_width = min(138, width // 2, status_label.create_pango_layout(status).get_pixel_size()[0] + 2)
+        status_label.set_size_request(status_width, -1)
         if state == 'ready' or not window.get_visible():
             extent = 0
             continuation.hide()
         draft = ' '.join(draft.splitlines())
         layout = draft_label.create_pango_layout(draft)
-        fixed = status_width + 62
+        fixed = status_width + 70
         required = fixed + layout.get_pixel_size()[0]
         extent = min(width, max(extent, required))
         strip.set_size_request(extent, 36)

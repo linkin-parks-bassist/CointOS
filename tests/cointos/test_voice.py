@@ -256,3 +256,18 @@ class VoiceBatch(unittest.TestCase):
             self.assertEqual(output.preview(words, words), words[:40])
             self.assertEqual(output.pending, words[40:])
             self.assertEqual(batches, ['No.', ' '.join(words[:40])])
+
+
+def test_mic_envelope_tracks_speech_without_changing_with_packet_size():
+    from cointos.voice_indicator import Envelope
+
+    env = Envelope()
+    assert env.step(0, .016) == 0
+    attack = env.step(.5, .016)
+    assert 80 < attack < 100
+    release = env.step(0, .016)
+    assert 0 < attack - release < 20
+    assert env.step(0, .6) == 0
+    split = Envelope()
+    split.step(.5, .008)
+    assert split.step(.5, .008) == attack

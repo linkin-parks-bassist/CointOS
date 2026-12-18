@@ -99,3 +99,18 @@ with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.v
     assert len(session.buf) == rate * 30
     assert session._samples(rate * 594, rate * 620)[::rate].tolist() == list(range(594,620))
 print('Voice buffer remains bounded after ten minutes')
+
+# Simulate a long physical hold and a split PCM sample without opening the mic.
+from unittest.mock import Mock
+with patch('subprocess.Popen') as recorder, patch('threading.Thread.start'), \
+        patch('cointos.voice_indicator.meter') as meter:
+    session = Session(Mock(), Mock(), False, 'voice-hold')
+    session.t0 -= 660
+    pcm = np.full(256, 16384, dtype=np.int16).tobytes()
+    session.proc.stdout.read1.side_effect = [pcm[:1], pcm[1:], bytes(512), b'']
+    session.proc.returncode = 0
+    session._capture()
+    assert session.total == 512
+    attack, release = [call.args[0] for call in meter.call_args_list]
+    assert 0 < release < attack <= 100
+print('Held voice follows PCM levels beyond ten minutes')
