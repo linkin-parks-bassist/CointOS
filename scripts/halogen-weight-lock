@@ -127,7 +127,8 @@ def worker(segments: list[tuple[Path, int, int]], ready_fd: int) -> None:
     libc = _libc()
     mappings = []
     try:
-        for path, start, length in segments:
+        for path, start, end in segments:
+            length = end - start
             fd = os.open(path, os.O_RDONLY)
             addr = libc.mmap(None, length, 1, 1, fd, start)  # PROT_READ, MAP_SHARED
             if addr in (None, ctypes.c_void_p(-1).value):
@@ -135,7 +136,7 @@ def worker(segments: list[tuple[Path, int, int]], ready_fd: int) -> None:
             if libc.mlock(ctypes.c_void_p(addr), length) != 0:
                 raise OSError(ctypes.get_errno(), f"mlock failed: {path}@{start}+{length}")
             mappings.append((addr, length, fd))
-        total = sum(length for _, _, length in segments)
+        total = sum(end - start for _, start, end in segments)
         os.write(ready_fd, f"{os.getpid()} {total}\n".encode())
         os.close(ready_fd)
         signal.pause()
