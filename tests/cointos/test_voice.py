@@ -264,9 +264,9 @@ def test_mic_envelope_tracks_speech_without_changing_with_packet_size():
     env = Envelope()
     assert env.step(0, .016) == 0
     attack = env.step(.5, .016)
-    assert 80 < attack < 100
+    assert 99 <= attack <= 100
     release = env.step(0, .016)
-    assert 0 < attack - release < 20
+    assert 20 < attack - release < 30
     assert env.step(0, .6) == 0
     split = Envelope()
     split.step(.5, .008)
