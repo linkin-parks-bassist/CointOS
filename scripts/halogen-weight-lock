@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Pin Halogen's file-backed trunk weights in host RAM without restarting inference.
+
+Halogen registers the checkpoint and draft-head mmaps with KFD as SVM ranges.
+Those pages are clean file cache unless HALOGEN_WEIGHTS_LOCK=1 mlock()s them.
+When kswapd reclaims them, KFD's MMU notifier evicts the GPU queues and
+svm_range_restore_work refaults them, creating a reclaim/refault livelock.
+
+mlock() is accounted per process against RLIMIT_MEMLOCK (16 GiB for the user on
+halomit), so the payload is split into page-aligned chunks assigned to separate
+worker processes. Workers share the same page-cache folios as flash_serve and
+keep the mappings locked until stopped.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import resource
+import signal
+import sys
+import time
+from pathlib import Path
+
+MODELS = Path(os.environ.get("HALOGEN_MODELS_DIR", Path.home() / ".cache/halogen-models"))
+MODEL_FILES = (
+    "qwen38-flash-next-v2.hgn",
+    "qwen38-flash-next-drafter-r2.hgn",
+)
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
+DEFAULT_CHUNK_GIB = 13
+READY_RSS_GIB = 48
+
+
+def find_flash_serve_rss_kb() -> int | None:
+    """Return VmRSS (KiB) of a loaded flash_serve process, else None."""
+    best = None
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            if comm != "flash_serve":
+                continue
+            for line in (entry / "status").read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1])
+                    best = rss if best is None else max(best, rss)
+                    break
+        except (OSError, ValueError):
+            continue
+    return best
+
+
+def wait_for_loaded_engine() -> None:
+    while True:
+        rss = find_flash_serve_rss_kb()
+        if rss is not None and rss >= READY_RSS_GIB * 1024 * 1024:
+            return
+        time.sleep(2)
+
+
+def _libc():
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_long,
+    ]
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.mlock.restype = ctypes.c_int
+    return libc
+
+
+def file_bounds(path: Path) -> tuple[int, int]:
+    """Return (start, end) byte offsets of the resident range of a file."""
+    size = path.stat().st_size
+    pages = (size + PAGE_SIZE - 1) // PAGE_SIZE
+    libc = _libc()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        addr = libc.mmap(None, size, 1, 1, fd, 0)  # PROT_READ, MAP_SHARED
+        if addr in (None, ctypes.c_void_p(-1).value):
+            raise OSError(ctypes.get_errno(), f"mmap failed: {path}")
+        try:
+            vec = (ctypes.c_ubyte * pages)()
+            if libc.mincore(ctypes.c_void_p(addr), ctypes.c_size_t(size), vec) != 0:
+                raise OSError(ctypes.get_errno(), f"mincore failed: {path}")
+            resident = [i for i in range(pages) if vec[i] & 1]
+        finally:
+            libc.munmap(ctypes.c_void_p(addr), size)
+    finally:
+        os.close(fd)
+    if not resident:
+        raise RuntimeError(f"no resident pages in {path}")
+    # The payload is one contiguous resident span; holes inside it still belong
+    # to the range and mlock() faults them back in.
+    return resident[0] * PAGE_SIZE, (resident[-1] + 1) * PAGE_SIZE
+
+
+def plan_chunks(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> list[list[tuple[Path, int, int]]]:
+    chunks: list[list[tuple[Path, int, int]]] = []
+    current: list[tuple[Path, int, int]] = []
+    current_bytes = 0
+    for path, start, end in spans:
+        pos = start
+        while pos < end:
+            room = chunk_bytes - current_bytes
+            if room <= 0:
+                chunks.append(current)
+                current = []
+                current_bytes = 0
+                room = chunk_bytes
+            take = min(end - pos, room)
+            current.append((path, pos, pos + take))
+            current_bytes += take
+            pos += take
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def worker(segments: list[tuple[Path, int, int]], ready_fd: int) -> None:
+    libc = _libc()
+    mappings = []
+    try:
+        for path, start, length in segments:
+            fd = os.open(path, os.O_RDONLY)
+            addr = libc.mmap(None, length, 1, 1, fd, start)  # PROT_READ, MAP_SHARED
+            if addr in (None, ctypes.c_void_p(-1).value):
+                raise OSError(ctypes.get_errno(), f"mmap failed: {path}@{start}")
+            if libc.mlock(ctypes.c_void_p(addr), length) != 0:
+                raise OSError(ctypes.get_errno(), f"mlock failed: {path}@{start}+{length}")
+            mappings.append((addr, length, fd))
+        total = sum(length for _, _, length in segments)
+        os.write(ready_fd, f"{os.getpid()} {total}\n".encode())
+        os.close(ready_fd)
+        signal.pause()
+    except BaseException as error:
+        try:
+            os.write(2, f"worker error: {error}\n".encode())
+        except OSError:
+            pass
+        os._exit(1)
+    finally:
+        for addr, length, fd in mappings:
+            try:
+                libc.munmap(ctypes.c_void_p(addr), length)
+            finally:
+                os.close(fd)
+
+
+def main() -> int:
+    chunk_gib = int(os.environ.get("HALOGEN_LOCK_CHUNK_GIB", DEFAULT_CHUNK_GIB))
+    chunk_bytes = chunk_gib * 1024 ** 3
+    soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+    limits = [x for x in (soft, hard) if x != resource.RLIM_INFINITY]
+    if limits:
+        limit = min(limits)
+        if chunk_bytes > limit:
+            chunk_bytes = max(PAGE_SIZE, (limit * 85 // 100) // PAGE_SIZE * PAGE_SIZE)
+    else:
+        limit = resource.RLIM_INFINITY
+    print(f"halogen-weight-lock: models={MODELS} chunk={chunk_bytes / 1024**3:.2f} GiB "
+          f"memlock_limit={limit / 1024**3:.2f} GiB", flush=True)
+    while True:
+        wait_for_loaded_engine()
+        try:
+            spans = [(MODELS / name, *file_bounds(MODELS / name)) for name in MODEL_FILES]
+            chunks = plan_chunks(spans, chunk_bytes)
+            r_fd, w_fd = os.pipe()
+            children = []
+            for segments in chunks:
+                pid = os.fork()
+                if pid == 0:
+                    os.close(r_fd)
+                    worker(segments, w_fd)
+                    os._exit(0)
+                children.append(pid)
+            os.close(w_fd)
+            ready = b""
+            while ready.count(b"\n") < len(children):
+                data = os.read(r_fd, 4096)
+                if not data:
+                    break
+                ready += data
+            os.close(r_fd)
+            if ready.count(b"\n") != len(children):
+                raise RuntimeError(f"only {ready.count(b'\\n')} of {len(children)} workers ready")
+            total = sum(int(line.split()[1]) for line in ready.splitlines())
+            print(f"halogen-weight-lock: locked {total / 1024**3:.2f} GiB "
+                  f"across {len(children)} worker(s)", flush=True)
+        except Exception as error:
+            print(f"halogen-weight-lock: setup failed: {error}", flush=True)
+            time.sleep(5)
+            continue
+        try:
+            while True:
+                time.sleep(5)
+                if any(os.waitpid(pid, os.WNOHANG) != (0, 0) for pid in children):
+                    raise RuntimeError("a lock worker exited")
+        except Exception as error:
+            print(f"halogen-weight-lock: {error}; restarting workers", flush=True)
+            for pid in children:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            for pid in children:
+                try:
+                    os.waitpid(pid, 0)
+                except ChildProcessError:
+                    pass
+            time.sleep(2)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(0)
