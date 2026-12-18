@@ -165,6 +165,8 @@ def save_object(service, kind, body):
     ident = named(body['id'])
     if kind in ('stations', 'streams', 'identities'):
         body = spawning.normalize_providers(body)
+    if kind == 'streams' and 'truncate' in body:
+        event_context.validate_truncate(body['truncate'])
     if kind == 'streams' and 'burst_seconds' in body:
         event_context.validate_burst_seconds(body['burst_seconds'])
     if kind in ('streams', 'subscriptions') and 'delivery_mode' in body:
@@ -4585,7 +4587,7 @@ async def handle(request):
                         matched = [ev for ev in dbs.events(db, 'agent.messages', cursor)
                                    if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
                         if matched and request.query.get('brief') == '1':
-                            settings.update(event_context.burst_settings(db, matched))
+                            settings.update(event_context.display_settings(db, matched))
                         return matched, high_water, target_ids, (), False
                     streams = {sub.get('stream') for sub in subs}
                     has_wildcard = None in streams or '*' in streams
@@ -4606,7 +4608,7 @@ async def handle(request):
                                )]
                     watched_streams = tuple(s for s in streams if isinstance(s, str) and s and s != '*')
                     if matched and request.query.get('brief') == '1':
-                        settings.update(event_context.burst_settings(db, matched))
+                        settings.update(event_context.display_settings(db, matched))
                     return matched, high_water, target_ids, watched_streams, has_wildcard
             if request.query.get('follow') == '1':
                 req_pid_raw = request.query.get('pid')
@@ -4651,7 +4653,7 @@ async def handle(request):
                                     with contextlib.closing(dbs.connect(service['root'])) as db:
                                         job = dbs.get(db, 'ephemera', key)
                                 ev = dict(ev, brief=event_context.brief(
-                                    ev, None, job=job, burst=burst, burst_seconds=settings.get(ev['stream'])))
+                                    ev, None, job=job, burst=burst, **settings.get(ev['stream'], {})))
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
                         if not events:

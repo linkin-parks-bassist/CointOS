@@ -33,8 +33,10 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                      patch.object(voice, 'focused', return_value=('codex_first', True)) as focus:
                     output = await asyncio.to_thread(voice.Voice, 'focused')
                     focus.return_value = ('codex_second', True)
-                    for text in ('turn', ' left at the next', ' corner'):
+                    for text in ('turn', ' left at the next'):
                         await asyncio.to_thread(output.type, text)
+                    await asyncio.to_thread(output.phrase_end)
+                    await asyncio.to_thread(output.type, 'corner')
                     await asyncio.to_thread(output.flush)
                     async def first_batch():
                         while True:
@@ -169,7 +171,7 @@ class CodexVoice(unittest.IsolatedAsyncioTestCase):
 
 
 class VoiceBatch(unittest.TestCase):
-    def test_word_limit_silence_reset_and_stop(self):
+    def test_pause_stop_and_uninterrupted_speech_caps(self):
         sent = []
         def api(path, body=None):
             if path == 'identities':
@@ -177,51 +179,29 @@ class VoiceBatch(unittest.TestCase):
             if path == 'events':
                 sent.append(body['payload']['text'])
 
-        with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'):
+        with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'), \
+                patch.object(voice.time, 'monotonic') as clock:
             output = voice.Voice('agent')
-            with patch.object(voice.time, 'monotonic') as clock:
-                clock.return_value = 0
-                output.type('one two')
-                clock.return_value = 3
-                output.type(' three')
-                clock.return_value = 6.99
-                output.flush_if_idle()
-                self.assertEqual(sent, [])
-                clock.return_value = 7
-                output.flush_if_idle()
-                self.assertEqual(sent, ['one two three'])
-                output.type('a b c d e f g h i j k')
-                self.assertEqual(sent[1:], ['a b c d e'])
-                output.phrase_end()
-                self.assertEqual(sent[2:], ['f g h i j k'])
-                output.type('last words')
-                output.phrase_end()
-                self.assertEqual(len(sent), 3)
-                output.flush()
-                output.flush()
-                self.assertEqual(sent[3:], ['last words'])
-
-    def test_continuous_speech_rate_pause_and_cap(self):
-        for rate in (2, 4, 7):
-            sent = []
-            def api(path, body=None):
-                if path == 'identities':
-                    return [{'id':'agent'}]
-                if path == 'events':
-                    sent.append(body['payload']['text'].split())
-
-            with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'), \
-                    patch.object(voice.time, 'monotonic') as clock:
-                output = voice.Voice('agent')
-                for i in range(65):
-                    clock.return_value = i / rate
-                    output.type(str(i))
-                self.assertEqual([len(chunk) for chunk in sent[:2]], [5, min(rate * 4, 20)])
-                output.flush()
-                self.assertEqual(sum(sent, []), list(map(str, range(65))))
-                clock.return_value += 5
-                output.type('a b c d e')
-                self.assertEqual(sent[-1], list('abcde'))
-                output.type(' '.join(['word'] * 46))
-                output.phrase_end()
-                self.assertEqual([len(chunk) for chunk in sent[-3:]], [20, 20, 6])
+            clock.return_value = 0
+            output.type('one two three four five')
+            clock.return_value = 6
+            output.type('six seven')
+            self.assertEqual(sent, [])
+            output.phrase_end()
+            output.type('yes')
+            output.phrase_end()
+            output.phrase_end()
+            self.assertEqual(sent, ['one two three four five six seven', 'yes'])
+            output.type('ongoing')
+            clock.return_value = 20.99
+            output.type('speech')
+            self.assertEqual(len(sent), 2)
+            clock.return_value = 21
+            output.flush_if_idle()
+            self.assertEqual(sent[-1], 'ongoing speech')
+            words = [str(i) for i in range(83)]
+            output.type(' '.join(words))
+            self.assertEqual([len(chunk.split()) for chunk in sent[3:]], [40, 40])
+            output.flush()
+            output.flush()
+            self.assertEqual(' '.join(sent[3:]).split(), words)

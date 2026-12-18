@@ -68,6 +68,28 @@ class Windows(unittest.TestCase):
             context.packet(directory,definition,self.events(20),self.events(20)[-1])
             self.assertLessEqual(len(json.loads((Path(directory)/'context/window.json').read_text())['events']),5)
 
+    def test_untruncated_single_wake_and_burst(self):
+        from cointos import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            root = storage.initialize(Path(tmp)/'state')
+            folder = Path(tmp)/'agent'
+            definition = {'id':'test','event_history':{'max_events':10,'trim_events':2,
+                          'max_event_chars':5,'include':[{'stream':'chat'}]}}
+            events = self.events(2)
+            text = 'long ' * 2000 + 'tail'
+            for event in events:
+                event['payload']['text'] = text
+            with storage.transaction(root) as db:
+                storage.put(db,'streams','chat',{'id':'chat','truncate':False,'burst_seconds':10})
+            single = context.packet(folder, definition, events[:1], events[0], job_root=root)
+            self.assertTrue(single['text'].endswith(text))
+            follow = context.packet(folder, definition, events, events[-1], job_root=root)
+            self.assertEqual(follow['text'], text)
+            self.assertTrue(context.brief(events[0], None).endswith('...'))
+            voice = dict(events[0], stream='voice.test', publisher='system', type='words')
+            self.assertTrue(context.brief(voice, None).endswith(text))
+            self.assertTrue(context.brief(voice, None, truncate=True).endswith('...'))
+
     def test_large_event_text_and_configurable_projection_limit(self):
         body='begin '+('event detail ' * 800)+' end'
         event=self.events(1)[0];event['payload']['text']=body

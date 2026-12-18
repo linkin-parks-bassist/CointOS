@@ -90,10 +90,8 @@ def voice_stream(target, external):
 
 
 class Voice:
-    FIRST_WORDS = 5
-    MAX_WORDS = 20
-    MAX_BATCH_SECONDS = 4.0
-    IDLE_SECONDS = 4.0
+    MAX_WORDS = 40
+    MAX_BATCH_SECONDS = 15.0
 
     def __init__(self, target):
         self.endpoint = _events_endpoint()
@@ -106,8 +104,6 @@ class Voice:
         self.target = target
         self.recording = secrets.token_hex(12)
         self.pending = []
-        self.opening = True
-        self.last_word = None
         self.deadline = None
         # A stable channel per recipient lets the final batch drain after keyup.
         # Deleting a subscription cancels its pending deliveries.
@@ -135,27 +131,14 @@ class Voice:
         if not words:
             return
         self.flush_if_idle()
-        now = time.monotonic()
-        if self.last_word is None or now - self.last_word >= self.IDLE_SECONDS:
-            self.opening = True
-        self.last_word = now
         self.pending.extend(words)
-        if self.opening:
-            if len(self.pending) < self.FIRST_WORDS:
-                self.deadline = now + self.IDLE_SECONDS
-                return
-            self.flush(self.FIRST_WORDS)
-            self.opening = False
-        # A fixed time window admits more words as the speaker speeds up.
         while len(self.pending) >= self.MAX_WORDS:
             self.flush(self.MAX_WORDS)
         if self.pending and self.deadline is None:
-            self.deadline = now + self.MAX_BATCH_SECONDS
+            self.deadline = time.monotonic() + self.MAX_BATCH_SECONDS
 
     def phrase_end(self):
-        # Silero has finalized a phrase. Avoid sending tiny trailing fragments.
-        if len(self.pending) >= self.FIRST_WORDS:
-            self.flush()
+        self.flush()
 
     def flush_if_idle(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:

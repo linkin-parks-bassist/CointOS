@@ -286,9 +286,19 @@ def validate_burst_seconds(value):
     return value
 
 
-def burst_settings(db, events):
-    return {stream: (dbs.get(db, 'streams', stream) or {}).get('burst_seconds')
-            for stream in {ev.get('stream') for ev in events} if stream}
+def validate_truncate(value):
+    if type(value) is not bool:
+        raise ValueError('truncate must be a boolean')
+    return value
+
+
+def display_settings(db, events):
+    settings = {}
+    for stream in {ev.get('stream') for ev in events}:
+        if stream:
+            record = dbs.get(db, 'streams', stream) or {}
+            settings[stream] = {key: record[key] for key in ('burst_seconds', 'truncate') if key in record}
+    return settings
 
 
 class Burst:
@@ -314,8 +324,12 @@ class Burst:
         return previous is not None and previous[0] == key and 0 <= at - previous[1] < seconds
 
 
-def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst=None, burst_seconds=None):
+def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst=None, burst_seconds=None, truncate=None):
     payload = event.get('payload')
+    voice = (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
+             and event.get('publisher') == 'system')
+    if truncate is None:
+        truncate = not voice
     heading = None
     if event_display.job_id(event):
         heading, description = event_display.job_brief(event, job or {})
@@ -341,8 +355,10 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         receipt = payload.get('receipt') if isinstance(payload.get('receipt'), dict) else {}
         result = receipt.get('result') if isinstance(receipt.get('result'), dict) else {}
         body = payload.get('text') if isinstance(payload.get('text'), str) else str(payload.get('method', 'delivery'))
-        words = str(body).split()
-        preview = (' '.join(words[:6]) + '...') if len(words) > 6 else ' '.join(words)
+        preview = str(body)
+        if truncate:
+            words = preview.split()
+            preview = (' '.join(words[:6]) + '...') if len(words) > 6 else ' '.join(words)
         description = ('Telegram delivery of ' + str(payload.get('method', 'message')) + telegram_id(result)
             + ': ' + preview)
     elif event.get('type') == 'context.refreshed' and isinstance(payload, dict) and isinstance(payload.get('handoff'), str):
@@ -358,7 +374,7 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
     else:
         description = event_display.fields(payload)
     description = description.strip() if '\n' in description else ' '.join(description.split())
-    if len(description) > limit:
+    if truncate and len(description) > limit:
         description = description[:max(0,limit-3)] + '...' if limit>=3 else description[:limit]
     if burst is not None and burst.continues(event, burst_seconds, flags) and description:
         return description
@@ -372,8 +388,7 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         ]
         if parts:
             flag_text = ' ' + ' '.join(parts)
-    if (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
-            and event.get('publisher') == 'system'):
+    if voice:
         heading = 'Voice'
     if heading is None:
         heading = f"{event.get('stream','')} {event.get('type','')}"
@@ -431,10 +446,10 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     ids = {event_display.job_id(item) for item in retained if item.get('publisher') == 'runtime'} - {None}
     settings = {}
     burst = Burst()
-    if job_root and (ids or len(retained) > 1):
+    if job_root:
         with closing(dbs.connect(job_root)) as db:
             jobs = {key: dbs.get(db, 'ephemera', key) for key in ids}
-            settings = burst_settings(db, retained)
+            settings = display_settings(db, retained)
     messages = []
     for event in retained:
         event = immediate_message(event) or event
@@ -445,7 +460,7 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         if existing != text:atomic(path,text)
         messages.append({'role': 'user', 'content': brief(event,path,
             (setting or {}).get('max_event_chars',DEFAULT_EVENT_CHARS),
-            burst=burst, burst_seconds=settings.get(event.get('stream')),
+            burst=burst, **settings.get(event.get('stream'), {}),
             flags=(event_flags or {}).get(event['id']), job=jobs.get(event_display.job_id(event)))})
     atomic(directory / 'context/window.json', json.dumps({'version': 1, 'policy': setting,
         'events': [event['id'] for event in retained]}, indent=2) + '\n')

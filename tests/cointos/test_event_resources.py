@@ -43,6 +43,16 @@ class EventResourcesTests(unittest.TestCase):
         with dbs.transaction(self.root) as db:
             return dbs.require(db, 'actors', 'exec_' + name), dbs.require(db, 'identities', name), dbs.require(db, 'stations', 'st')
 
+    def test_stream_truncation_setting(self):
+        actor, ident, binding = self._actor()
+        for value in (False, True):
+            result = event_resources.manage(self.service, actor, ident, binding, 'create_stream',
+                                            {'id':'notes.alice','truncate':value})
+            self.assertIs(result['truncate'], value)
+        with self.assertRaises(ValueError):
+            event_resources.manage(self.service, actor, ident, binding, 'create_stream',
+                                   {'id':'notes.alice','truncate':'false'})
+
     def test_stream_burst_interval(self):
         actor, ident, binding = self._actor()
         def create(seconds):

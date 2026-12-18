@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-18T04:38:56+00:00"
+revised_at: "2026-12-18T05:42:22+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in fresh and idle Codex and OpenCode terminals, at different speaking rates, at Silero phrase boundaries, across a ten-second speech gap, a mid-recording focus change and the dedicated Cointelamateur bindings.
+Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in fresh and idle Codex and OpenCode terminals, at short pauses and during uninterrupted speech up to the word and time caps, across a ten-second speech gap, a mid-recording focus change and the dedicated Cointelamateur bindings.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
