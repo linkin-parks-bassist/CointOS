@@ -80,7 +80,7 @@ with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.v
     with patch.dict(Session._worker.__globals__, notify=lambda *a: None, sound=sound, log=log):
         session._worker()
     log.assert_not_called()
-    sound.assert_called_once_with('complete')
+    sound.assert_not_called()
     assert sent_at == [3, 3]
     labels = [call.args[1] for call in output.indicator.call_args_list]
     assert any('I use this' in text for text in labels)

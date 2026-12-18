@@ -43,15 +43,21 @@ def main():
     strip.set_name('voice-strip')
     status_label = Gtk.Label()
     draft_label = Gtk.Label()
-    for label in (status_label, draft_label):
+    continuation = Gtk.Label()
+    for label in (status_label, draft_label, continuation):
         label.set_single_line_mode(True)
         label.set_ellipsize(Pango.EllipsizeMode.START)
         label.set_width_chars(1)
         label.set_max_width_chars(1)
         label.set_xalign(0)
-    draft_label.set_name('draft')
+    status_label.set_valign(Gtk.Align.START)
+    drafts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    drafts.set_name('draft')
+    drafts.pack_start(draft_label, False, False, 0)
+    drafts.pack_start(continuation, False, False, 0)
+    continuation.set_no_show_all(True)
     strip.pack_start(status_label, False, False, 0)
-    strip.pack_start(draft_label, True, True, 0)
+    strip.pack_start(drafts, True, True, 0)
     window.add(strip)
     css = Gtk.CssProvider()
     css.load_from_data(b"""
@@ -63,22 +69,22 @@ def main():
             padding: 0 14px;
         }
         label { color: white; font: 600 13px Sans; min-height: 34px; }
+        #draft label { font: 15px Sans; }
         #draft {
-            font: 15px Sans;
             margin-left: 13px;
             padding-left: 13px;
             border-left: 1px solid rgba(218, 244, 255, 0.40);
         }
     """)
     Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    # Allocate once. Neither status changes nor transcript length can move the
-    # popup, its divider or the first draft character.
+    # Anchor the status and first row. Grow right, then down once.
     display = window.get_display()
     monitor = display.get_primary_monitor() or display.get_monitor(0)
     area = monitor.get_workarea()
     width = min(1200, area.width - 48)
-    strip.set_size_request(width, 36)
-    status_label.set_size_request(min(362, width // 2), -1)
+    status_width = min(362, width // 2)
+    status_label.set_size_request(status_width, -1)
+    extent = 0
     status_label.set_ellipsize(Pango.EllipsizeMode.END)
     window.move(area.x + (area.width - width)//2, area.y + area.height - 88)
     timer = None
@@ -87,19 +93,39 @@ def main():
         timer = None
         window.hide()
         draft_label.set_text("")
+        continuation.set_text("")
         status_label.set_text("")
         return False
     def update(state, message):
-        nonlocal timer
+        nonlocal timer, extent
         if timer:
             GLib.source_remove(timer)
             timer = None
-        color = {'error':'#ffb6a8', 'ready':'#ffe491', 'off':'#c7dfff'}.get(state,'#8affda')
+        color = {'error':'#ffb6a8', 'ready':'#ffe491', 'off':'#c7dfff'}.get(state,'#65d6ff')
         status, _, draft = message.partition("\n")
         if state == 'error':
             status, draft = 'Voice off', status.split(' · ', 1)[-1]
         status_label.set_markup(f'<span foreground="{color}">●</span>  {GLib.markup_escape_text(status)}')
-        draft_label.set_text(' '.join(draft.splitlines()))
+        if state == 'ready' or not window.get_visible():
+            extent = 0
+            continuation.hide()
+        draft = ' '.join(draft.splitlines())
+        layout = draft_label.create_pango_layout(draft)
+        fixed = status_width + 62
+        required = fixed + layout.get_pixel_size()[0]
+        extent = min(width, max(extent, required))
+        strip.set_size_request(extent, 36)
+        if required > width:
+            layout.set_width(max(1, width - fixed) * Pango.SCALE)
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+            end = layout.get_line_readonly(0).length
+            raw = draft.encode()
+            draft_label.set_text(raw[:end].decode().rstrip())
+            continuation.set_text(raw[end:].decode().lstrip())
+            continuation.show()
+        else:
+            draft_label.set_text(draft)
+            continuation.set_text('')
         window.show_all()
         if state in ('error', 'off'):
             timer = GLib.timeout_add(4000 if state == 'error' else 1600, hide)
