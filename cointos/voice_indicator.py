@@ -39,8 +39,10 @@ def main():
     window.set_app_paintable(True)
     window.connect('realize', lambda w: w.input_shape_combine_region(cairo.Region()))
     label = Gtk.Label()
-    label.set_max_width_chars(64)
-    label.set_line_wrap(True)
+    from gi.repository import Pango
+    window.set_resizable(False)
+    label.set_ellipsize(Pango.EllipsizeMode.END)
+    label.set_width_chars(1)
     label.set_justify(Gtk.Justification.CENTER)
     window.add(label)
     css = Gtk.CssProvider()
@@ -65,9 +67,24 @@ def main():
             timer = None
         color = {'error':'#ff8279', 'ready':'#ffd875', 'off':'#b6c4dc'}.get(state,'#59e6a6')
         status, _, draft = message.partition("\n")
+        monitor = window.get_display().get_primary_monitor() or window.get_display().get_monitor(0)
+        width = min(540, monitor.get_workarea().width - 48)
+        # Explicit lines keep the popup from retaining the narrow width of
+        # the initial connecting label and growing vertically with each word.
         markup = f'<span foreground="{color}">●</span>  {GLib.markup_escape_text(status)}'
         if draft:
-            markup += f'\n<span weight="normal" foreground="#d2dced">{GLib.markup_escape_text(draft)}</span>'
+            layout = label.create_pango_layout(draft)
+            layout.set_width((width - 40) * Pango.SCALE)
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+            data = draft.encode()
+            lines = layout.get_lines_readonly()
+            tail = [data[line.start_index:line.start_index + line.length].decode().strip()
+                    for line in lines[-2:]]
+            if len(lines) > 2:
+                tail[0] = '…' + tail[0]
+            body = GLib.markup_escape_text("\n".join(tail))
+            markup += f'\n<span weight="normal" foreground="#d2dced">{body}</span>'
+        label.set_size_request(width if draft else min(width, 380), -1)
         label.set_markup(markup)
         window.show_all()
         if state in ('error', 'off'):
