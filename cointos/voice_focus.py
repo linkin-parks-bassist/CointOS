@@ -27,7 +27,7 @@ def foreground_tty(pid, *, server=True):
 
 
 # Codex may elide the last part of the UUID in the terminal title.
-THREAD = re.compile(r'\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{4,12}(?=\.\.\.|…|\b)', re.I)
+THREAD = re.compile(r'\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{1,12}(?=\.\.\.|…|\b)', re.I)
 
 
 def terminal_rows(rows, initial_title):
@@ -42,10 +42,16 @@ def terminal_rows(rows, initial_title):
     for entry in os.listdir('/proc'):
         if entry.isdigit():
             try:
-                if os.path.basename(os.readlink(f'/proc/{entry}/exe')) == 'codex':
+                if os.path.basename(os.readlink(f'/proc/{entry}/exe')).removesuffix(' (deleted)') == 'codex':
                     yield int(entry), f'codex:{entry}:{prefix}', True
             except OSError:
                 continue
+
+
+def frame_title(window):
+    # AT-SPI can cache the pre-marker name throughout the synchronous probe.
+    window.clear_cache()
+    return window.get_name() or ''
 
 
 def resolve(rows, window, initial_title=None):
@@ -68,16 +74,26 @@ def resolve(rows, window, initial_title=None):
                 markers[tty][1].add((target, external))
             except OSError:
                 continue
-        deadline = time.monotonic() + .45
+        deadline = time.monotonic() + .65
+        retry = time.monotonic() + .15
         while markers and time.monotonic() < deadline:
             time.sleep(.015)
-            title = window.get_name() or ''
+            title = frame_title(window)
             for marker, targets in markers.values():
                 if marker in title:
                     if len(targets) != 1:
                         raise ValueError('Multiple sessions share this terminal')
                     return next(iter(targets))
-        raise ValueError('No bound agent in the focused terminal')
+            if time.monotonic() >= retry:
+                # A TUI spinner can overwrite the probe before GNOME sees it.
+                for fd, (marker, _) in zip(handles, markers.values()):
+                    try:
+                        os.write(fd, f'\033]2;{marker}\007'.encode())
+                    except OSError:
+                        pass
+                retry = time.monotonic() + .15
+        raise ValueError('No bound agent in the focused terminal' +
+                         (' (title probe missed)' if markers else ' (no foreground binding)'))
     finally:
         for fd in handles:
             try:
@@ -110,7 +126,7 @@ def active_terminal():
 if __name__ == '__main__':
     try:
         window = active_terminal()
-        initial_title = window.get_name()
+        initial_title = frame_title(window)
         print(json.dumps(resolve(json.load(sys.stdin), window, initial_title)))
     except ValueError as error:
         sys.exit(str(error))

@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-18T02:17:53+00:00"
+revised_at: "2026-12-18T02:28:08+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in a fresh OpenCode terminal, across a mid-recording focus change and the dedicated Cointelamateur bindings.
+Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in fresh and idle Codex and OpenCode terminals, across a mid-recording focus change and the dedicated Cointelamateur bindings.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 

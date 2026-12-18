@@ -51,6 +51,8 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     events = await api('external_sessions/codex_first/inbox')
                     self.assertEqual([e['payload']['text'] for e in events], ['turn left at the next','corner'])
                     self.assertEqual({e['type'] for e in events}, {'words'})
+                    from cointos.codex_inbox import addressed_voice
+                    self.assertTrue(all(addressed_voice('first', e) for e in events))
                     self.assertEqual(len({e['payload']['recording'] for e in events}), 1)
                     actor = {'external':True, 'execution':'codex_first'}
                     ref = {'id': events[0]['seq']}
@@ -62,6 +64,20 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
 
 
 class TerminalLookup(unittest.TestCase):
+    def test_title_probe_refreshes_cache_and_retries_overwritten_marker(self):
+        from unittest.mock import Mock
+        from cointos import voice_focus
+        frame = Mock()
+        frame.get_name.side_effect = ['busy', 'voice-marker']
+        with patch.object(voice_focus, 'foreground_tty', return_value='/dev/pts/6'), \
+             patch.object(voice_focus.secrets, 'token_hex', return_value='marker'), \
+             patch.object(voice_focus.time, 'monotonic', side_effect=[0, 0, .01, .2, .2, .21]), \
+             patch.object(voice_focus.time, 'sleep'), patch('os.open', return_value=5), \
+             patch('os.close'), patch('os.write') as write:
+            self.assertEqual(voice_focus.resolve([(10, 'agent', False)], frame), ('agent', False))
+        self.assertEqual(frame.clear_cache.call_count, 2)
+        self.assertEqual(write.call_count, 3)
+
     def test_detached_opencode_uses_only_foreground_opencode_parent(self):
         import io
         import os

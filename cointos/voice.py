@@ -84,6 +84,11 @@ def bind_codex(api, pid, prefix):
     return target
 
 
+def voice_stream(target, external):
+    key = ('session.' if external else 'agent.') + target
+    return 'voice.' + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
 class Voice:
     BATCH_WORDS = 5
     IDLE_SECONDS = 4.0
@@ -102,8 +107,7 @@ class Voice:
         self.deadline = None
         # A stable channel per recipient lets the final batch drain after keyup.
         # Deleting a subscription cancels its pending deliveries.
-        key = ('session.' if external else 'agent.') + target
-        self.stream = 'voice.' + hashlib.sha256(key.encode()).hexdigest()[:16]
+        self.stream = voice_stream(target, external)
         self.api('streams', {'id': self.stream, 'delivery_mode': 'inject'})
         sub = {'id': self.stream, 'stream': self.stream, 'target': target, 'enabled': True}
         if external:

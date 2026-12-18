@@ -12,7 +12,8 @@ import urllib.parse
 import urllib.request
 
 from .context import brief
-from .codex_steer import SteeringUnavailable
+from .codex_steer import NoActiveTurn, SteeringUnavailable
+from .voice import voice_stream
 
 SAFE = re.compile(r'^[A-Za-z0-9_-]+$')
 
@@ -21,9 +22,15 @@ def event_text(event):
     return event.get('brief') or brief(event, None)
 
 
+def addressed_voice(thread, event):
+    return (event.get('publisher') == 'system' and event.get('type') == 'words'
+            and event.get('stream') == voice_stream('codex_' + thread, True)
+            and bool(event.get('payload', {}).get('recording')))
+
+
 def deliver(thread, event):
     from .codex_steer import steer
-    return asyncio.run(steer(thread, event_text(event), event['id']))
+    return asyncio.run(steer(thread, event_text(event), event['id'], voice=addressed_voice(thread, event)))
 
 
 def publish(root, thread, event):
@@ -57,31 +64,58 @@ def follow(url, token, identity, thread, stop, *, root=None, initial_after=0):
         except BlockingIOError:
             return
         cursor = state/(identity+'.json')
-        after = json.loads(cursor.read_text())['after'] if cursor.exists() else initial_after
+        saved = json.loads(cursor.read_text()) if cursor.exists() else {'after': initial_after}
+        after = saved['after']
+        accepted = set(saved.get('accepted', []))
         while not stop.is_set():
             query = urllib.parse.urlencode(dict(follow=1, brief=1, after=after))
             request = urllib.request.Request(url.rstrip('/')+'/external_sessions/'+urllib.parse.quote(identity)+'/inbox?'+query,
                                              headers={'Authorization': 'Bearer '+token})
             try:
                 with urllib.request.urlopen(request, timeout=45) as response:
+                    waiting = False
                     for line in response:
                         if stop.is_set():
                             return
+                        if waiting and line.startswith(b': keepalive'):
+                            raise NoActiveTurn('codex-thread-has-no-active-turn')
                         if not line.startswith(b'data:'):
                             continue
                         event = json.loads(line[5:])
                         if event['seq'] <= after:
                             continue
-                        # Acknowledge only native steering; never enqueue a follow-up turn.
-                        receipt = deliver(thread, event)
-                        status = state/(identity+'.delivery.json')
-                        temporary = status.with_suffix('.tmp')
-                        temporary.write_text(json.dumps({**receipt, 'state': 'accepted', 'at': time.time()}))
-                        temporary.replace(status)
-                        after = event['seq']
+                        # Read past idle observations so speech can wake the thread.
+                        # Persist out-of-order acceptance before replaying the gap.
+                        seq = event['seq']
+                        if waiting and not addressed_voice(thread, event):
+                            continue
+                        if seq not in accepted:
+                            try:
+                                receipt = deliver(thread, event)
+                            except NoActiveTurn:
+                                if addressed_voice(thread, event):
+                                    raise
+                                waiting = True
+                                continue
+                            status = state/(identity+'.delivery.json')
+                            temporary = status.with_suffix('.tmp')
+                            temporary.write_text(json.dumps({**receipt, 'state': 'accepted', 'at': time.time()}))
+                            temporary.replace(status)
+                        elif waiting:
+                            continue
+                        if waiting:
+                            accepted.add(seq)
+                        else:
+                            after = seq
+                            accepted.discard(seq)
                         temporary = cursor.with_suffix('.tmp')
-                        temporary.write_text(json.dumps(dict(after=after)))
+                        checkpoint = {'after': after}
+                        if accepted:
+                            checkpoint['accepted'] = sorted(accepted)
+                        temporary.write_text(json.dumps(checkpoint))
                         temporary.replace(cursor)
+                        if waiting:
+                            break
             except (OSError, ValueError, KeyError, asyncio.TimeoutError, SteeringUnavailable) as error:
                 status = state/(identity+'.delivery.json')
                 temporary = status.with_suffix('.tmp')
