@@ -21,8 +21,9 @@ SOCK = f"/run/user/{os.environ.get('DICTATE_UID', '1000')}/dictate/ctl.sock"
 def send(code, down):
     # Resolve modifiers only on keydown. Release follows the original binding.
     if down:
-        target = ("focused" if mods_down & {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL} else
-                  "cointelamateur" if mods_down & {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT} else None)
+        target = "focused" if mods_down & {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL} else None
+        if not target and mods_down & {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT}:
+            return
         held[code] = target
     else:
         target = held.pop(code)

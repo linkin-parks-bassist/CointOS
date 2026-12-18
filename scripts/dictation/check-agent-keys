@@ -22,3 +22,22 @@ for key, target in [(e.KEY_A, 'cointelamateur'), (e.KEY_P, 'cointelpersonal'), (
         assert calls == [dict(cmd='voice', target=target, down=down, toggle=toggle)
                          for down in ([True] if toggle else [True, False])]
 print('All six direct agent chords passed')
+
+for key, toggle in scope['KEYS'].items():
+    for modifier in (e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT, e.KEY_LEFTCTRL, None):
+        calls = []
+        scope['request'] = calls.append
+        if modifier:
+            scope['mods_down'].add(modifier)
+        scope['send'](key, True)
+        scope['mods_down'].clear()
+        if key in scope['held']:
+            scope['send'](key, False)
+        if modifier == e.KEY_LEFTCTRL:
+            assert calls == [dict(cmd='voice', target='focused', down=down, toggle=toggle)
+                             for down in ([True] if toggle else [True, False])]
+        elif modifier is None:
+            assert calls == [dict(cmd='hold', down=down, enter=toggle) for down in (True, False)]
+        else:
+            assert not calls
+print('Shift shortcuts inactive, focused and bare controls passed')
