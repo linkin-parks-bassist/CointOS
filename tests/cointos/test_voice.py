@@ -132,6 +132,8 @@ class CodexVoice(unittest.IsolatedAsyncioTestCase):
         from cointos.voice_codex import resolve
         prefix = thread_prefix('⠋ Inspect events | project')
         self.assertEqual(prefix, thread_prefix('Inspect events | project'))
+        for status in ('? ', '❓ ', 'Waiting for input | ', '⚠ Waiting for approval: '):
+            self.assertEqual(prefix, thread_prefix(status + 'Inspect events | project'))
         self.assertNotIn('Inspect', prefix)
         self.assertFalse(thread_prefix('Inspect... | project'))
         control = AsyncMock()
@@ -216,10 +218,39 @@ class VoiceBatch(unittest.TestCase):
 
         with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'):
             output = voice.Voice('agent')
+            updates = []
+            output.indicator = lambda state, label: updates.append((state, label))
+            output.progress()
+            self.assertEqual(updates[-1], ('live', 'Listening · agent · 0 sent'))
             output.type('Ask Dr. Jones, about version 3.1')
+            self.assertIn('6 pending', updates[-1][1])
             self.assertEqual(sent, [])
             output.type('today. “Really?” Yes! Then... maybe')
             self.assertEqual(sent, ['Ask Dr. Jones, about version 3.1 today.', '“Really?”', 'Yes!'])
             output.phrase_end()
             self.assertEqual(sent[-1], 'Then... maybe')
+            self.assertEqual(updates[-1], ('live', 'Listening · agent · 4 sent\nThen... maybe'))
+            self.assertIn('Jones', str(updates))
             self.assertIsNone(output.deadline)
+
+    def test_preview_waits_for_correction_except_at_hard_caps(self):
+        batches = []
+        def api(path, body=None):
+            if path == 'identities':
+                return [{'id':'agent'}]
+            if path == 'events':
+                batches.append(body['payload']['text'])
+        with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'), \
+                patch.object(voice.time, 'monotonic') as clock:
+            output = voice.Voice('agent')
+            clock.return_value = 0
+            output.preview(['Yes.'], ['Yes.', 'keep'])
+            clock.return_value = 14
+            output.preview(['No.'], ['No.', 'stop'])
+            self.assertEqual(batches, [])
+            clock.return_value = 15
+            self.assertEqual(output.flush_if_idle(), ['No.'])
+            words = [str(i) for i in range(43)]
+            self.assertEqual(output.preview(words, words), words[:40])
+            self.assertEqual(output.pending, words[40:])
+            self.assertEqual(batches, ['No.', ' '.join(words[:40])])

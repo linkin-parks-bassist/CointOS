@@ -1,6 +1,14 @@
 --- dictated
 +++ dictated
-@@ -195,7 +195,7 @@
+@@ -180,6 +180,7 @@
+         self.discard = False                     # set when the user pressed Enter: type nothing more
+         self.dropped = []
+         self.buf = np.zeros(RATE * 30, dtype=np.float32)
++        self.offset = 0
+         self.total = 0
+         self.buf_lock = threading.Lock()
+         self.q = queue.Queue()            # finished segments (start, end) or None at end
+@@ -195,26 +196,38 @@
              ["pw-record", "--rate", str(RATE), "--channels", "1", "--format", "s16",
               "-P", "media.role=Communication", "-P", "node.name=dictate", "-P", "media.name=Dictation", "-"],
              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -9,7 +17,52 @@
          threading.Thread(target=self._capture, daemon=True).start()
          threading.Thread(target=self._worker, daemon=True).start()
 
-@@ -271,12 +271,14 @@
+     # ------------------------------------------------------------------ audio
+     def _append(self, f):
+         with self.buf_lock:
+-            if self.total + len(f) > len(self.buf):
+-                self.buf = np.concatenate([self.buf, np.zeros(max(len(self.buf), len(f)), dtype=np.float32)])
+-            self.buf[self.total:self.total + len(f)] = f
++            # Retain enough audio for the 25 s VAD segment and padding.
++            pos = self.total - self.offset
++            if pos + len(f) > len(self.buf):
++                if self.source.startswith("voice"):
++                    keep = 28 * RATE
++                    self.buf[:keep] = self.buf[pos-keep:pos].copy()
++                    self.offset = self.total - keep
++                    pos = keep
++                else:
++                    self.buf = np.concatenate([self.buf, np.zeros(max(len(self.buf), len(f)), dtype=np.float32)])
++            self.buf[pos:pos + len(f)] = f
+             self.total += len(f)
+
+     def _samples(self, a, b):
+         with self.buf_lock:
+-            return self.buf[max(0, a):min(self.total, b)].copy()
++            return self.buf[max(0, a-self.offset):min(self.total, b)-self.offset].copy()
+
+     def _drain_vad(self):
+         while not self.vad.empty():
+             seg = self.vad.front
+-            self.q.put((seg.start, seg.start + len(seg.samples)))
++            end = seg.start + len(seg.samples)
++            if self.source.startswith("voice"):
++                self.q.put((seg.start, end, self._samples(seg.start - PAD, end + PAD)))
++            else:
++                self.q.put((seg.start, end))
+             self.vad.pop()
+             self.speech_start = None
+
+@@ -222,7 +235,7 @@
+         pending = b""
+         frame = WINDOW * 2
+         try:
+-            while not self.stop_evt.is_set() and time.time() - self.t0 < MAX_SECONDS:
++            while not self.stop_evt.is_set() and (self.source == "voice-toggle" or time.time() - self.t0 < MAX_SECONDS):
+                 chunk = self.proc.stdout.read1(frame * 4)
+                 if not chunk:
+                     break
+@@ -271,12 +284,14 @@
              self.dropped.extend(words)
              return
          text = " ".join(words)
@@ -26,21 +79,21 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -319,7 +321,12 @@
+@@ -319,7 +334,12 @@
          try:
              while True:
                  try:
 -                    item = self.q.get(timeout=PARTIAL_EVERY)
 +                    timeout = PARTIAL_EVERY
 +                    if self.source.startswith("voice"):
-+                        self.kb.flush_if_idle()
++                        committed.extend(self.kb.flush_if_idle())
 +                        if self.kb.deadline is not None:
 +                            timeout = min(timeout, max(0, self.kb.deadline - time.monotonic()))
 +                    item = self.q.get(timeout=timeout)
                  except queue.Empty:
                      item = "partial"
                  if item == "partial":
-@@ -341,7 +348,7 @@
+@@ -341,7 +361,7 @@
                          cur_start, committed, prev = start, [], []
                      hyp = strip_fillers(clean(self.engine.transcribe(self._samples(start - PAD, self.total)))
                                          .split())
@@ -49,64 +102,71 @@
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
                      stable = 0
-@@ -349,6 +356,18 @@
+@@ -349,6 +369,11 @@
                          if norm(a) != norm(b):
                              break
                          stable += 1
-+                    # Commit a terminal word once two passes agree on its punctuation.
-+                    if (self.source.startswith("voice") and hyp and stable == len(hyp) - 1
-+                            and len(prev) == len(hyp) and prev[-1] == hyp[-1]
-+                            and self.kb.sentence_end(hyp[-1])):
-+                        stable += 1
-+                    if self.source.startswith("voice") and self.kb.pending:
-+                        # Only published words are irreversible. Re-evaluate the
-+                        # unsent suffix without postponing its existing deadline.
-+                        sent = len(committed) - len(self.kb.pending)
-+                        if stable > sent:
-+                            self.kb.pending.clear()
-+                            committed = committed[:sent]
++                    if self.source.startswith("voice"):
++                        cut = align_cut(committed, hyp) if committed else 0
++                        committed.extend(self.kb.preview(hyp[cut:stable], hyp[cut:]))
++                        prev = hyp
++                        continue
                      if stable > len(committed):
                          self._emit(hyp[len(committed):stable], not committed)
                          committed = hyp[:stable]
-@@ -360,8 +379,18 @@
+@@ -356,12 +381,20 @@
+                     continue
+                 if item is None:
+                     break
+-                s, e = item
++                s, e = item[:2]
                  t = time.time()
-                 raw_final = clean(self.engine.transcribe(self._samples(s - PAD, e + PAD))).split()
+-                raw_final = clean(self.engine.transcribe(self._samples(s - PAD, e + PAD))).split()
++                samples = item[2] if len(item) == 3 else self._samples(s - PAD, e + PAD)
++                raw_final = clean(self.engine.transcribe(samples)).split()
                  final = strip_fillers(raw_final)
-+                if self.source.startswith("voice") and self.kb.pending:
-+                    committed = committed[:-len(self.kb.pending)]
-+                    self.kb.pending.clear()
-+                    self.kb.deadline = None
                  # Skip what partials already typed; align because the final pass may re-tokenize.
                  cut = align_cut(committed, final) if committed else 0
 +                if self.source.startswith("voice"):
-+                    self._emit(final[cut:], not committed)
++                    self.kb.pending.clear()
++                    self.kb.deadline = None
++                    self.kb.type(" ".join(final[cut:]))
 +                    self.kb.phrase_end()
-+                    self._end_phrase()
 +                    committed, prev, cur_start = [], [], None
 +                    continue
                  action = command_of(raw_final)
                  if not action and ends_with_scratch(raw_final) and not self.discard:
                      print(f"{time.strftime('%T')} voice command: scratch (end of phrase)", flush=True)
-@@ -388,6 +417,10 @@
+@@ -386,8 +419,9 @@
+                      "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
+                      "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
-             print(f"{time.strftime('%T')} session ended ({self.source}, {time.time() - self.t0:.1f}s, "
-                   f"stop={'requested' if self.stop_evt.is_set() else 'capture ended'})", flush=True)
+-            print(f"{time.strftime('%T')} session ended ({self.source}, {time.time() - self.t0:.1f}s, "
+-                  f"stop={'requested' if self.stop_evt.is_set() else 'capture ended'})", flush=True)
 +            if self.source.startswith("voice"):
-+                self.kb.flush()
-+                notify("Voice off · " + self.kb.target)
++                self.kb.finish()
 +                return
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -404,6 +437,7 @@
+@@ -401,10 +435,16 @@
+             elif self.peak < 200:
+                 notify("No speech captured (check the input device / mute).")
+         except Exception as ex:
++            if self.source.startswith("voice") and self.kb.indicator:
++                self.kb.indicator("error", "Voice stopped · Transcription or delivery failed")
++                return
              notify(f"Dictation error: {ex}"[:300], urgent=True)
              raise
          finally:
 +            self.stop_evt.set()
              self.done.set()
++            if self.source.startswith("voice"):
++                sound("complete")
 
      def stop(self, enter=None):
-@@ -429,6 +463,30 @@
+         if enter:
+@@ -429,6 +469,36 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -123,21 +183,27 @@
 +                    return {"ok": True, "state": "busy"}
 +                if not req.get("down"):
 +                    return {"ok": True, "state": "idle"}
++                from cointos.voice_indicator import show
++                show("ready", "Connecting voice…")
 +                try:
 +                    from cointos.voice import Voice
 +                    output = Voice(binding)
 +                    output.binding = binding
++                    output.indicator = show
 +                    self.session = Session(self.engine, output, False, mode)
 +                except Exception as error:
-+                    notify("Voice unavailable: " + str(error)[:180], urgent=True)
++                    show("error", "Voice off · " + str(error).removeprefix("ValueError: ")[:80])
++
 +                    raise
++                if self.recording():
++                    output.progress()
 +                sound("start")
-+                notify("Voice on · " + output.target)
++
 +                return {"ok": True, "state": "recording", "target": output.target}
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +536,8 @@
+@@ -478,6 +548,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}

@@ -34,10 +34,12 @@ THREAD = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}(?:-[0-9a-f]{4}){0,2}(?:-[0-9a-f]{1
 def thread_prefix(title):
     # Older running TUIs have "activity name | project" without thread-id.
     # Keep the window title out of argv and diagnostics.
-    first, sep, rest = title.partition(' | ')
-    if first == 'Working' and THREAD.fullmatch(rest.partition(' | ')[0]):
-        first = rest.partition(' | ')[0]
-    field = re.sub(r'^[\u2800-\u28ff]\s*', '', first.strip())
+    # Codex changes activity decorations while awaiting an answer or approval.
+    title = re.sub(r'^(?:[\u2800-\u28ff]|[^\w\s]+)\s+', '', title.strip())
+    title = re.sub(r'^(?:Working|Waiting for (?:input|approval|response)|Needs input|'
+                   r'Awaiting (?:input|approval)|Question)\s*(?:[|:·—-]\s*)', '', title, flags=re.I)
+    first, sep, _ = title.partition(' | ')
+    field = first.strip()
     if THREAD.fullmatch(field):
         return field.lower().rstrip('.…')
     if field and sep and not field.endswith(('...', '…')):

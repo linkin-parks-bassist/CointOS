@@ -12,6 +12,9 @@ Daemon, Session = module['Daemon'], module['Session']
 
 
 class Output:
+    def progress(self):
+        pass
+
     def __init__(self, target):
         self.target = target
 
@@ -25,7 +28,8 @@ def silent_session(self, engine, kb, enter, source):
 daemon = Daemon.__new__(Daemon)
 daemon.lock = threading.Lock()
 daemon.session = daemon.engine = None
-with (patch('cointos.voice.Voice', Output),
+with (patch('cointos.voice_indicator.show'),
+      patch('cointos.voice.Voice', Output),
       patch.object(Session, '__init__', silent_session),
       patch.dict(Daemon.handle.__globals__, notify=lambda *a: None, sound=lambda *a: None)):
     for binding in ('focused', 'cointelamateur', 'cointelprofessional', 'cointelpersonal'):
@@ -68,9 +72,30 @@ with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.v
     session.speech_start = 0
     for item in ['partial', 'partial', (0, session.total), None]:
         session.q.put(item)
-    output.api = Mock()
-    with patch.dict(Session._worker.__globals__, notify=lambda *a: None):
+    output.indicator = Mock()
+    output.api = Mock(side_effect=lambda *args: sent_at.append(engine.transcribe.call_count))
+    sent_at = []
+    sound = Mock()
+    log = Mock()
+    with patch.dict(Session._worker.__globals__, notify=lambda *a: None, sound=sound, log=log):
         session._worker()
+    log.assert_not_called()
+    sound.assert_called_once_with('complete')
+    assert sent_at == [3, 3]
+    labels = [call.args[1] for call in output.indicator.call_args_list]
+    assert any('I use this' in text for text in labels)
+    assert any("I don't use that." in text for text in labels)
     assert [call.args[1]['payload']['text'] for call in output.api.call_args_list] == [
         'Hello.', "I don't use that."]
-print('Final correction preserved and the earlier sentence sent just once')
+    print('Final correction preserved and the earlier sentence sent just once')
+
+    # Check sample indices after a long-running toggle wraps the memory buffer.
+    import numpy as np
+    session.total = 0
+    session.source = 'voice-toggle'
+    rate = module['RATE']
+    for second in range(620):
+        session._append(np.full(rate, second, dtype=np.float32))
+    assert len(session.buf) == rate * 30
+    assert session._samples(rate * 594, rate * 620)[::rate].tolist() == list(range(594,620))
+print('Voice buffer remains bounded after ten minutes')

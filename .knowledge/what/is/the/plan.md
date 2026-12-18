@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-18T11:17:26+00:00"
+revised_at: "2026-12-18T11:28:24+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in fresh and idle Codex and OpenCode terminals, at sentence endings, after five seconds of silence and during uninterrupted speech up to the word and time caps, across a ten-second speech gap, a mid-recording focus change and all three direct agent letter bindings. Verify capitalization and corrections during continuous speech.
+Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Check the stop sound and draft correction with live speech. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 

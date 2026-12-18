@@ -116,7 +116,6 @@ while True:
                 if ev.type == e.EV_KEY and ev.code in KEYS and ev.value in (0, 1):
                     down = ev.value == 1
                     if (ev.code in held) != down:
-                        print(f"{time.strftime('%T')} {e.KEY[ev.code]} {'down' if down else 'up'}", flush=True)
                         send(ev.code, down)
         except OSError:  # unplugged
             drop(dev)

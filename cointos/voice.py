@@ -103,6 +103,11 @@ class Voice:
                 raise ValueError('Unknown agent ' + target)
             external = False
         self.target = target
+        self.indicator = None
+        self.published = 0
+        self.label = ('Codex' if target.startswith('codex_') else
+                      'OpenCode' if target.startswith('opencode_') else target)
+        self._displayed = None
         self.recording = secrets.token_hex(12)
         self.pending = []
         self.deadline = None
@@ -139,6 +144,41 @@ class Voice:
         return not (len(token) >= 2 and token[-2].isalpha()
                     and (len(token) == 2 or token[-3] == '.'))
 
+    def progress(self, draft=''):
+        if self.indicator:
+            label = f'Listening · {self.label} · {self.published} sent'
+            if self.pending:
+                label += f' · {len(self.pending)} pending'
+            if draft:
+                label += '\n' + draft[-110:]
+            if self._displayed != label:
+                self.indicator('live', label)
+                self._displayed = label
+
+    def finish(self):
+        self.flush()
+        if self.indicator:
+            if self.published:
+                tail = (self._displayed or '').partition('\n')[2]
+                self.indicator('off', f'Voice off · {self.label} · {self.published} sent' +
+                               ('\n' + tail if tail else ''))
+            else:
+                self.indicator('error', 'Voice off · No speech sent')
+        self._displayed = None
+
+    def preview(self, stable, draft):
+        # Provisional punctuation does not publish. Only the hard caps can
+        # commit a partial before the final decoder revises it.
+        self.pending = list(stable)
+        sent = []
+        while len(self.pending) >= self.MAX_WORDS:
+            sent.extend(self.pending[:self.MAX_WORDS])
+            self.flush(self.MAX_WORDS)
+        if self.pending and self.deadline is None:
+            self.deadline = time.monotonic() + self.MAX_BATCH_SECONDS
+        self.progress(' '.join(draft[len(sent):]))
+        return sent
+
     def type(self, chunk):
         words = chunk.split()
         if not words:
@@ -150,25 +190,33 @@ class Voice:
                 self.flush()
         if self.pending and self.deadline is None:
             self.deadline = time.monotonic() + self.MAX_BATCH_SECONDS
+        if self.pending:
+            self.progress()
 
     def phrase_end(self):
         self.flush()
 
     def flush_if_idle(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:
+            sent = self.pending.copy()
             self.flush()
+            self.deadline = None
+            return sent
+        return []
 
-    def flush(self):
+    def flush(self, count=None):
         if not self.pending:
             return
-        chunk = ' '.join(self.pending)
+        chunk = ' '.join(self.pending[:count])
         event = {'id': 'speech_' + secrets.token_hex(12), 'stream': self.stream, 'type': 'words',
                  'payload': {'text': chunk, 'recording': self.recording}}
         for attempt in range(3):
             try:
                 self.api('events', event)
-                self.pending.clear()
+                self.published += 1
+                del self.pending[:count]
                 self.deadline = None
+                self.progress(chunk)
                 return
             except OSError:
                 if attempt == 2:
