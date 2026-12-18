@@ -4751,7 +4751,8 @@ async def handle(request):
                 return web.json_response(dbs.objects(db,'publication_conflicts'))
         if parts == ['events']:
             if request.method == 'POST':
-                return web.json_response(publish(service, body))
+                publisher = 'user:' + named(body['user']) if 'user' in body else 'system'
+                return web.json_response(publish(service, body, publisher))
             after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))
             if request.query.get('follow') == '1':
                 response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
