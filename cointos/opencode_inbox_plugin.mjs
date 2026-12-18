@@ -6,7 +6,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 10;
+const PLUGIN_VERSION = 11;
 const BRIEF_LIMIT = 4000;
 
 function messageIdForEvent(sessionID, eventID) {
@@ -64,18 +64,15 @@ function formatEventPrompt(ev) {
   return `[#${ev.seq || ev.id} ${formatLocalIso(ev.at)} ${ev.stream} ${ev.type} @${ev.publisher || "cointos"}] ${body}`;
 }
 
-function sessionMeta(sessionID, directory) {
+function sessionMeta(sessionID) {
   const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share", "opencode2");
   const dbPath = join(dataHome, "opencode", "opencode.db");
   if (!existsSync(dbPath)) return null;
   try {
-    const query = sessionID
-      ? "SELECT id, title, slug FROM session_v2 WHERE id=? LIMIT 1"
-      : "SELECT id, title, slug FROM session_v2 WHERE directory=? ORDER BY time_updated DESC LIMIT 1";
-    const arg = sessionID || directory;
+    const query = "SELECT id, title, slug FROM session_v2 WHERE id=? LIMIT 1";
     const out = execFileSync(
       "python3",
-      ["-c", "import json,sqlite3,sys; c=sqlite3.connect(f'file:{sys.argv[1]}?mode=ro',uri=True); r=c.execute(sys.argv[2],(sys.argv[3],)).fetchone(); print(json.dumps({'id':r[0],'title':r[1],'slug':r[2]}) if r else '')", dbPath, query, arg],
+      ["-c", "import json,sqlite3,sys; c=sqlite3.connect(f'file:{sys.argv[1]}?mode=ro',uri=True); r=c.execute(sys.argv[2],(sys.argv[3],)).fetchone(); print(json.dumps({'id':r[0],'title':r[1],'slug':r[2]}) if r else '')", dbPath, query, sessionID],
       { encoding: "utf8", timeout: 2000 },
     ).trim();
     return out ? JSON.parse(out) : null;
@@ -123,6 +120,9 @@ export default {
     // Share watcher map process-wide on globalThis because OpenCode can invoke setup() per workspace instance.
     const watched = (globalThis.__cointosInboxWatched ??= new Map()); // sessionID -> { ephemeralId, abort, after, seen }
 
+    const initial = process.env.COINTOS_OPENCODE_TUI === String(process.ppid)
+      ? process.env.COINTOS_OPENCODE_SESSION : null;
+
     async function ensureWatcher(sessionID) {
       if (!sessionID) return null;
       const existingEntry = watched.get(sessionID);
@@ -148,7 +148,7 @@ export default {
 
       const locality = process.env.COINTOS_SESSION_LOCALITY || "hosted";
       const provider = process.env.COINTOS_SESSION_PROVIDER || (locality === "local" ? "local" : "github-copilot");
-      const meta = sessionMeta(sessionID, ctx.location.directory) || {};
+      const meta = sessionMeta(sessionID) || {};
       let reg;
       try {
         const res = await fetch(`${url}/external_sessions`, {
@@ -179,7 +179,7 @@ export default {
       writeActiveSession(root, ephemeralId, reg.token);
 
       // Start from current tail on fresh attach so old pre-session messages are not replayed.
-      if (state.after === 0) {
+      if (state.after === 0 && sessionID !== initial) {
         try {
           const existing = await fetch(`${url}/external_sessions/${encodeURIComponent(ephemeralId)}/inbox`, {
             headers: { Authorization: `Bearer ${token}` },
@@ -260,8 +260,9 @@ export default {
       return ephemeralId;
     }
 
-    // Only attach to sessions actually active in this OpenCode server instance (via prompt/context hooks),
-    // never blindly hijacking another server's session by querying opencode.db for the directory's latest row.
+    // Only the launching TUI can claim its pre-created session. Nested servers
+    // inherit the environment but have a different parent PID.
+    if (initial) ensureWatcher(initial).catch(() => {});
     await ctx.session.hook("prompt", event => {
       const entry = watched.get(event.sessionID);
       if (entry?.version === PLUGIN_VERSION && entry?.ephemeralId && entry?.token) {

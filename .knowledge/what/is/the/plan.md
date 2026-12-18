@@ -1,15 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-17T22:40:40+00:00"
+revised_at: "2026-12-18T02:17:53+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] with live speech across a mid-recording focus change and the dedicated Cointelamateur bindings.
+Verify [[how/should/voice/dictation/reach/agents.md]] with live speech as the first input in a fresh OpenCode terminal, across a mid-recording focus change and the dedicated Cointelamateur bindings.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
 Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
-
-Cover inference-keyed metrics and chunk events in expiry before removing their instance mapping.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 
@@ -24,8 +22,6 @@ Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/st
 Verify automatic Codex thread binding after MCP reconnection, preserving active sessions and protected workers.
 
 Bring the remaining quick tests under the 100 ms budget. `scripts/test` reports the remaining timing-budget offenders, including hosted recovery, health and event delivery scenarios. Replace their test-chosen sleeps with event waits or rewrite them as narrower synthetic tests.
-
-Finish remaining event-driven conversions (`suspended_tool` disconnects, browser dashboard push). Deliver incoming events at safe native boundaries.
 
 Make kt cheaper in `~/Projects/knowledgetrees` (it costs about 0.3–0.4 s CPU per call against real trees, mostly repeated root resolution). Memoise within a command and let `kt-mcp` call an already-loaded kt instead of spawning one per tool call.
 

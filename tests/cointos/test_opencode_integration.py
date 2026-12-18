@@ -289,6 +289,13 @@ class OpenCodeIntegrationTests(unittest.TestCase):
 
     @pytest.mark.slow
     def test_inbox_plugin_delivers_events_via_session_prompt_like_ephemera(self):
+        self.check_plugin_delivery(False)
+
+    @pytest.mark.slow
+    def test_inbox_before_first_typed_prompt(self):
+        self.check_plugin_delivery(True)
+
+    def check_plugin_delivery(self, initial):
         import os
         import shutil
         import subprocess
@@ -346,8 +353,10 @@ const ctx = {{
     synthetic: async (arg) => {{ synthetics.push(arg); }},
   }},
 }};
+process.env.COINTOS_OPENCODE_TUI = {str(initial).lower()} ? String(process.ppid) : 'wrong-parent';
+process.env.COINTOS_OPENCODE_SESSION = 'ses_test';
 await plugin.setup(ctx);
-hooks.prompt({{ sessionID: 'ses_test' }});
+if (!{str(initial).lower()}) hooks.prompt({{ sessionID: 'ses_test' }});
 await delivered;
 for (const entry of globalThis.__cointosInboxWatched.values()) entry.abort.abort();
 console.log(JSON.stringify({{ prompts, synthetics }}));

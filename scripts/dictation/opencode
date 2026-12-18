@@ -1,0 +1,43 @@
+#!/bin/sh
+# Preserve existing data locations; executable uses the standard installer path.
+export XDG_DATA_HOME="$HOME/.local/share/opencode2"
+export XDG_CONFIG_HOME="$HOME/.config/opencode2"
+export XDG_STATE_HOME="$HOME/.local/state/opencode2"
+export XDG_CACHE_HOME="$HOME/.cache/opencode2"
+# Give a fresh private TUI a real session before it accepts input. Keep
+# subcommands, explicit connections and continuation launches unchanged.
+bin="$HOME/.opencode/bin/opencode"
+unset COINTOS_OPENCODE_SESSION COINTOS_OPENCODE_TUI
+private=--standalone
+fresh=yes
+directory=.
+for arg in "$@"; do
+    case "$arg" in
+        --server|--server=*) exec "$bin" "$@" ;;
+        --standalone) private= ;;
+        --auto) ;;
+        -*) fresh=no ;;
+        *) if [ -d "$arg" ]; then directory=$arg; else fresh=no; fi ;;
+    esac
+done
+if [ -z "$private" ] && [ "$fresh" = no ]; then exec "$bin" "$@"; fi
+if [ "${1-}" = debug ] && [ "${2-}" = config ]; then
+    exec "$bin" "$@" --standalone
+fi
+case "${1-}" in
+    serve|service|pair|debug|upgrade|update|uninstall|--help|-h|--version|-v|--completions)
+        exec "$bin" "$@" ;;
+    acp|api|auth|mcp|plugin|models|stats|mini|run|session|reload|machine) fresh=no ;;
+esac
+if [ "$fresh" = yes ] && [ -t 0 ] && [ -t 1 ]; then
+    sid="ses_$(tr -d '-' </proc/sys/kernel/random/uuid)"
+    if (cd -- "$directory" && timeout 5 "$bin" api --standalone POST /api/session -d "{\"id\":\"$sid\"}" </dev/null) |
+        python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["data"]["id"] != sys.argv[1])' "$sid"
+    then
+        export COINTOS_OPENCODE_SESSION="$sid" COINTOS_OPENCODE_TUI="$$"
+        set -- "$@" --session "$sid"
+    else
+        echo "Voice setup failed. Starting OpenCode with normal prompt binding." >&2
+    fi
+fi
+exec "$bin" ${private:+"$private"} "$@"
