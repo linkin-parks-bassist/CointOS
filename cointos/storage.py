@@ -1,10 +1,13 @@
 """Upper-layer durable state. Runtime persistence is behind its public client."""
+import asyncio
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
+import struct
 import time
 import uuid
 
@@ -83,6 +86,135 @@ def transaction(root):
         raise
     finally:
         db.close()
+
+
+# Linux inotify notifications for committed writes to the upper-layer database.
+_IN_MODIFY = 0x00000002
+_IN_CLOSE_WRITE = 0x00000008
+_IN_MOVED_TO = 0x00000080
+_IN_CREATE = 0x00000100
+_IN_Q_OVERFLOW = 0x00004000
+_WATCH_MASK = _IN_MODIFY | _IN_CLOSE_WRITE | _IN_MOVED_TO | _IN_CREATE
+_EVENT_HEADER = struct.Struct('=iIII')
+_LIBC = None
+
+
+def _libc():
+    global _LIBC
+    if _LIBC is None:
+        libc = ctypes.CDLL('libc.so.6', use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        _LIBC = libc
+    return _LIBC
+
+
+class CommitWatcher:
+    """Wake readers when SQLite commits change the upper-layer database."""
+
+    def __init__(self, root, database_name='events.sqlite3'):
+        self.root = Path(root).expanduser().resolve()
+        self.files = {database_name, database_name + '-wal', database_name + '-journal'}
+        self._fd = -1
+        self._loop = None
+        self._subscribers = set()
+        self._closed = False
+
+    @property
+    def closed(self):
+        return self._closed
+
+    def start(self, loop=None):
+        if self._closed:
+            raise RuntimeError('commit watcher is closed')
+        if self._fd >= 0:
+            return self
+        libc = _libc()
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        wd = libc.inotify_add_watch(fd, os.fsencode(self.root), _WATCH_MASK)
+        if wd < 0:
+            err = ctypes.get_errno()
+            os.close(fd)
+            raise OSError(err, os.strerror(err))
+        self._fd = fd
+        self._loop = loop or asyncio.get_running_loop()
+        self._loop.add_reader(fd, self._on_readable)
+        return self
+
+    def subscribe(self):
+        event = asyncio.Event()
+        if self._closed:
+            event.set()
+        else:
+            self._subscribers.add(event)
+        return event
+
+    def unsubscribe(self, event):
+        self._subscribers.discard(event)
+
+    def notify(self):
+        for event in list(self._subscribers):
+            event.set()
+
+    def _on_readable(self):
+        if self._fd < 0:
+            return
+        dirty = False
+        while True:
+            try:
+                data = os.read(self._fd, 65536)
+            except (BlockingIOError, OSError):
+                break
+            if not data:
+                break
+            offset = 0
+            total = len(data)
+            while offset + _EVENT_HEADER.size <= total:
+                _wd, mask, _cookie, name_len = _EVENT_HEADER.unpack_from(data, offset)
+                offset += _EVENT_HEADER.size
+                raw_name = data[offset:offset + name_len]
+                offset += name_len
+                if mask & _IN_Q_OVERFLOW:
+                    dirty = True
+                    continue
+                name = raw_name.split(b'\x00', 1)[0].decode('utf-8', 'surrogateescape')
+                if not name or name in self.files:
+                    dirty = True
+        if dirty:
+            self.notify()
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        fd = self._fd
+        self._fd = -1
+        if fd >= 0:
+            if self._loop is not None and not self._loop.is_closed():
+                with contextlib.suppress(Exception):
+                    self._loop.remove_reader(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        self.notify()
+
+
+def get_watcher(service):
+    watcher = service.get('storage_watcher')
+    if watcher is None or watcher.closed:
+        watcher = CommitWatcher(service['root']).start()
+        service['storage_watcher'] = watcher
+    return watcher
+
+
+def close_watcher(service):
+    watcher = service.pop('storage_watcher', None)
+    if watcher is not None:
+        watcher.close()
 
 
 def get(db, kind, key):

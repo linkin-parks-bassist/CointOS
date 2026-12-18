@@ -234,6 +234,20 @@ class DashboardTests(unittest.TestCase):
         serialized = json.dumps(snap)
         self.assertNotIn('CANARY_', serialized)
 
+    def test_fresh_snapshot_bypasses_the_short_cache_for_pushed_events(self):
+        self._seed_state()
+        runtime = self._fake_runtime()
+        first = asyncio.run(dashboard.snapshot(self.service, runtime))
+        self.assertEqual(next(item for item in first['identities'] if item['id'] == 'alpha')['name'], 'Alpha Ops')
+        with dbs.transaction(self.root) as db:
+            identity = dbs.require(db, 'identities', 'alpha')
+            identity['definition']['name'] = 'Alpha Updated'
+            dbs.put(db, 'identities', 'alpha', identity)
+        cached = asyncio.run(dashboard.snapshot(self.service, runtime))
+        self.assertEqual(next(item for item in cached['identities'] if item['id'] == 'alpha')['name'], 'Alpha Ops')
+        fresh = asyncio.run(dashboard.snapshot(self.service, runtime, fresh=True))
+        self.assertEqual(next(item for item in fresh['identities'] if item['id'] == 'alpha')['name'], 'Alpha Updated')
+
     def test_working_agents_carry_content_free_activity_and_the_trigger_of_their_running_turn(self):
         self._seed_state()
         with dbs.transaction(self.root) as db:
@@ -305,9 +319,13 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn('type="password"', html)
         self.assertNotIn('Bearer token', html)
         self.assertIn('canControl=Boolean(data.can_control)', html)
-        self.assertIn('/dashboard/data', html)
+        self.assertIn('/dashboard/data?fresh=1', html)
         self.assertIn('visibilitychange', html)
         self.assertIn('!document.hidden', html)
+        self.assertIn("stream.addEventListener('activity'", html)
+        self.assertIn("stream.addEventListener('state'", html)
+        self.assertNotIn('SAMPLE_SECONDS', html)
+        self.assertNotIn('setInterval(() => { if (!document.hidden) refresh(); }', html)
         self.assertIn("'/dashboard/control/'", html)
         self.assertIn('crypto.randomUUID()', html)
         for action in ("'pause'", "'resume'", "'stop'"):

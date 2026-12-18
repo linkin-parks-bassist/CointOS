@@ -1804,8 +1804,30 @@ def tool_catalog_revision(service, *, force=False):
 async def suspended_tool(request, service, actor, name, body):
     """A disconnected MCP client leaves durable wait authority, not an orphan reader."""
     async def disconnected():
-        while request.transport is not None and not request.transport.is_closing():
-            await asyncio.sleep(.5)
+        transport = request.transport
+        if transport is None or transport.is_closing():
+            return
+        # The request body has already been consumed, so the parser will not
+        # read the payload again. aiohttp cancels it on connection loss or
+        # server shutdown; reuse that waiter future instead of polling.
+        payload = getattr(request, '_payload', None)
+        loop = asyncio.get_running_loop()
+        closed = loop.create_future()
+        if payload is None or not hasattr(payload, '_waiter'):
+            await loop.create_future()
+        payload._waiter = closed
+        if getattr(payload, '_exception', None) is not None or request.transport is None or request.transport.is_closing():
+            payload._waiter = None
+            return
+        try:
+            await closed
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            return
+        finally:
+            if getattr(payload, '_waiter', None) is closed:
+                payload._waiter = None
     operation=asyncio.create_task(tool(service,actor,name,body))
     pending=service.setdefault('suspended_tools',set());pending.add(operation)
     disconnect=asyncio.create_task(disconnected())
@@ -4444,7 +4466,8 @@ async def handle(request):
                 return web.json_response(await tool(service, actor, parts[1], body))
         dashboard_auth=parts[0]=='dashboard' and dashboard_session.authorized(service,request)
         if parts==['dashboard','data'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
-            view=await dashboard.snapshot(service,runtime);view['can_control']=bool(admin or dashboard_auth)
+            fresh=request.query.get('fresh') in ('1','true')
+            view=await dashboard.snapshot(service,runtime,fresh=fresh);view['can_control']=bool(admin or dashboard_auth)
             return web.json_response(view,headers={'Cache-Control':'no-store'})
         if parts in (['metrics'], ['dashboard', 'metrics']) and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
             return web.json_response(await dashboard.metrics(service, runtime), headers={'Cache-Control':'no-store'})
@@ -4515,7 +4538,8 @@ async def handle(request):
         if not admin and not metadata_auth and parts!=['dashboard','data']:
             raise web.HTTPForbidden()
         if parts == ['dashboard','data'] and request.method=='GET':
-            return web.json_response(await dashboard.snapshot(service,runtime),headers={'Cache-Control':'no-store'})
+            fresh=request.query.get('fresh') in ('1','true')
+            return web.json_response(await dashboard.snapshot(service,runtime,fresh=fresh),headers={'Cache-Control':'no-store'})
         if parts == ['scheduled_jobs'] and request.method == 'GET':
             from . import scheduled_ephemera
             return web.json_response(scheduled_ephemera.list_jobs(service['root']))
@@ -4941,6 +4965,8 @@ async def close_service(service):
     # SSE relays can be parked in a bounded upstream read or retry backoff;
     # cancel them so a restart never waits out those timeouts.
     for task in tuple(service.get('stream_tasks',())):task.cancel()
+    if service.get('root') is not None:
+        dbs.close_watcher(service)
 
 
 def migrate_priority_field(root):
@@ -5318,6 +5344,7 @@ def application(root, config, url):
         if anchor is not None:
             with contextlib.suppress(Exception):
                 anchor.close()
+        dbs.close_watcher(service)
         service['owner_lock'].close()
     async def shutdown(app):
         await close_service(service)

@@ -1,12 +1,13 @@
 """The dashboard relays the scheduler's pushed decode throughput without polling it."""
 import asyncio
 import json
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from aiohttp import ClientSession, web
 
-from cointos import dashboard, service
+from cointos import dashboard, service, storage as dbs
 from tests.cointos.test_events import start
 
 
@@ -81,6 +82,70 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
         finally:
             await runner.cleanup()
             await sched_runner.cleanup()
+
+    async def test_relay_forwards_scheduler_activity_wakes(self):
+        release = asyncio.Event()
+        async def upstream(request):
+            response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+            await response.prepare(request)
+            await response.write(b'event: activity\ndata: {}\n\n')
+            await release.wait()
+            return response
+
+        sched = web.Application()
+        sched.router.add_get('/telemetry/stream', upstream)
+        sched_runner, sched_url = await start(sched)
+        state = {'config': {'scheduler_url': sched_url}, 'runtime_token': 'runtime-secret', 'closing': False}
+        app = web.Application()
+        app.router.add_get('/dashboard/stream', lambda request: dashboard.stream(state, request))
+        runner, url = await start(app)
+        try:
+            async with ClientSession() as http:
+                async with http.get(url + '/dashboard/stream') as response:
+                    self.assertEqual(await next_event(response), ('activity', {}))
+        finally:
+            state['closing'] = True
+            release.set()
+            await runner.cleanup()
+            await sched_runner.cleanup()
+
+    async def test_upper_database_commit_pushes_a_state_wake(self):
+        release = asyncio.Event()
+
+        async def upstream(request):
+            response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+            await response.prepare(request)
+            await release.wait()
+            return response
+
+        sched = web.Application()
+        sched.router.add_get('/telemetry/stream', upstream)
+        sched_runner, sched_url = await start(sched)
+        with tempfile.TemporaryDirectory() as directory:
+            root = dbs.initialize(directory)
+            state = {'root': root, 'config': {'scheduler_url': sched_url},
+                     'runtime_token': 'runtime-secret', 'closing': False}
+            app = web.Application()
+            app.router.add_get('/dashboard/stream', lambda request: dashboard.stream(state, request))
+            runner, url = await start(app)
+            try:
+                async with ClientSession() as http:
+                    async with http.get(url + '/dashboard/stream') as response:
+                        for _ in range(500):
+                            watcher = state.get('storage_watcher')
+                            if watcher and watcher._subscribers:
+                                break
+                            await asyncio.sleep(.01)
+                        self.assertTrue(state.get('storage_watcher'), 'stream did not subscribe to upper commits')
+                        with dbs.transaction(root) as db:
+                            dbs.put(db, 'identities', 'alpha', {'id': 'alpha', 'state': 'active'})
+                        self.assertEqual(await next_event(response), ('state', {}))
+            finally:
+                release.set()
+                state['closing'] = True
+                await runner.cleanup()
+                await sched_runner.cleanup()
+                dbs.close_watcher(state)
 
     async def test_service_close_ends_a_relay_parked_on_the_upstream_stream(self):
         """A restart must not wait out the 45s upstream read or retry backoff."""

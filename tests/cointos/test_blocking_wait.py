@@ -128,6 +128,48 @@ class WaitShutdown(unittest.IsolatedAsyncioTestCase):
             with storage.connect(state['root']) as db:
                 self.assertEqual(storage.get(db,'tool_waits','retained'),{'id':'retained','admitted':['old']})
 
+    async def test_client_disconnect_releases_suspended_tool_without_polling(self):
+        import time
+        from aiohttp import web
+        with tempfile.TemporaryDirectory() as directory:
+            token=Path(directory)/'runtime-token';token.write_text('generated')
+            app=service.application(Path(directory)/'state',{'scheduler_token_file':str(token)},'http://generated')
+            app.on_startup.clear();app.on_cleanup.clear()
+            state=app['service'];entered=asyncio.Event();cancelled=asyncio.Event()
+            async def waiting(*args):
+                entered.set()
+                try: await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.set();raise
+            async def handler(request):
+                await request.json()
+                return web.json_response(await service.suspended_tool(request,state,{},'wait_for_events',{}))
+            app.router.add_post('/generated-wait',handler)
+            runner=web.AppRunner(app,shutdown_timeout=1);await runner.setup()
+            site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
+            port=site._server.sockets[0].getsockname()[1]
+            patched=patch.object(service,'tool',side_effect=waiting);patched.start();self.addCleanup(patched.stop)
+            reader,writer=await asyncio.open_connection('127.0.0.1',port)
+            try:
+                writer.write(b'POST /generated-wait HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+                             b'Content-Type: application/json\r\nContent-Length: 2\r\n'
+                             b'Connection: close\r\n\r\n{}')
+                await writer.drain()
+                await asyncio.wait_for(entered.wait(),1)
+                started=time.monotonic();writer.close();await writer.wait_closed()
+                await asyncio.wait_for(cancelled.wait(),.25)
+                self.assertLess(time.monotonic()-started,.25)
+                for _ in range(100):
+                    if not state['suspended_tools']:
+                        break
+                    await asyncio.sleep(.005)
+                self.assertEqual(state['suspended_tools'],set())
+            finally:
+                if not writer.is_closing():
+                    writer.close()
+                    await writer.wait_closed()
+                await runner.cleanup()
+
     async def test_wait_for_admission_does_not_park_over_unconsumed_native_inbox_injection(self):
         from unittest.mock import AsyncMock, patch
         import tempfile

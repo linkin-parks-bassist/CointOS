@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-15T22:22:44+00:00"
+revised_at: "2026-12-18T02:17:53+00:00"
 checked_at: "2026-12-14T01:34:30+00:00"
 ---
 
@@ -15,6 +15,8 @@ Execution start opens a turn. Step start indicates model wait. Reasoning and tex
 
 The service starts one `Tracker` at startup (`service['activity']`). It reconciles which instances to follow, meaning non-external instances in a non-terminal state with a `server_url` and `session`, whenever the store's commit watcher fires, at most once per second. Commits arrive with every streamed delta, which is why it is limited to once per second; nothing polls. A follower reconnects with backoff from 0.5 s to 30 s. While its stream is down, the instance's activity is unknown rather than stale. Agent workers survive scheduler restarts, so the follower lives in the scheduler process, and a scheduler restart starts following every running agent.
 
+Change notifications are isolated per subscriber. `/telemetry/stream` registers one and pushes a named `activity` SSE event whenever activity changes or becomes unknown, so dashboard clients refresh without polling.
+
 The dashboard resolves observations through `stateOf` (what/does/the/working/now/panel/show.md).
 
 `GET /instances/<id>/status` adds `activity` for the instance's current session, or null. CointOS's dashboard whitelists it (`_activity_view`). It also names the trigger of each running request from CointOS's own `deliveries` and `events` tables: the event's type, publisher, stream and payload `job` ID, never its content (`_turn_triggers`, indexed by `idx_deliveries_request`).
@@ -22,7 +24,7 @@ The dashboard resolves observations through `stateOf` (what/does/the/working/now
 Proof:
 
 ```bash
-COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest -q -p no:warnings tests/scheduler/test_activity.py tests/cointos/test_dashboard_activity_consistency.py tests/cointos/test_dashboard.py::DashboardTests::test_working_agents_carry_content_free_activity_and_the_trigger_of_their_running_turn
+COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest -q -p no:warnings tests/scheduler/test_activity.py tests/scheduler/test_throughput.py::StreamTests::test_stream_pushes_activity_wake_on_tracker_change tests/cointos/test_dashboard_activity_consistency.py tests/cointos/test_dashboard.py::DashboardTests::test_working_agents_carry_content_free_activity_and_the_trigger_of_their_running_turn
 ```
 
 These tests cover the turn state machine, content-freedom and tool-name validation, following a fake native stream with authentication and a 3 MB tool output, forgetting activity when the stream ends, the status field, and the dashboard's whitelist and trigger projection.

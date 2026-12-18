@@ -2032,28 +2032,47 @@ THROUGHPUT_KEEPALIVE_SECONDS = 15.0
 
 
 async def throughput_stream(service, request):
-    """Push decode-throughput accumulators as server-sent events whenever tokens arrive.
+    """Push decode-throughput accumulators and activity wakes as server-sent events.
 
     Rate updates coalesce for THROUGHPUT_PUSH_INTERVAL. Phase changes wake
-    the stream immediately. An idle stream carries only comment
-    keepalives, because consumers decay the last state themselves.
+    the stream immediately. Content-free activity changes arrive as named
+    ``activity`` events. An idle stream carries only comment keepalives,
+    because consumers decay the last state themselves.
     """
     meter = service['throughput']
     response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store'})
     await response.prepare(request)
     listener = meter.listen()
     _, changed, phase_changed = listener
+    tracker = service.get('activity')
+    activity_changed = tracker.subscribe() if tracker is not None and hasattr(tracker, 'subscribe') else None
+    write_lock = asyncio.Lock()
+
+    async def send(chunk):
+        async with write_lock:
+            await response.write(chunk)
+
+    async def push_activity():
+        try:
+            while not service.get('closing'):
+                await activity_changed.wait()
+                activity_changed.clear()
+                await send(b'event: activity\ndata: {}\n\n')
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+
+    activity_task = asyncio.create_task(push_activity()) if activity_changed is not None else None
     try:
-        await response.write(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
-        while not service['closing']:
+        await send(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
+        while not service.get('closing'):
             try:
                 await asyncio.wait_for(changed.wait(), THROUGHPUT_KEEPALIVE_SECONDS)
             except asyncio.TimeoutError:
-                await response.write(b': keepalive\n\n')
+                await send(b': keepalive\n\n')
                 continue
             changed.clear()
             phase_changed.clear()
-            await response.write(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
+            await send(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
             # A short verification between Halogen batches must not become
             # a full interval of zero input to the dashboard EMA.
             try:
@@ -2063,6 +2082,11 @@ async def throughput_stream(service, request):
     except (ConnectionError, asyncio.CancelledError):
         pass
     finally:
+        if activity_task is not None:
+            activity_task.cancel()
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await activity_task
+            tracker.unsubscribe(activity_changed)
         meter.unlisten(listener)
     return response
 

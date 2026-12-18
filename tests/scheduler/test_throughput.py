@@ -160,6 +160,16 @@ async def next_data(response):
             return json.loads(line[6:])
 
 
+async def next_event(response):
+    name = 'message'
+    while True:
+        line = (await asyncio.wait_for(response.content.readline(), 1.0)).decode().rstrip('\r\n')
+        if line.startswith('event: '):
+            name = line[7:]
+        elif line.startswith('data: '):
+            return name, json.loads(line[6:])
+
+
 class StreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_batch_restart_bypasses_token_coalescing(self):
         # Amplify the delay so the test does not rely on millisecond timing.
@@ -181,6 +191,19 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(resumed['prefill_reading'], 4096 / 2.4)
                 meter.set_phase('job', 'decode')
                 self.assertTrue((await next_data(response))['decoding'])
+                response.close()
+
+    async def test_stream_pushes_activity_wake_on_tracker_change(self):
+        with tempfile.TemporaryDirectory() as root:
+            app = service.application(root, {'backends': {}}, 'http://127.0.0.1')
+            async with TestClient(TestServer(app)) as client:
+                response = await client.get('/telemetry/stream',
+                                            headers={'Authorization': 'Bearer ' + app['service']['token']})
+                await next_data(response)
+                app['service']['activity'].apply('inst-a', 'ses-1', {
+                    'type': 'session.execution.started', 'data': {'sessionID': 'ses-1'},
+                })
+                self.assertEqual(await next_event(response), ('activity', {}))
                 response.close()
 
     async def test_stream_pushes_state_when_tokens_arrive_and_requires_the_token(self):

@@ -222,17 +222,17 @@ async def _execution_view(service, runtime, subject, execution_id, backends, sem
     return _project_execution(subject, status, backends)
 
 
-async def snapshot(service, runtime):
+async def snapshot(service, runtime, *, fresh=False):
     """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
     now_mono = time.monotonic()
     cached = service.get('_dashboard_cache')
-    if cached and (now_mono - cached[0]) < 2.0:
+    if not fresh and cached and (now_mono - cached[0]) < 2.0:
         return cached[1]
     lock = service.setdefault('_dashboard_lock', asyncio.Lock())
     async with lock:
         now_mono = time.monotonic()
         cached = service.get('_dashboard_cache')
-        if cached and (now_mono - cached[0]) < 2.0:
+        if not fresh and cached and (now_mono - cached[0]) < 2.0:
             return cached[1]
         result = await _build_snapshot(service, runtime)
         service['_dashboard_cache'] = (time.monotonic(), result)
@@ -462,12 +462,13 @@ async def metrics(service, runtime):
 
 
 async def stream(service, request):
-    """Relay the scheduler's pushed decode-throughput accumulators to the browser as server-sent events.
+    """Push throughput, activity changes and upper-state changes as server-sent events.
 
-    Nothing is polled. The scheduler writes when tokens arrive and otherwise
-    sends keepalives. If the scheduler's stream is down, the browser connection
-    stays open, gets an `offline` event, and the relay retries upstream with
-    capped exponential backoff.
+    Nothing is polled. The scheduler pushes token rates and content-free
+    activity wakes; CointOS commits wake upper-layer state changes. If the
+    scheduler's stream is down, the browser connection stays open, gets an
+    `offline` event, and the relay retries upstream with capped exponential
+    backoff while upper-state events continue to flow.
     """
     response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store'})
     await response.prepare(request)
@@ -498,18 +499,50 @@ async def stream(service, request):
             if sample:
                 await send_raw(('event: host\ndata: ' + json.dumps(sample) + '\n\n').encode())
 
+    state_task = None
+    state_watcher = None
+    state_dirty = None
+    if service.get('root') is not None:
+        try:
+            state_watcher = dbs.get_watcher(service)
+            state_dirty = state_watcher.subscribe()
+        except Exception:
+            state_watcher = None
+            state_dirty = None
+    if state_dirty is not None:
+        async def push_state():
+            try:
+                while not service.get('closing'):
+                    await state_dirty.wait()
+                    state_dirty.clear()
+                    await send_raw(b'event: state\ndata: {}\n\n')
+            except (ConnectionError, asyncio.CancelledError):
+                pass
+            finally:
+                state_watcher.unsubscribe(state_dirty)
+        state_task = asyncio.create_task(push_state())
+
     host_task = asyncio.create_task(push_host()) if host_interval > 0 else None
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             while not service.get('closing'):
+                event_name = 'message'
                 try:
                     async with session.get(url, headers=headers) as upstream:
                         if upstream.status == 200:
                             delay = _STREAM_RETRY_MIN
-                            async for line in upstream.content:
-                                if line.startswith(b'data: '):
-                                    view = _throughput_view(json.loads(line[6:]))
-                                    await send_raw(('data: ' + json.dumps(view) + '\n\n').encode())
+                            async for raw_line in upstream.content:
+                                line = raw_line.rstrip(b'\r\n')
+                                if not line:
+                                    event_name = 'message'
+                                elif line.startswith(b'event:'):
+                                    event_name = line[6:].strip().decode('utf-8', 'replace')
+                                elif line.startswith(b'data: '):
+                                    if event_name == 'activity':
+                                        await send_raw(b'event: activity\ndata: {}\n\n')
+                                    else:
+                                        view = _throughput_view(json.loads(line[6:]))
+                                        await send_raw(('data: ' + json.dumps(view) + '\n\n').encode())
                                 elif line.startswith(b':'):
                                     await send_raw(b': keepalive\n\n')
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
@@ -520,6 +553,10 @@ async def stream(service, request):
     except (ConnectionError, asyncio.CancelledError):
         pass  # the browser went away
     finally:
+        if state_task is not None:
+            state_task.cancel()
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await state_task
         if host_task is not None:
             host_task.cancel()
             with contextlib.suppress(Exception, asyncio.CancelledError):
@@ -932,16 +969,16 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 <script>
 (() => {
   let canControl = false;
-  let pollTimer = null;
   let pollPaused = false;
   let inFlight = false;
+  let refreshQueued = false;
+  let refreshTimer = null;
   let lastData = null;
   let toastTimer = null;
   let detailsId = null;
   let schedBusy = false;
   const inflightIds = new Set();
   const sigs = new WeakMap();
-  const SAMPLE_SECONDS = 3;
   const WINDOW_SECONDS = 120;
   const ALERT_MARKERS = ['fail', 'died', 'exhausted', 'unresponsive', 'wedge', 'stall', 'stuck', 'broken',
     'storm', 'pressure', 'memory.high', 'refusal', 'expired', 'hanging', 'push_lag', 'error'];
@@ -1273,9 +1310,12 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       kick();
     }
     stream.addEventListener('offline', offline);
+    stream.addEventListener('activity', () => scheduleRefresh());
+    stream.addEventListener('state', () => scheduleRefresh());
     stream.addEventListener('host', (ev) => {
       try { renderHostGauges(JSON.parse(ev.data)); } catch (err) {}
     });
+    stream.onopen = () => scheduleRefresh(0);
     stream.onerror = offline;
     stream.onmessage = (ev) => {
       let d;
@@ -1891,11 +1931,17 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
   }
 
+  function scheduleRefresh(delay = 60) {
+    if (pollPaused || document.hidden || refreshTimer) return;
+    refreshTimer = setTimeout(() => { refreshTimer = null; refresh(); }, delay);
+  }
+
   async function refresh() {
-    if (inFlight || pollPaused) return;
+    if (pollPaused) return;
+    if (inFlight) { refreshQueued = true; return; }
     inFlight = true;
     try {
-      const res = await fetch('/dashboard/data', { cache: 'no-store' });
+      const res = await fetch('/dashboard/data?fresh=1', { cache: 'no-store' });
       if (res.status === 401) { canControl = false; setConn('err', 'Not authorised'); return; }
       if (!res.ok) { setConn('err', 'Stale · HTTP ' + res.status); return; }
       const data = await res.json();
@@ -1907,6 +1953,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       setConn('err', 'Offline · click to retry');
     } finally {
       inFlight = false;
+      if (refreshQueued) { refreshQueued = false; scheduleRefresh(0); }
     }
   }
 
@@ -1993,19 +2040,14 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     } catch (err) { showToast('Spawn error: ' + err.message, true); }
   });
 
-  /* Agent, job and host state is a snapshot sampled every few seconds while the tab is visible;
-     decode throughput arrives separately, pushed by the scheduler as tokens are generated. */
-  function startPoll() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, SAMPLE_SECONDS * 1000);
-  }
+  /* Throughput, activity wakes and upper-state changes all arrive pushed over the stream;
+     the page only refetches its snapshot when one of those pushes arrives. */
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { refresh(); kick(); }
   });
   setStreamState();
   openStream();
   refresh();
-  startPoll();
 })();
 </script>
 </body>

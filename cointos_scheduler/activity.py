@@ -124,6 +124,22 @@ class Tracker:
         self.tasks = {}
         # Set whenever any instance's activity changes or becomes unknown.
         self.changed = asyncio.Event()
+        # Per-stream wakeups, so readers never clear each other's shared event.
+        self._subscribers = set()
+
+    def subscribe(self):
+        """Register an isolated wakeup event for one activity stream."""
+        event = asyncio.Event()
+        self._subscribers.add(event)
+        return event
+
+    def unsubscribe(self, event):
+        self._subscribers.discard(event)
+
+    def _notify(self):
+        self.changed.set()
+        for event in list(self._subscribers):
+            event.set()
 
     def get(self, ident, session):
         """The activity of an instance's current session, or None if unknown."""
@@ -144,12 +160,12 @@ class Tracker:
             return False
         new['session'] = session
         self.state[ident] = new
-        self.changed.set()
+        self._notify()
         return True
 
     def forget(self, ident):
         if self.state.pop(ident, None) is not None:
-            self.changed.set()
+            self._notify()
 
     async def follow(self, ident, url, session):
         delay = RETRY_MIN_SECONDS
