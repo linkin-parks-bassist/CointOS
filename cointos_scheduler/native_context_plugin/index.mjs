@@ -69,9 +69,38 @@ async function leaseRequest(path = '/') {
   }
 }
 
+function omittedFileNotice(part, input) {
+  const rawName = part.name || part.filename || input?.path || 'attached file';
+  const name = String(rawName).replace(/\s+/g, ' ').trim().slice(0, 300) || 'attached file';
+  const mime = typeof part.mime === 'string' && part.mime.trim() ? part.mime.trim() : 'unknown type';
+  return `[File attachment omitted from tool output: ${name} (${mime}). ` +
+    `Only text and image content parts are sent to providers, so these file bytes are not kept ` +
+    `in conversation history. Extract text with a command such as pdftotext before reading it.]`;
+}
+
+function withoutFileAttachments(result, input) {
+  if (!result || !Array.isArray(result.content)) return result;
+  let changed = false;
+  const content = result.content.map(part => {
+    if (!part || typeof part !== 'object' || part.type !== 'file') return part;
+    const mime = typeof part.mime === 'string' ? part.mime.toLowerCase() : '';
+    if (mime.startsWith('image/')) return part;
+    changed = true;
+    return { type: 'text', text: omittedFileNotice(part, input) };
+  });
+  return changed ? { ...result, content } : result;
+}
+
 export default {
   id: 'cointos-native-context',
   async setup(ctx) {
+    if (typeof ctx.tool?.hook === 'function') {
+      await ctx.tool.hook('execute.after', event => {
+        if (!event || event.status !== 'completed') return;
+        const result = withoutFileAttachments(event.result, event.input);
+        if (result !== event.result) event.result = result;
+      });
+    }
     if (process.env.COINTOS_OPENAI_LEASE_DIR) {
       await ctx.integration.transform(editor => {
         const method = editor.method.list('openai').find(m => m.id === 'chatgpt-token-sharing');
