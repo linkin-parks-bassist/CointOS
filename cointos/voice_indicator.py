@@ -29,7 +29,7 @@ def main():
     import cairo
     gi.require_version('Gtk', '3.0')
     gi.require_version('Gdk', '3.0')
-    from gi.repository import Gdk, GLib, Gtk
+    from gi.repository import Gdk, GLib, Gtk, Pango
 
     window = Gtk.Window(type=Gtk.WindowType.POPUP)
     window.set_accept_focus(False)
@@ -38,54 +38,68 @@ def main():
     window.set_visual(window.get_screen().get_rgba_visual())
     window.set_app_paintable(True)
     window.connect('realize', lambda w: w.input_shape_combine_region(cairo.Region()))
-    label = Gtk.Label()
-    from gi.repository import Pango
     window.set_resizable(False)
-    label.set_ellipsize(Pango.EllipsizeMode.END)
-    label.set_width_chars(1)
-    label.set_justify(Gtk.Justification.CENTER)
-    window.add(label)
+    strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+    strip.set_name('voice-strip')
+    status_label = Gtk.Label()
+    draft_label = Gtk.Label()
+    for label in (status_label, draft_label):
+        label.set_single_line_mode(True)
+        label.set_ellipsize(Pango.EllipsizeMode.START)
+        label.set_width_chars(1)
+        label.set_max_width_chars(1)
+        label.set_xalign(0)
+    draft_label.set_name('draft')
+    strip.pack_start(status_label, False, False, 0)
+    strip.pack_start(draft_label, True, True, 0)
+    window.add(strip)
     css = Gtk.CssProvider()
-    css.load_from_data(b'window {background: transparent;} label {background: #171b25; color: white; border-radius: 16px; padding: 9px 16px; font: bold 14px Sans;}')
+    css.load_from_data(b"""
+        window { background: transparent; }
+        #voice-strip {
+            background-color: rgba(9, 52, 155, 0.74);
+            border: 1px solid rgba(172, 224, 255, 0.40);
+            border-radius: 18px;
+            padding: 0 14px;
+        }
+        label { color: white; font: 600 13px Sans; min-height: 34px; }
+        #draft {
+            font: 15px Sans;
+            margin-left: 13px;
+            padding-left: 13px;
+            border-left: 1px solid rgba(218, 244, 255, 0.40);
+        }
+    """)
     Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    def place(w, rect):
-        monitor = w.get_display().get_primary_monitor() or w.get_display().get_monitor(0)
-        area = monitor.get_workarea()
-        w.move(area.x + (area.width - rect.width)//2, area.y + area.height - rect.height - 52)
-    window.connect('size-allocate', place)
+    # Allocate once. Neither status changes nor transcript length can move the
+    # popup, its divider or the first draft character.
+    display = window.get_display()
+    monitor = display.get_primary_monitor() or display.get_monitor(0)
+    area = monitor.get_workarea()
+    width = min(1200, area.width - 48)
+    strip.set_size_request(width, 36)
+    status_label.set_size_request(min(362, width // 2), -1)
+    status_label.set_ellipsize(Pango.EllipsizeMode.END)
+    window.move(area.x + (area.width - width)//2, area.y + area.height - 88)
     timer = None
     def hide():
         nonlocal timer
         timer = None
         window.hide()
-        label.set_text("")
+        draft_label.set_text("")
+        status_label.set_text("")
         return False
     def update(state, message):
         nonlocal timer
         if timer:
             GLib.source_remove(timer)
             timer = None
-        color = {'error':'#ff8279', 'ready':'#ffd875', 'off':'#b6c4dc'}.get(state,'#59e6a6')
+        color = {'error':'#ffb6a8', 'ready':'#ffe491', 'off':'#c7dfff'}.get(state,'#8affda')
         status, _, draft = message.partition("\n")
-        monitor = window.get_display().get_primary_monitor() or window.get_display().get_monitor(0)
-        width = min(540, monitor.get_workarea().width - 48)
-        # Explicit lines keep the popup from retaining the narrow width of
-        # the initial connecting label and growing vertically with each word.
-        markup = f'<span foreground="{color}">●</span>  {GLib.markup_escape_text(status)}'
-        if draft:
-            layout = label.create_pango_layout(draft)
-            layout.set_width((width - 40) * Pango.SCALE)
-            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-            data = draft.encode()
-            lines = layout.get_lines_readonly()
-            tail = [data[line.start_index:line.start_index + line.length].decode().strip()
-                    for line in lines[-2:]]
-            if len(lines) > 2:
-                tail[0] = '…' + tail[0]
-            body = GLib.markup_escape_text("\n".join(tail))
-            markup += f'\n<span weight="normal" foreground="#d2dced">{body}</span>'
-        label.set_size_request(width if draft else min(width, 380), -1)
-        label.set_markup(markup)
+        if state == 'error':
+            status, draft = 'Voice off', status.split(' · ', 1)[-1]
+        status_label.set_markup(f'<span foreground="{color}">●</span>  {GLib.markup_escape_text(status)}')
+        draft_label.set_text(' '.join(draft.splitlines()))
         window.show_all()
         if state in ('error', 'off'):
             timer = GLib.timeout_add(4000 if state == 'error' else 1600, hide)
