@@ -134,6 +134,24 @@ class HealthSidecarTests(unittest.TestCase):
                     self.assertNotIn('maintenance', event)
                 self.assertEqual(launch.call_count, 2)
 
+    def test_scheduler_window_covers_control_plane_stopped_by_partof(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)
+            self.window.return_value = {'targets': ['scheduler'], 'reason': 'kernel tests'}
+            with patch.object(sidecar, '_launch_neon') as launch, \
+                 patch.object(health_sidecar.subprocess, 'run') as state:
+                state.return_value.stdout = 'inactive'
+                # cointos@%i has PartOf=cointos-scheduler@%i: a scheduler stop
+                # stops the port-4222 control plane too.
+                self.assertEqual(
+                    sidecar.maintenance_window('service.unresponsive', 'cointos'),
+                    {'targets': ['scheduler'], 'reason': 'kernel tests'})
+                event = sidecar.emit('service.unresponsive', 'cointos', 'critical', 'down', {})
+                self.assertEqual(event['maintenance']['reason'], 'kernel tests')
+                launch.assert_not_called()
+                self.window.return_value = {'targets': ['inference'], 'reason': 'decode tests'}
+                self.assertIsNone(sidecar.maintenance_window('service.unresponsive', 'cointos'))
+
     def test_approved_window_resets_unresponsive_clock_during_restore_ramp(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(

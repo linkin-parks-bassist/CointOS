@@ -2513,7 +2513,7 @@ Your responsibility after every failure is to persist until the system is repair
 
 _MAINTENANCE_DEPENDENCIES = {
     'service.unresponsive': {'local-inference': ['inference'], 'halogen': ['inference'],
-                             'cointos': ['cointos'], 'cointos-scheduler': ['scheduler']},
+                             'cointos': ['cointos', 'scheduler'], 'cointos-scheduler': ['scheduler']},
     'pipeline.delivery_stuck': {'cointos': ['cointos', 'scheduler']},
     'pipeline.push_broken': {'cointos': ['cointos', 'scheduler']},
     'pipeline.push_lag': {'cointos': ['cointos', 'scheduler']},
