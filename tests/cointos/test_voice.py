@@ -175,7 +175,7 @@ class CodexVoice(unittest.IsolatedAsyncioTestCase):
 
 
 class VoiceBatch(unittest.TestCase):
-    def test_pause_stop_and_uninterrupted_speech_caps(self):
+    def test_pause_stop_and_uninterrupted_speech(self):
         sent = []
         def api(path, body=None):
             if path == 'identities':
@@ -206,10 +206,10 @@ class VoiceBatch(unittest.TestCase):
             self.assertEqual(sent[-1], 'ongoing speech')
             words = [str(i) for i in range(83)]
             output.type(' '.join(words))
-            self.assertEqual([len(chunk.split()) for chunk in sent[3:]], [40, 40])
+            self.assertEqual(sent[3:], [])
             output.flush()
             output.flush()
-            self.assertEqual(' '.join(sent[3:]).split(), words)
+            self.assertEqual(sent[3:], [' '.join(words)])
 
     def test_sentence_endings_inside_one_commit_and_across_commits(self):
         sent = []
@@ -229,36 +229,25 @@ class VoiceBatch(unittest.TestCase):
             self.assertEqual(updates[-1], ('live', 'agent'))
             self.assertEqual(sent, [])
             output.type('today. “Really?” Yes! Then... maybe')
-            self.assertEqual(sent, ['Ask Dr. Jones, about version 3.1 today.', '“Really?”', 'Yes!'])
+            self.assertEqual(sent, [])
             output.phrase_end()
-            self.assertEqual(sent[-1], 'Then... maybe')
-            self.assertEqual(updates[-1], ('live', 'agent\nThen... maybe'))
+            self.assertEqual(sent, ['Ask Dr. Jones, about version 3.1 today. “Really?” Yes! Then... maybe'])
+            self.assertEqual(updates[-1], ('live', 'agent\n' + sent[0]))
             self.assertIn('Jones', str(updates))
             self.assertEqual(output.pending, [])
 
-    def test_preview_waits_for_correction_except_at_hard_caps(self):
+    def test_drafts_never_publish(self):
         batches = []
         def api(path, body=None):
             if path == 'identities':
                 return [{'id':'agent'}]
             if path == 'events':
                 batches.append(body['payload']['text'])
-        with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'), \
-                patch.object(voice.time, 'monotonic') as clock:
+        with patch.object(voice.Voice, 'api', side_effect=api), patch.object(voice, '_events_endpoint'):
             output = voice.Voice('agent')
-            clock.return_value = 0
-            output.preview(['Yes.'], ['Yes.', 'keep'])
-            clock.return_value = 14
-            output.preview(['No.'], ['No.', 'stop'])
+            output.progress('Yes. ' * 50)
+            output.finish()
             self.assertEqual(batches, [])
-            clock.return_value = 15
-            output.preview(['No.', 'stop'], ['No.', 'stop', 'here'])
-            self.assertEqual(batches, [])
-            self.assertEqual(output.pending, ['No.', 'stop'])
-            words = [str(i) for i in range(43)]
-            self.assertEqual(output.preview(words, words), words[:40])
-            self.assertEqual(output.pending, words[40:])
-            self.assertEqual(batches, [' '.join(words[:40])])
 
 
 def test_mic_envelope_tracks_speech_without_changing_with_packet_size():

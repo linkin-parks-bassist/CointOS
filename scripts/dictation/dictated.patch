@@ -187,46 +187,35 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -316,6 +384,7 @@
-         committed = []      # words of the current phrase already typed
-         prev = []           # previous partial hypothesis (words)
-         cur_start = None
-+        carry = []
-         try:
-             while True:
-                 try:
-@@ -339,9 +408,15 @@
+@@ -323,7 +391,7 @@
+                 except queue.Empty:
+                     item = "partial"
+                 if item == "partial":
+-                    if self.latched and not self.stop_evt.is_set() \
++                    if self.source == "hold" and self.latched and not self.stop_evt.is_set() \
+                             and time.time() - self.last_speech > LATCH_SILENCE:
+                         print(f"{time.strftime('%T')} latched session ended by silence"
+                               f"{' (send)' if self.enter else ''}", flush=True)
+@@ -339,8 +407,16 @@
                          continue
                      if start != cur_start:
                          cur_start, committed, prev = start, [], []
 -                    hyp = strip_fillers(clean(self.engine.transcribe(self._samples(start - PAD, self.total)))
 -                                        .split())
--                    if not committed and could_be_command(hyp):
 +                    if self.source.startswith("voice"):
 +                        audio = self._samples(start, self.total)
 +                        if start != self.speech_start:
 +                            continue
 +                        text = self.engine.transcribe(audio, self.pause.calibrate)
++                        self.kb.progress(" ".join(strip_fillers(clean(text).split())))
++                        continue
 +                    else:
 +                        text = self.engine.transcribe(self._samples(start - PAD, self.total))
-+                    hyp = carry + strip_fillers(clean(text).split())
-+                    if not self.source.startswith("voice") and not committed and could_be_command(hyp):
++                    hyp = strip_fillers(clean(text).split())
+                     if not committed and could_be_command(hyp):
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
-                     stable = 0
-@@ -349,6 +424,11 @@
-                         if norm(a) != norm(b):
-                             break
-                         stable += 1
-+                    if self.source.startswith("voice"):
-+                        cut = align_cut(committed, hyp) if committed else 0
-+                        committed.extend(self.kb.preview(hyp[cut:stable], hyp[cut:]))
-+                        prev = hyp
-+                        continue
-                     if stable > len(committed):
-                         self._emit(hyp[len(committed):stable], not committed)
-                         committed = hyp[:stable]
-@@ -356,12 +436,25 @@
+@@ -356,10 +432,18 @@
                      continue
                  if item is None:
                      break
@@ -234,28 +223,20 @@
 +                s, e = item[:2]
                  t = time.time()
 -                raw_final = clean(self.engine.transcribe(self._samples(s - PAD, e + PAD))).split()
--                final = strip_fillers(raw_final)
 +                samples = item[2] if len(item) >= 3 else self._samples(s - PAD, e + PAD)
 +                raw_final = clean(self.engine.transcribe(samples)).split()
-+                final = carry + strip_fillers(raw_final)
+                 final = strip_fillers(raw_final)
++                if self.source.startswith("voice"):
++                    chunk = " ".join(final)
++                    self.kb.type(chunk)
++                    self.kb.progress(chunk)
++                    if self.source == "voice-toggle" and not (len(item) == 4 and item[3]):
++                        self.kb.phrase_end()
++                    continue
                  # Skip what partials already typed; align because the final pass may re-tokenize.
                  cut = align_cut(committed, final) if committed else 0
-+                if self.source.startswith("voice"):
-+                    self.kb.pending.clear()
-+                    carry = final[cut:]
-+                    if len(item) == 4 and item[3]:
-+                        self.kb.preview(carry, carry)
-+                        carry = self.kb.pending.copy()
-+                    else:
-+                        self.kb.type(" ".join(carry))
-+                        self.kb.phrase_end()
-+                        carry = []
-+                    committed, prev, cur_start = [], [], None
-+                    continue
                  action = command_of(raw_final)
-                 if not action and ends_with_scratch(raw_final) and not self.discard:
-                     print(f"{time.strftime('%T')} voice command: scratch (end of phrase)", flush=True)
-@@ -386,8 +479,9 @@
+@@ -386,8 +470,9 @@
                       "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
                       "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
@@ -267,7 +248,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,12 +495,18 @@
+@@ -401,12 +486,18 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -286,7 +267,7 @@
          if enter:
              self.enter = True
          self.stop_evt.set()
-@@ -429,6 +529,47 @@
+@@ -429,6 +520,55 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -295,7 +276,15 @@
 +                binding = req["target"]
 +                if self.busy():
 +                    if self.session.source == mode and self.session.kb.binding == binding:
-+                        if mode == "voice-toggle" or not req.get("down"):
++                        session = self.session
++                        if (mode == "voice-hold" and not req.get("down") and self.recording()
++                                and LATCH_AFTER <= time.time() - session.t0 <= 65):
++                            # HP wireless firmware emits key-up at about one minute.
++                            session.latched = True
++                            session.kb.label = "Tap to send · " + session.kb.label
++                            session.kb.progress()
++                            return {"ok": True, "state": "latched"}
++                        if mode == "voice-toggle" or session.latched or not req.get("down"):
 +                            self.session.stop()
 +                            return {"ok": True, "state": "stopping"}
 +                    elif req.get("down"):
@@ -334,7 +323,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +619,8 @@
+@@ -478,6 +618,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}

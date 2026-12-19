@@ -4,6 +4,7 @@ from pathlib import Path
 import runpy
 import sys
 import threading
+import time
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -16,7 +17,7 @@ class Output:
         pass
 
     def __init__(self, target):
-        self.target = target
+        self.target = self.label = target
 
 
 def silent_session(self, engine, kb, enter, source, proc=None):
@@ -24,6 +25,8 @@ def silent_session(self, engine, kb, enter, source, proc=None):
     self.source, self.kb, self.enter = source, kb, enter
     self.stop_evt = threading.Event()
     self.done = threading.Event()
+    self.latched = False
+    self.t0 = time.time()
 
 
 daemon = Daemon.__new__(Daemon)
@@ -44,6 +47,15 @@ with (patch('subprocess.Popen') as player,
             assert daemon.handle(dict(request, down=toggle))['state'] == 'stopping'
             assert current.stop_evt.is_set() and daemon.session is current
             current.done.set()
+        daemon.handle(request)
+        current = daemon.session
+        current.t0 -= 60
+        release = dict(request, down=False)
+        assert daemon.handle(release)['state'] == 'latched'
+        assert daemon.recording() and current.kb.label.startswith('Tap to send')
+        assert daemon.handle(request)['state'] == 'stopping'
+        current.done.set()
+        assert daemon.handle(release)['state'] == 'idle'
     with patch('cointos.voice.Voice', side_effect=ValueError('no target')):
         try:
             daemon.handle(request)
@@ -92,12 +104,12 @@ with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.v
         session._worker()
     log.assert_not_called()
     sound.assert_not_called()
-    assert sent_at == [3, 3]
+    assert sent_at == [3]
     labels = [call.args[1] for call in output.indicator.call_args_list]
     assert any('I use this' in text for text in labels)
     assert any("I don't use that." in text for text in labels)
     assert [call.args[1]['payload']['text'] for call in output.api.call_args_list] == [
-        'Hello.', "I don't use that."]
+        "Hello. I don't use that."]
     print('Final correction preserved and the earlier sentence sent just once')
 
     # Check sample indices after a long-running toggle wraps the memory buffer.
@@ -143,6 +155,19 @@ session._worker()
 output.api.assert_called_once()
 assert output.api.call_args.args[1]['payload']['text'] == 'we were still speaking.'
 print('Continuous speech crosses the decoder window without a forced event')
+
+with patch('subprocess.Popen'), patch('threading.Thread.start'):
+    session = Session(engine, output, False, 'voice-hold')
+output.api.reset_mock()
+words = ' '.join(str(i) for i in range(90))
+engine.transcribe.side_effect = [words, 'Still here.', 'After a pause!']
+for continuing in (True, False, False):
+    session.q.put((0, rate, np.zeros(rate), continuing))
+session.q.put(None)
+session._worker()
+output.api.assert_called_once()
+assert output.api.call_args.args[1]['payload']['text'] == words + ' Still here. After a pause!'
+print('One hold spans long speech, punctuation and pauses')
 
 from types import SimpleNamespace
 from cointos.voice import VoicePause
