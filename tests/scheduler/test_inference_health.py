@@ -2,8 +2,34 @@ import contextlib
 import tempfile
 from unittest.mock import patch
 from pathlib import Path
-from cointos_scheduler import inference_health as health, store
+from cointos_scheduler import inference_health as health, store, worker
 from cointos_router import route
+
+
+def test_provider_quota_retry_after_extends_backend_wait_and_worker_backoff():
+    quota = ('RuntimeError: {"message":"Your organization or enterprise has exceeded its Copilot budget.",'
+             '"response":{"body":"{\\"error\\":{\\"code\\":\\"quota_exceeded\\"}}"},'
+             '"retryAfterMs":1061996425,"status":402,"type":"provider.quota"}')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = store.initialize(tmp)
+        inst = {'id': 'job', 'backend': 'github-copilot/gemini-4-neon'}
+        request = {'id': 'input'}
+        now = 1000.0
+        with patch.object(health.time, 'time', return_value=now):
+            with store.transaction(root) as db:
+                assert not health.failure(db, inst, request, quota)
+                backend = store.require(db, 'backend_health', inst['backend'])
+                assert backend['available'] is False
+                assert backend['reason'] == 'inference_error'
+                assert backend['retry_at'] == now + 1061996.425
+            assert health.advertised(root, {
+                inst['backend']: {'location': 'hosted', 'provider': 'github-copilot',
+                                  'model': 'gemini-4-neon'},
+            })[inst['backend']]['available'] is False
+    assert worker.retry_delay_with_provider(1, 0.1, 30.0, quota) == 1061996.425
+    assert worker.retry_delay_with_provider(12, 0.1, 30.0, 'ordinary transient') == 30.0
+    assert health.retry_after_seconds("{'retryAfterMs': 2500}") == 2.5
+    assert health.retry_after_seconds('no provider wait') == 0.0
 
 
 def test_rejection_excludes_advertised_model_until_retry_and_success_clears():

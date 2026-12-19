@@ -1,8 +1,22 @@
 """Durable inference outcomes; advertised models are not proof of availability."""
 import json
+import re
 import time
 import urllib.request
 from . import store
+
+RETRY_AFTER_PATTERN = re.compile(r"""['"]?retryAfterMs['"]?\s*:\s*(\d+)""")
+
+
+def retry_after_seconds(error):
+    """Seconds the provider asked us to wait before retrying this error."""
+    match = RETRY_AFTER_PATTERN.search(str(error))
+    if not match:
+        return 0.0
+    try:
+        return max(0.0, int(match.group(1)) / 1000.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def category(error):
@@ -66,7 +80,7 @@ def failure(db, instance, request, error, *, retrying=None):
     request['inference_failure'] = reason
     store.put(db, 'backend_health', backend, {
         'backend': backend, 'available': False, 'reason': reason,
-        'checked_at': now, 'retry_at': now + 300})
+        'checked_at': now, 'retry_at': now + max(300.0, retry_after_seconds(error))})
     return not retrying
 
 

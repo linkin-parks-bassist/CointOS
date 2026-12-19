@@ -58,6 +58,12 @@ def retry_delay(attempts, poll_seconds, max_retry_seconds=30.0):
     return min(cap, base * (2 ** min(max(int(attempts) - 1, 0), 10)))
 
 
+def retry_delay_with_provider(attempts, poll_seconds, max_retry_seconds, error):
+    """Honor a provider's requested wait instead of hammering an exhausted quota."""
+    return max(retry_delay(attempts, poll_seconds, max_retry_seconds),
+               inference_health.retry_after_seconds(error))
+
+
 def _sleep_paced(root, ident, delay, poll_seconds):
     deadline = time.monotonic() + max(0.0, delay)
     step = max(0.01, float(poll_seconds))
@@ -1498,7 +1504,8 @@ def work(root, ident):
                             interrupted_reason = current.get('inference_failure')
                             if current['state'] != 'cancelled':
                                 attempts = int(current.get('attempts', 0)) + 1
-                                delay = retry_delay(attempts, poll_seconds, max_retry_seconds)
+                                delay = retry_delay_with_provider(attempts, poll_seconds, max_retry_seconds,
+                                                                  last_error or current.get('last_error'))
                                 if current.get('inference_failure') in ('access_refused', 'model_unavailable', 'invalid_request'):
                                     last_error = current.get('last_error') or last_error
                                 terminal_failure = inference_health.failure(db, instance, current, last_error or 'turn interrupted',
