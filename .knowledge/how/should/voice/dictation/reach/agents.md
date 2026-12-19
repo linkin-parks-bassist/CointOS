@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-19T03:48:34+00:00"
+revised_at: "2026-12-19T15:05:41+00:00"
 ---
 
 Ctrl+Pause holds and Ctrl+Scroll Lock toggles for the focused terminal. Only OpenCode toggles support [[how/to/switch/opencode/voice/recipients/with/a/click.md]]. Otherwise recipients stay pinned. Shift versions do nothing. Ctrl+Left Alt with A (Amateur), W (Professional) or Q (Personal) holds direct speech. Add Shift to toggle. GNOME reserves those six chords via `scripts/dictation/install-agent-keys` with `/usr/bin/true` so they stay out of applications. The root input helper routes the actual press and release. `scripts/dictation/check-agent-keys` simulates the chords. Bare keys retain ordinary [[global:how/to/dictate/with/speech/to/text.md]]. The user daemon patch is installed with a `dictate.service` drop-in adding this checkout to PYTHONPATH. The installed root helper matches `scripts/dictation/dictate-hotkeyd`.
@@ -15,4 +15,4 @@ Each recipient has a stable inject stream and subscription. Stop drains pending 
 
 Neither voice hold nor toggle has a software duration limit. Stop explicitly with the same toggle. The daemon stops immediately on forwarded release. HP duplicate-release detection lives in [[how/to/diagnose/voice/dictation/cutoffs.md]]. The rolling audio buffer holds 30 seconds with separate in-memory queued phrase copies. Drafts bypass clipboard and history files. Published speech persists in events, archives and potentially native conversation storage. Shared user permissions alone do not isolate these records from other processes under the same account.
 
-Run `scripts/dictation/check-controls` for simulated daemon controls and `tests/cointos/test_voice.py` for subscription isolation, immediate SSE delivery and archive lookup.
+See [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] for repeatable control, recognition, indicator and archive checks.

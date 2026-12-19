@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Compare caller-scoped archive reads with filesystem access to synthetic data."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from cointos import context, service
+from cointos_scheduler import confinement, sandbox, worker
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    workspace = root / 'workspace'
+    workspace.mkdir()
+    data = {}
+    for user in ('first', 'second'):
+        instance = root / user
+        instance.mkdir(mode=0o700)
+        (instance / 'password').write_text('fixture')
+        env = worker.environment(instance, {'backend': 'fixture', 'station': {'directory': str(workspace)}},
+                                 {'backends': {'fixture': {'mode': 'opencode'}}})
+        data[user] = Path(env['XDG_DATA_HOME']) / 'opencode' / 'session-marker'
+        data[user].parent.mkdir()
+        data[user].write_text(user)
+    assert data['first'] != data['second']
+    event = dict(id='evt_voice', seq=1, at=1, stream='voice.first', type='words',
+                 publisher='user', payload={'text': 'synthetic speech'})
+    folder = root / 'archive-first'
+    context.packet(folder, {'id': 'first'}, [event], event)
+    peer = root / 'archive-second'
+    other = dict(event, id='evt_other', stream='voice.second', payload={'text': 'peer fixture'})
+    context.packet(peer, {'id': 'second'}, [other], other)
+    assert service.read_archived_event({}, peer, {'id': other['id']}) == other
+    ref = {'id': event['id']}
+    assert service.read_archived_event({}, folder, ref) == event
+    try:
+        service.read_archived_event({}, peer, ref)
+    except ValueError as exc:
+        assert 'delegated event archive' in str(exc)
+    else:
+        raise AssertionError('peer archive accepted')
+
+    # Require a successful own read in every case, including the namespace.
+    probe = """
+from pathlib import Path
+import sys
+assert Path(sys.argv[1]).read_text() == 'second'
+for path, expected in zip(sys.argv[3:], ('synthetic speech', 'first'), strict=True):
+    try:
+        text = Path(path).read_text()
+    except (PermissionError, FileNotFoundError):
+        assert sys.argv[2] == 'hidden', path
+    else:
+        assert sys.argv[2] == 'visible' and expected in text, path
+"""
+    def command(own, mode):
+        return ['/usr/bin/python3', '-I', '-c', probe, str(own), mode,
+                str(folder / 'events/evt_voice.json'), str(data['first'])]
+
+    subprocess.run(command(data['second'], 'visible'), check=True)
+    print('Archive API scoped; same-UID unsandboxed process read both peer fixtures')
+    reads = {'trees': [str(root / 'second'), str(workspace), '/usr', '/etc', '/lib', '/lib64']}
+    subprocess.run([sys.executable, confinement.__file__, '[]', *command(data['second'], 'hidden')],
+                   env=dict(os.environ, COINTOS_SCHEDULER_READ_PATHS=json.dumps(reads)), check=True)
+    subprocess.run(confinement.bwrap_command([folder, root / 'first'],
+                   command(data['second'], 'hidden')), check=True)
+    subprocess.run(sandbox.bwrap_airgap_command({'mode': 'bwrap-airgap'}, workspace, root / 'second',
+                   command('/state/data/opencode/session-marker', 'hidden')), check=True)
+    print('Landlock read allowlist, explicit forbidden roots and bwrap-airgap each hid both peer paths')

@@ -57,8 +57,7 @@ def meter(value):
         _lock.release()
 
 
-def main():
-    import sys
+def build_indicator():
     import gi
     import cairo
     gi.require_version('Gtk', '3.0')
@@ -197,6 +196,14 @@ def main():
         window.show_all()
         if state == 'error':
             timer = GLib.timeout_add(4000, hide)
+    return window, update
+
+
+def main():
+    import sys
+    window, update = build_indicator()
+    from gi.repository import GLib, Gtk
+
     def read():
         for line in sys.stdin:
             GLib.idle_add(update, *json.loads(line))

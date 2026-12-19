@@ -2,6 +2,7 @@
 """Exercise the installed daemon without starting capture or publishing speech."""
 from pathlib import Path
 import runpy
+import re
 import sys
 import threading
 import time
@@ -191,12 +192,15 @@ with patch('subprocess.Popen'), patch('threading.Thread.start'):
 engine.vad.assert_called_once_with(.1, voice=True)
 engine.vad.return_value.is_speech_detected.return_value = True
 output.api = Mock()
-for _ in range(31):
-    session._voice_audio(np.full(rate, .1, dtype=np.float32))
+continuous = np.random.default_rng(2).normal(0, .1, rate * 31).astype(np.float32)
+for chunk in np.split(continuous, 31):
+    session._voice_audio(chunk)
 assert session.q.qsize() == 1
 session._voice_segment()
 session.q.put(None)
 session._worker()
+np.testing.assert_array_equal(np.concatenate([call.args[0] for call in engine.transcribe.call_args_list]),
+                              continuous)
 output.api.assert_called_once()
 assert output.api.call_args.args[1]['payload']['text'] == 'we were still speaking.'
 print('Continuous speech crosses the decoder window without a forced event')
@@ -297,12 +301,21 @@ output.api = lambda _, event: delivered.put(event['payload']['text'])
 worker = threading.Thread(target=session._worker, daemon=True)
 worker.start()
 try:
-    for level in (0, .005):
-        audio = np.pad(speech, (rate // 5, 4 * rate))
+    for gain, level, repeats in ((1, 0, 1), (1, .005, 1), (.05, 0, 1), (1, 0, 13)):
+        audio = np.pad(np.tile(speech * gain, repeats), (0, 4 * rate))
         audio += np.random.default_rng(4).normal(0, level, len(audio))
+        if repeats > 1:
+            assert len(audio) - 4 * rate > 28 * rate
         for i in range(0, len(audio), 128):
             session._voice_audio(audio[i:i+128])
-        assert delivered.get(timeout=5).endswith('.')
+        text = delivered.get(timeout=10)
+        # Score substitutions separately from missing or duplicated words.
+        words = re.findall(r'\w+', text.lower())
+        expected = 'the quick brown fox jumps over the lazy dog'.split() * repeats
+        assert len(words) == len(expected) and text.endswith('.'), text
+        changes = [(a, b) for a, b in zip(expected, words) if a != b]
+        assert not changes or (repeats > 1 and set(changes) == {('dog', 'non')}), text
+        print(f'gain={gain} noise={level} words={len(words)} substitutions={len(changes)} {set(changes)}')
         assert not session.stop_evt.is_set()
 finally:
     session.q.put(None)

@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+"""Run GTK layout assertions only on a disposable virtual display."""
+import os
+from pathlib import Path
+import sys
+
+if len(sys.argv) == 1:
+    os.environ['GDK_BACKEND'] = 'x11'
+    os.execvp('xvfb-run', ['xvfb-run', '-a', sys.executable, __file__, '--virtual'])
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from cointos.voice_indicator import build_indicator
+
+window, update = build_indicator()
+from gi.repository import GLib
+
+strip, = window.get_child().get_children()
+dot, name, drafts = strip.get_children()
+line, more = drafts.get_children()
+
+
+def layout(state, text):
+    update(state, text)
+    loop = GLib.MainLoop()
+    GLib.timeout_add(80, loop.quit)
+    loop.run()
+    box = strip.get_allocation()
+    assert abs(2 * box.x + box.width - window.get_allocated_width()) <= 1
+    return box.width, [w.get_allocation().x - box.x for w in (dot, name, line)]
+
+
+for recipient in ('A', 'cointelprofessional', 'very long name ' * 8):
+    layout('ready', recipient)
+    small, offsets = layout('live', recipient + '\nHi')
+    assert name.get_allocated_width() <= 138
+    assert offsets[2] - offsets[1] - name.get_allocated_width() == 19
+    wide, moved = layout('live', recipient + '\n' + 'long draft ' * 50)
+    assert small < wide == 1200 and offsets == moved and more.get_visible(), (small, wide, offsets, moved)
+    assert layout('live', recipient + '\nshort') == (wide, offsets)
+    update('off', '')
+    assert not window.get_visible()
+    update('live', 'late draft')
+    assert not window.get_visible()
+print('Virtual GTK: centered growth, name cap, divider spacing, stop and late draft passed')
