@@ -26,6 +26,8 @@ Parents can inspect their own child jobs and read selected transcript turns. An 
 
 **Backends** are where inference happens. A backend can be any OpenAI-compatible endpoint, hosted or local, served by ordinary requests. A local engine that supports step-level control, such as the bundled Halogen container, additionally lets the scheduler pre-empt generation and reuse KV-cache prefixes. An identity can be restricted to local providers, which also keeps its semantic evaluators on local backends.
 
+Managed OpenCode workers skip automatic file snapshots when the station directory is inside a Git checkout. This saves disk writes but removes OpenCode’s per-step file undo there. Git only recovers content you have recorded. Other directories retain the OpenCode default. Session recovery and inference caches are independent of this setting.
+
 You can watch all of this live. `cointos tui` attaches to an agent's running OpenCode session, `cointos monitor` shows its events and lifecycle in the terminal, and an authenticated local web dashboard shows queues, generation speed and GPU memory across all agents. `cointos-private` starts a standalone OpenCode session on the local scheduler that keeps its database in memory and its files in `/dev/shm`, so nothing from it is written to disk.
 
 ## How the code is organised
