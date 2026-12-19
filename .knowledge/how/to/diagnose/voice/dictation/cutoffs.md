@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-19T03:47:54+00:00"
+revised_at: "2026-12-19T03:48:34+00:00"
 ---
 
 Use `journalctl --user -u dictate.service` for voice stop reasons and elapsed seconds (release received, toggle off, other command, premature capture end or worker exception). The daemon received a hold release after 60.75 seconds. This establishes the input path as the source of that stop. It cannot prove what happened physically.
 
-For a draft stuck during quiet, look for `voice: pause finalized` in the user journal. It distinguishes empty recognition, waiting for punctuation, deferred delivery and sent messages without logging the words. The two-second punctuation check uses the final word, which can differ from the draft. It strips closing quotes and brackets and accepts !, ? or a single period excluding common abbreviations. Continued quiet queues a three-second flush behind that decode, logged as `voice: three-second pause` when words remain. `scripts/dictation/check-controls` checks delivery before toggle-off after a recipient switch. The meter measures sound while Silero identifies speech. `scripts/dictation/check-controls` exercises the installed Silero and Parakeet with generated speech in silence and seeded noise, and verifies delivery before stop in an ongoing toggle.
+For a draft stuck during quiet, look for `voice: pause finalized` in the user journal. It distinguishes empty recognition, waiting for punctuation, deferred delivery and sent messages without logging the words. The two-second punctuation check uses the final word, which can differ from the draft. It strips closing quotes and brackets and accepts !, ? or a single period excluding common abbreviations. Continued quiet queues a eight-second flush behind that decode, logged as `voice: eight-second pause` when words remain. `scripts/dictation/check-controls` checks delivery before toggle-off after a recipient switch. The meter measures sound while Silero identifies speech. `scripts/dictation/check-controls` exercises the installed Silero and Parakeet with generated speech in silence and seeded noise, and verifies delivery before stop in an ongoing toggle.
 
 Use `journalctl -u dictate-hotkeyd` to check the HP 03f0:5341 receiver during ordinary use. David declines a timed manual test. For agent holds only, `HPRelease` in `scripts/dictation/dictate-hotkeyd` checks for a 58–62 s release with Ctrl up at the same event timestamp and no active keys. The helper opens that keyboard interface’s hidraw node to check just the next report for eight zero bytes. Linux evdev normally suppresses duplicate releases. Logs give timing and the all-up classification without key contents.
 

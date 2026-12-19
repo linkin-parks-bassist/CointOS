@@ -242,9 +242,9 @@ with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.
         session.vad.is_speech_detected.return_value = True
         session._voice_audio(np.full(512, .1, dtype=np.float32))
         session.vad.is_speech_detected.return_value = False
-        for frame in range(1, 160):
+        for frame in range(1, 320):
             session._voice_audio(np.full(512, .03, dtype=np.float32))
-            assert session.q.qsize() == 2 * index + int(frame >= 63) + int(frame >= 94)
+            assert session.q.qsize() == 2 * index + int(frame >= 63) + int(frame >= 250)
     session.q.put(None)
     session._worker()
     assert [c.args[1]['payload']['text'] for c in output.api.call_args_list] == [
@@ -267,7 +267,7 @@ with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.
     session.changes.put(change)
     session._route_audio(np.full(512, .1, dtype=np.float32))
     session.vad.is_speech_detected.return_value = False
-    for frame in range(160):
+    for frame in range(320):
         session._route_audio(np.zeros(512, dtype=np.float32))
 worker = threading.Thread(target=session._worker, daemon=True)
 worker.start()
@@ -280,7 +280,7 @@ finally:
     session.q.put(None)
     worker.join(2)
 assert session.done.is_set() and delivered.empty()
-print('An unpunctuated final after a click sends exactly once before toggle-off')
+print('An unpunctuated final after a click sends once at eight seconds before toggle-off')
 
 # Exercise the installed detector and decoder together without a microphone,
 # a real recipient, or a stop sentinel that could mask a missed pause.

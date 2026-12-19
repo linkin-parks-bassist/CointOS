@@ -169,7 +169,7 @@
 +                self.voice_end = self.vad_pos
 +            elif self.voice_end is not None:
 +                quiet = self.vad_pos - self.voice_end
-+                if quiet >= 3 * RATE:
++                if quiet >= 8 * RATE:
 +                    # Ordered behind the final decode and before any recipient change.
 +                    self.q.put("long_pause")
 +                    self.voice_end = None
@@ -268,7 +268,7 @@
 +                    if self.kb.pending:
 +                        self.kb.flush()
 +                        result = "delivery deferred" if self.kb.outbox else "sent"
-+                        print(f"voice: three-second pause ({result})", flush=True)
++                        print(f"voice: eight-second pause ({result})", flush=True)
 +                    continue
                  if item == "partial":
 -                    if self.latched and not self.stop_evt.is_set() \
