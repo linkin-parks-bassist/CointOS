@@ -292,11 +292,6 @@ def settings(instance, url, credential, config, *, display_model=None):
             for pattern in (root, str(Path(root) / '**'))}}
     else:
         permissions['external_directory'] = 'allow'
-    # Avoid a second per-worker Git object store in versioned workspaces.
-    workspace = Path(station['directory']).resolve() if station.get('directory') else None
-    file_policy = {}
-    if workspace and any((root / '.git').exists() for root in (workspace, *workspace.parents)):
-        file_policy['snapshots'] = False
     compaction_auto = instance.get('compaction', True)
     sandbox_spec = instance['station'].get('sandbox')
     if sandbox_spec:
@@ -309,7 +304,7 @@ def settings(instance, url, credential, config, *, display_model=None):
     if backend.get('mode') == 'opencode':
         model_ref = f"{backend['provider']}/{backend['model']}"
         value = {
-            **file_policy, 'model': model_ref,
+            'model': model_ref,
             'plugins': [str(Path(__file__).with_name('native_context_plugin'))],
             'mcp': {'servers': servers}, 'permission': permissions,
             'tools': tools, 'websearch': websearch,
@@ -319,7 +314,7 @@ def settings(instance, url, credential, config, *, display_model=None):
         if isinstance(backend.get('provider_config'), dict):
             value['providers'] = {backend['provider']: backend['provider_config']}
         return value
-    value = {**file_policy, 'model': 'runtime/default', 'providers': {'runtime': {
+    value = {'model': 'runtime/default', 'providers': {'runtime': {
         **({'name': config.get('local_provider_name') or 'local'} if backend.get('location') == 'local' else {}),
         'package': '@opencode/ai/providers/openai-compatible',
         'settings': {'baseURL': url + '/v1', 'apiKey': credential, 'timeout': False, 'headerTimeout': False, 'chunkTimeout': False},
