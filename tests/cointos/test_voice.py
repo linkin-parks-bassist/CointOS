@@ -37,7 +37,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     focus.return_value = ('codex_second', True)
                     for text in ('turn', ' left at the next'):
                         await asyncio.to_thread(output.type, text)
-                    await asyncio.to_thread(output.phrase_end)
+                    await asyncio.to_thread(output.flush)
                     await asyncio.to_thread(output.type, 'corner')
                     await asyncio.to_thread(output.flush)
                     async def first_batch():
@@ -192,24 +192,25 @@ class VoiceBatch(unittest.TestCase):
             output.type('six seven')
             self.assertEqual(sent, [])
             output.phrase_end()
-            output.type('yes')
+            self.assertEqual(sent, [])
+            output.type('yes.')
             output.phrase_end()
             output.phrase_end()
-            self.assertEqual(sent, ['one two three four five six seven', 'yes'])
+            self.assertEqual(sent, ['one two three four five six seven yes.'])
             output.type('ongoing')
             clock.return_value = 20.99
             output.type('speech')
-            self.assertEqual(len(sent), 2)
+            self.assertEqual(len(sent), 1)
             clock.return_value = 21
-            self.assertEqual(len(sent), 2)
+            self.assertEqual(len(sent), 1)
             output.phrase_end()
-            self.assertEqual(sent[-1], 'ongoing speech')
+            self.assertEqual(len(sent), 1)
             words = [str(i) for i in range(83)]
             output.type(' '.join(words))
-            self.assertEqual(sent[3:], [])
-            output.flush()
-            output.flush()
-            self.assertEqual(sent[3:], [' '.join(words)])
+            self.assertEqual(sent[1:], [])
+            output.finish()
+            output.finish()
+            self.assertEqual(sent[1:], ['ongoing speech ' + ' '.join(words)])
 
     def test_sentence_endings_inside_one_commit_and_across_commits(self):
         sent = []
@@ -231,9 +232,12 @@ class VoiceBatch(unittest.TestCase):
             output.type('today. “Really?” Yes! Then... maybe')
             self.assertEqual(sent, [])
             output.phrase_end()
-            self.assertEqual(sent, ['Ask Dr. Jones, about version 3.1 today. “Really?” Yes! Then... maybe'])
-            self.assertEqual(updates[-1], ('live', 'agent\n' + sent[0]))
-            self.assertIn('Jones', str(updates))
+            self.assertEqual(sent, [])
+            output.type('“Tomorrow?”')
+            output.progress('“Tomorrow?”')
+            output.phrase_end()
+            self.assertEqual(sent, ['Ask Dr. Jones, about version 3.1 today. “Really?” Yes! Then... maybe “Tomorrow?”'])
+            self.assertEqual(updates[-1], ('live', 'agent'))
             self.assertEqual(output.pending, [])
 
     def test_drafts_never_publish(self):

@@ -52,7 +52,7 @@
          self.total = 0
          self.buf_lock = threading.Lock()
          self.q = queue.Queue()            # finished segments (start, end) or None at end
-@@ -191,41 +204,93 @@
+@@ -191,41 +204,91 @@
          self.stop_evt = threading.Event()
          self.done = threading.Event()
          self.t0 = time.time()
@@ -132,8 +132,6 @@
 +            self.speech_start = max(0, self.total - len(samples) - LEAD)
 +        if quiet:
 +            self._voice_segment()
-+            if self.latched:
-+                self.stop()
 +        elif self.speech_start is not None and self.total - self.speech_start >= 28 * RATE:
 +            # Bound decoder memory without creating an event boundary.
 +            self._voice_segment(continuing=True)
@@ -158,7 +156,7 @@
                  pending += chunk
                  n = (len(pending) // frame) * frame
                  if not n:
-@@ -254,8 +319,11 @@
+@@ -254,8 +317,11 @@
              if self.proc.returncode not in (0, None, -2, 130) and not self.total:
                  err = self.proc.stderr.read().decode(errors="replace").strip()
                  notify(f"Recording failed: {err[:200] or self.proc.returncode}", urgent=True)
@@ -172,7 +170,7 @@
              self.q.put(None)
 
      # ------------------------------------------------------------------ text
-@@ -271,12 +339,14 @@
+@@ -271,12 +337,14 @@
              self.dropped.extend(words)
              return
          text = " ".join(words)
@@ -189,7 +187,7 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -323,7 +393,7 @@
+@@ -323,7 +391,7 @@
                  except queue.Empty:
                      item = "partial"
                  if item == "partial":
@@ -198,7 +196,7 @@
                              and time.time() - self.last_speech > LATCH_SILENCE:
                          print(f"{time.strftime('%T')} latched session ended by silence"
                                f"{' (send)' if self.enter else ''}", flush=True)
-@@ -339,8 +409,16 @@
+@@ -339,8 +407,16 @@
                          continue
                      if start != cur_start:
                          cur_start, committed, prev = start, [], []
@@ -217,7 +215,7 @@
                      if not committed and could_be_command(hyp):
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
-@@ -356,10 +434,18 @@
+@@ -356,10 +432,18 @@
                      continue
                  if item is None:
                      break
@@ -238,7 +236,7 @@
                  # Skip what partials already typed; align because the final pass may re-tokenize.
                  cut = align_cut(committed, final) if committed else 0
                  action = command_of(raw_final)
-@@ -386,8 +472,9 @@
+@@ -386,8 +470,9 @@
                       "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
                       "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
@@ -250,7 +248,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,12 +488,18 @@
+@@ -401,12 +486,18 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -269,7 +267,7 @@
          if enter:
              self.enter = True
          self.stop_evt.set()
-@@ -429,6 +522,57 @@
+@@ -429,6 +520,47 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -278,16 +276,6 @@
 +                binding = req["target"]
 +                if self.busy():
 +                    if self.session.source == mode and self.session.kb.binding == binding:
-+                        session = self.session
-+                        if (mode == "voice-hold" and not req.get("down") and self.recording()
-+                                and LATCH_AFTER <= time.time() - session.t0 <= 65
-+                                and session.speech_start is not None):
-+                            # A receiver key-up mid-utterance drains to the next quiet boundary.
-+                            session.latched = True
-+                            return {"ok": True, "state": "finishing_phrase"}
-+                        if mode == "voice-hold" and req.get("down") and session.latched and self.recording():
-+                            session.latched = False
-+                            return {"ok": True, "state": "recording"}
 +                        if mode == "voice-toggle" or not req.get("down"):
 +                            self.session.stop()
 +                            return {"ok": True, "state": "stopping"}
@@ -327,7 +315,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +622,8 @@
+@@ -478,6 +610,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}

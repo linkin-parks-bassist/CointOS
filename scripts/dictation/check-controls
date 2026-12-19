@@ -52,12 +52,8 @@ with (patch('subprocess.Popen') as player,
         current.t0 -= 60
         current.speech_start = 0
         release = dict(request, down=False)
-        assert daemon.handle(release)['state'] == 'finishing_phrase'
-        assert daemon.recording() and current.latched
-        assert daemon.handle(request)['state'] == 'recording'
-        assert not current.latched
-        current.speech_start = None
         assert daemon.handle(release)['state'] == 'stopping'
+        assert current.stop_evt.is_set() and not current.latched
         current.done.set()
         assert daemon.handle(release)['state'] == 'idle'
     with patch('cointos.voice.Voice', side_effect=ValueError('no target')):
@@ -173,17 +169,23 @@ assert [call.args[1]['payload']['text'] for call in output.api.call_args_list] =
     words + ' Still here.', 'After a pause!']
 print('Hold sends at pauses, never at a word count or decoder rollover')
 
-with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
-    session = Session(engine, output, False, 'voice-hold')
-    for released in (False, True):
-        session._voice_audio(np.full(rate, .1, dtype=np.float32))
-        session.latched = released
-        session._voice_audio(np.full(rate, .1, dtype=np.float32))
-        assert not session.stop_evt.is_set()
-        for _ in range(60):
-            session._voice_audio(np.zeros(rate // 10, dtype=np.float32))
-        assert session.stop_evt.is_set() == released
-print('Quiet keeps a held key recording and ends a receiver-released phrase automatically')
+for mode in ('voice-hold', 'voice-toggle'):
+    with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
+        session = Session(engine, output, False, mode)
+        output.api.reset_mock()
+        engine.transcribe.side_effect = ['An unfinished', 'sentence. Next?', 'remaining fragment']
+        for _ in range(3):
+            session._voice_audio(np.full(rate, .1, dtype=np.float32))
+            for _ in range(25):
+                session._voice_audio(np.zeros(rate // 10, dtype=np.float32))
+            assert not session.stop_evt.is_set()
+        assert session.q.qsize() == 3
+        session.stop()
+        session.q.put(None)
+        session._worker()
+        assert [c.args[1]['payload']['text'] for c in output.api.call_args_list] == [
+            'An unfinished sentence. Next?', 'remaining fragment']
+print('Both modes keep incomplete sentences across quiet and drain on stop')
 
 from types import SimpleNamespace
 from cointos.voice import VoicePause
@@ -194,10 +196,10 @@ audio = np.array([.001] * 500 + [.1] * 500)
 pause.calibrate(audio, SimpleNamespace(tokens=['.', ' word'], timestamps=[.2, .7]))
 assert envelope.amplitude(.01) < pause.threshold < envelope.amplitude(.02)
 envelope.value = envelope.amplitude(.01)
-assert not pause.update(4999)
+assert not pause.update(1999)
 envelope.value = envelope.amplitude(.02)
 assert not pause.update(1)
 envelope.value = 0
-assert not pause.update(4999)
+assert not pause.update(1999)
 assert pause.update(1)
-print('Timed word calibration and five seconds of quiet passed')
+print('Timed word calibration and two seconds of quiet passed')

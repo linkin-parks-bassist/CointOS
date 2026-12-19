@@ -91,7 +91,7 @@ def voice_stream(target, external):
 
 
 class Voice:
-    PAUSE_SECONDS = 5.0
+    PAUSE_SECONDS = 2.0
 
     def __init__(self, target):
         self.endpoint = _events_endpoint()
@@ -153,7 +153,15 @@ class Voice:
         self.pending.extend(chunk.split())
 
     def phrase_end(self):
-        self.flush()
+        # Only the final decoder calls this at a quiet boundary. Stop always
+        # drains the buffer through finish(), even for an unfinished sentence.
+        if not self.pending:
+            return
+        last = self.pending[-1].rstrip("\"'”’)]}")
+        if last.endswith(('!', '?')) or (
+                last.endswith('.') and not last.endswith('..')
+                and last.lower() not in {'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'vs.', 'e.g.', 'i.e.'}):
+            self.flush()
 
     def flush(self):
         if not self.pending:
@@ -165,7 +173,7 @@ class Voice:
             try:
                 self.api('events', event)
                 self.pending.clear()
-                self.progress(chunk)
+                self.progress()
                 return
             except OSError:
                 if attempt == 2:
