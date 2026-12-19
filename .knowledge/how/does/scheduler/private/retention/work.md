@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-19T07:24:43+00:00"
+revised_at: "2026-12-19T07:33:43+00:00"
 ---
 
 Execution privacy defaults to diagnostics:true and completed_turns:"retain". diagnostics:false suppresses worker/server logs, native output observation, stored model chunks and transcript snapshots. Local operational model-state snapshots are permitted for retained sessions even with diagnostics disabled. They include token IDs and model state that encode prompt information, remain local, and are separate from diagnostic transcript copies. Explicit completed-turn discard disables completed cache snapshots. Required runtime inputs, metadata receipts and the canonical native store remain. completed_turns:"discard" requires diagnostics:false; at idle it removes a completed native session, creates a fresh session and emits session.rotated. Unfinished or stop-cancelled inputs remain recoverable; event history comes separately from the upper context packet.
@@ -9,9 +9,11 @@ With completed_turns:"retain", privacy.scrub_completed preserves the selected co
 
 When a cold episode replaces the anchor, the next cleanup reclaims the previous anchor. Diagnostics suppression must not erase the current anchor because recent continuation requires it. Explicit completed_turns:"discard" retains no completed anchor and intentionally rotates the native session after a turn. Active/exhausted native sessions remain necessary context. A stopped/exhausted private transcript can be exported through a temporary confined native server without persisting another transcript file.
 
-The scheduler profile setting `stream_log: false` independently suppresses diagnostic output and inference chunk events. It preserves native sessions, request state, lifecycle events, content-free progress and the separate transcript policy. Controller startup installs the suppression trigger under the controller lock so previously started workers follow it too. The gateway skips response recording and replay, so a repeated pure model request runs again. Omission defaults to true, subject to each instance's privacy policy. Changing the setting does not erase old rows by itself.
+`stream_log: false` suppresses chunk replay and instance text/reasoning streams, including for adopted workers via a controller-installed trigger. HTTP delivery, lifecycle, tool timing and turn-completed job results survive. Explicit jobs use their own result. Native sessions and transcript policy remain independent. Existing rows age out normally. Default true respects privacy.
 
-A private completed inference receipt has no diagnostic chunks to replay. Repeating its pure model request performs inference again rather than refusing recovery or recreating stored output. Native tool effects remain canonical: the worker reconciles the native turn and completed tool results instead of replaying external effects. Stable inference fingerprints remain metadata; no receipt promises exactly-once external effects. Numeric usage/timings remain available without prompt/output text.
+Step state stays in memory. Health reads current workers’ per-session/request progress (one-second delta coalescing, immediate reasoning boundaries) and 30-second progress samples during unlogged inference.
+
+Without saved chunks, repeat requests run inference again. Native tool effects remain canonical: the worker reconciles the native turn and completed tool results instead of replaying external effects. Stable inference fingerprints remain metadata; no receipt promises exactly-once external effects. Numeric usage/timings remain available without prompt/output text.
 
 Backend/controller keys stay out of workers. Native /proc access is confined to required machine/self files. Intentionally saved station files and upper event/obligation retention belong to the event-layer privacy owner.
 
