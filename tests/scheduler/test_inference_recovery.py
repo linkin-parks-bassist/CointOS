@@ -339,6 +339,37 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
             self.assertIn('back-online', await resp.text())
         self.assertEqual(calls, 6)
 
+    async def test_stream_log_off_preserves_delivery_and_lifecycle(self):
+        calls = []
+        async def upstream(request):
+            calls.append(await request.json())
+            return web.Response(body=_sse_chunk('delivered') + _sse_chunk(finish='stop') +
+                                b'data: [DONE]\n\n', content_type='text/event-stream')
+
+        provider = web.Application()
+        provider.router.add_post('/v1/chat/completions', upstream)
+        runner, provider_url = await start(provider)
+        self.addAsyncCleanup(runner.cleanup)
+        app, _, url = await self.start_runtime(provider_url, extra_config={'stream_log': False})
+        self._create_instance(app)
+        payload = {'stream': True, 'messages': [{'role': 'user', 'content': 'fixture'}]}
+        with patch.object(service, '_ChunkReceipts', side_effect=AssertionError('unexpected log')):
+            for _ in range(2):
+                async with self.http.post(url + '/v1/chat/completions', json=payload,
+                                          headers=self._auth(app)) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertIn('delivered', await response.text())
+        self.assertEqual(len(calls), 2)
+        with store.transaction(app['service']['root']) as db:
+            for kind in ('output', 'chunk', 'native.turn.complete'):
+                store.emit(db, 'agent1', kind, {})
+            kinds = {e['kind'] for e in store.events(db)}
+            self.assertIn('native.turn.complete', kinds)
+            self.assertFalse(kinds & {'output', 'chunk'})
+            store.configure_stream_log(db, True)
+            store.emit(db, 'agent1', 'output', {})
+            self.assertTrue(store.events(db, 'agent1', kind='output'))
+
     async def test_private_instance_recovery_and_replay_preserves_privacy(self):
         calls = 0
 

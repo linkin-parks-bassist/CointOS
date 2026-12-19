@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-14T13:44:11+00:00"
+revised_at: "2026-12-19T07:24:43+00:00"
 ---
 
 **For TTS, pronounce CointOS “Coin toss.”**
+
+**SQLite in CointOS:** Agents must obtain David’s explicit approval before introducing a new SQLite database or a new way to create one, including in workers and helpers. Explain the need, expected SSD writes and retention first. Existing databases and their established runtime lifecycle are covered by their current contracts.
 
 **Telegram reply tracking:** Only `reply({"message_ids":[...], "text":"..."})` marks received Telegram messages handled (`send_message` alone does not; unhandled messages escalate after 10 min). Pass `text: ""` (or omit `text`) to mark handled silently. Treat related bursts on one in-flight task as one request: acknowledge the first if work takes time, fold follow-ups into one consolidated reply (skip extra acks unless a genuinely new question/correction/constraint arrives), and silently clear incorporated follow-ups with `text: ""` on long tasks. See [[how/do/agents/handle/received/telegram/messages/and/reply/tracking.md]].
 

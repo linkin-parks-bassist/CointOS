@@ -81,6 +81,18 @@ def transaction(root):
         db.close()
 
 
+def configure_stream_log(db, enabled):
+    """Apply the controller's profile to all writers, including adopted workers."""
+    if type(enabled) is not bool:
+        raise ValueError('stream_log must be boolean')
+    if enabled:
+        db.execute('DROP TRIGGER IF EXISTS suppress_stream_log')
+    else:
+        db.execute("""CREATE TRIGGER IF NOT EXISTS suppress_stream_log
+            BEFORE INSERT ON events WHEN NEW.kind IN ('output', 'chunk')
+            BEGIN SELECT RAISE(IGNORE); END""")
+
+
 def get(db, kind, key, default=None):
     row = db.execute('SELECT body FROM records WHERE kind=? AND id=?', (kind, key)).fetchone()
     return json.loads(row['body']) if row else default

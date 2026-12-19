@@ -1492,9 +1492,10 @@ async def inference(request, service):
             watcher.unsubscribe(dirty)
     response = web.StreamResponse(headers={'Content-Type': 'text/event-stream' if body.get('stream') else 'application/json'})
     retry_delay = 0.0
+    log_stream = service['config'].get('stream_log', True) and privacy.diagnostics(instance)
     with store.transaction(service['root']) as db:
         prior = store.get(db, 'inference', ident)
-        if prior and prior['state'] == 'complete' and privacy.diagnostics(instance):
+        if prior and prior['state'] == 'complete' and log_stream:
             chunks = _replay_chunks(db, ident, prior) or None
         else:
             chunks = None
@@ -1521,7 +1522,7 @@ async def inference(request, service):
     request_metrics = backend['mode'] == 'request' and backend['location'] == 'local'
     if request_metrics:
         service.setdefault('request_metrics', {})[ident] = telemetry
-    receipts=_ChunkReceipts(service['root'],ident) if privacy.diagnostics(instance) else None
+    receipts=_ChunkReceipts(service['root'],ident) if log_stream else None
     max_in_call_attempts = max(1, int(service['config'].get('inference_retry_attempts', 3)))
     local_attempt = 0
     active_pool = None
@@ -1573,7 +1574,7 @@ async def inference(request, service):
                 if not response.prepared:
                     await response.prepare(request)
                 # Transport receipts supplement, rather than replace, the native session store.
-                if privacy.diagnostics(instance):
+                if receipts:
                     await receipts.add(attempt,data)
                 await response.write(data)
                 phase['delivered_terminal'] = terminal
@@ -1635,7 +1636,7 @@ async def inference(request, service):
                 if not response.prepared:
                     await response.prepare(request)
                 with store.transaction(service['root']) as db:
-                    if privacy.diagnostics(instance):
+                    if log_stream:
                         store.emit(db, ident, 'chunk', {'attempt': attempt, 'chunk': ending.decode()})
                     record = store.require(db, 'inference', ident)
                     record.update(state='complete', attempt=attempt, failures=0, completed_at=time.time(), yielded_for=error.args[0])
@@ -2427,6 +2428,8 @@ def application(root, config, url):
             owner.close()
             raise RuntimeError('another controller owns this state root') from None
         service['owner_lock'] = owner
+        with store.transaction(root) as db:
+            store.configure_stream_log(db, config.get('stream_log', True))
         store.atomic_json(root / 'controller.json', {'url': url, 'config': config})
         # A controller restart never invents a successful receipt for an in-flight hosted request.
         with store.transaction(root) as db:
