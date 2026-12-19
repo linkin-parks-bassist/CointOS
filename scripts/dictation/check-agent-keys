@@ -42,3 +42,50 @@ for key, toggle in scope['KEYS'].items():
         else:
             assert not calls
 print('Shift shortcuts inactive, focused and bare controls passed')
+
+from types import SimpleNamespace
+from unittest.mock import patch
+import os
+
+dev = SimpleNamespace(path='/dev/input/event4', info=SimpleNamespace(vendor=0x03f0, product=0x5341),
+                      active_keys=lambda: [])
+hp = scope['hp']
+code = e.KEY_MACRO1
+calls = []
+scope['request'] = calls.append
+def press():
+    scope['mods_down'].add(e.KEY_LEFTCTRL)
+    hp.observe(dev, SimpleNamespace(code=code, value=1, timestamp=lambda: 10))
+    scope['send'](code, True)
+    scope['mods_down'].clear()
+def release(duration, together=True):
+    hp.ctrl_up = (dev.path, 10 + duration if together else 9 + duration)
+    if not hp.observe(dev, SimpleNamespace(code=code, value=0, timestamp=lambda: 10 + duration)):
+        scope['send'](code, False)
+def followup(data):
+    hp.since -= 1
+    os.write(writer, data)
+    hp.next_report()
+    os.close(writer)
+
+with patch('glob.glob', return_value=['/fake/hidraw0']):
+    for expected in (False, True):
+        reader, writer = os.pipe()
+        with patch('os.open', return_value=reader):
+            press()
+            release(60.75)
+        assert calls[-1]['down'] == expected
+        followup(bytes(8))
+        assert not calls[-1]['down'] and hp.confirmed
+    for duration, together in [(10, True), (60, False), (80, True)]:
+        press()
+        release(duration, together)
+        assert not calls[-1]['down'] and hp.fd is None
+    reader, writer = os.pipe()
+    with patch('os.open', return_value=reader):
+        press()
+        release(60)
+    followup(bytes([1]) + bytes(7))
+    assert not calls[-1]['down'] and not hp.confirmed
+    assert [row['down'] for row in calls] == [True, False] * 6
+print('HP release detection requires a witnessed duplicate and simultaneous Ctrl release')

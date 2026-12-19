@@ -68,6 +68,75 @@ sel = selectors.DefaultSelector()
 watched = {}
 
 
+class HPRelease:
+    """Check the HP receiver for a second all-up report hidden by evdev."""
+    def __init__(self):
+        self.started = {}
+        self.fd = None
+        self.confirmed = False
+        self.ctrl_up = None
+
+    def observe(self, dev, ev):
+        if (dev.info.vendor, dev.info.product) != (0x03f0, 0x5341):
+            return False
+        code = ev.code
+        if ev.value:
+            if mods_down & {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL}:
+                self.started[code] = ev.timestamp()
+            return False
+        start = self.started.pop(code, None)
+        if start is None or self.fd is not None:
+            return False
+        voice = (code == e.KEY_MACRO1 and held.get(code) == 'focused'
+                 or code in AGENTS and held.get(code) is False)
+        duration = ev.timestamp() - start
+        if (not voice or not 58 <= duration <= 62 or dev.active_keys()
+                or self.ctrl_up != (dev.path, ev.timestamp())):
+            return False
+        # Open only after a suspect release, on the same physical HID interface.
+        paths = glob.glob(f'/sys/class/input/{os.path.basename(dev.path)}/device/device/hidraw/hidraw*')
+        if len(paths) != 1:
+            return False
+        try:
+            self.fd = os.open('/dev/' + os.path.basename(paths[0]), os.O_RDONLY | os.O_NONBLOCK)
+            sel.register(self.fd, selectors.EVENT_READ, self)
+        except OSError:
+            self.close()
+            return False
+        self.code = code
+        self.since = time.monotonic()
+        print(f'HP all-up at {duration:.2f}s; second release verified={self.confirmed}', flush=True)
+        return self.confirmed
+
+    def close(self):
+        if self.fd is not None:
+            try:
+                sel.unregister(self.fd)
+            except KeyError:
+                pass
+            os.close(self.fd)
+            self.fd = None
+
+    def next_report(self):
+        # Never retain or log input contents. Any new activity ends a deferred hold.
+        try:
+            empty = os.read(self.fd, 64) == bytes(8)
+        except BlockingIOError:
+            return
+        except OSError:
+            empty = False
+        self.close()
+        elapsed = time.monotonic() - self.since
+        deferred = self.confirmed
+        self.confirmed = empty and elapsed >= .25
+        print(f'HP follow-up after {elapsed:.2f}s; duplicate all-up={empty}', flush=True)
+        if deferred and self.code in held:
+            (agent_key if self.code in AGENTS else send)(self.code, False)
+
+
+hp = HPRelease()
+
+
 def scan():
     for path in glob.glob("/dev/input/event*"):
         if path in watched:
@@ -100,16 +169,26 @@ mods_down = set()   # only modifier state is tracked, to report bare Enter (not 
 held = {}
 scan()
 while True:
-    for key, _ in sel.select(timeout=3):
+    # Resolve an outstanding release before dispatching a new press.
+    for key, _ in sorted(sel.select(timeout=3), key=lambda row: row[0].data is not hp):
+        if key.data is hp:
+            hp.next_report()
+            continue
         dev = key.fileobj
         try:
             for ev in dev.read():
                 if ev.type == e.EV_KEY and ev.code in MODS:
                     (mods_down.add if ev.value else mods_down.discard)(ev.code)
+                    if not ev.value and ev.code in (e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL):
+                        hp.ctrl_up = (dev.path, ev.timestamp())
                     continue
                 if ev.type == e.EV_KEY and ev.code in (e.KEY_ENTER, e.KEY_KPENTER) and ev.value == 1:
                     if not mods_down:
                         request({"cmd": "enter_pressed"})
+                    continue
+                if (ev.type == e.EV_KEY and ev.value in (0, 1)
+                        and (ev.code in AGENTS or ev.code == e.KEY_MACRO1)
+                        and hp.observe(dev, ev)):
                     continue
                 if ev.type == e.EV_KEY and ev.code in AGENTS and ev.value in (0, 1):
                     agent_key(ev.code, ev.value == 1)
@@ -119,6 +198,8 @@ while True:
                     if (ev.code in held) != down:
                         send(ev.code, down)
         except OSError:  # unplugged
+            hp.close()
+            hp = HPRelease()
             drop(dev)
             mods_down.clear()
             for code in list(held):

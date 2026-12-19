@@ -86,7 +86,6 @@ print('Voice preserves casing and keyboard phrase corrections still apply')
 # Let the final decoder correct provisional words, including a missing negation.
 from cointos.voice import Voice
 engine = Mock()
-engine.voice_final = engine.transcribe
 engine.transcribe.side_effect = ['Hello. I use this', 'Hello. I use that', "Hello. I don't use that."]
 with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.voice._events_endpoint'):
     output = Voice('agent')
@@ -150,7 +149,6 @@ print('Held voice follows PCM levels beyond ten minutes')
 
 # Decoder rollover alone must never publish an unfinished phrase.
 engine = Mock()
-engine.voice_final = engine.transcribe
 engine.transcribe.side_effect = ['we were', 'still speaking.']
 with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.voice._events_endpoint'):
     output = Voice('agent')
