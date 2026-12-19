@@ -6,10 +6,13 @@ import tempfile
 from unittest.mock import patch
 from types import SimpleNamespace
 
+import pytest
 from aiohttp import web, ClientSession, UnixConnector
 
 from cointos import chat, context, service, storage
 from tests.cointos import test_nested_ephemera as fixtures
+
+pytestmark = pytest.mark.usefixtures('event_connections')
 
 
 class Chat(unittest.IsolatedAsyncioTestCase):

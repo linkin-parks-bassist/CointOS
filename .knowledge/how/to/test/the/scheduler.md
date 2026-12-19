@@ -1,11 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-11T00:33:54+00:00"
+revised_at: "2026-12-19T01:38:12+00:00"
 ---
 
 Run `scripts/test` for the quick suite and `scripts/test-slow` for the slow suite. Extra pytest arguments pass through, for example `scripts/test tests/cointos/test_priorities.py`. `pyproject.toml` sets pytest's default to `-m 'not slow'`, and `.venv/bin/python -m pytest -m '' tests` runs everything.
 
 The quick suite uses only synthetic, instant model simulations: in-process generated HTTP providers, temporary SQLite roots, generated workspaces and Unix-control fixtures. It never launches real OpenCode, never touches the GPU and never contacts live services. `tests/conftest.py` fails a quick run if any quick test takes longer than `COINTOS_QUICK_LIMIT` seconds (default 0.1) and lists those tests. The fix is to make the test synthetic or mark it `@pytest.mark.slow` deliberately.
+
+The quick runner caps automatic xdist parallelism at six workers to limit contention for loopback providers and SQLite. Use the suite’s temporary directory so test databases land on tmpfs where available. Event-heavy modules opt into `event_connections` in `tests/cointos/conftest.py` to reuse idle handles within a test while retaining independent connections for concurrent transactions. Keep tests of connection lifetimes and physical database closure outside that fixture. For timing-sensitive scenarios, synchronize on observable progress and keep explicit pacing assertions where elapsed time is the contract.
 
 The slow suite is everything marked `@pytest.mark.slow`, at module level (`pytestmark`), class level or test level. It covers tests that launch the pinned OpenCode binary (`~/.opencode/bin/opencode`), real process trees and pidfd lifecycles, real Landlock and bwrap confinement, private-launcher tmpfs teardown and wheel builds. `scripts/test-slow` runs at `nice 10`. GPU tests may live only in the slow suite, and only against tiny models. The suite currently has none. Native tests skip explicitly when the binary is unavailable.
 

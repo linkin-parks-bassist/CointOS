@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from cointos_scheduler import service, context
 
 class PrefillDisconnect(unittest.IsolatedAsyncioTestCase):
@@ -36,11 +37,15 @@ class PrefillDisconnect(unittest.IsolatedAsyncioTestCase):
         transport=SimpleNamespace(closed=False)
         transport.is_closing=lambda:transport.closed
         request=SimpleNamespace(transport=transport)
-        task=asyncio.create_task(service._await_generation(future,request))
-        await asyncio.sleep(0)
-        transport.closed=True
-        with self.assertRaises(asyncio.CancelledError):
-            await asyncio.wait_for(task,0.5)
+        async def disconnect(futures, timeout):
+            self.assertEqual(futures, {future})
+            self.assertLessEqual(timeout, 0.1)
+            self.assertFalse(transport.closed)
+            transport.closed = True
+            return set(), futures
+
+        with patch.object(service.asyncio, 'wait', disconnect), self.assertRaises(asyncio.CancelledError):
+            await service._await_generation(future, request)
         self.assertTrue(future.cancelled())
 
     async def test_connected_generation_returns_normally(self):

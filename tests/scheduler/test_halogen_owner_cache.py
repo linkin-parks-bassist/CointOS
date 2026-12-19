@@ -364,14 +364,28 @@ class HalogenOwnerCacheTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await call('info'))['result']['owners'], ['client-c', 'client-d'])
 
     async def test_admitted_slow_generation_does_not_trigger_stall_eviction(self):
-        async def slow_after_progress(ids, maximum, kw):
-            await asyncio.sleep(0.06)
+        evicted = asyncio.Event()
 
-        engine = FakeEngine(on_generate=slow_after_progress)
-        call = install_fake(engine, max_owners=10, stall_evict_seconds=0.02)
+        async def observe_release(handle):
+            if handle in handles_a:
+                evicted.set()
+
+        engine = FakeEngine()
+        stall = 0.002
+        call = install_fake(engine, max_owners=10, stall_evict_seconds=stall)
+
+        async def slow_after_progress(ids, maximum, kw):
+            # Keep only B stalled, for three eviction periods after admission.
+            async with asyncio.timeout(1):
+                while not kw['progress'].empty():
+                    await asyncio.sleep(0)
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(evicted.wait(), 3 * stall)
 
         await self._run_owner_turn(call, 'client-a', list(range(10, 30)))
         handles_a = set(engine.handles)
+        engine._on_release = observe_release
+        engine._on_generate = slow_after_progress
         await call('select', lane=0, owner='client-b')
         reply = await call('prefill', lane=0, tokens=list(range(100, 120)), held=0, max_input_tokens=1024)
         self.assertNotIn('error', reply)

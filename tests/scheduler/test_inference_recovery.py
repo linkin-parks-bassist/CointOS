@@ -45,8 +45,8 @@ class InferenceHTTPFixture(unittest.IsolatedAsyncioTestCase):
     async def start_runtime(self, upstream_url, *, location='hosted', extra_config=None):
         config = {
             'poll_seconds': 0.02,
-            'retry_base_seconds': 0.02,
-            'retry_max_seconds': 0.05,
+            'retry_base_seconds': 0.01,
+            'retry_max_seconds': 0.02,
             'inference_retry_attempts': 3,
             'backends': {
                 'fixture': {
@@ -403,7 +403,9 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
         t1 = asyncio.create_task(post())
         await asyncio.wait_for(started.wait(), 5)
         t2 = asyncio.create_task(post())
-        await asyncio.sleep(0.05)
+        async with asyncio.timeout(2):
+            while not next(iter(app['service']['inflight'].values()))._waiters:
+                await asyncio.sleep(0)
         release.set()
         (s1, b1), (s2, b2) = await asyncio.gather(t1, t2)
         self.assertEqual((s1, s2), (200, 200))
@@ -722,7 +724,18 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
         with store.transaction(app['service']['root']) as db:
             store.put(db, 'requests', 'r-active', {'id': 'r-active', 'instance': 'active1', 'text': 'work', 'state': 'interrupted'})
             store.put(db, 'requests', 'r-paused', {'id': 'r-paused', 'instance': 'paused1', 'text': 'work', 'state': 'interrupted'})
-        await asyncio.sleep(0.08)
+        svc = app['service']
+        maintained = asyncio.Event()
+        original = service.reconcile_backend
+        seen = set()
+        async def observe(state, instance):
+            await original(state, instance)
+            seen.add(instance['id'])
+            if seen == {'active1', 'paused1'}:
+                maintained.set()
+        with patch.object(service, 'reconcile_backend', observe):
+            svc['maintain_wake'].set()
+            await asyncio.wait_for(maintained.wait(), 2)
         with contextlib.closing(store.connect(app['service']['root'])) as db:
             r_active = store.require(db, 'requests', 'r-active')
             r_paused = store.require(db, 'requests', 'r-paused')
@@ -762,7 +775,9 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
         t1 = asyncio.create_task(post('a1'))
         await asyncio.wait_for(started.wait(), 5)
         t2 = asyncio.create_task(post('a2'))
-        await asyncio.sleep(0.05)
+        async with asyncio.timeout(2):
+            while len(app['service']['inflight']) < 2:
+                await asyncio.sleep(0)
         await service.control(app['service'], 'a2', 'stop')
         release.set()
         (s1, _), (s2, _) = await asyncio.gather(t1, t2)

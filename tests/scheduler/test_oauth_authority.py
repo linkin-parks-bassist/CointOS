@@ -1,14 +1,17 @@
+import io
 import json
 import multiprocessing
 import os
 from pathlib import Path
-import subprocess
 import sys
-import time
-import unittest
 from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
 
-from cointos_scheduler.oauth_authority import Authority, AuthorityError, METHOD
+from cointos_scheduler import oauth_authority
+from cointos_scheduler.oauth_authority import Authority, AuthorityError, METHOD, main
 
 
 def credential(refresh='fake-refresh-0', *, expires=1, client='fake-client'):
@@ -17,14 +20,18 @@ def credential(refresh='fake-refresh-0', *, expires=1, client='fake-client'):
             'metadata': {'clientID': client, 'scopes': ['resource.invoke']}}
 
 
-def _concurrent_refresh(path, count, results):
+def _concurrent_refresh(path, count, results, ready):
     def exchange(current):
         with count.get_lock():
             count.value += 1
-        time.sleep(.05)
         return credential('fake-refresh-1', expires=1e15)
     try:
-        results.put(Authority(path).refresh(credential(), exchange=exchange))
+        ready.wait(timeout=5)
+        # Keep all eight contenders on the real file lock, with shorter retry ticks.
+        clock = SimpleNamespace(time=time.time, monotonic=time.monotonic,
+                                sleep=lambda delay: time.sleep(min(delay, .001)))
+        with patch.object(oauth_authority, 'time', clock):
+            results.put(Authority(path).refresh(credential(), exchange=exchange))
     except Exception as error:
         results.put(str(error))
 
@@ -44,7 +51,8 @@ class OAuthAuthorityTests(unittest.TestCase):
     def test_multiple_processes_redeem_once_and_return_same_generation(self):
         ctx = multiprocessing.get_context('fork')
         count, results = ctx.Value('i', 0), ctx.Queue()
-        processes = [ctx.Process(target=_concurrent_refresh, args=(str(self.path), count, results))
+        ready = ctx.Barrier(8)
+        processes = [ctx.Process(target=_concurrent_refresh, args=(str(self.path), count, results, ready))
                      for _ in range(8)]
         for process in processes:
             process.start()
@@ -127,13 +135,12 @@ class OAuthAuthorityTests(unittest.TestCase):
             Authority(directory / 'a.db')
 
     def test_cli_error_is_secret_free(self):
-        result = subprocess.run(
-            [sys.executable, '-m', 'cointos_scheduler.oauth_authority',
-             '--database', str(self.path), 'refresh'], input=json.dumps(credential('SECRET')).encode(),
-            capture_output=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, b'')
-        self.assertEqual(result.stderr, b'unenrolled-token-family\n')
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(credential('SECRET')).encode()))
+        with patch.multiple(sys, argv=['broker', '--database', str(self.path), 'refresh'],
+                            stdin=stdin, stdout=io.StringIO(), stderr=io.StringIO()):
+            self.assertEqual(main(), 1)
+            self.assertEqual(sys.stdout.getvalue(), '')
+            self.assertEqual(sys.stderr.getvalue(), 'unenrolled-token-family\n')
 
 
 if __name__ == '__main__':

@@ -64,7 +64,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
         while time.monotonic() < deadline:
             if predicate():
                 return
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.001)
         self.fail('condition not satisfied before timeout')
 
     async def test_blocked_retire_does_not_block_stop_delete_complete_or_status(self):
@@ -99,7 +99,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             finally:
                 release.set()
 
-            await self.wait_until(lambda: len(seen) == 3)
+            await self.wait_until(lambda: len(seen) == 3 and not self.app['service']['retire_tasks'])
             for _ident, timeout in seen:
                 self.assertEqual(timeout, service.RETIRE_TIMEOUT_SECONDS)
 
@@ -164,7 +164,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
                 infer_task = asyncio.create_task(
                     self.call('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'hi'}]}, headers=bound_headers)
                 )
-                await asyncio.sleep(0.05)
+                await self.wait_until(lambda: any(self.app['service']['pools'].values()))
                 self.assertEqual(order, [('retire.start', 'race-owner', True)])
             finally:
                 release.set()
@@ -225,7 +225,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             async with lock:
                 status, _ = await self.call('/instances/reconcile-me/control', {'id': 'c-stop', 'action': 'stop'})
                 self.assertEqual(status, 200)
-                await asyncio.sleep(0.03)
+                await self.wait_until(lambda: bool(lock._waiters))
                 retire.assert_not_called()
                 # Replace controller while retire is still pending (never started).
                 await self.http.close()
@@ -255,7 +255,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
         with patch.object(service.model, 'adapter', side_effect=AssertionError('optional cleanup must not import custom adapters')):
             status, _ = await self.call('/instances/custom-adapter/control', {'id': 'c-stop', 'action': 'stop'})
             self.assertEqual(status, 200)
-            await asyncio.sleep(0.03)
+            await self.wait_until(lambda: 'custom-adapter' not in self.app['service']['retire_tasks'])
         self.assertNotIn('retire_pending', self._get_instance('custom-adapter'))
 
     async def test_cleanup_cancellation_settles_inflight_retire_before_releasing_lock(self):
@@ -282,7 +282,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
                 await self.http.close()
                 cleanup_task = asyncio.create_task(self.runner.cleanup())
-                await asyncio.sleep(0.05)
+                await self.wait_until(lambda: svc['retire_tasks']['cancel-settle'].cancelling())
                 # Cancellation must NOT release backend_lock or complete cleanup while thread is alive.
                 self.assertFalse(cleanup_task.done())
                 self.assertTrue(svc['backend_locks'][pool].locked())
@@ -296,7 +296,7 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
 
     async def test_retire_failure_retains_pending_and_retries_with_paced_backoff(self):
         svc = self.app['service']
-        svc['config']['retry_base_seconds'] = 0.02
+        svc['config']['retry_base_seconds'] = 0.01
         svc['config']['retry_max_seconds'] = 0.08
         await self.create_instance('retry-me')
         pool = service.pool_name(svc['config']['backends']['local'], 'local')
@@ -322,8 +322,8 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             await self.wait_until(lambda: len(attempts) == 3, timeout=3.0)
             await self.wait_until(lambda: 'retire_pending' not in self._get_instance('retry-me'))
 
-        self.assertGreaterEqual(attempts[1] - attempts[0], 0.015)
-        self.assertGreaterEqual(attempts[2] - attempts[1], 0.03)
+        self.assertGreaterEqual(attempts[1] - attempts[0], 0.01)
+        self.assertGreaterEqual(attempts[2] - attempts[1], 0.02)
         latest = self._get_instance('retry-me')
         self.assertNotIn('retire_pending', latest)
         self.assertNotIn('cache_error', latest)
@@ -355,7 +355,6 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
                 release.set()
 
             await self.wait_until(lambda: 'resumed-err' not in svc['retire_tasks'])
-            await asyncio.sleep(0.05)
 
         self.assertEqual(calls, ['resumed-err'])
         latest = self._get_instance('resumed-err')
@@ -392,7 +391,6 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
                 release.set()
 
             await self.wait_until(lambda: 'rebound-err' not in svc['retire_tasks'])
-            await asyncio.sleep(0.05)
 
         self.assertEqual(calls, [('rebound-err', 'fixture')])
         latest = self._get_instance('rebound-err')
@@ -419,7 +417,9 @@ class RetireResponsiveness(unittest.IsolatedAsyncioTestCase):
             status, resumed = await self.call('/instances/cancel-retry/control', {'id': 'c-resume', 'action': 'resume'})
             self.assertEqual(status, 200)
             self.assertEqual(resumed['status']['instance']['generation'], 1)
-            await asyncio.sleep(0.04)
+            # Replay the old timer after resume; it must find no work.
+            service._schedule_retire(svc, 'cancel-retry', {'backend': 'local', 'generation': 0})
+            await self.wait_until(lambda: 'cancel-retry' not in svc['retire_tasks'])
 
         self.assertEqual(calls, ['cancel-retry'])
         latest = self._get_instance('cancel-retry')

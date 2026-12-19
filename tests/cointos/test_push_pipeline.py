@@ -180,10 +180,9 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
     async def _wait_sse_connected(self, count=1, timeout=2.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if len(self.sse_requests) >= count:
-                await asyncio.sleep(0.03)
+            if len(self.sse_requests) >= count and lifecycle_push.get_watcher(self.rt_service)._subscribers:
                 return
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.001)
         self.fail(f'expected at least {count} SSE connections, got {len(self.sse_requests)}')
 
     async def test_job_completion_delivered_to_parent_outbox_promptly_without_tick(self):
@@ -231,7 +230,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
             if rows and any(row['status'] == 'accepted' for row in rows):
                 delivered = rows
                 break
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.001)
         elapsed = time.monotonic() - emitted_at
 
         self.assertIsNotNone(delivered, 'expected job completion delivery in parent outbox')
@@ -243,7 +242,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
             with contextlib.closing(dbs.connect(self.state['root'])) as db:
                 lifecycle_events=dbs.events(db,stream);cursor=dbs.get(db,'runtime_cursors','push')
             if cursor and cursor['after']>=complete_seq:break
-            await asyncio.sleep(.01)
+            await asyncio.sleep(.001)
         self.assertEqual(sum(e['type']=='ephemeral.complete' for e in lifecycle_events),1)
         self.assertGreaterEqual(cursor['after'],complete_seq)
 
@@ -312,7 +311,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
                 cursor = dbs.get(db, 'runtime_cursors', 'push')
             if rows and cursor and cursor['after'] >= complete_seq:
                 break
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.001)
         else:
             self.fail('initial job completion delivery did not complete in time')
 
@@ -336,7 +335,7 @@ class UpperPushFeedPipelineTest(unittest.IsolatedAsyncioTestCase):
                 cursor = dbs.get(db, 'runtime_cursors', 'push')
             if cursor and cursor['after'] >= followup_seq:
                 break
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.001)
         else:
             self.fail('reconnected feed did not advance cursor past follow-up event')
 

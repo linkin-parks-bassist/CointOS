@@ -11,7 +11,7 @@ from tests.cointos.test_events import start
 
 class SourceHandoffFixesTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='source-handoff-fixes-', dir='/tmp/opencode')
+        self.tmp = tempfile.TemporaryDirectory(prefix='source-handoff-fixes-')
         self.root = Path(self.tmp.name)
         self.work = self.root / 'work'
         self.work.mkdir()

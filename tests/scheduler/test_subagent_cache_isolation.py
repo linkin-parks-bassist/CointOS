@@ -111,7 +111,9 @@ class SubagentCacheIsolation(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                 )
-                await asyncio.sleep(0.05)
+                async with asyncio.timeout(2):
+                    while len(self.app['service']['inflight']) < 2:
+                        await asyncio.sleep(0)
                 release_parent.set()
                 (st_p, body_p), (st_a, body_a) = await asyncio.wait_for(
                     asyncio.gather(parent_task, child_a_task), timeout=3.0

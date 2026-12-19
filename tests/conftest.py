@@ -5,6 +5,7 @@ slower than COINTOS_QUICK_LIMIT seconds (default 0.1) fails the run with its
 name, so a slow test is either made synthetic or marked slow on purpose.
 """
 import asyncio
+import gc
 import os
 import shutil
 import tempfile
@@ -32,6 +33,20 @@ def pytest_configure(config):
         _TMP = tempfile.mkdtemp(prefix='cointos-tests-', dir='/dev/shm')
         os.environ['TMPDIR'] = _TMP
         tempfile.tempdir = _TMP
+
+
+@pytest.fixture(scope='session', autouse=True)
+def _quick_gc(request):
+    # A full collection scans the entire imported suite (up to 80 ms per
+    # worker). Collect it once up front and keep young collections frequent.
+    if request.config.getoption('markexpr') != 'not slow':
+        yield
+        return
+    thresholds = gc.get_threshold()
+    gc.collect()
+    gc.set_threshold(*thresholds[:2], 50)
+    yield
+    gc.set_threshold(*thresholds)
 
 
 def pytest_unconfigure(config):

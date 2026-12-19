@@ -6,9 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
 from aiohttp import ClientSession, web
-from cointos import knowledge, service as events_service, storage as dbs
+from cointos import service as events_service, storage as dbs
 from cointos_scheduler import service as runtime_service, store as runtime_store
+from tests import inprocess_http
+
+pytestmark = pytest.mark.usefixtures('event_connections', 'persona_only')
 
 
 async def start(app):
@@ -18,19 +22,6 @@ async def start(app):
     await site.start()
     port = site._server.sockets[0].getsockname()[1]
     return runner, 'http://127.0.0.1:' + str(port)
-
-
-def fake_bootstrap(directory, text='', global_tree=None):
-    directory = Path(directory)
-    leaf = directory / '.knowledge' / 'where' / 'am' / 'i.md'
-    leaf.parent.mkdir(parents=True, exist_ok=True)
-    if not leaf.exists():
-        leaf.write_text(text or 'default')
-
-
-def fake_startup(directory, config, global_tree=None):
-    leaf = Path(directory) / '.knowledge' / 'where' / 'am' / 'i.md'
-    return leaf.read_text() if leaf.exists() else ''
 
 
 class EphemeralContextPreservation(unittest.IsolatedAsyncioTestCase):
@@ -72,18 +63,26 @@ class EphemeralContextPreservation(unittest.IsolatedAsyncioTestCase):
         self.worker_patch = patch.object(runtime_service, 'ensure_worker')
         self.worker_patch.start()
         self.addCleanup(self.worker_patch.stop)
-        self.boot_patch = patch.object(knowledge, 'bootstrap', side_effect=fake_bootstrap)
-        self.boot_patch.start()
-        self.addCleanup(self.boot_patch.stop)
-        self.start_patch = patch.object(knowledge, 'startup', side_effect=fake_startup)
-        self.start_patch.start()
-        self.addCleanup(self.start_patch.stop)
 
         self.runtime_app = runtime_service.application(self.root / 'runtime', runtime_cfg, 'http://placeholder')
         self.runtime_runner, scheduler_url = await start(self.runtime_app)
         self.addAsyncCleanup(self.runtime_runner.cleanup)
         self.runtime_app['service']['url'] = scheduler_url
 
+        # Reuse one loopback connection for the many scheduler RPCs. Keep
+        # authentication, JSON serialization and the real gateway handlers.
+        self.http = ClientSession()
+        self.addAsyncCleanup(self.http.close)
+
+        async def runtime(state, action, body=None):
+            headers = {'Authorization': 'Bearer ' + state['runtime_token']}
+            async with self.http.request('GET' if body is None else 'POST',
+                    scheduler_url + '/' + action.lstrip('/'), headers=headers, json=body) as response:
+                if response.status >= 400:
+                    raise inprocess_http._failure(response.status, await response.text())
+                return await response.json()
+
+        self.enterContext(patch.object(events_service, 'runtime', runtime))
         self.events_app = events_service.application(
             self.root / 'events',
             {
@@ -98,8 +97,6 @@ class EphemeralContextPreservation(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.events_runner.cleanup)
         self.events_app['service']['url'] = events_url
         self.state = self.events_app['service']
-        self.http = ClientSession()
-        self.addAsyncCleanup(self.http.close)
 
         events_service.save_object(self.state, 'stations', {'id': 'fixture', 'directory': str(self.work), 'tools': []})
         await events_service.identity_create(

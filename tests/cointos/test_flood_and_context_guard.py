@@ -7,8 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from cointos import service, storage as dbs
 from cointos_router import policy
+
+pytestmark = pytest.mark.usefixtures('event_connections')
 
 
 def _pending(root):

@@ -3,8 +3,13 @@ import contextlib
 import json
 import unittest
 from unittest.mock import patch
+
+import pytest
 from cointos import mcp, service, storage
 from tests.cointos import test_events as fixtures
+
+pytestmark = pytest.mark.usefixtures('event_connections')
+
 
 class SpawnContract(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=fixtures.Events.asyncSetUp
@@ -135,6 +140,7 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
             return await original(state,path,body)
         return call,accepted
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_same_operation_across_roots_has_distinct_global_inputs_and_stable_retry(self):
         first_controller=self.app['service'];second_controller=self.copied_controller('new-profile')
         strict,accepted=self.strict_global_runtime()
@@ -146,6 +152,7 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second['request'],again['request']);self.assertEqual(len(accepted),2)
         self.assertEqual(len(self.requests[second['id']]),1)
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_unaccepted_legacy_global_collision_rekeys_only_new_input_id(self):
         first_controller=self.app['service'];second_controller=self.copied_controller('legacy-new-profile')
         strict,accepted=self.strict_global_runtime();new_child=service.execution(second_controller,'ephemeral:librarian:legacy-operation')

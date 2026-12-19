@@ -34,7 +34,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def _start_runtime(self, provider_url, extra_config=None):
         config = {
             'poll_seconds': 0.02,
-            'retry_base_seconds': 0.02,
+            'retry_base_seconds': 0.01,
             'retry_max_seconds': 0.5,
             'inference_retry_attempts': 4,
             'backends': {
@@ -65,6 +65,20 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def _auth(self, app, ident='agent1'):
         return {'Authorization': 'Bearer ' + service.instance_token(app['service'], ident)}
 
+    async def interrupt_retry(self, task_body, state, ident, action):
+        paced = service._sleep_paced
+        waiting = asyncio.Event()
+
+        async def observe(*args):
+            waiting.set()
+            return await paced(*args)
+
+        with patch.object(service, '_sleep_paced', observe):
+            task = asyncio.create_task(task_body())
+            await asyncio.wait_for(waiting.wait(), 2)
+            await service.control(state, ident, action)
+            return await asyncio.wait_for(task, 2)
+
     async def test_hosted_429_and_503_recover_with_paced_retries_no_manual_resume(self):
         timestamps = []
 
@@ -76,7 +90,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 return web.json_response(
                     {'error': {'message': 'rate limited'}},
                     status=429,
-                    headers={'Retry-After': '0.05'},
+                    headers={'Retry-After': '0.02'},
                 )
             if attempt == 2:
                 return web.Response(status=503, text='temporarily unavailable')
@@ -101,8 +115,8 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Hosted 429+503 recovered.', body)
         self.assertIn('[DONE]', body)
         self.assertEqual(len(timestamps), 3)
-        # First retry must honor Retry-After pacing (0.05s); second retry must also pace.
-        self.assertGreaterEqual(timestamps[1] - timestamps[0], 0.04)
+        # First retry must honor Retry-After pacing (0.02s); second retry must also pace.
+        self.assertGreaterEqual(timestamps[1] - timestamps[0], 0.02)
         self.assertGreaterEqual(timestamps[2] - timestamps[1], 0.015)
 
         with contextlib.closing(store.connect(self.root)) as db:
@@ -232,14 +246,12 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_pause_and_stop_holds_remain_authoritative_during_hosted_retry(self):
         for action in ('pause', 'stop'):
             with self.subTest(hold=action):
-                first_hit = asyncio.Event()
                 calls = 0
 
                 async def provider(request):
                     nonlocal calls
                     await request.json()
                     calls += 1
-                    first_hit.set()
                     return web.json_response(
                         {'error': {'message': 'rate limited'}},
                         status=429,
@@ -258,11 +270,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         async with self.http.post(url + '/v1/chat/completions', json=payload, headers=self._auth(app, ident)) as resp:
                             return resp.status, await resp.text()
 
-                    task = asyncio.create_task(post())
-                    await asyncio.wait_for(first_hit.wait(), 5)
-                    await asyncio.sleep(0.03)
-                    await service.control(app['service'], ident, action)
-                    status, _ = await asyncio.wait_for(task, 5)
+                    status, _ = await self.interrupt_retry(post, app['service'], ident, action)
                     self.assertEqual(status, 403)
                     self.assertEqual(calls, 1)
 
@@ -271,7 +279,6 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(status2, 403)
                     self.assertEqual(calls, 1)
                 finally:
-                    first_hit.set()
                     await runner.cleanup()
                     await pr.cleanup()
 
@@ -347,6 +354,8 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_hosted_event_admission_obeys_response_boundary_and_delivers_after_finish(self):
         first_chunk_sent = asyncio.Event()
+        admitted = asyncio.Event()
+        continued = asyncio.Event()
         release_finish = asyncio.Event()
         seen = []
 
@@ -358,8 +367,10 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await response.prepare(request)
                 await response.write(chunk({'role': 'assistant', 'content': 'Hosted part 1 '}))
                 first_chunk_sent.set()
+                await admitted.wait()
+                await response.write(chunk({'content': 'and '}))
                 await release_finish.wait()
-                await response.write(chunk({'content': 'and part 2.'}))
+                await response.write(chunk({'content': 'part 2.'}))
                 await response.write(chunk(finish='stop'))
                 await response.write(b'data: [DONE]\n\n')
                 return response
@@ -394,6 +405,11 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     json={'stream': True, 'messages': messages},
                     headers=self._auth(app, 'boundary1'),
                 ) as resp:
+                    if not release_finish.is_set():
+                        prefix = await resp.content.readuntil(b'and ')
+                        self.assertIn(b'and ', prefix)
+                        continued.set()
+                        return resp.status, prefix.decode() + await resp.text()
                     return resp.status, await resp.text()
 
             task = asyncio.create_task(post([{'role': 'user', 'content': 'initial hosted task'}]))
@@ -408,13 +424,16 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 store.put(db, 'requests', 'incoming', inc)
 
             # Hosted backend must NOT cut the provider stream before its response boundary.
-            await asyncio.sleep(0.04)
+            admitted.set()
+            await asyncio.wait_for(continued.wait(), 2)
+            self.assertTrue(app['service']['inflight'])
             self.assertFalse(task.done())
             release_finish.set()
             status1, text1 = await asyncio.wait_for(task, 5)
             self.assertEqual(status1, 200)
             self.assertIn('Hosted part 1 ', text1)
-            self.assertIn('and part 2.', text1)
+            self.assertIn('and ', text1)
+            self.assertIn('part 2.', text1)
             self.assertIn('[DONE]', text1)
             with contextlib.closing(store.connect(self.root)) as db:
                 self.assertFalse(any(e['kind'] == 'context.injected' for e in store.events(db, 'boundary1')))
@@ -429,13 +448,12 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Saw admitted event after boundary.', text2)
             self.assertEqual(seen[-1]['messages'][-1]['content'], 'admitted event')
         finally:
-            first_chunk_sent.set()
+            admitted.set()
             release_finish.set()
 
 
     async def test_provider_retry_after_above_retry_max_seconds_is_respected_and_interruptible_by_hold(self):
         timestamps = []
-        first_hit = asyncio.Event()
         hold_calls = 0
 
         async def provider(request):
@@ -443,7 +461,6 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
             body = await request.json()
             if body['messages'][0]['content'] == 'hold during long hint':
                 hold_calls += 1
-                first_hit.set()
                 return web.json_response(
                     {'error': {'message': 'rate limited'}},
                     status=429,
@@ -454,7 +471,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 return web.json_response(
                     {'error': {'message': 'rate limited'}},
                     status=429,
-                    headers={'Retry-After': '0.12'},
+                    headers={'Retry-After': '0.025'},
                 )
             return web.Response(
                 body=chunk({'role': 'assistant', 'content': 'Honored large Retry-After.'})
@@ -468,8 +485,8 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
         pr, pu = await start(upstream)
         self.addAsyncCleanup(pr.cleanup)
         app, _, url = await self._start_runtime(pu, extra_config={
-            'retry_base_seconds': 0.02,
-            'retry_max_seconds': 0.03,
+            'retry_base_seconds': 0.01,
+            'retry_max_seconds': 0.01,
         })
         self._create_instance(app, ident='hint-gt-max')
         self._create_instance(app, ident='hint-hold')
@@ -480,33 +497,25 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
             body = await resp.text()
         self.assertIn('Honored large Retry-After.', body)
         self.assertEqual(len(timestamps), 2)
-        self.assertGreaterEqual(timestamps[1] - timestamps[0], 0.10)
+        self.assertGreaterEqual(timestamps[1] - timestamps[0], 0.025)
         with contextlib.closing(store.connect(self.root)) as db:
             err_events = store.events(db, 'hint-gt-max', kind='inference.error')
         self.assertEqual(len(err_events), 1)
-        self.assertGreaterEqual(err_events[0]['data']['retry_after'], 0.12)
+        self.assertGreaterEqual(err_events[0]['data']['retry_after'], 0.025)
 
         # A large provider Retry-After remains interruptible by an explicit hold.
-        try:
-            async def post_hold():
-                async with self.http.post(
-                    url + '/v1/chat/completions',
-                    json={'stream': True, 'messages': [{'role': 'user', 'content': 'hold during long hint'}]},
-                    headers=self._auth(app, 'hint-hold'),
-                ) as resp:
-                    return resp.status, await resp.text()
-
-            started = time.monotonic()
-            task = asyncio.create_task(post_hold())
-            await asyncio.wait_for(first_hit.wait(), 5)
-            await asyncio.sleep(0.03)
-            await service.control(app['service'], 'hint-hold', 'pause')
-            status, _ = await asyncio.wait_for(task, 2)
-            self.assertEqual(status, 403)
-            self.assertEqual(hold_calls, 1)
-            self.assertLess(time.monotonic() - started, 1.5)
-        finally:
-            first_hit.set()
+        async def post_hold():
+            async with self.http.post(
+                url + '/v1/chat/completions',
+                json={'stream': True, 'messages': [{'role': 'user', 'content': 'hold during long hint'}]},
+                headers=self._auth(app, 'hint-hold'),
+            ) as resp:
+                return resp.status, await resp.text()
+        started = time.monotonic()
+        status, _ = await self.interrupt_retry(post_hold, app['service'], 'hint-hold', 'pause')
+        self.assertEqual(status, 403)
+        self.assertEqual(hold_calls, 1)
+        self.assertLess(time.monotonic() - started, 1.5)
 
     async def test_malformed_and_nonfinite_retry_after_headers_are_ignored_safely(self):
         for bad in (None, '', '   ', 'not-a-date', 'nan', 'NaN', 'inf', '+inf', '-inf', 'Infinity', '-1', '-0.5'):
@@ -540,7 +549,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(pr.cleanup)
         app, _, url = await self._start_runtime(pu, extra_config={
             'retry_base_seconds': 0.01,
-            'retry_max_seconds': 0.03,
+            'retry_max_seconds': 0.01,
             'inference_retry_attempts': 4,
         })
         self._create_instance(app, ident='bad-retry-after')
@@ -558,7 +567,7 @@ class HostedRequestRecoveryTests(unittest.IsolatedAsyncioTestCase):
             delay = event['data']['retry_after']
             self.assertTrue(math.isfinite(delay))
             self.assertGreater(delay, 0.0)
-            self.assertLessEqual(delay, 0.03)
+            self.assertLessEqual(delay, 0.01)
 
 @pytest.mark.slow
 class NativeHostedRequestRecovery(unittest.IsolatedAsyncioTestCase):

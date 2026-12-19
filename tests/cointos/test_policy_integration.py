@@ -14,10 +14,13 @@ import time
 import unittest
 from unittest.mock import patch
 
+import pytest
 from aiohttp import ClientSession, web
 from cointos import lifecycle, retention, service, storage as dbs
 from cointos_scheduler import privacy as runtime_privacy, store as runtime_store
 from tests.cointos.test_events import start, seed_global_procedure
+
+pytestmark = pytest.mark.usefixtures('event_connections')
 
 
 class PolicyHarness(unittest.IsolatedAsyncioTestCase):

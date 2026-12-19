@@ -29,14 +29,24 @@ class StatusResponsiveness(unittest.IsolatedAsyncioTestCase):
             # Exercise both unchanged maintenance and an actual configuration change.
             for changed in (False,True):
                 if changed:self.app['service']['config']['backends']['local']['model']='changed-fixture'
-                refresh=asyncio.create_task(service.reconcile_backend(self.app['service'],instance))
+                entered = threading.Event()
+                # Changed configuration must reach the contended write;
+                # unchanged configuration should only need the read path.
+                module, name = (store, 'transaction') if changed else (service, '_prepare_backend_refresh')
+                original = getattr(module, name)
+                def observed(*args, **kwargs):
+                    entered.set()
+                    return original(*args, **kwargs)
                 start=time.monotonic()
-                await asyncio.sleep(.05)
+                with patch.object(module, name, observed):
+                    refresh=asyncio.create_task(service.reconcile_backend(self.app['service'],instance))
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 1))
                 results=await asyncio.gather(self.call('/health'),self.call('/instances/blocked-writer/status'),self.call('/capabilities'))
                 self.assertLess(time.monotonic()-start,.5)
                 self.assertTrue(all(code==200 for code,_ in results))
                 self.assertEqual(results[1][1]['phase'],'idle')
                 if changed:
+                    self.assertFalse(refresh.done())
                     release.set();await refresh
                 else:await refresh
         finally:release.set();await asyncio.to_thread(thread.join)

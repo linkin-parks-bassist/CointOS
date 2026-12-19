@@ -124,7 +124,9 @@ class ConcurrentExternalClients(unittest.IsolatedAsyncioTestCase):
                 task_b = asyncio.create_task(
                     self.post("/v1/chat/completions", payload_b, {**self.client_headers, "X-Agent-Client": client_b_id})
                 )
-                await asyncio.sleep(0.05)
+                async with asyncio.timeout(2):
+                    while len(self.app['service']['inflight']) < 2:
+                        await asyncio.sleep(0)
                 release_first.set()
                 (status_a, body_a), (status_b, body_b) = await asyncio.wait_for(
                     asyncio.gather(task_a, task_b), timeout=3.0

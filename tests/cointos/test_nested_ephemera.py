@@ -2,8 +2,12 @@
 import contextlib
 import json
 import unittest
+
+import pytest
 from cointos import service, storage, job_lifecycle
 from tests.cointos import test_spawn_contract as fixtures
+
+pytestmark = pytest.mark.usefixtures('event_connections')
 
 
 class NestedEphemera(unittest.IsolatedAsyncioTestCase):
@@ -18,6 +22,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
             **({'configuration':configuration} if configuration else {})},
             self.child_headers(parent) if parent else self.actor_headers('librarian'))
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_chain_direct_lifecycle_and_messages_to_each_ancestor(self):
         first=await self.spawn()
         second=await self.spawn(first,'second')
@@ -179,6 +184,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
         self.assertIn('explicitly paused',str(ctx.exception))
         await self.post('/tools/send_message',{'to':'librarian','text':'blocked while child paused'},self.child_headers(child),status=400)
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_hereditary_pause_and_matching_resume_preserve_independent_holds_and_lineage(self):
         # Lineage:
         #   librarian -> branch_a -> grand_a -> great_a
@@ -246,6 +252,7 @@ class NestedEphemera(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(storage.require(db,'ephemera',great_a['id']).get('inherited_holds'),None)
             self.assertEqual(storage.require(db,'ephemera',racing_id).get('inherited_holds'),None)
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_hereditary_pause_on_ephemeral_respects_sibling_boundaries_and_nested_holds(self):
         parent_a=await self.spawn(key='parent-a')
         child_a=await self.spawn(parent_a,'child-a')

@@ -448,6 +448,7 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
         h2 = self._create_instance(svc, work, 'agent-2', priority=10)
 
         active_owners: set[str] = set()
+        next_step = asyncio.Event()
         saw_self_overlap = False
         saw_peer_overlap = False
         first_started = asyncio.Event()
@@ -465,7 +466,8 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 first_started.set()
                 return {'state': {'prompt': [1], 'generated': []}, 'done': False, 'chunks': []}
             if owner in ('agent-1', 'agent-1:client:compaction') and not release_first.is_set():
-                await asyncio.sleep(0.005)
+                next_step.set()
+                await asyncio.sleep(0)
                 return {'state': state, 'done': False, 'chunks': []}
             if owner == 'agent-2':
                 peer_started.set()
@@ -487,7 +489,8 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(first_started.wait(), timeout=2.0)
             t_cmp = asyncio.create_task(post(h1, 'cmp-turn-1', compaction=True))
             await self._wait_for(lambda: len(svc['pools']['local-gpu']) == 2)
-            await asyncio.sleep(0.008)
+            next_step.clear()
+            await asyncio.wait_for(next_step.wait(), 2)
             self.assertEqual(svc['admission_pools']['local-gpu'].status()['active'], 1)
             release_first.set()
             results1 = await asyncio.wait_for(asyncio.gather(t_gen, t_cmp), timeout=3.0)

@@ -193,6 +193,9 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                     rendered = json.loads(frame.split(b'data: ')[1])
                     self.assertIn('Job failed', rendered.pop('brief'))
                     self.assertEqual(rendered, events_b[0])
+                # A cancelled background tick can still have a SQLite writer
+                # in the executor. Drain it before removing the database.
+                await asyncio.get_running_loop().shutdown_default_executor()
 
         asyncio.run(run())
 

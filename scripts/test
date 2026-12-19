@@ -2,4 +2,5 @@
 # Quick suite: synthetic model simulations only; no GPU, no real OpenCode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec .venv/bin/python -m pytest -q -n auto "$@" tests
+# Bound contention for loopback servers and SQLite workers on high-core hosts.
+exec .venv/bin/python -m pytest -q -n auto --maxprocesses=6 "$@" tests

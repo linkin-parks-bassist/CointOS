@@ -9,9 +9,12 @@ import time
 import unittest
 from unittest.mock import patch
 
+import pytest
 from aiohttp import ClientSession, web
-from cointos import knowledge, service, sources as pollers, storage as dbs
+from cointos import service, sources as pollers, storage as dbs
 from cointos_scheduler import service as runtime_service, store as runtime_store, worker as runtime_worker
+
+pytestmark = pytest.mark.usefixtures('event_connections', 'persona_only')
 
 
 async def start_app(app):
@@ -21,20 +24,6 @@ async def start_app(app):
     await site.start()
     port = site._server.sockets[0].getsockname()[1]
     return runner, 'http://127.0.0.1:' + str(port)
-
-
-def fake_bootstrap(directory, text='', global_tree=None):
-    directory = Path(directory)
-    leaf = directory / '.knowledge' / 'where' / 'am' / 'i.md'
-    leaf.parent.mkdir(parents=True, exist_ok=True)
-    if not leaf.exists():
-        leaf.write_text(text or 'generated identity')
-
-
-def fake_startup(directory, config, global_tree=None):
-    leaf = Path(directory) / '.knowledge' / 'where' / 'am' / 'i.md'
-    return leaf.read_text() if leaf.exists() else ''
-
 
 
 class FakeRuntimeHarness(unittest.IsolatedAsyncioTestCase):
@@ -50,13 +39,6 @@ class FakeRuntimeHarness(unittest.IsolatedAsyncioTestCase):
         self.global_tree.mkdir(parents=True)
         self.token_file = self.root / 'runtime.token'
         self.token_file.write_text('generated-runtime-token')
-
-        self.boot_patch = patch.object(knowledge, 'bootstrap', side_effect=fake_bootstrap)
-        self.boot_patch.start()
-        self.addCleanup(self.boot_patch.stop)
-        self.start_patch = patch.object(knowledge, 'startup', side_effect=fake_startup)
-        self.start_patch.start()
-        self.addCleanup(self.start_patch.stop)
 
         self.instances = {}
         self.requests = {}
@@ -624,12 +606,6 @@ class TestActiveLocalInjection(unittest.IsolatedAsyncioTestCase):
         self.worker_patch = patch.object(runtime_service, 'ensure_worker')
         self.worker_patch.start()
         self.addCleanup(self.worker_patch.stop)
-        self.boot_patch = patch.object(knowledge, 'bootstrap', side_effect=fake_bootstrap)
-        self.boot_patch.start()
-        self.addCleanup(self.boot_patch.stop)
-        self.start_patch = patch.object(knowledge, 'startup', side_effect=fake_startup)
-        self.start_patch.start()
-        self.addCleanup(self.start_patch.stop)
 
         rt_config = {
             'poll_seconds': 999,

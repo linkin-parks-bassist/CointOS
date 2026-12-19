@@ -1,8 +1,13 @@
 import contextlib
 import json
 import unittest
+
+import pytest
 from cointos import service, storage
 import tests.cointos.test_events as fixtures
+
+pytestmark = pytest.mark.usefixtures('event_connections')
+
 
 class Lifecycle(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=fixtures.Events.asyncSetUp

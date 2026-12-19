@@ -13,7 +13,7 @@ from tests.scheduler.test_worker_recovery import _make_proc, _setup_instance
 
 class WorkerHandoffFixesTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='worker-handoff-fixes-', dir='/tmp/opencode')
+        self.tmp = tempfile.TemporaryDirectory(prefix='worker-handoff-fixes-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / 'state'
         self._old_url = os.environ.get('COINTOS_SCHEDULER_URL')

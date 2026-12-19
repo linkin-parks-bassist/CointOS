@@ -6,8 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
 from aiohttp import ClientSession, web
 from cointos import service, sources, knowledge, storage as dbs, backend_access
+
+pytestmark = pytest.mark.usefixtures('event_connections')
 
 
 def seed_global_procedure(root):
@@ -258,6 +261,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([s['id'] for s in subs],['librarian.inbox'])
             self.assertEqual(subs[0]['equals'],{'payload.route':'bound'})
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_public_contacts_roundtrip_restricted_senders_and_preserve_other_data(self):
         from cointos import disclosure, external_sessions
         self.backends['hosted'] = {'location': 'hosted', 'provider': 'openai'}
@@ -617,6 +621,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(source['cron'],'0 9 * * 1-5')
         self.assertEqual(source['timezone'],'Australia/Sydney')
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_ephemeral_conversation_wait_any_stream_parent_wake_and_explicit_completion(self):
         parent_headers=self.actor_headers('librarian')
         job=await self.post('/tools/spawn_ephemeral',{'id':'conversation','text':'Discuss two generated events, then finish.'},parent_headers)
@@ -678,6 +683,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         await self.post('/tools/subscribe_events',{'streams':['local-only']},headers,status=400)
         await self.post('/tools/subscribe_events',{'streams':['missing-stream']},headers,status=400)
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_revive_completed_job_keeps_context_old_result_and_logical_address(self):
         parent_headers=self.actor_headers('librarian')
         job=await self.post('/tools/spawn_ephemeral',{'id':'revivable','text':'Original generated task'},parent_headers)
@@ -736,6 +742,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         with dbs.transaction(self.app['service']['root']) as db:
             self.assertNotIn('successor',dbs.require(db,'ephemera',job['id']))
 
+    @pytest.mark.usefixtures('persona_only')
     async def test_message_to_completed_job_revives_once_and_retries_one_original_input(self):
         parent=self.actor_headers('librarian')
         job=await self.post('/tools/spawn_ephemeral',{'id':'auto-revivable','text':'Retained original task'},parent)
