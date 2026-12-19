@@ -50,10 +50,14 @@ with (patch('subprocess.Popen') as player,
         daemon.handle(request)
         current = daemon.session
         current.t0 -= 60
+        current.speech_start = 0
         release = dict(request, down=False)
-        assert daemon.handle(release)['state'] == 'latched'
-        assert daemon.recording() and current.kb.label.startswith('Tap to send')
-        assert daemon.handle(request)['state'] == 'stopping'
+        assert daemon.handle(release)['state'] == 'finishing_phrase'
+        assert daemon.recording() and current.latched
+        assert daemon.handle(request)['state'] == 'recording'
+        assert not current.latched
+        current.speech_start = None
+        assert daemon.handle(release)['state'] == 'stopping'
         current.done.set()
         assert daemon.handle(release)['state'] == 'idle'
     with patch('cointos.voice.Voice', side_effect=ValueError('no target')):
@@ -165,9 +169,21 @@ for continuing in (True, False, False):
     session.q.put((0, rate, np.zeros(rate), continuing))
 session.q.put(None)
 session._worker()
-output.api.assert_called_once()
-assert output.api.call_args.args[1]['payload']['text'] == words + ' Still here. After a pause!'
-print('One hold spans long speech, punctuation and pauses')
+assert [call.args[1]['payload']['text'] for call in output.api.call_args_list] == [
+    words + ' Still here.', 'After a pause!']
+print('Hold sends at pauses, never at a word count or decoder rollover')
+
+with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
+    session = Session(engine, output, False, 'voice-hold')
+    for released in (False, True):
+        session._voice_audio(np.full(rate, .1, dtype=np.float32))
+        session.latched = released
+        session._voice_audio(np.full(rate, .1, dtype=np.float32))
+        assert not session.stop_evt.is_set()
+        for _ in range(60):
+            session._voice_audio(np.zeros(rate // 10, dtype=np.float32))
+        assert session.stop_evt.is_set() == released
+print('Quiet keeps a held key recording and ends a receiver-released phrase automatically')
 
 from types import SimpleNamespace
 from cointos.voice import VoicePause
