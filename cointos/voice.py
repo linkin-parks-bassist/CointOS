@@ -1,5 +1,6 @@
 """Dictation output for a single, pinned CointOS subscription."""
 import hashlib
+from collections import deque
 import json
 import math
 from pathlib import Path
@@ -113,6 +114,8 @@ class Voice:
         self._displayed = None
         self.recording = secrets.token_hex(12)
         self.pending = []
+        self.outbox = deque()
+        self.retry_at = 0
         # A stable channel per recipient lets the final batch drain after keyup.
         # Deleting a subscription cancels its pending deliveries.
         self.stream = voice_stream(target, external)
@@ -144,7 +147,7 @@ class Voice:
                 self._displayed = label
 
     def finish(self):
-        self.flush()
+        self.flush(finishing=True)
         if self.indicator:
             self.indicator('off', '')
         self._displayed = None
@@ -163,22 +166,34 @@ class Voice:
                 and last.lower() not in {'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'vs.', 'e.g.', 'i.e.'}):
             self.flush()
 
-    def flush(self):
-        if not self.pending:
+    def flush(self, *, finishing=False):
+        if self.pending:
+            self.outbox.append({'id': 'speech_' + secrets.token_hex(12), 'stream': self.stream,
+                                'type': 'words', 'payload': {'text': ' '.join(self.pending),
+                                                             'recording': self.recording}})
+            self.pending.clear()
+        self.flush_retry(finishing=finishing)
+
+    def flush_retry(self, *, finishing=False):
+        if not finishing and time.monotonic() < self.retry_at:
             return
-        chunk = ' '.join(self.pending)
-        event = {'id': 'speech_' + secrets.token_hex(12), 'stream': self.stream, 'type': 'words',
-                 'payload': {'text': chunk, 'recording': self.recording}}
-        for attempt in range(3):
-            try:
-                self.api('events', event)
-                self.pending.clear()
-                self.progress()
-                return
-            except OSError:
-                if attempt == 2:
-                    raise
-                time.sleep(.1)
+        while self.outbox:
+            for attempt in range(3):
+                try:
+                    self.api('events', self.outbox[0])
+                except (OSError, ValueError) as error:
+                    if attempt < 2:
+                        time.sleep(.1)
+                        continue
+                    if finishing:
+                        raise
+                    print(f'voice: delivery deferred ({type(error).__name__})', flush=True)
+                    self.retry_at = time.monotonic() + 2
+                    self.progress('Delivery delayed · still listening')
+                    return
+                self.outbox.popleft()
+                break
+            self.progress()
 
 
 class VoicePause:

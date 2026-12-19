@@ -86,6 +86,7 @@ print('Voice preserves casing and keyboard phrase corrections still apply')
 # Let the final decoder correct provisional words, including a missing negation.
 from cointos.voice import Voice
 engine = Mock()
+engine.voice_final = engine.transcribe
 engine.transcribe.side_effect = ['Hello. I use this', 'Hello. I use that', "Hello. I don't use that."]
 with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.voice._events_endpoint'):
     output = Voice('agent')
@@ -129,9 +130,19 @@ with patch('subprocess.Popen') as recorder, patch('threading.Thread.start'), \
     session = Session(Mock(), Mock(), False, 'voice-hold')
     session.t0 -= 660
     pcm = np.full(256, 16384, dtype=np.int16).tobytes()
-    session.proc.stdout.read1.side_effect = [pcm[:1], pcm[1:], bytes(512), b'']
+    replacement = Mock()
+    replacement.returncode = 0
+    session.proc.stdout.read1.side_effect = [pcm[:1], pcm[1:], b'']
     session.proc.returncode = 0
-    session._capture()
+    def reads(size):
+        if session.total == 256:
+            return bytes(512)
+        session.stop_evt.set()
+        return b''
+    replacement.stdout.read1.side_effect = reads
+    with patch.dict(Session._capture.__globals__, recorder=lambda source: replacement):
+        session._capture()
+    assert session.proc is replacement
     assert session.total == 512
     attack, release = [call.args[0] for call in meter.call_args_list]
     assert 0 < release < attack <= 100
@@ -139,6 +150,7 @@ print('Held voice follows PCM levels beyond ten minutes')
 
 # Decoder rollover alone must never publish an unfinished phrase.
 engine = Mock()
+engine.voice_final = engine.transcribe
 engine.transcribe.side_effect = ['we were', 'still speaking.']
 with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.voice._events_endpoint'):
     output = Voice('agent')

@@ -175,6 +175,22 @@ class CodexVoice(unittest.IsolatedAsyncioTestCase):
 
 
 class VoiceBatch(unittest.TestCase):
+    def test_delivery_outage_preserves_order_id_and_unfinished_text(self):
+        with patch.object(voice.Voice, 'api', return_value=[{'id': 'agent'}]), \
+                patch.object(voice, '_events_endpoint'), patch.object(voice.time, 'sleep'):
+            output = voice.Voice('agent')
+            with patch.object(output, 'api', side_effect=[TimeoutError(), OSError(), ValueError(), {}, {}]) as api:
+                output.type('First.')
+                output.phrase_end()
+                output.type('Still speaking')
+                output.retry_at = 0
+                output.flush_retry()
+                self.assertEqual(output.pending, ['Still', 'speaking'])
+                output.finish()
+                events = [call.args[1] for call in api.call_args_list]
+                self.assertEqual(len({e['id'] for e in events[:4]}), 1)
+                self.assertEqual([e['payload']['text'] for e in events[3:]], ['First.', 'Still speaking'])
+
     def test_pause_stop_and_uninterrupted_speech(self):
         sent = []
         def api(path, body=None):
