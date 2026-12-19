@@ -3,7 +3,8 @@
 dictation daemon: Pause/Break -> KEY_MACRO1 (dictate while held), Scroll Lock -> KEY_MACRO2 (dictate
 while held, press Enter on release). The remap is /etc/udev/hwdb.d/70-dictate-pause.hwdb; those
 keycodes are ignored by GNOME/xkb, so the keys do nothing else. It also reports that Enter was pressed
-(no key contents), which ends launcher/toggle dictation. No other key events leave this process."""
+(no key contents), which ends launcher/toggle dictation. A focused voice toggle can subscribe
+to left presses without coordinates. No other key events leave this process."""
 import glob
 import json
 import os
@@ -16,6 +17,7 @@ from evdev import ecodes as e
 
 KEYS = {e.KEY_MACRO1: False, e.KEY_MACRO2: True}   # keycode -> press Enter on release
 SOCK = f"/run/user/{os.environ.get('DICTATE_UID', '1000')}/dictate/ctl.sock"
+CLICK = os.path.join(os.path.dirname(SOCK), "voice-click.sock")
 
 
 def send(code, down):
@@ -146,9 +148,10 @@ def scan():
         except OSError:
             continue
         caps = dev.capabilities().get(e.EV_KEY, [])
-        if any(k in caps for k in KEYS) and not dev.name.startswith("dictate-"):
+        keyboard = any(k in caps for k in KEYS)
+        if (keyboard or e.BTN_LEFT in caps) and not dev.name.startswith("dictate-"):
             watched[path] = dev
-            sel.register(dev, selectors.EVENT_READ)
+            sel.register(dev, selectors.EVENT_READ, 'keyboard' if keyboard else 'pointer')
             print(f"watching {path} ({dev.name})", flush=True)
         else:
             dev.close()
@@ -168,6 +171,7 @@ MODS = {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL, e.KEY_LEFTMETA, e.KEY_RIGHTMETA, e.KEY_
 mods_down = set()   # only modifier state is tracked, to report bare Enter (not Ctrl+Super+Return, Shift+Enter)
 held = {}
 scan()
+next_scan = time.monotonic() + 3
 while True:
     # Resolve an outstanding release before dispatching a new press.
     for key, _ in sorted(sel.select(timeout=3), key=lambda row: row[0].data is not hp):
@@ -177,6 +181,16 @@ while True:
         dev = key.fileobj
         try:
             for ev in dev.read():
+                if ev.type == e.EV_KEY and ev.code == e.BTN_LEFT and ev.value == 1:
+                    try:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as click:
+                            click.setblocking(False)
+                            click.sendto(b"1", CLICK)
+                    except OSError:
+                        pass  # No focused toggle listening.
+                    continue
+                if key.data == 'pointer':
+                    continue
                 if ev.type == e.EV_KEY and ev.code in MODS:
                     (mods_down.add if ev.value else mods_down.discard)(ev.code)
                     if not ev.value and ev.code in (e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL):
@@ -198,10 +212,15 @@ while True:
                     if (ev.code in held) != down:
                         send(ev.code, down)
         except OSError:  # unplugged
+            if key.data == 'pointer':
+                drop(dev)
+                continue
             hp.close()
             hp = HPRelease()
             drop(dev)
             mods_down.clear()
             for code in list(held):
                 (agent_key if code in AGENTS else send)(code, False)
-    scan()
+    if time.monotonic() >= next_scan:
+        scan()
+        next_scan = time.monotonic() + 3

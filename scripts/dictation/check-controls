@@ -123,6 +123,40 @@ with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.v
     assert session._samples(rate * 594, rate * 620)[::rate].tolist() == list(range(594,620))
 print('Voice buffer remains bounded after ten minutes')
 
+from concurrent.futures import Future
+with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
+    for source, binding, target, follows in (
+        ('voice-hold', 'focused', 'opencode_ses_one', False),
+        ('voice-toggle', 'focused', 'codex_one', False),
+        ('voice-toggle', 'cointelamateur', 'cointelamateur', False),
+        ('voice-toggle', 'focused', 'opencode_ses_one', True)):
+        kb = Mock(binding=binding, target=target)
+        session = Session(engine, kb, False, source)
+        assert kb.follow_clicks.called == follows
+    with patch.object(Voice, 'api'), patch('cointos.voice._events_endpoint'), \
+            patch('cointos.voice.focused', side_effect=[('opencode_ses_one', True), ('opencode_ses_two', True)]):
+        first, second = Voice('focused'), Voice('focused')
+    first.api, second.api = Mock(), Mock()
+    first.binding = second.binding = 'focused'
+    session.kb = first
+    engine.transcribe.side_effect = ['before click', 'after click']
+    session.vad.is_speech_detected.return_value = True
+    session._route_audio(np.full(512, .1, dtype=np.float32))
+    boundary = Future()
+    session.changes.put(boundary)
+    session._route_audio(np.full(512, .2, dtype=np.float32))
+    assert session.total == 512
+    boundary.set_result(second)
+    session._route_audio()
+    assert session.speech_start == 512
+    session._voice_segment()
+    session.q.put(None)
+    session._worker()
+    assert first.api.call_args.args[1]['payload']['text'] == 'before click'
+    assert second.api.call_args.args[1]['payload']['text'] == 'after click'
+    assert first.stream != second.stream
+print('Only focused OpenCode toggles follow clicks; audio and incomplete words stay on their own side')
+
 # Simulate a long physical hold and a split PCM sample without opening the mic.
 with patch('subprocess.Popen') as recorder, patch('threading.Thread.start'), \
         patch('cointos.voice_indicator.meter') as meter:

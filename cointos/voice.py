@@ -4,8 +4,11 @@ from collections import deque
 import json
 from pathlib import Path
 import secrets
+import socket
 import subprocess
+import threading
 import time
+from concurrent.futures import Future
 import urllib.request
 
 from .interactive_mcp import _events_endpoint, call
@@ -47,13 +50,17 @@ def candidates(sessions, identities, root=ROOT):
             yield pid, ident, True
 
 
-def focused(api):
+def focused(api, *, opencode_only=False):
     # Sample focus while CointOS returns its roster, before subscribing.
-    with subprocess.Popen(['/usr/bin/python3', str(Path(__file__).with_name('voice_focus.py'))],
+    with subprocess.Popen(['/usr/bin/python3', str(Path(__file__).with_name('voice_focus.py')),
+                           *(['--opencode'] if opencode_only else [])],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True) as process:
         try:
-            rows = list(candidates(api('external_sessions'), api('identities')))
+            sessions = api('external_sessions')
+            if opencode_only:
+                sessions = [s for s in sessions if s['client'] == 'opencode']
+            rows = list(candidates(sessions, [] if opencode_only else api('identities')))
             output, error = process.communicate(json.dumps(rows), timeout=3)
         finally:
             if process.poll() is None:
@@ -61,6 +68,8 @@ def focused(api):
     if process.returncode:
         raise ValueError(error.strip() or 'No focused agent terminal')
     target, external = json.loads(output)
+    if opencode_only and not (external and target.startswith('opencode_ses_')):
+        raise ValueError('Not an OpenCode session')
     if external and target.startswith('codex:'):
         _, pid, prefix = target.split(':')
         target = bind_codex(api, int(pid), prefix)
@@ -91,10 +100,12 @@ def voice_stream(target, external):
 
 
 class Voice:
-    def __init__(self, target):
+    def __init__(self, target, *, switch_from=None):
         self.endpoint = _events_endpoint()
         if target == 'focused':
-            target, external = focused(self.api)
+            target, external = (focused(self.api, opencode_only=True) if switch_from else focused(self.api))
+            if target == switch_from:
+                raise ValueError('Already selected')
         else:
             if not any(row['id'] == target for row in self.api('identities')):
                 raise ValueError('Unknown agent ' + target)
@@ -133,6 +144,36 @@ class Voice:
 
     def api(self, path, body=None):
         return call(*self.endpoint, path, body, timeout=2)
+
+    def follow_clicks(self, path, stopped, changes):
+        """Queue a boundary before resolving focus so new audio cannot leak backwards."""
+        def listen():
+            current = self.target
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
+                path.unlink(missing_ok=True)
+                listener.bind(str(path))
+                listener.settimeout(.25)
+                while not stopped.is_set():
+                    try:
+                        listener.recv(1)
+                    except socket.timeout:
+                        continue
+                    if stopped.is_set():
+                        break
+                    boundary = Future()
+                    changes.put(boundary)
+                    new = None
+                    try:
+                        time.sleep(.06)  # allow the compositor to activate the clicked window
+                        new = Voice('focused', switch_from=current)
+                        new.binding = 'focused'
+                        new.indicator = self.indicator
+                        current = new.target
+                    except (ValueError, OSError, subprocess.SubprocessError):
+                        pass
+                    finally:
+                        boundary.set_result(new)
+        threading.Thread(target=listen, daemon=True).start()
 
     def progress(self, draft=''):
         if self.indicator:

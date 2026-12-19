@@ -68,13 +68,13 @@ def frame_title(window):
     return window.get_name() or ''
 
 
-def resolve(rows, window, initial_title=None):
+def resolve(rows, window, initial_title=None, *, opencode_only=False):
     # Save and restore the VTE title. Only a fresh, unpredictable marker counts.
     # Hold the initial accessible object even if another window gains focus.
     markers = {}
     handles = []
     try:
-        for pid, target, external in terminal_rows(rows, initial_title or ''):
+        for pid, target, external in (rows if opencode_only else terminal_rows(rows, initial_title or '')):
             try:
                 tty = foreground_tty(pid)
                 if not tty:
@@ -143,7 +143,14 @@ def active_terminal():
 if __name__ == '__main__':
     try:
         window = active_terminal()
-        initial_title = frame_title(window)
-        print(json.dumps(resolve(json.load(sys.stdin), window, initial_title)))
+        opencode_only = '--opencode' in sys.argv
+        initial_title = None if opencode_only else frame_title(window)
+        result = resolve(json.load(sys.stdin), window, initial_title, opencode_only=opencode_only)
+        if opencode_only:
+            from gi.repository import Atspi
+            window.clear_cache()
+            if not window.get_state_set().contains(Atspi.StateType.ACTIVE):
+                raise ValueError('Focus changed during click')
+        print(json.dumps(result))
     except ValueError as error:
         sys.exit(str(error))
