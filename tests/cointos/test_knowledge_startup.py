@@ -9,11 +9,13 @@ class CoordinatorTemplate(unittest.TestCase):
     def test_adapted_coin_guidance_formats_and_uses_existing_tools(self):
         template=(Path(__file__).resolve().parents[2]/'templates/coordinator.md').read_text()
         prompt=template.format(name='Generatedcoin',station='/generated/station')
-        for instruction in ('coordinator for this whole computer','spawn_ephemeral','ephemeral_status','finish_obligation',
+        for instruction in ('coordinator for your assigned domain','spawn_ephemeral','ephemeral_status','finish_obligation',
                 'send_message','schedule_event','timezone','distinct stable event/message IDs',
                 'Treat related Telegram bursts about the same in-flight task as one request',
                 'copy/move/destination','Filtering with head'):
             self.assertIn(instruction,prompt)
+        self.assertNotIn('this whole computer',prompt)
+        self.assertNotIn('Telegram coordinator',prompt)
         self.assertNotIn('For every new user-origin Telegram message, your very first tool call must be reply',prompt)
         self.assertNotIn('use report_result',prompt)
         self.assertNotIn('Finish with done',prompt)
