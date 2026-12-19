@@ -382,7 +382,7 @@ def recent(root, ids, cutoff):
         return result
 
 
-def purge(root, ids):
+def purge(root, ids, *, retired_before=None):
     """Forget retired executions. A busy worker or pending KV retirement retries later."""
     from . import store
     ready = []
@@ -391,15 +391,39 @@ def purge(root, ids):
             row = db.execute("""SELECT CASE WHEN json_extract(body,'$.completion_mode')='turn' THEN 'job' ELSE json_extract(body,'$.lifetime') END,json_extract(body,'$.retire_pending'),
                     json_extract(body,'$.state') FROM records WHERE kind='instances' AND id=?""",
                              (ident,)).fetchone()
-            if row and (row[0] != 'job' or row[1] or row[2] not in ('complete','deleted','stopped','exhausted')):
-                continue
             folder = root / 'instances' / ident
+            if retired_before is not None:
+                from . import processes
+                if not ident or Path(ident).name != ident or ident in ('.', '..'):
+                    raise ValueError('invalid execution id')
+                # A newly reserved successor can lack a scheduler record.
+                if not row:
+                    continue
+                if row[0] not in (None, 'persistent') or row[1] or row[2] not in ('stopped', 'deleted'):
+                    continue
+                stopped = db.execute("""SELECT max(at) FROM events WHERE owner=?
+                    AND kind IN ('instance.stop','instance.delete')""", (ident,)).fetchone()[0]
+                if not stopped or stopped > retired_before:
+                    continue
+                instance = store.require(db, 'instances', ident)
+                if (processes.alive(instance.get('pid'), instance.get('process_started'))
+                        or processes.alive(instance.get('server_pid'))
+                        or store.instance_requests(db, ident, states=('running','queued','interrupted'))):
+                    continue
+            elif row and (row[0] != 'job' or row[1] or row[2] not in ('complete','deleted','stopped','exhausted')):
+                continue
             if folder.is_symlink():
                 folder.unlink()
             elif folder.exists():
-                if _busy(folder):
-                    continue
-                shutil.rmtree(folder)
+                with contextlib.ExitStack() as stack:
+                    lock = folder / 'owner.lock'
+                    if lock.exists():
+                        try:
+                            owner = stack.enter_context(lock.open('rb'))
+                            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except OSError:
+                            continue
+                    shutil.rmtree(folder)
             ready.append(ident)
     if ready:
         with store.transaction(root) as db:

@@ -1895,6 +1895,15 @@ async def handle(request):
             mem = memory_guard.read_meminfo()
             plan = memory_guard.evaluate_pressure(mem['mem_available_bytes'], reserve)
             return web.json_response({**mem, **plan})
+        if parts == ['expiry','retired'] and request.method == 'POST':
+            ids = sorted(set(body['ids']))
+            async with contextlib.AsyncExitStack() as locks:
+                for ident in ids:
+                    lock = service.setdefault('control_locks', {}).setdefault(ident, asyncio.Lock())
+                    await locks.enter_async_context(lock)
+                ready = await asyncio.to_thread(retention.purge, service['root'], ids,
+                                                retired_before=time.time() - 14 * 86400)
+            return web.json_response(ready)
         if parts in (['expiry','recent'], ['expiry','purge']) and request.method == 'POST':
             ids = body['ids']
             recent = await asyncio.to_thread(retention.recent, service['root'], ids, body.get('cutoff',0))

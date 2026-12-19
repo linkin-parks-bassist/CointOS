@@ -6,6 +6,10 @@ Each agent has a stable identity, a private knowledge tree it keeps notes in, a 
 
 In this way one can create rather complex, responsive systems that carry out all sorts of tasks in a coordinated manner. Combining with *knowledgetrees*, agents are supplied with full-fidelity, permanent, ~zero-cost-lookup, autonomously maintained memory and configuration, so CointOS agents have, in effect, perfect memory, and can be configured, individually, to behave in any manner the user sees fit. In addition to persistent agents with identities, CointOS also has the *drones* of the hive: *ephemera*, identityless agents that appear temporarily simply to complete a task. CointOS agents, including ephemera, have the ability to spawn ephemera at will, allowing for delegation, parallelism, swarming, all of that kind of stuff.
 
+## Session retention
+
+Ephemeral jobs expire after 24 hours of inactivity by default. Persistent agents keep their current session, including when stopped. Once a successor takes over, the old session and its transcript expire after 14 days from the later of retirement and the last stop or deletion. The half-hourly sweep skips busy workers and sessions without a recorded stop or deletion.
+
 ## Public-contact identities
 
 Operators can configure persistent identities as `public_contacts` on `agent.messages` in local profile configuration (outside this repository). Local-only, provider-restricted, sandboxed, and narrowly tooled agents with CointOS MCP access can message configured public contacts and receive correlated replies (`reply_to`) without exposing unrelated events, files, or conversation history. CointOS itself is model-agnostic; identity definitions, backend choices, and maintainer setups live in local configuration rather than in the core repository.

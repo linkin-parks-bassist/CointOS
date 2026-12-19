@@ -209,6 +209,7 @@ async def prune(service, runtime, now=None):
 
 
 async def run(service, runtime):
+    next_retired = 0
     while True:
         try:
             count = await prune(service, runtime)
@@ -216,4 +217,62 @@ async def run(service, runtime):
                 logging.info('Expired %d idle ephemera', count)
         except Exception:
             logging.exception('Ephemeral expiry will retry')
+        if time.monotonic() >= next_retired:
+            try:
+                await prune_retired(service, runtime)
+                next_retired = time.monotonic() + 1800
+            except Exception:
+                logging.exception('Retired session cleanup will retry')
         await asyncio.sleep(min(60, seconds(service['config'])))
+
+
+def retired_sessions(db, cutoff):
+    """Only superseded persistent actors. The scheduler dates legacy stops."""
+    identities = [i for i in dbs.objects(db, 'identities') if i.get('instance')]
+    current = {i['instance'] for i in identities}
+    owners = {i['id'] for i in identities}
+    retired = {}
+    for key, body, previous in db.execute("""
+            SELECT a.id,a.body,p.body FROM objects a LEFT JOIN objects p
+            ON p.kind='previous_transcripts' AND p.id=a.id
+            WHERE a.kind='actors' AND json_extract(a.body,'$.ephemeral')=0
+            AND NOT EXISTS (SELECT 1 FROM objects e WHERE e.kind='ephemera' AND e.id=a.id)"""):
+        actor = json.loads(body)
+        if key in current or actor.get('execution') != key or actor.get('identity') not in owners:
+            continue
+        prior = json.loads(previous) if previous else {}
+        if previous and (prior.get('kind') != 'persistent' or prior.get('identity') != actor['identity']
+                         or (prior.get('retired_at') or 0) > cutoff):
+            continue
+        retired[key] = actor['identity']
+    return retired
+
+
+async def prune_retired(service, runtime):
+    root = service['root']
+    cutoff = time.time() - 14 * 86400
+    with contextlib.closing(dbs.connect(root)) as db:
+        candidates = retired_sessions(db, cutoff)
+    if not candidates:
+        return 0
+    # Only the scheduler can certify the stop time and worker quiescence.
+    removed = await runtime(service, 'expiry/retired', {'ids': sorted(candidates)})
+    if not removed:
+        return 0
+    with dbs.transaction(root) as db:
+        eligible = retired_sessions(db, cutoff)
+        for key in removed:
+            if key not in candidates or eligible.get(key) != candidates[key]:
+                continue
+            owner = dbs.require(db, 'identities', candidates[key])
+            previous = dbs.get(db, 'previous_transcripts', key)
+            if previous and previous.get('path'):
+                folder = context.identity_directory(root, owner) / 'previous'
+                # A migration can leave a stale absolute path. Only the owning
+                # identity's exact execution filename is eligible for removal.
+                if not folder.is_symlink() and key == previous.get('execution'):
+                    (folder / (key + '.json')).unlink(missing_ok=True)
+            db.execute("""DELETE FROM objects WHERE id=? AND kind IN
+                ('actors','previous_transcripts','tool_waits','control_intents','job_observation_errors')""",
+                (key,))
+    return len(removed)

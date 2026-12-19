@@ -106,3 +106,55 @@ def test_large_directory_has_lossless_expansion():
     assert view(detail=True)==rows
     assert view(stream='agent.lifecycle.19')==[rows[19]]
     assert view(enabled=False,detail=True)==rows[1:2000:2]
+
+
+def test_retired_persistent_sessions_age_from_last_stop(tmp_path, monkeypatch):
+    import time
+    import fcntl
+    root = dbs.initialize(tmp_path/'upper')
+    lower = store.initialize(tmp_path/'lower')
+    now = time.time()
+    cutoff = now - 14 * 86400
+    monkeypatch.setattr(time, 'time', lambda: now)
+    service = {'root': root}
+    runtime = {'root': lower, 'token': 'test'}
+    async def call(svc, action, body):
+        req = SimpleNamespace(app={'service':runtime}, path='/'+action, method='POST',
+                              headers={'Authorization':'Bearer test'}, can_read_body=True,
+                              json=AsyncMock(return_value=body))
+        response = await scheduler.handle(req)
+        assert response.status == 200, response.text
+        return json.loads(response.text)
+
+    names = ('current','old','legacy','recent','busy','live','job','unknown','fresh_retirement')
+    with dbs.transaction(root) as db, store.transaction(lower) as low:
+        dbs.put(db, 'identities', 'parent', {'id':'parent','instance':'current'})
+        dbs.put(db,'actors','reserved',{'identity':'parent','execution':'reserved','ephemeral':False})
+        for key in names:
+            dbs.put(db,'actors',key,{'identity':'parent','execution':key,'ephemeral':False})
+            store.put(low,'instances',key,{'id':key,'state':'idle' if key=='live' else 'stopped',
+                'lifetime':{'job':'job','legacy':None}.get(key,'persistent')})
+            (lower/'instances'/key).mkdir(parents=True)
+            if key != 'unknown':
+                low.execute("INSERT INTO events(owner,kind,body,at) VALUES(?,'instance.stop','{}',?)",
+                            (key, cutoff))
+        low.execute("INSERT INTO events(owner,kind,body,at) VALUES('recent','instance.stop','{}',?)",
+                    (cutoff+1,))
+        path = root/'identities/parent/previous/old.json'
+        path.parent.mkdir(parents=True)
+        path.write_text('{}')
+        for key in ('old','fresh_retirement'):
+            dbs.put(db,'previous_transcripts',key,{'identity':'parent','kind':'persistent','execution':key,
+                'retired_at':cutoff + int(key!='old'),'path':str(path)})
+    with (lower/'instances/busy/owner.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert asyncio.run(expiry.prune_retired(service,call)) == 2
+        assert asyncio.run(expiry.prune_retired(service,call)) == 0
+    assert not path.exists()
+    with dbs.transaction(root) as db, store.transaction(lower) as low:
+        assert dbs.get(db,'actors','reserved')
+        for key in names:
+            keep = key not in ('old','legacy')
+            assert bool(dbs.get(db,'actors',key)) == keep
+            assert bool(store.get(low,'instances',key)) == keep
+            assert (lower/'instances'/key).exists() == keep
