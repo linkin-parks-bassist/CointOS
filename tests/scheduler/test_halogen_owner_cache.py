@@ -517,3 +517,17 @@ class HalogenOwnerCacheTest(unittest.IsolatedAsyncioTestCase):
         await call('release_residents', owners=['client-a'])
         sel_after = await call('select', lane=0, owner='client-a', tokens=extended_a2)
         self.assertEqual(sel_after['result']['tokens'], [])
+
+
+class ControlAccessLog(unittest.TestCase):
+    def test_only_successful_control_posts_are_quiet(self):
+        for method, path, status, keep in [
+            ('POST', '/control', 200, False),
+            ('POST', '/control', 500, True),
+            ('POST', '/control', 401, True),
+            ('GET', '/control', 200, True),
+            ('POST', '/v1/chat/completions', 200, True),
+        ]:
+            record = SimpleNamespace(args=('localhost', method, path, '1.1', status))
+            self.assertEqual(halogen_control._keep_access_record(record), keep)
+        self.assertTrue(halogen_control._keep_access_record(SimpleNamespace(args=())))

@@ -7,6 +7,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 import json
+import logging
 import os
 import secrets
 import sys
@@ -66,6 +67,13 @@ def render(api, tok, body):
     return {'prompt': prompt, 'tokens': tokens}
 
 
+def _keep_access_record(record):
+    """Quiet routine control requests without hiding HTTP failures."""
+    args = record.args
+    return not (isinstance(args, tuple) and len(args) == 5
+                and args[1:3] == ('POST', '/control') and args[4] == 200)
+
+
 def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seconds=None):
     # The pinned frontend runs as __main__ and calls install() after
     # client_markers_setup(); its helpers own marker shielding for this tokenizer.
@@ -74,6 +82,8 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                ('shield_messages', 'shield_kwargs', 'tokenize_offsets', 'textify_pad_mentions', 'token_bytes')):
         raise RuntimeError('Pinned Halogen frontend lacks client-marker shielding')
     from fastapi import Request  # present only inside the pinned frontend image
+    if os.environ.get('HALOGEN_ACCESS_LOG', '').strip().lower() in ('', 'quiet'):
+        logging.getLogger('uvicorn.access').addFilter(_keep_access_record)
     owner_limit = _positive_int(
         os.environ.get('HALOGEN_CONTROL_MAX_OWNERS') if max_owners is None else max_owners,
         'max_owners',
