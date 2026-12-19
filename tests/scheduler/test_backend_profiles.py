@@ -72,3 +72,19 @@ def test_injection_preserves_fallback(tmp_path, resident, prefix, expected):
                 service._notify_pool(svc, 'p')
                 await task
     asyncio.run(run())
+
+
+def test_idle_interval_is_scoped_and_preserves_disk_cache():
+    cfg = config()
+    for route in cfg['backends'].values():
+        route['snapshots'] = True
+    cfg['backends']['alias']['namespace'] = 'other'
+    routes = backend_profiles.resolve(cfg)
+    key = 'idle_snapshot_interval_seconds'
+    assert routes['local']['settings'][key] == 3600
+    assert key not in routes['alias']['settings']
+    assert cfg['backends']['local']['snapshots'] is True
+    for invalid in (-1, 0, True, '3600', float('inf')):
+        cfg['backend_profiles']['qwen4-native']['settings'][key] = invalid
+        with pytest.raises(ValueError, match=key):
+            backend_profiles.resolve(cfg)

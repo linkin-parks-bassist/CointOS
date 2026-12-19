@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-14T08:43:12+00:00"
+revised_at: "2026-12-19T06:57:32+00:00"
 ---
 
 `cache_snapshots.py` implements cache work under the scheduler's existing execution authority. Native `native.turn.complete` facts accept durable `idle_snapshots` commands bound to generation, native session and backend. External clients have no worker completion fact, so their last completed inference accepts the cache command instead. Capture rechecks ownership and inactivity under the backend pool lock. With defer_idle_saves, active pool work defers new captures until the queue drains. An in-flight save still occupies the native engine. It never changes execution phase or removes a user hold. The native-event follower and maintenance replay pending commands; replacement preserves them. Superseded captures wake maintenance after settling. Failed capture retries at most three times without failing the agent.
+
+When idle_snapshot_interval_seconds is configured, the first eligible capture proceeds immediately. Each successful nonempty save starts a minimum interval for the same instance, generation, session and backend. The durable pending command carries the last save time and latest boundary across replacements. Newer turns do not reset the deadline. A superseded in-flight save can update timing without acknowledging the newer boundary. Maintenance retries when due and eligible. Empty results do not start a new interval. Interruption and retirement paths remain independent. See [[how/to/configure/scheduler/backend/tuning/profiles.md]].
 
 Capture enumerates actual namespaced native residents, including client subowners, and checkpoints their exact native token history. Metadata receipts contain handles, token counts and accounted bytes. Diagnostics-disabled retained sessions may keep local operational cache; errors are sanitized. Completed-turn discard excludes capture. Model state and token IDs remain protected local inputs.
 

@@ -37,7 +37,7 @@ def resolve(config):
         if not isinstance(settings, dict):
             raise ValueError(f'{name}: settings must be an object')
         for field, value in settings.items():
-            if field == 'slice_seconds' and type(value) in (int, float) and math.isfinite(value) and value > 0:
+            if field in ('slice_seconds', 'idle_snapshot_interval_seconds') and type(value) in (int, float) and math.isfinite(value) and value > 0:
                 continue
             if field in FLAGS and type(value) is bool:
                 continue
@@ -53,7 +53,7 @@ def resolve(config):
         if name:
             backend.update({k: v for k, v in profiles[name]['settings'].items() if k != 'slice_seconds'})
         preview[route] = {'profile': name, 'settings': {
-            k: backend[k] for k in FLAGS | TOKENS if k in backend}}
+            k: backend[k] for k in FLAGS | TOKENS | {'idle_snapshot_interval_seconds'} if k in backend}}
     # These controls are shared by the dashboard. Only supply a common
     # default when every active local step route agrees.
     for field in ('slice_seconds', 'chunk_tokens', 'read_chunk_tokens', 'initial_prefill_chunk_tokens'):

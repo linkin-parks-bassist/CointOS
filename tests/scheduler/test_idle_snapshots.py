@@ -187,3 +187,47 @@ class IdleSnapshots(unittest.IsolatedAsyncioTestCase):
         with patch.object(cache_snapshots.control_socket, 'call', side_effect=call):
             self.assertTrue(await cache_snapshots.release_idle_resident(self.service, self.backend, 'other', 'native'))
         self.assertEqual(calls[-1], ('release_residents', {'owners': ['test:agent']}))
+
+    async def test_interval_coalesces_across_restart_without_sliding_deadline(self):
+        self.backend['idle_snapshot_interval_seconds'] = 3600
+        with patch.object(cache_snapshots.control_socket, 'capture_residents',
+                          return_value=[{'bytes': 100}]) as save:
+            await cache_snapshots.capture(self.service, 'agent')
+            first = self.receipt()['captured_at']
+            for boundary in (2, 3, 4):
+                with store.transaction(self.root) as db:
+                    self.command(db, boundary)
+            replacement = {**self.service, 'backend_locks': {}}
+            with patch.object(cache_snapshots.time, 'time', return_value=first + 3599):
+                self.assertEqual(cache_snapshots.schedule_pending(replacement), 1)
+                await cache_snapshots.capture(replacement, 'agent')
+                save.assert_called_once()
+                self.assertEqual(self.receipt()['status'], 'pending')
+            with patch.object(cache_snapshots.time, 'time', return_value=first + 3600):
+                cache_snapshots.schedule_pending(replacement)
+                await replacement['idle_snapshot_tasks']['agent']
+            self.assertEqual(save.call_count, 2)
+            self.assertEqual(self.receipt()['boundary'], 4)
+            self.assertEqual(self.receipt()['status'], 'ready')
+
+    async def test_interval_fences_inflight_save_but_not_new_generation(self):
+        self.backend['idle_snapshot_interval_seconds'] = 3600
+        def supersede(*args):
+            with store.transaction(self.root) as db:
+                self.command(db, 2)
+            return [{'bytes': 100}]
+        with patch.object(cache_snapshots.control_socket, 'capture_residents', side_effect=supersede):
+            await cache_snapshots.capture(self.service, 'agent')
+        self.assertEqual(self.receipt()['boundary'], 2)
+        self.assertGreater(cache_snapshots.schedule_pending(self.service), 3500)
+        with store.transaction(self.root) as db:
+            instance = store.require(db, 'instances', 'agent')
+            instance['generation'] += 1
+            store.put(db, 'instances', 'agent', instance)
+            self.command(db, 3)
+        with patch.object(cache_snapshots.control_socket, 'capture_residents', return_value=[]) as save:
+            await cache_snapshots.capture(self.service, 'agent')
+            with store.transaction(self.root) as db:
+                self.command(db, 4)
+            await cache_snapshots.capture(self.service, 'agent')
+            self.assertEqual(save.call_count, 2)

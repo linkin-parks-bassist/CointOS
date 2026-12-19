@@ -42,7 +42,21 @@ def request(db, instance, boundary):
     command = {'instance': instance['id'], **binding(instance), 'boundary': boundary, 'status': 'pending'}
     if previous and all(previous.get(key) == value for key, value in command.items() if key != 'status'):
         return
+    if previous and owns(instance, previous):
+        saved = previous.get('last_saved_at')
+        if previous.get('status') == 'ready' and previous.get('captures'):
+            saved = previous.get('captured_at')
+        if saved is not None:
+            command['last_saved_at'] = saved
     store.put(db, 'idle_snapshots', instance['id'], command)
+
+
+def idle_delay(command, backend, now):
+    saved = command.get('last_saved_at')
+    if saved is None:
+        return 0
+    interval = backend.get('idle_snapshot_interval_seconds', 0)
+    return max(0, min(interval, saved + interval - now))
 
 
 def owns(instance, command):
@@ -79,6 +93,8 @@ async def capture(service, ident):
             latest = store.get(db, 'idle_snapshots', ident)
             if latest != command or not owns(current, command) or not eligible(db, current):
                 return
+        if idle_delay(command, backend, time.time()):
+            return
         try:
             captures = await settle(control_socket.capture_residents, backend, ident, 'idle')
         except Exception as error:
@@ -94,13 +110,23 @@ async def capture(service, ident):
             return
         with store.transaction(service['root']) as db:
             current = instance_metadata(db, ident)
-            if store.get(db, 'idle_snapshots', ident) == command and owns(current, command):
-                command.update(status='ready', captures=captures, captured_at=time.time())
+            latest = store.get(db, 'idle_snapshots', ident)
+            saved_at = time.time()
+            if latest == command and owns(current, command):
+                command.update(status='ready', captures=captures, captured_at=saved_at)
+                if captures:
+                    command['last_saved_at'] = saved_at
                 command.pop('error', None)
                 command.pop('attempts', None)
                 command.pop('retry_at', None)
                 store.put(db, 'idle_snapshots', ident, command)
                 store.emit(db, ident, 'cache.snapshot.ready', {'boundary': command['boundary'], 'captures': captures})
+
+            elif (captures and latest and latest.get('status') == 'pending'
+                  and owns(current, command) and owns(current, latest)):
+                # A newer turn arrived during native I/O. Keep its boundary pending.
+                latest['last_saved_at'] = saved_at
+                store.put(db, 'idle_snapshots', ident, latest)
 
 
 def schedule_pending(service):
@@ -119,7 +145,7 @@ def schedule_pending(service):
                     and owns(current, item) and eligible(db, current)):
                 if backend.get('defer_idle_saves') and service.get('pools', {}).get(pool_name(backend, item['backend'])):
                     continue
-                delay = max(0, item.get('retry_at', 0) - now)
+                delay = max(idle_delay(item, backend, now), item.get('retry_at', 0) - now)
                 if delay:
                     retry_delay = delay if retry_delay is None else min(delay, retry_delay)
                 else:

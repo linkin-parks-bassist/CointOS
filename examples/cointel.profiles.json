@@ -11,6 +11,7 @@
       "resident_injection": true,
       "save_terminal_ephemera": false,
       "defer_idle_saves": true,
+      "idle_snapshot_interval_seconds": 3600,
       "chunk_tokens": 128,
       "read_chunk_tokens": 1024,
       "initial_prefill_chunk_tokens": 2048
