@@ -53,7 +53,7 @@
          self.total = 0
          self.buf_lock = threading.Lock()
          self.q = queue.Queue()            # finished segments (start, end) or None at end
-@@ -191,41 +202,147 @@
+@@ -191,41 +202,152 @@
          self.stop_evt = threading.Event()
          self.done = threading.Event()
          self.t0 = time.time()
@@ -167,9 +167,14 @@
 +                if self.speech_start is None:
 +                    self.speech_start = max(self.voice_floor, self.vad_pos - WINDOW - LEAD)
 +                self.voice_end = self.vad_pos
-+            elif self.voice_end is not None and self.vad_pos - self.voice_end >= 2 * RATE:
-+                self._voice_segment()
-+                self.voice_end = None
++            elif self.voice_end is not None:
++                quiet = self.vad_pos - self.voice_end
++                if quiet >= 3 * RATE:
++                    # Ordered behind the final decode and before any recipient change.
++                    self.q.put("long_pause")
++                    self.voice_end = None
++                elif quiet >= 2 * RATE and self.speech_start is not None:
++                    self._voice_segment()
 +        if self.speech_start is not None and self.total - self.speech_start >= 28 * RATE:
 +            # Bound decoder memory without creating an event boundary.
 +            self._voice_segment(continuing=True)
@@ -213,7 +218,7 @@
                  pending += chunk
                  n = (len(pending) // frame) * frame
                  if not n:
-@@ -244,6 +361,9 @@
+@@ -244,6 +366,9 @@
                              self.speech_start = max(0, self.total - LEAD)
                      self._drain_vad()
          finally:
@@ -223,7 +228,7 @@
              time.sleep(0.15)  # tail of last word
              if self.proc.poll() is None:
                  self.proc.send_signal(signal.SIGINT)
-@@ -254,8 +374,12 @@
+@@ -254,8 +379,12 @@
              if self.proc.returncode not in (0, None, -2, 130) and not self.total:
                  err = self.proc.stderr.read().decode(errors="replace").strip()
                  notify(f"Recording failed: {err[:200] or self.proc.returncode}", urgent=True)
@@ -238,7 +243,7 @@
              self.q.put(None)
 
      # ------------------------------------------------------------------ text
-@@ -271,12 +395,14 @@
+@@ -271,12 +400,14 @@
              self.dropped.extend(words)
              return
          text = " ".join(words)
@@ -255,9 +260,16 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -323,7 +449,9 @@
+@@ -322,8 +453,16 @@
+                     item = self.q.get(timeout=PARTIAL_EVERY)
                  except queue.Empty:
                      item = "partial"
++                if item == "long_pause":
++                    if self.kb.pending:
++                        self.kb.flush()
++                        result = "delivery deferred" if self.kb.outbox else "sent"
++                        print(f"voice: three-second pause ({result})", flush=True)
++                    continue
                  if item == "partial":
 -                    if self.latched and not self.stop_evt.is_set() \
 +                    if self.source.startswith("voice") and self.kb.outbox and not self.stop_evt.is_set():
@@ -266,7 +278,7 @@
                              and time.time() - self.last_speech > LATCH_SILENCE:
                          print(f"{time.strftime('%T')} latched session ended by silence"
                                f"{' (send)' if self.enter else ''}", flush=True)
-@@ -339,8 +467,20 @@
+@@ -339,8 +478,20 @@
                          continue
                      if start != cur_start:
                          cur_start, committed, prev = start, [], []
@@ -289,7 +301,7 @@
                      if not committed and could_be_command(hyp):
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
-@@ -356,11 +496,35 @@
+@@ -356,11 +507,35 @@
                      continue
                  if item is None:
                      break
@@ -328,7 +340,7 @@
                  cut = align_cut(committed, final) if committed else 0
                  action = command_of(raw_final)
                  if not action and ends_with_scratch(raw_final) and not self.discard:
-@@ -386,8 +550,11 @@
+@@ -386,8 +561,11 @@
                       "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
                       "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
@@ -342,7 +354,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,12 +568,22 @@
+@@ -401,12 +579,22 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -366,7 +378,7 @@
          if enter:
              self.enter = True
          self.stop_evt.set()
-@@ -429,6 +606,47 @@
+@@ -429,6 +617,47 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -414,7 +426,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +696,8 @@
+@@ -478,6 +707,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}
