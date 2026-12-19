@@ -262,13 +262,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         context.validate_delivery_mode(value['event_delivery'])
     if 'stream_event_delivery' in value:
         context.validate_stream_event_delivery(value['stream_event_delivery'])
-    # Lottery & admission priority: direct children of an identity or interactive
-    # session take that class's configured priority; deeper descendants inherit their parent job's.
-    if parent.get('spawn_class'):
-        inherited_priority = priorities.for_class(config, parent['spawn_class'])
-    else:
-        inherited_priority = parent['definition'].get('priority', priorities.for_class(config, 'ephemera'))
-    priority = value.get('priority', inherited_priority)
+    priority = value.get('priority', priorities.child(config, parent))
     if isinstance(priority, bool) or not isinstance(priority, (float, int)) or not math.isfinite(priority) or priority <= 0:
         raise ValueError('priority must be a positive finite number')
     instructions = value.get('instructions', PERSONA)

@@ -1,4 +1,5 @@
 """Fast unit tests for standalone scheduled ephemera, unit/process sources, and zero-awareness sandboxes."""
+import asyncio
 import os
 from pathlib import Path
 import tempfile
@@ -36,6 +37,35 @@ class UnitAndProcessSourceTests(unittest.TestCase):
 
 
 class ScheduledEphemeraAndSandboxTests(unittest.TestCase):
+    def test_scheduled_priority_at_launch_and_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = dbs.initialize(Path(tmp))
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'stations', 'desk', {'id': 'desk', 'directory': tmp})
+            config = {'ephemera': 3, 'children_by_identity': {'alice': 8}}
+            svc = {'root': root, 'config': {'priorities': config}}
+            job = {'name': 'daily', 'brief': 'report', 'station_id': 'desk',
+                   'backend': 'local', 'notify_identity': 'alice'}
+            launches = []
+
+            async def runtime(service, path, body=None):
+                if path == 'backends':
+                    return {'local': {'location': 'local'}}
+                if path == 'instances':
+                    launches.append(body['priority'])
+
+            async def launch(operation):
+                return await scheduled_ephemera.spawn_standalone(
+                    svc, job, operation, runtime, lambda svc, key: operation,
+                    lambda svc, station, *args, **kwargs: station)
+
+            with patch.object(scheduled_ephemera.event_context, 'packet', return_value={'context': {}}):
+                self.assertEqual(asyncio.run(launch('first'))['options']['priority'], 3)
+                config['scheduled'] = 6
+                self.assertEqual(asyncio.run(launch('first'))['options']['priority'], 3)
+                self.assertEqual(asyncio.run(launch('second'))['options']['priority'], 6)
+            self.assertEqual(launches, [3, 6])
+
     def test_standalone_scheduled_job_lifecycle_and_local_only_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = dbs.initialize(Path(tmp))

@@ -37,8 +37,22 @@ class Priorities(unittest.TestCase):
         self.assertEqual(priorities.identity(config, {'priority': 7}), 7)
         self.assertEqual(self.resolve(config, {'definition': {}, 'spawn_class': 'ephemera'})['priority'], 3)
 
+    def test_identity_child_override_only_applies_at_direct_spawn(self):
+        config = {'priorities': {'ephemera': 3, 'scheduled': 4, 'children_by_identity': {'alice': 7}}}
+        priorities.validate(config)
+        parent = {'id': 'alice', 'definition': {'priority': 19}, 'spawn_class': 'ephemera'}
+        self.assertEqual(self.resolve(config, parent)['priority'], 7)
+        self.assertEqual(self.resolve(config, parent, configuration={'priority': 5})['priority'], 5)
+        self.assertEqual(self.resolve(config, dict(parent, id='bob'))['priority'], 3)
+        self.assertEqual(self.resolve(config, dict(parent, spawn_class='interactive'))['priority'], 100)
+        self.assertEqual(self.resolve(config, dict(parent, spawn_class=None))['priority'], 19)
+        self.assertEqual(priorities.identity(config, parent['definition']), 19)
+
     def test_validation_rejects_bad_config_and_removed_weight(self):
         for bad in ({'coins': 1}, {'ephemera': 0}, {'interactive': -1}, {'ephemera': True},
+                    {'scheduled': float('nan')}, {'children_by_identity': 1},
+                    {'children_by_identity': {' ': 5}}, {'children_by_identity': {'alice': False}},
+                    {'children_by_identity': {'alice': -1}}, {'children_by_identity': {'alice': float('inf')}},
                     {'ephemera': float('inf')}, {'ephemera': {'priority': 1}}):
             with self.assertRaises(ValueError):
                 priorities.validate({'priorities': bad})

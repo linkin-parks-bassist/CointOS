@@ -181,8 +181,10 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     bound = station_binding_fn(service, station, ident, folder / '.knowledge', lineage=lineage)
 
     provider = backend_info.get('provider') or ('local' if backend_info.get('location') == 'local' else None)
+    priority = priorities.scheduled(service.get('config'))
     record = {
         'id': ident, 'origin': ident, 'standalone': True,
+        'options': {'priority': priority},
         'parent': job.get('notify_identity') or '__standalone__',
         'backend': backend_name, 'backend_location': backend_info.get('location', 'local'),
         'provider': provider,
@@ -213,7 +215,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     await runtime_fn(service, 'instances', {
         'id': ident, 'backend': backend_name, 'station': bound,
         'compaction': True, 'title': f"{record['name']} ({job['name']})",
-        'priority': priorities.for_class(service.get('config'), 'ephemera'),
+        'priority': priority,
         'lifetime': 'job', 'completion': 'turn',
     })
     await runtime_fn(service, f'instances/{ident}/inputs', {

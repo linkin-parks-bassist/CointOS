@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-19T07:50:47+00:00"
+revised_at: "2026-12-19T13:51:38+00:00"
 ---
 
 Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Measure hotkey-to-cue latency and verify first-syllable capture and cue audibility after speaker suspension. Check adaptive pauses in ambient noise and quiet speech, word continuity across decoder windows and grouping short sentences from a single correction pass. Check name spacing, centered expansion and immediate disappearance on stop. Check whether the HP receiver exposes any independent evidence of continued physical hold after its reported release. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
@@ -24,8 +24,6 @@ Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/st
 Verify automatic Codex thread binding after MCP reconnection, preserving active sessions and protected workers.
 
 Make kt cheaper in `~/Projects/knowledgetrees` (it costs about 0.3–0.4 s CPU per call against real trees, mostly repeated root resolution). Memoise within a command and let `kt-mcp` call an already-loaded kt instead of spawning one per tool call.
-
-Design granular priority configuration beyond the `identities`/`interactive`/`ephemera` weights (how/are/scheduling/priorities/configured.md).
 
 Obtain hosted backends' context and output sizes from the provider instead of the 131072/32768 discovery guess, once David picks the source (why/must/cointos/and/opencode/report/the/same/token/and/context/numbers.md). Then unify the default output limit used by `local_client.py`, `control_socket.py` and `discovery.py`, and check whether OpenCode `small_model` requests can become the instance's latest usage read by rollover.
 
