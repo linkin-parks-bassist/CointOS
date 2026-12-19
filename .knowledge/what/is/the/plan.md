@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-19T01:38:06+00:00"
+revised_at: "2026-12-19T07:50:47+00:00"
 ---
 
 Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Measure hotkey-to-cue latency and verify first-syllable capture and cue audibility after speaker suspension. Check adaptive pauses in ambient noise and quiet speech, word continuity across decoder windows and grouping short sentences from a single correction pass. Check name spacing, centered expansion and immediate disappearance on stop. Check whether the HP receiver exposes any independent evidence of continued physical hold after its reported release. Assess isolation of voice event archives and native session storage across agents sharing a Linux account.
@@ -8,6 +8,8 @@ Verify [[how/should/voice/dictation/reach/agents.md]] across fresh terminals, fo
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
 Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
+
+Compare whole-drive writes and flushes against the baseline during the next local two-agent conversation. Measure fresh workers externally, separating scheduler, event service and journal traffic.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 
