@@ -70,7 +70,7 @@ def compact_native(directory):
     """Reclaim deleted canonical session content after native API removal at idle."""
     database=Path(directory)/'data/opencode/opencode.db'
     if database.exists():
-        with sqlite3.connect(database,timeout=30,isolation_level=None) as db:
+        with sqlite3.connect(database.absolute().as_uri() + '?mode=rw', uri=True,timeout=30,isolation_level=None) as db:
             db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
             db.execute('VACUUM')
             db.execute('PRAGMA wal_checkpoint(TRUNCATE)')

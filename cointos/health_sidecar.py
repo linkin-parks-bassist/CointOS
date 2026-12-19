@@ -1655,6 +1655,22 @@ def check_hanging_requests(
     def instance_progress_since(instance: str, since: float) -> bool:
         """Whether `instance` produced non-output evidence of progress since `since`."""
         nonlocal recent_inf_chunks, recent_completed_metrics
+        # Match the current input and session so a previous turn cannot hide a stall.
+        if conn.execute("""
+            SELECT 1 FROM records p JOIN records i ON i.kind='instances' AND i.id=p.id
+            WHERE p.kind='native_progress' AND p.id=?
+              AND json_extract(p.body,'$.session')=json_extract(i.body,'$.session')
+              AND json_extract(p.body,'$.request')=json_extract(i.body,'$.active_request')
+              AND json_extract(p.body,'$.at') BETWEEN ? AND ?
+            UNION ALL
+            SELECT 1 FROM records WHERE kind='inference'
+              AND json_extract(body,'$.state') IN ('running','paused','uncertain')
+              AND json_extract(body,'$.state')='running'
+              AND json_extract(body,'$.instance')=?
+              AND json_extract(body,'$.progress_at') BETWEEN ? AND ?
+            LIMIT 1""", (instance, max(since, ts_now-max_age_seconds), ts_now,
+                         instance, max(since, ts_now-max_age_seconds), ts_now)).fetchone():
+            return True
         # Check inference-owned `chunk` events (e.g. during compaction or
         # prefill/decode turns that stream chunks before emitting instance output).
         if recent_inf_chunks is None:

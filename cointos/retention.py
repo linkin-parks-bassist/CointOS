@@ -191,13 +191,13 @@ def _connect_readonly(root):
     path = (Path(root) / 'events.sqlite3').resolve()
     db = None
     try:
-        db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
+        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)
         db.execute('PRAGMA schema_version').fetchone()
     except sqlite3.Error:
         # A WAL database whose -shm cannot be created refuses read-only mode.
         if db is not None:
             db.close()
-        db = sqlite3.connect(path, timeout=5)
+        db = sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=5)
         db.execute('PRAGMA query_only=ON')
     db.row_factory = sqlite3.Row
     return db

@@ -36,7 +36,7 @@ def _load_db_state(events_root: str | Path | None) -> tuple[list[dict], list[dic
     db_path = Path(events_root).expanduser() / 'events.sqlite3'
     if not db_path.is_file():
         return [], []
-    conn = sqlite3.connect(db_path, timeout=5)
+    conn = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
         conn.row_factory = sqlite3.Row
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

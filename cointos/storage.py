@@ -28,7 +28,7 @@ def initialize(root):
     root = Path(root).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(root, 0o700)
-    with connect(root) as db:
+    with connect(root, create=True) as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS objects(kind TEXT,id TEXT,body TEXT NOT NULL,PRIMARY KEY(kind,id));
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,stream TEXT,
@@ -66,8 +66,10 @@ def initialize(root):
     return root
 
 
-def connect(root):
-    db = sqlite3.connect(Path(root) / 'events.sqlite3', timeout=30)
+def connect(root, *, create=False):
+    path = (Path(root) / 'events.sqlite3').absolute()
+    mode = 'rwc' if create else 'rw'
+    db = sqlite3.connect(f'{path.as_uri()}?mode={mode}', uri=True, timeout=30)
     db.execute('PRAGMA journal_mode=WAL')
     db.execute('PRAGMA synchronous=FULL')
     db.row_factory = sqlite3.Row

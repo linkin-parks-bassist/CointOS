@@ -1143,13 +1143,11 @@ async def dispatch_pool(service, name):
                     if admission_pool is not None:
                         admission_pool.set_snapshot(job['id'], job['kv_snapshot'])
                 inference_control.progress(service,job,result)
-                with store.transaction(service['root']) as db:
-                    record = store.require(db, 'inference', job['id'])
-                    selected_instance=store.require(db,'instances',job['owner'])
-                    if not (selected_instance.get('driver')=='external' and not privacy.diagnostics(selected_instance)):
-                        record['native'] = job['native']
-                    store.put(db, 'inference', job['id'], record)
-                    if result.get('adjustments'):
+                # The next step consumes job['native'] directly. Restart always
+                # reissues uncertain work from the request, never from a partial decode.
+                if result.get('adjustments'):
+                    with store.transaction(service['root']) as db:
+                        selected_instance = store.require(db, 'instances', job['owner'])
                         store.emit(db, job['owner'], 'inference.setting_adjusted', {
                             'id': job['id'],
                             'backend': selected_instance.get('backend'),
@@ -1505,6 +1503,7 @@ async def inference(request, service):
             attempt = int((prior or {}).get('attempt', 0)) + 1
             failures = int((prior or {}).get('failures', 0))
             record = {**(prior or {}), 'id': ident, 'instance':instance['id'], 'state': 'running', 'native': None, 'attempt': attempt, 'failures': failures}
+            record.pop('progress_at', None)
             store.put(db, 'inference', ident, record)
     if chunks is not None:
         await response.prepare(request)
@@ -1542,7 +1541,9 @@ async def inference(request, service):
                 if backend['location'] != 'local' or not body.get('stream') or compacting or phase['tool']:
                     return []
                 return injection.pending(service, instance, started_at)
+            next_progress = time.monotonic() + 30
             async def emit(data):
+                nonlocal next_progress
                 before = telemetry['live']['stream_tokens']
                 before_pf = telemetry['live'].get('prefill_tokens') or 0
                 metrics.observe(telemetry, data, time.time() - started_at)
@@ -1576,6 +1577,12 @@ async def inference(request, service):
                 # Transport receipts supplement, rather than replace, the native session store.
                 if receipts:
                     await receipts.add(attempt,data)
+                elif data and time.monotonic() >= next_progress:
+                    # Cover long streams without native deltas (e.g. compaction).
+                    with store.transaction(service['root']) as db:
+                        db.execute("""UPDATE records SET body=json_set(body,'$.progress_at',?)
+                            WHERE kind='inference' AND id=?""", (time.time(), ident))
+                    next_progress = time.monotonic() + 30
                 await response.write(data)
                 phase['delivered_terminal'] = terminal
                 phase['tail'] = (phase['tail'] + data)[-4:]

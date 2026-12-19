@@ -99,7 +99,7 @@ def renew_rejected(backend, ident, previous_access, config, executable):
     """Only invalidate the precise access generation the worker actually used."""
     if not previous_access:
         return False
-    with contextlib.closing(sqlite3.connect(backend['source_db'])) as db, db:
+    with contextlib.closing(sqlite3.connect(Path(backend['source_db']).absolute().as_uri() + '?mode=rw', uri=True)) as db, db:
         db.execute("""UPDATE credential SET value=json_set(value, '$.expires', 1)
                       WHERE id=? AND integration_id='openai'
                         AND json_extract(value,'$.methodID')=?
@@ -112,7 +112,7 @@ def seed(path, row, *, ready=True):
     """Replace even a newer local copy before native code can redeem its grant."""
     if not path.exists():
         return
-    with contextlib.closing(sqlite3.connect(path)) as db, db:
+    with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True)) as db, db:
         db.execute('BEGIN IMMEDIATE')
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential'").fetchone():
             return

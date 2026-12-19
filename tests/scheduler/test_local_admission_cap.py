@@ -281,6 +281,10 @@ class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 lambda: len(first_wave_seen) == 2
                 and svc['admission_pools']['local-gpu'].status()['queued'] == 2
             )
+            with service.store.transaction(svc['root']) as db:
+                active = service.store.all_records(db, 'inference')
+                self.assertTrue(active)
+                self.assertTrue(all(row.get('native') is None for row in active))
             snap = inference_control.snapshot(svc)
             pool_status = snap['admission']['pools']['local-gpu']
             self.assertEqual(pool_status['max_concurrent'], 2)

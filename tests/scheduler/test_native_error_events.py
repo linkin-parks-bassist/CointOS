@@ -95,7 +95,9 @@ def test_observer_records_stream_health_without_retaining_private_output(tmp_pat
   with patch.object(worker.urllib.request,'urlopen',return_value=io.BytesIO(('data: '+json.dumps(event)+'\n').encode())):
    worker.observe(root,'coin','http://fixture','password')
  with store.connect(root) as db:
-  assert store.get(db,'native_progress','coin')=={'session':'ses_1','request':'input-1','event':'delta-1'}
+  progress=store.get(db,'native_progress','coin')
+  assert progress.pop('at') > 0
+  assert progress=={'session':'ses_1','request':'input-1','event':'delta-1'}
   assert not any(e['kind']=='output' for e in store.events(db,'coin'))
 
 
@@ -116,6 +118,7 @@ def test_observer_survives_a_locked_store_and_keeps_recording_stream_receipts(tm
   return real(root)
  with patch.object(worker.store,'transaction',side_effect=flaky), \
       patch.object(worker.time,'sleep',return_value=None), \
+      patch.object(worker.inference_health.time,'time',side_effect=iter(range(100,200))), \
       patch.object(worker.urllib.request,'urlopen',return_value=io.BytesIO(body)):
   worker.observe(root,'coin','http://fixture','password')
  assert len(calls)>1
@@ -319,3 +322,32 @@ def test_provider_schema_failure_gates_retained_retry_and_preserves_holds(tmp_pa
   events=store.events(db,'coin')
   assert all(e['data']['retrying'] is False for e in events if e['kind']=='inference.failed')
   assert "image_url" not in json.dumps(events)
+
+
+def test_stream_log_off_bounds_writes_and_preserves_health(tmp_path):
+ from cointos import health_sidecar
+ root,inst=setup(tmp_path,active_request='input-1',lifetime='job')
+ with store.transaction(root) as db:
+  store.configure_stream_log(db,False)
+  store.put(db,'requests','input-1',{'instance':'coin','state':'running','started_at':100})
+  store.put(db,'requests','input-2',{'instance':'coin','state':'queued','created_at':200})
+ with patch.object(worker.time,'time',return_value=1000):
+  for i in range(10):
+   worker.apply_native_event(root,'coin','ses_1',{'id':str(i),'type':'session.text.delta',
+     'data':{'sessionID':'ses_1','delta':'secret'}})
+ with store.transaction(root) as db:
+  assert store.get(db,'native_progress','coin')['event']=='0'
+  assert not store.events(db,'coin')
+ path=root/'state.sqlite3'
+ assert not health_sidecar.check_hanging_requests(path,now=1100,max_age_seconds=300)
+ assert len(health_sidecar.check_hanging_requests(path,now=1400,max_age_seconds=300))==2
+ with store.transaction(root) as db:
+  store.put(db,'inference','inf',{'instance':'coin','state':'running','progress_at':1399})
+ assert not health_sidecar.check_hanging_requests(path,now=1400,max_age_seconds=300)
+ with store.transaction(root) as db:
+  for kind in ('session.result','session.idle','session.inbox.delivered','session.error','session.tool.called','session.tool.success'):
+   store.emit(db,'coin','output',{'output':{'type':kind,'data':{'id':'tool','input':{'timeout':400000,'command':'secret'}}}})
+  events=store.events(db,'coin')
+  assert len(events)==6
+  assert 'secret' not in str(events[-2:])
+  assert health_sidecar._open_tool_call(db,'coin',since=0) is None

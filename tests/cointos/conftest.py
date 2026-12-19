@@ -30,12 +30,17 @@ def event_connections(monkeypatch):
     def checkout(path, **kwargs):
         if threading.get_ident() != owner:
             return sqlite3.connect(path, **kwargs)
+        from pathlib import Path
+        from urllib.parse import unquote, urlsplit
+        database = path
+        if kwargs.get('uri'):
+            path = Path(unquote(urlsplit(database).path))
         db = idle.pop(path, None)
         if db is not None:
             if path.exists() and path.stat().st_ino == db.inode:
                 return db
             sqlite3.Connection.close(db)
-        db = sqlite3.connect(path, factory=EventConnection, **kwargs)
+        db = sqlite3.connect(database, factory=EventConnection, **kwargs)
         db.path = path
         db.inode = path.stat().st_ino
         return db

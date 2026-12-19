@@ -104,7 +104,7 @@ STREAM_PROGRESS_TYPES = frozenset({
 DELTA_PROGRESS_TYPES = frozenset({'session.reasoning.delta', 'session.text.delta'})
 
 
-def record_stream_progress(db, instance, event):
+def record_stream_progress(db, instance, event, *, min_interval=0):
     """Retain a content-free receipt for actual streamed generation, even without diagnostics."""
     data = event.get('data') or {}
     kind = event.get('type')
@@ -114,7 +114,15 @@ def record_stream_progress(db, instance, event):
     if kind in DELTA_PROGRESS_TYPES:
         if not isinstance(data.get('delta'), str) or not data['delta']:
             return
+    now = time.time()
+    if min_interval and kind in DELTA_PROGRESS_TYPES:
+        previous = store.get(db, 'native_progress', instance['id']) or {}
+        if (previous.get('session') == instance['session']
+                and previous.get('request') == instance.get('active_request')
+                and 0 <= now - previous.get('at', 0) < min_interval):
+            return
     store.put(db, 'native_progress', instance['id'], {
+        'at': now,
         'session': instance['session'], 'request': instance.get('active_request'),
         'event': event.get('id') or store.digest(event)})
 

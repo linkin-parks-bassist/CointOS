@@ -1174,6 +1174,8 @@ class HealthSidecarTests(unittest.TestCase):
                 'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
                 'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
             )
+            from cointos_scheduler import store
+            store.configure_stream_log(conn, False)
             conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
 
             def tool(event_type, call_id, at, timeout=None):
@@ -1327,6 +1329,9 @@ class HealthSidecarTests(unittest.TestCase):
                 'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
                 'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
             )
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            from cointos_scheduler import store
+            store.configure_stream_log(conn, False)
             conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
             started = time.time() - 100.0
             conn.execute(

@@ -236,7 +236,7 @@ def relocate_native_session(directory, instance):
     """Update only this retained session's cwd while its private server is stopped."""
     database = directory / 'data/opencode/opencode.db'
     if database.exists():
-        with sqlite3.connect(database, timeout=30) as db:
+        with sqlite3.connect(database.absolute().as_uri() + '?mode=rw', uri=True, timeout=30) as db:
             db.execute('UPDATE session_v2 SET directory=? WHERE id=? AND directory<>?',
                        (instance['station']['directory'], instance['session'], instance['station']['directory']))
 
@@ -764,7 +764,12 @@ def apply_native_event(root, ident, session, event):
                     return 'stop'
                 if event_session != (current.get('session') or session):
                     return 'ok'
-                inference_health.record_stream_progress(db, current, event)
+                inference_health.record_stream_progress(db, current, event, min_interval=1)
+                # Avoid even an ignored AUTOINCREMENT insert for hot deltas.
+                if event.get('type') in inference_health.STREAM_PROGRESS_TYPES and db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='suppress_stream_log'"
+                ).fetchone():
+                    return 'ok'
                 if native_error:
                     native_events.failure(db, current, native_error, request=current.get('active_request'),
                                           native_type=event.get('type') if event.get('type') in ('session.error', 'session.execution.failed', 'message.updated', 'session.message.updated') else 'native.error',

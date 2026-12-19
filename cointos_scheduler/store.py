@@ -28,7 +28,7 @@ def initialize(root):
     root = Path(root).expanduser().resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(root, 0o700)
-    with connect(root) as db:
+    with connect(root, create=True) as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id));
         CREATE INDEX IF NOT EXISTS requests_admission ON records(
@@ -56,8 +56,10 @@ def initialize(root):
     return root
 
 
-def connect(root):
-    db = sqlite3.connect(Path(root) / 'state.sqlite3', timeout=30)
+def connect(root, *, create=False):
+    path = (Path(root) / 'state.sqlite3').absolute()
+    mode = 'rwc' if create else 'rw'
+    db = sqlite3.connect(f'{path.as_uri()}?mode={mode}', uri=True, timeout=30)
     db.execute('PRAGMA journal_mode=WAL')
     db.execute('PRAGMA synchronous=FULL')
     # Reclaim oversized WAL allocation when SQLite can reset it. A reader that
@@ -85,12 +87,30 @@ def configure_stream_log(db, enabled):
     """Apply the controller's profile to all writers, including adopted workers."""
     if type(enabled) is not bool:
         raise ValueError('stream_log must be boolean')
-    if enabled:
-        db.execute('DROP TRIGGER IF EXISTS suppress_stream_log')
-    else:
-        db.execute("""CREATE TRIGGER IF NOT EXISTS suppress_stream_log
-            BEFORE INSERT ON events WHEN NEW.kind IN ('output', 'chunk')
-            BEGIN SELECT RAISE(IGNORE); END""")
+    db.execute('DROP TRIGGER IF EXISTS suppress_stream_log')
+    if not enabled:
+        # Adopted workers can rely on the controller to promote these lifecycle
+        # events. Only turn-completed jobs need session.result for collection.
+        db.execute("""CREATE TRIGGER suppress_stream_log BEFORE INSERT ON events
+            WHEN NEW.kind='chunk' OR (NEW.kind='output'
+              AND coalesce(json_extract(NEW.body,'$.output.type'),'') NOT IN (
+                'session.inbox.delivered','session.execution.succeeded','session.idle',
+                'session.status','session.error','session.execution.failed')
+              AND NOT (json_extract(NEW.body,'$.output.type') IS 'session.result'
+                AND EXISTS (SELECT 1 FROM records WHERE kind='instances' AND id=NEW.owner
+                    AND json_extract(body,'$.lifetime')='job'
+                    AND coalesce(json_extract(body,'$.completion'),'turn')!='explicit'))
+              AND json_extract(NEW.body,'$.tool_timing') IS NOT 1)
+            BEGIN
+              INSERT INTO events(owner,kind,body,at)
+              SELECT NEW.owner,'output',json_object('tool_timing',1,'output',json_object(
+                'type',json_extract(NEW.body,'$.output.type'),'data',json_object(
+                'id',json_extract(NEW.body,'$.output.data.id'),'input',json_object(
+                'timeout',json_extract(NEW.body,'$.output.data.input.timeout'))))),NEW.at
+              WHERE NEW.kind='output' AND json_extract(NEW.body,'$.output.type') IN
+                ('session.tool.called','session.tool.success','session.tool.failed');
+              SELECT RAISE(IGNORE);
+            END""")
 
 
 def get(db, kind, key, default=None):

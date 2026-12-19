@@ -548,3 +548,15 @@ class RetentionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_readers_do_not_create_missing_event_store(tmp_path):
+    import sqlite3
+    from cointos import checks
+    for read in (checks._load_db_state, retention._connect_readonly):
+        with mock.patch.object(Path, 'is_file', return_value=True):
+            try:
+                read(tmp_path)
+            except sqlite3.OperationalError:
+                pass
+        assert not (tmp_path / 'events.sqlite3').exists()

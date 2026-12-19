@@ -334,7 +334,7 @@ def sync_credential(source_db, target_db, provider, credential_id=None):
     selected = _selected_row(_credential_rows(src_path, provider, credential_id), credential_id)
     if not selected:
         return False
-    destination = sqlite3.connect(str(dst_path), timeout=5)
+    destination = sqlite3.connect(dst_path.absolute().as_uri() + '?mode=rw', uri=True, timeout=5)
     try:
         destination.execute('BEGIN IMMEDIATE')
         target_rows = _credential_rows_from(destination, provider)
@@ -410,7 +410,7 @@ def reconcile_credential(source_db, worker_db, provider, baseline, credential_id
     if int(worker_row['time_updated']) <= int(baseline.get('time_updated') or 0):
         return {'adopted': False, 'reason': 'worker-not-newer'}
 
-    connection = sqlite3.connect(str(source_path), timeout=5)
+    connection = sqlite3.connect(source_path.absolute().as_uri() + '?mode=rw', uri=True, timeout=5)
     try:
         connection.execute('BEGIN IMMEDIATE')
         current = _selected_row(
