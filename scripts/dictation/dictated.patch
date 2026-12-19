@@ -7,22 +7,23 @@
 
  While a session is active it records the PipeWire default source and streams text into the focused
  window: the in-progress phrase is re-decoded every ~0.3 s and words are typed once two consecutive
-@@ -134,11 +134,13 @@
-         self.transcribe(np.zeros(RATE, dtype=np.float32))
-         print(f"dictated: Parakeet loaded in {time.time() - t:.1f}s ({THREADS} threads)", flush=True)
-
--    def transcribe(self, samples):
-+    def transcribe(self, samples, calibrate=None):
-         with self.lock:
-             s = self.rec.create_stream()
-             s.accept_waveform(RATE, samples)
-             self.rec.decode_stream(s)
-+            if calibrate is not None:
-+                calibrate(samples, s.result)
+@@ -142,12 +142,12 @@
              return s.result.text
 
      @staticmethod
-@@ -168,10 +170,20 @@
+-    def vad(silence=SILENCE):
++    def vad(silence=SILENCE, *, voice=False):
+         c = sherpa_onnx.VadModelConfig()
+         c.silero_vad.model = str(MODELS / "silero_vad.onnx")
+-        c.silero_vad.threshold = 0.5
++        c.silero_vad.threshold = 0.35 if voice else 0.5
+         c.silero_vad.min_silence_duration = silence
+-        c.silero_vad.min_speech_duration = 0.2
++        c.silero_vad.min_speech_duration = 0.064 if voice else 0.2
+         c.silero_vad.max_speech_duration = 25
+         c.silero_vad.window_size = WINDOW
+         c.sample_rate = RATE
+@@ -168,10 +168,20 @@
          return " ".join(t.strip() for t in out if t.strip())
 
 
@@ -44,7 +45,7 @@
          self.engine, self.kb, self.enter, self.source = engine, kb, enter, source
          self.auto_send = auto_send               # press Enter after AUTO_SEND s of silence
          self.phrases = []                        # exact text typed per finished phrase (for "scratch that")
-@@ -180,6 +192,7 @@
+@@ -180,6 +190,7 @@
          self.discard = False                     # set when the user pressed Enter: type nothing more
          self.dropped = []
          self.buf = np.zeros(RATE * 30, dtype=np.float32)
@@ -52,7 +53,7 @@
          self.total = 0
          self.buf_lock = threading.Lock()
          self.q = queue.Queue()            # finished segments (start, end) or None at end
-@@ -191,41 +204,110 @@
+@@ -191,41 +202,119 @@
          self.stop_evt = threading.Event()
          self.done = threading.Event()
          self.t0 = time.time()
@@ -64,9 +65,10 @@
 +        self.proc = proc if proc is not None else recorder(source)
 +        if source.startswith("voice"):
 +            from cointos.voice_indicator import Envelope, meter
-+            from cointos.voice import VoicePause
 +            self.envelope, self.meter = Envelope(), meter
-+            self.pause = VoicePause(RATE, self.envelope)
++            self.vad = engine.vad(.1, voice=True)
++            self.vad_pos = 0
++            self.voice_end = None
 +        else:
 +            self.vad = engine.vad()
          threading.Thread(target=self._capture, daemon=True).start()
@@ -127,12 +129,20 @@
 +        self._append(samples)
 +        rms = float(np.linalg.norm(samples)) / len(samples)**.5
 +        self.meter(self.envelope.step(rms, len(samples) / RATE))
-+        quiet = self.pause.update(len(samples))
-+        if self.speech_start is None and not self.pause.quiet:
-+            self.speech_start = max(0, self.total - len(samples) - LEAD)
-+        if quiet:
-+            self._voice_segment()
-+        elif self.speech_start is not None and self.total - self.speech_start >= 28 * RATE:
++        # Meter brightness follows every packet, but only speech resets a pause.
++        while self.vad_pos + WINDOW <= self.total:
++            self.vad.accept_waveform(self._samples(self.vad_pos, self.vad_pos + WINDOW))
++            self.vad_pos += WINDOW
++            while not self.vad.empty():
++                self.vad.pop()
++            if self.vad.is_speech_detected():
++                if self.speech_start is None:
++                    self.speech_start = max(0, self.vad_pos - WINDOW - LEAD)
++                self.voice_end = self.vad_pos
++            elif self.voice_end is not None and self.vad_pos - self.voice_end >= 2 * RATE:
++                self._voice_segment()
++                self.voice_end = None
++        if self.speech_start is not None and self.total - self.speech_start >= 28 * RATE:
 +            # Bound decoder memory without creating an event boundary.
 +            self._voice_segment(continuing=True)
 +
@@ -175,7 +185,7 @@
                  pending += chunk
                  n = (len(pending) // frame) * frame
                  if not n:
-@@ -244,6 +326,9 @@
+@@ -244,6 +333,9 @@
                              self.speech_start = max(0, self.total - LEAD)
                      self._drain_vad()
          finally:
@@ -185,7 +195,7 @@
              time.sleep(0.15)  # tail of last word
              if self.proc.poll() is None:
                  self.proc.send_signal(signal.SIGINT)
-@@ -254,8 +339,11 @@
+@@ -254,8 +346,11 @@
              if self.proc.returncode not in (0, None, -2, 130) and not self.total:
                  err = self.proc.stderr.read().decode(errors="replace").strip()
                  notify(f"Recording failed: {err[:200] or self.proc.returncode}", urgent=True)
@@ -199,7 +209,7 @@
              self.q.put(None)
 
      # ------------------------------------------------------------------ text
-@@ -271,12 +359,14 @@
+@@ -271,12 +366,14 @@
              self.dropped.extend(words)
              return
          text = " ".join(words)
@@ -216,7 +226,7 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -323,7 +413,9 @@
+@@ -323,7 +420,9 @@
                  except queue.Empty:
                      item = "partial"
                  if item == "partial":
@@ -227,7 +237,7 @@
                              and time.time() - self.last_speech > LATCH_SILENCE:
                          print(f"{time.strftime('%T')} latched session ended by silence"
                                f"{' (send)' if self.enter else ''}", flush=True)
-@@ -339,8 +431,20 @@
+@@ -339,8 +438,20 @@
                          continue
                      if start != cur_start:
                          cur_start, committed, prev = start, [], []
@@ -238,7 +248,7 @@
 +                        if start != self.speech_start:
 +                            continue
 +                        try:
-+                            text = self.engine.transcribe(audio, self.pause.calibrate)
++                            text = self.engine.transcribe(audio)
 +                        except Exception as error:
 +                            print(f"voice: draft skipped ({type(error).__name__})", flush=True)
 +                            continue
@@ -250,7 +260,7 @@
                      if not committed and could_be_command(hyp):
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
-@@ -356,11 +460,25 @@
+@@ -356,11 +467,30 @@
                      continue
                  if item is None:
                      break
@@ -272,6 +282,11 @@
 +                    self.kb.progress(chunk)
 +                    if not (len(item) == 4 and item[3]):
 +                        self.kb.phrase_end()
++                        if not self.stop_evt.is_set():
++                            result = ("awaiting punctuation" if self.kb.pending else
++                                      "delivery deferred" if self.kb.outbox else
++                                      "sent" if chunk else "empty")
++                            print(f"voice: pause finalized ({result})", flush=True)
 +                    continue
                  # Skip what partials already typed; align because the final pass may re-tokenize.
 +                raw_final = clean(self.engine.transcribe(samples)).split()
@@ -279,7 +294,7 @@
                  cut = align_cut(committed, final) if committed else 0
                  action = command_of(raw_final)
                  if not action and ends_with_scratch(raw_final) and not self.discard:
-@@ -386,8 +504,11 @@
+@@ -386,8 +516,11 @@
                       "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
                       "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
@@ -293,7 +308,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,12 +522,22 @@
+@@ -401,12 +534,22 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -317,7 +332,7 @@
          if enter:
              self.enter = True
          self.stop_evt.set()
-@@ -429,6 +560,47 @@
+@@ -429,6 +572,47 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -365,7 +380,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +650,8 @@
+@@ -478,6 +662,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}

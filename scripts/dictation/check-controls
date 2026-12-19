@@ -154,7 +154,8 @@ with patch.object(Voice, 'api', return_value=[{'id':'agent'}]), patch('cointos.v
     output = Voice('agent')
 with patch('subprocess.Popen'), patch('threading.Thread.start'):
     session = Session(engine, output, False, 'voice-toggle')
-engine.vad.assert_not_called()
+engine.vad.assert_called_once_with(.1, voice=True)
+engine.vad.return_value.is_speech_detected.return_value = True
 output.api = Mock()
 for _ in range(31):
     session._voice_audio(np.full(rate, .1, dtype=np.float32))
@@ -185,7 +186,9 @@ for mode in ('voice-hold', 'voice-toggle'):
         output.api.reset_mock()
         engine.transcribe.side_effect = ['An unfinished', 'sentence. Next?', 'remaining fragment']
         for _ in range(3):
+            session.vad.is_speech_detected.return_value = True
             session._voice_audio(np.full(rate, .1, dtype=np.float32))
+            session.vad.is_speech_detected.return_value = False
             for _ in range(25):
                 session._voice_audio(np.zeros(rate // 10, dtype=np.float32))
             assert not session.stop_evt.is_set()
@@ -197,19 +200,48 @@ for mode in ('voice-hold', 'voice-toggle'):
             'An unfinished sentence. Next?', 'remaining fragment']
 print('Both modes keep incomplete sentences across quiet and drain on stop')
 
-from types import SimpleNamespace
-from cointos.voice import VoicePause
-from cointos.voice_indicator import Envelope
-envelope = Envelope()
-pause = VoicePause(1000, envelope)
-audio = np.array([.001] * 500 + [.1] * 500)
-pause.calibrate(audio, SimpleNamespace(tokens=['.', ' word'], timestamps=[.2, .7]))
-assert envelope.amplitude(.01) < pause.threshold < envelope.amplitude(.02)
-envelope.value = envelope.amplitude(.01)
-assert not pause.update(1999)
-envelope.value = envelope.amplitude(.02)
-assert not pause.update(1)
-envelope.value = 0
-assert not pause.update(1999)
-assert pause.update(1)
-print('Timed word calibration and two seconds of quiet passed')
+with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
+    session = Session(engine, output, False, 'voice-toggle')
+    output.api.reset_mock()
+    engine.transcribe.side_effect = ['First sentence.', 'Next sentence.']
+    for index in range(2):
+        session.vad.is_speech_detected.return_value = True
+        session._voice_audio(np.full(512, .1, dtype=np.float32))
+        session.vad.is_speech_detected.return_value = False
+        for frame in range(1, 160):
+            session._voice_audio(np.full(512, .03, dtype=np.float32))
+            assert session.q.qsize() == index + int(frame >= 63)
+    session.q.put(None)
+    session._worker()
+    assert [c.args[1]['payload']['text'] for c in output.api.call_args_list] == [
+        'First sentence.', 'Next sentence.']
+print('Non-speech sound permits one finalization per two-second pause')
+
+# Exercise the installed detector and decoder together without a microphone,
+# a real recipient, or a stop sentinel that could mask a missed pause.
+import subprocess
+import queue
+wav = subprocess.check_output(['espeak-ng', '--stdout', 'The quick brown fox jumps over the lazy dog.'])
+speech = np.frombuffer(subprocess.check_output(
+    ['ffmpeg', '-loglevel', 'error', '-i', '-', '-f', 'f32le', '-ar', str(rate), '-'],
+    input=wav), dtype=np.float32)
+real_engine = module['Engine']()
+with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
+    session = Session(real_engine, output, False, 'voice-toggle')
+delivered = queue.Queue()
+output.api = lambda _, event: delivered.put(event['payload']['text'])
+worker = threading.Thread(target=session._worker, daemon=True)
+worker.start()
+try:
+    for level in (0, .005):
+        audio = np.pad(speech, (rate // 5, 4 * rate))
+        audio += np.random.default_rng(4).normal(0, level, len(audio))
+        for i in range(0, len(audio), 128):
+            session._voice_audio(audio[i:i+128])
+        assert delivered.get(timeout=5).endswith('.')
+        assert not session.stop_evt.is_set()
+finally:
+    session.q.put(None)
+    worker.join(5)
+assert session.done.is_set() and delivered.empty()
+print('Real Silero and Parakeet sent once per pause in silence and noise while toggle stayed on')
