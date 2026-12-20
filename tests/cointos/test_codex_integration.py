@@ -10,6 +10,33 @@ from cointos import external_sessions, interactive_mcp, service, storage as dbs
 
 
 class CodexIntegrationTests(unittest.TestCase):
+    def test_reconnected_thread_survives_late_old_transport_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {'CODEX_THREAD_ID': 'demo'}, clear=True), \
+             mock.patch.object(interactive_mcp, '_events_endpoint', return_value=('http://fixture', 'admin')), \
+             mock.patch.object(interactive_mcp.threading, 'Thread') as relay:
+            root = dbs.initialize(Path(tmp))
+            svc = {'root': root, 'url': 'http://fixture', 'token': 'admin', 'config': {}}
+
+            def request(url, token, path, body, **kwargs):
+                if path == 'external_sessions':
+                    return external_sessions.register(svc, body, lambda s, i: 'token-' + i)
+                self.assertEqual(path, 'external_sessions/codex_demo/disconnect')
+                return external_sessions.disconnect(svc, 'codex_demo', **body)
+
+            with mock.patch.object(interactive_mcp, 'call', side_effect=request):
+                old = interactive_mcp.CodexBindings('fixture', svc['url'], 'admin')
+                new = interactive_mcp.CodexBindings('fixture', svc['url'], 'admin')
+                self.assertEqual(old.bind({'method': 'tools/call'}), 'token-codex_demo')
+                del os.environ['CODEX_THREAD_ID']
+                call = {'method': 'tools/call', 'params': {'_meta': {'threadId': 'demo'}}}
+                self.assertEqual(new.bind(call), 'token-codex_demo')
+                self.assertEqual(relay.call_count, 2)
+                old.close()
+                self.assertEqual([r['id'] for r in external_sessions.list_active(root)], ['codex_demo'])
+                new.close()
+                self.assertEqual(external_sessions.list_active(root), [])
+
     def test_codex_launcher_registers_thread_as_openai_hosted(self):
         with mock.patch.dict(os.environ, {'CODEX_THREAD_ID': 'thread-demo', 'OPENCODE_SESSION_ID': 'ses_other'}, clear=True), \
              mock.patch.object(interactive_mcp, '_events_endpoint', return_value=('http://events', 'admin')), \

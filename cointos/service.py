@@ -4555,7 +4555,7 @@ async def handle(request):
             return web.json_response(external_sessions.register(service, body, tool_token))
         if len(parts) == 3 and parts[0] == 'external_sessions' and parts[2] == 'disconnect' and request.method == 'POST':
             from . import external_sessions
-            return web.json_response(external_sessions.disconnect(service, named(parts[1])))
+            return web.json_response(external_sessions.disconnect(service, named(parts[1]), body.get('registration_id')))
         if len(parts) == 3 and parts[0] == 'external_sessions' and parts[2] == 'inbox' and request.method == 'GET':
             ident = named(parts[1])
             after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))

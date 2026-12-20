@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-17T22:30:58+00:00"
+revised_at: "2026-12-20T21:05:51+00:00"
 ---
 
 Codex uses `python -m cointos.codex_mcp` to launch the shared `interactive_mcp` transport and cointos MCP tool catalog. OpenCode's `opencode_mcp` retains its installer and delegates session transport to the same owner. Codex registration uses `client:codex`, hosted locality, and `provider:openai` by default, taking `CODEX_THREAD_ID` when inherited or generating a process-session ID. OpenCode retains its own session key, provider default, and parent-server adoption. External IDs and temporary scratch-tree orientations carry the actual harness name.
@@ -9,7 +9,8 @@ Both harnesses expose identical external tool schemas, including `ack_event`: `s
 
 Codex's `CodexBindings` uses host-supplied MCP `_meta.threadId`, or inherited `CODEX_THREAD_ID`, to register and route each thread independently. Its request-scoped token prevents a shared MCP process from conflating thread identities. Without a known thread ID it retains explicit inbox access and does not guess a recipient.
 
-![[how/does/codex/event/steering/work.md]]
+On the first tool call after reconnect, the replacement transport binds the supplied thread ID again. Each Codex registration returns a fresh `registration_id`. Both thread and process cleanup echo it so that a late disconnect from a superseded registration leaves the current session and its subscriptions intact. Legacy disconnects without this field remain unconditional. `tests/cointos/test_codex_integration.py` exercises overlapping transports with a simulated host. Live reconnect qualification still requires a fresh Codex session.
 
+![[how/does/codex/event/steering/work.md]]
 
 External sessions use the shared event-resource handler with their stable origin as owner, without creating a persistent identity. `session_info`, registration notices and fresh scratch orientations explain the native filesystem workflow and locate public knowledge. See [[how/do/agents/create/event/streams.md]] for the tool sequence, access controls and disconnect semantics.

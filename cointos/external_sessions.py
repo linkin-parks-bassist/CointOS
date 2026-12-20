@@ -137,6 +137,9 @@ def register(service, body, tool_token_fn):
         'created_at': now,
         'updated_at': now,
     }
+    # A replacement MCP can register the same thread before the old one exits.
+    if client == 'codex':
+        record['registration_id'] = secrets.token_hex(16)
     actor = {
         'id': ident,
         'identity': '__interactive__',
@@ -166,6 +169,7 @@ def register(service, body, tool_token_fn):
 
     return {
         'id': ident,
+        **({'registration_id': record['registration_id']} if client == 'codex' else {}),
         'name': record['name'],
         'slug': slug,
         'token': tool_token_fn(service, ident),
@@ -181,11 +185,11 @@ def register(service, body, tool_token_fn):
     }
 
 
-def disconnect(service, ident):
+def disconnect(service, ident, registration_id=None):
     now = time.time()
     with dbs.transaction(service['root']) as db:
         record = dbs.get(db, 'ephemera', ident)
-        if record is None:
+        if record is None or (registration_id is not None and record.get('registration_id') != registration_id):
             return {'id': ident, 'disconnected': False}
         record['state'] = 'complete'
         record['disconnected_at'] = now

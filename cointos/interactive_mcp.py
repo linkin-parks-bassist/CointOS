@@ -61,6 +61,14 @@ def register_session(profile='cointel', *, client='opencode', session_id=None):
         return None, url, admin_token
 
 
+def _disconnect(url, admin_token, registration):
+    body = {key: registration[key] for key in ('registration_id',) if key in registration}
+    try:
+        call(url, admin_token, f"external_sessions/{registration['id']}/disconnect", body, timeout=3)
+    except Exception:
+        pass
+
+
 class CodexBindings:
     """Bind each host-supplied thread ID independently of an MCP process lifetime."""
     def __init__(self, profile, url, admin_token):
@@ -89,10 +97,7 @@ class CodexBindings:
     def close(self):
         self.stop.set()
         for bound, relay in self.relays.values():
-            try:
-                call(self.url, self.admin_token, f"external_sessions/{bound['id']}/disconnect", {}, timeout=3)
-            except Exception:
-                pass
+            _disconnect(self.url, self.admin_token, bound)
 
 
 def main(client='opencode', argv=None):
@@ -111,10 +116,7 @@ def main(client='opencode', argv=None):
             os.environ['COINTOS_SESSION_FILE'] = str(root / f'active_opencode_{os.getppid()}.json')
 
         def _cleanup():
-            try:
-                call(url, admin_token, f"external_sessions/{reg['id']}/disconnect", {}, timeout=3)
-            except Exception:
-                pass
+            _disconnect(url, admin_token, reg)
 
         atexit.register(_cleanup)
         bindings = CodexBindings(args.profile, url, admin_token) if client == 'codex' else None
