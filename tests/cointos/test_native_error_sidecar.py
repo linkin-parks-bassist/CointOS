@@ -4,20 +4,11 @@ from cointos import health_sidecar as health
 from cointos_scheduler import store
 import pytest
 
-_real_inference_engine_cold_starting = health.inference_engine_cold_starting
-
 
 def sidecar(tmp_path):
  runtime=store.initialize(tmp_path/'runtime')
  with patch.object(health,'_list_diag_scopes',return_value=set()):
   return health.HealthSidecar(state_dir=tmp_path/'health',runtime_db=runtime/'state.sqlite3')
-
-
-@pytest.fixture(autouse=True)
-def no_live_engine_cold_start():
- # Existing tests must not depend on the host's live engine process start times.
- with patch.object(health,'inference_engine_cold_starting',return_value=False):
-  yield
 
 
 def test_native_errors_wake_diagnostics_without_private_payload_and_replay_once(tmp_path):
@@ -304,73 +295,6 @@ def test_retryable_inference_error_under_an_inference_restart_window_is_collater
       patch.object(agent,'_mirror_to_cointos'):
   assert agent.emit('inference.failure','inst','critical',summary,details) is not None
   launch.assert_called_once()
-
-
-def test_retryable_inference_error_during_engine_cold_start_is_held_until_warmup_ends(tmp_path):
- agent=sidecar(tmp_path)
- threshold=health.RETRYABLE_LOOP_ALERT_THRESHOLD
- base={'backend':'local','reason':'inference_error','transient':True,'retrying':True}
- with patch.object(health,'inference_engine_cold_starting',return_value=True), \
-      patch.object(agent,'emit') as emit:
-  for i in range(1,threshold+1):
-   agent.handle_runtime_event({'seq':900+i,'kind':'inference.error','owner':'boot','data':{**base,'failures':i}})
-  emit.assert_not_called()
-  assert agent._state['runtime_cursor']==900+threshold
- # Once the engine answers or the bounded grace expires, the same loop alerts.
- with patch.object(health,'inference_engine_cold_starting',return_value=False), \
-      patch.object(agent,'emit') as emit:
-  agent.handle_runtime_event({'seq':906,'kind':'inference.error','owner':'boot','data':{**base,'failures':6}})
-  emit.assert_called_once()
-  assert emit.call_args.args[1]=='boot'
- # A non-transient error still wakes diagnostics immediately during cold start.
- with patch.object(health,'inference_engine_cold_starting',return_value=True), \
-      patch.object(agent,'emit') as emit:
-  agent.handle_runtime_event({'seq':907,'kind':'inference.error','owner':'bad','data':{
-   'backend':'local','reason':'inference_error','transient':False,'retrying':False,'failures':1}})
-  emit.assert_called_once()
-
-
-def test_inference_engine_cold_starting_checks_recent_processes_and_failing_health(tmp_path):
- proc_root=tmp_path/'proc'; proc_root.mkdir()
- (proc_root/'stat').write_text('cpu 0 0 0 0\nbtime 1000000\n',encoding='utf-8')
- def add_proc(pid, comm, cmdline, start_ticks):
-  pdir=proc_root/str(pid); pdir.mkdir()
-  (pdir/'comm').write_text(comm+'\n',encoding='utf-8')
-  (pdir/'cmdline').write_bytes(cmdline)
-  fields=['S']+['0']*18+[str(start_ticks),'0']
-  (pdir/'stat').write_text(f"{pid} ({comm}) {' '.join(fields)}\n",encoding='utf-8')
- def set_start(pid,comm,start_ticks):
-  (proc_root/str(pid)/'stat').write_text(f"{pid} ({comm}) {' '.join(['S']+['0']*18+[str(start_ticks),'0'])}\n",encoding='utf-8')
- add_proc(10,'python',b'/usr/bin/python\x00-m\x00cointos_scheduler.engine\x00--config\x00x\x00',35000)
- add_proc(11,'flash_serve',b'/usr/local/bin/flash_serve\x00--port\x008730\x00',35200)
- # A shell command mentioning the module is not the supervisor process.
- add_proc(12,'bash',b'/bin/bash\x00-c\x00python -m cointos_scheduler.engine\x00',90000)
- probe=('halogen','http://127.0.0.1:8731/health',('flash_serve',),True)
- now=1000400.0
- with patch.object(health,'resolve_local_inference_probe',return_value=probe), \
-      patch.object(health.os,'sysconf',return_value=100):
-  with patch.object(health,'probe_http',return_value=(False,'reset')) as http:
-   assert _real_inference_engine_cold_starting(now=now,proc_root=proc_root) is True
-   http.assert_called_once()
-  with patch.object(health,'probe_http',return_value=(True,'ok')):
-   assert _real_inference_engine_cold_starting(now=now,proc_root=proc_root) is False
-  with patch.object(health,'probe_http',return_value=(False,'reset')):
-   # Beyond the bounded grace the same processes are not a fresh cold start.
-   assert _real_inference_engine_cold_starting(now=now+200.0,proc_root=proc_root) is False
- # An old supervisor or old engine process is never treated as a cold start.
- set_start(10,'python',5000)
- with patch.object(health,'resolve_local_inference_probe',return_value=probe), \
-      patch.object(health.os,'sysconf',return_value=100), \
-      patch.object(health,'probe_http') as http:
-  assert _real_inference_engine_cold_starting(now=now,proc_root=proc_root) is False
-  http.assert_not_called()
- set_start(10,'python',35000)
- set_start(11,'flash_serve',5000)
- with patch.object(health,'resolve_local_inference_probe',return_value=probe), \
-      patch.object(health.os,'sysconf',return_value=100), \
-      patch.object(health,'probe_http') as http:
-  assert _real_inference_engine_cold_starting(now=now,proc_root=proc_root) is False
-  http.assert_not_called()
 
 
 def test_all_runtime_error_kinds_and_lifecycle_mirror_reach_diagnostics(tmp_path):
