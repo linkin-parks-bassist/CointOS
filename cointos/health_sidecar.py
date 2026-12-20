@@ -197,6 +197,11 @@ CRITICAL_CRASH_FLOOR_SECONDS = 30.0
 RUNTIME_FAILURE_SUPPRESS_SECONDS = 60.0
 NON_RETRYABLE_ERROR_THRESHOLD = 1
 RETRYABLE_LOOP_ALERT_THRESHOLD = 5
+# Halogen needs about a minute to pin weights and bind its HTTP listener after a
+# cold start (for example on host boot); workers calling inference during that
+# window record retryable transport errors and resume by themselves. Bound the
+# startup collateral so a genuinely stuck retry loop still alerts promptly.
+INFERENCE_COLD_START_GRACE_SECONDS = 180.0
 
 # Mirror of cointos_scheduler.lifecycle_push.LIFECYCLE_KINDS. Kept local so the
 # sidecar stays deployable without importing the scheduler package.
@@ -1098,6 +1103,67 @@ def find_process_started_at(
         if started_at is not None and (newest is None or started_at > newest):
             newest = started_at
     return newest
+
+
+def find_engine_supervisor_started_at(
+    *,
+    proc_root: Path = Path("/proc"),
+) -> float | None:
+    """Return newest start timestamp for a `cointos_scheduler.engine` supervisor."""
+    clock = _read_proc_btime_and_clk_tck(proc_root)
+    if clock is None:
+        return None
+    btime, clk_tck = clock
+    newest: float | None = None
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw_cmd = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        argv = [part.decode("utf-8", errors="replace") for part in raw_cmd.split(b"\0") if part]
+        if not any(part == "cointos_scheduler.engine" for part in argv[:4]):
+            continue
+        started_at = _read_proc_start_time(entry, btime, clk_tck)
+        if started_at is not None and (newest is None or started_at > newest):
+            newest = started_at
+    return newest
+
+
+def inference_engine_cold_starting(
+    *,
+    now: float | None = None,
+    grace_seconds: float = INFERENCE_COLD_START_GRACE_SECONDS,
+    timeout: float = 3.0,
+    scheduler_config: Path | None = None,
+    cointos_config: Path | None = None,
+    proc_root: Path = Path("/proc"),
+) -> bool:
+    """True only while a freshly started local inference engine is still loading.
+
+    Both the supervisor and its engine process must have started within the
+    bounded grace window, and the health endpoint must still be failing. Once
+    the engine answers, or the grace expires, retryable failures alert as usual.
+    """
+    now = time.time() if now is None else now
+    supervisor = find_engine_supervisor_started_at(proc_root=proc_root)
+    if supervisor is None or not (0 <= now - supervisor <= grace_seconds):
+        return False
+    _, health_url, inf_procs, _ = resolve_local_inference_probe(
+        scheduler_config=scheduler_config,
+        cointos_config=cointos_config,
+        fallback_url=DEFAULT_HALOGEN_URL,
+    )
+    engine = find_process_started_at(inf_procs, proc_root=proc_root)
+    if engine is None or not (0 <= now - engine <= grace_seconds):
+        return False
+    healthy, _ = probe_http(health_url, timeout=timeout)
+    return not healthy
 
 
 def find_scheduler_started_at(
@@ -3566,6 +3632,15 @@ class HealthSidecar:
                         count = max(counts.get(key, 0) + 1, reported_count)
                     counts[key] = count
                 if count < RETRYABLE_LOOP_ALERT_THRESHOLD:
+                    with self._lock:
+                        self._state["runtime_cursor"] = seq
+                        self._save_state()
+                    return
+                if kind == "inference.error" and inference_engine_cold_starting(
+                    scheduler_config=self.scheduler_config,
+                    cointos_config=self.cointos_config,
+                ):
+                    LOG.info("Holding retryable inference.error alert for %s during local engine cold start.", owner)
                     with self._lock:
                         self._state["runtime_cursor"] = seq
                         self._save_state()
