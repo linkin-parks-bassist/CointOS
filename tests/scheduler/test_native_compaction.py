@@ -15,11 +15,19 @@ pytestmark = pytest.mark.slow
 
 class NativeCompaction(unittest.IsolatedAsyncioTestCase):
     async def test_size_rejection_compacts_and_retains_selected_context(self):
+        await self.run_rejection(compaction=True)
+
+    async def test_native_batch_rejection_without_compaction_exhausts_once(self):
+        await self.run_rejection(compaction=False)
+
+    async def run_rejection(self, compaction):
         if not (Path.home()/'.opencode/bin/opencode').is_file():self.skipTest('native runner unavailable')
         with tempfile.TemporaryDirectory(prefix='generated-compaction-') as temporary:
             root=Path(temporary);work=root/'work';work.mkdir();calls=[]
             async def upstream(request):
                 body=await request.json();calls.append(body)
+                if not compaction:
+                    return web.json_response({'error':{'message':'native control: qwen4_serve: native batch tokens or context'}},status=400)
                 if len(calls)==1:
                     return web.json_response({'error':{'code':'context_length_exceeded','message':'Maximum context length exceeded'}},status=400)
                 summary='## Objective\n- Generated summary: prior work retained.\n\n## Requirements\n- Generated persona and retained event.\n\n## Decisions\n- (none)\n\n## Work State\n### Completed\n- Generated prior task.\n### Active\n- Generated current task.\n### Blocked\n- (none)\n\n## Next Move\n1. Answer the generated current task.\n\n## Relevant Files\n- (none)\n\n## Important Context\n- Generated retained event.'
@@ -32,7 +40,7 @@ class NativeCompaction(unittest.IsolatedAsyncioTestCase):
             app['service']['url']=url;store.atomic_json(root/'state/controller.json',{'url':url,'config':app['service']['config']})
             try:
                 seed={'format':'openai-text.v1','messages':[{'role':'user','content':'Generated prior task.','at':1},{'role':'assistant','content':'Generated prior answer.','at':2}]}
-                instance=service.create(app['service'],{'id':'fixture','backend':'fixture','history':seed,'station':{'directory':str(work),'tools':[]}})
+                instance=service.create(app['service'],{'id':'fixture','backend':'fixture','history':seed,'compaction':compaction,'station':{'directory':str(work),'tools':[]}})
                 for _ in range(300):
                     with contextlib.closing(store.connect(root/'state')) as db:instance=store.require(db,'instances','fixture')
                     if instance.get('history_imported'):break
@@ -44,6 +52,16 @@ class NativeCompaction(unittest.IsolatedAsyncioTestCase):
                     with contextlib.closing(store.connect(root/'state')) as db:result=store.require(db,'requests','generated')
                     if result['state'] in ('complete','exhausted','interrupted'):break
                     await asyncio.sleep(.03)
+                if not compaction:
+                    self.assertEqual(result['state'],'exhausted')
+                    self.assertEqual(len(calls),1)
+                    with contextlib.closing(store.connect(root/'state')) as db:
+                        self.assertEqual(store.require(db,'instances','fixture')['state'],'exhausted')
+                        kinds=[event['kind'] for event in store.events(db,'fixture')]
+                    self.assertNotIn('request.interrupted',kinds)
+                    for kind in ('context.exhausted','instance.exhausted','request.exhausted'):
+                        self.assertEqual(kinds.count(kind),1)
+                    return
                 self.assertEqual(result['state'],'complete',json.dumps(result)+' call count='+str(len(calls)))
                 self.assertGreaterEqual(len(calls),3)
                 self.assertIn('Generated retained event.',json.dumps(calls[1]['messages']))

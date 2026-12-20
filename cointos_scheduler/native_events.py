@@ -1,5 +1,6 @@
 """Promote native failures to content-free durable lifecycle and recovery facts."""
 import contextlib
+import time
 from . import store, model, inference_health, client, cache_snapshots
 
 
@@ -90,6 +91,10 @@ def failure(db, instance, error, *, request=None, native_type='native.error', me
                 store.emit(db, instance['id'], 'credential.renewal_needed', {'id': request, 'backend': instance['backend']})
             return True
     key = store.digest([instance['id'], instance.get('session'), request, message, reason, serialized])
+    # A recoverable gateway rejection must not consume the terminal receipt
+    # when native recovery later reports the very same error.
+    if not terminal and reason == 'context_limit':
+        key = store.digest(['gateway.context_rejected', key])
     if store.get(db, 'native_failures', key):return False
     store.put(db, 'native_failures', key, {'instance': instance['id'], 'reason': reason})
     details = {'id': request, 'backend': instance['backend'], 'reason': reason,
@@ -110,18 +115,30 @@ def failure(db, instance, error, *, request=None, native_type='native.error', me
             pending.pop('retry_at', None)
             store.put(db, 'requests', pending['id'], pending)
     if terminal and reason == 'context_limit' and instance.get('driver') != 'external' and instance.get('state') not in ('paused', 'stopped', 'deleted', 'complete'):
-        current = store.require(db, 'instances', instance['id'])
-        if not current.get('exhausted'):
-            current.update(state='exhausted', exhausted=True)
-            current.pop('active_request', None)
-            store.put(db, 'instances', current['id'], current)
-            for pending in store.instance_requests(db, current['id'], states=('running', 'queued', 'interrupted', 'failed')):
-                pending['state'] = 'exhausted'
-                store.put(db, 'requests', pending['id'], pending)
-                store.emit(db, current['id'], 'request.exhausted', {'id': pending['id']})
-            store.emit(db, current['id'], 'context.exhausted', {'request': request, 'reason': reason, 'session': current.get('session')})
-            store.emit(db, current['id'], 'instance.exhausted', {'id': current['id']})
+        exhaust(db, instance['id'], request)
     return True
+
+
+def exhaust(db, ident, request, *, transcript_available=None):
+    """Commit terminal native exhaustion once across observation and wait recovery."""
+    current = store.require(db, 'instances', ident)
+    if current.get('exhausted') or current['state'] == 'complete':
+        return
+    current['exhausted'] = True
+    if current['state'] not in ('paused', 'stopped', 'deleted'):
+        current['state'] = 'exhausted'
+    current.pop('active_request', None)
+    store.put(db, 'instances', ident, current)
+    for pending in store.instance_requests(db, ident, states=('running', 'queued', 'interrupted', 'failed')):
+        pending.update(state='exhausted', completed_at=time.time())
+        pending.pop('retry_at', None)
+        store.put(db, 'requests', pending['id'], pending)
+        store.emit(db, ident, 'request.exhausted', {'id': pending['id']})
+    details = {'request': request, 'reason': 'context_limit', 'session': current.get('session')}
+    if transcript_available is not None:
+        details['transcript_available'] = transcript_available
+    store.emit(db, ident, 'context.exhausted', details)
+    store.emit(db, ident, 'instance.exhausted', {'id': ident})
 
 
 def drain(service, after, limit=256):

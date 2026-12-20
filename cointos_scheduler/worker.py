@@ -537,13 +537,9 @@ def unusable_first_response(messages, request):
     return True
 
 
-def is_terminal_context_exhausted(assistant):
-    if not assistant or not isinstance(assistant, dict):
-        return False
-    error = assistant.get('error')
-    if not error:
-        return False
-    return model.is_context_error(error)
+def is_terminal_context_exhausted(turn):
+    # Native failures can be recorded on idle rather than on an assistant.
+    return model.is_context_error(native_turn_error(turn))
 
 
 def reconcile_native_request(messages, request):
@@ -563,19 +559,17 @@ def reconcile_native_request(messages, request):
                           if messages[i].get('type') == 'user'), None)
         if next_user is not None:
             segment = messages[idx + 1:next_user]
+            if is_terminal_context_exhausted(segment):
+                return 'exhausted', segment
             seg_assistants = [item for item in segment if item.get('type') == 'assistant']
             if seg_assistants:
                 last_seg = seg_assistants[-1]
-                if is_terminal_context_exhausted(last_seg):
-                    return 'exhausted', segment
                 if not (last_seg.get('finish') in INCOMPLETE_FINISH_REASONS or bool(last_seg.get('error'))):
                     return 'complete', segment
         sub = messages[idx:]
         last_user = max(i for i, item in enumerate(sub) if item.get('type') == 'user')
         tail = sub[last_user + 1:]
-        assistants = [item for item in tail if item.get('type') == 'assistant']
-        last_assistant = assistants[-1] if assistants else None
-        if is_terminal_context_exhausted(last_assistant):
+        if is_terminal_context_exhausted(tail):
             return 'exhausted', tail
         if interrupted(sub):
             return 'interrupted', tail
@@ -586,9 +580,7 @@ def reconcile_native_request(messages, request):
         users = [i for i, item in enumerate(messages) if item.get('type') == 'user']
         if users:
             tail = messages[users[-1] + 1:]
-            assistants = [item for item in tail if item.get('type') == 'assistant']
-            last_assistant = assistants[-1] if assistants else None
-            if is_terminal_context_exhausted(last_assistant):
+            if is_terminal_context_exhausted(tail):
                 return 'exhausted', tail
             if interrupted(messages):
                 return 'interrupted', tail
@@ -1420,11 +1412,9 @@ def work(root, ident):
                                 last_user = max((i for i, item in enumerate(final) if item.get('type') == 'user'), default=-1)
                                 output({'type': 'session.result', 'session': instance['session'], 'messages': final[last_user + 1:]})
 
-                                assistants = [item for item in final[last_user + 1:] if item.get('type') == 'assistant']
-                                last_assistant = assistants[-1] if assistants else None
                                 scoped, _ = reconcile_native_request(final, request)
                                 injected_outcomes = {key: reconcile_native_request(final, {'id': key})[0] for key in active_injected}
-                                if scoped == 'exhausted' or 'exhausted' in injected_outcomes.values() or is_terminal_context_exhausted(last_assistant):
+                                if scoped == 'exhausted' or 'exhausted' in injected_outcomes.values() or is_terminal_context_exhausted(final[last_user + 1:]):
                                     state = 'exhausted'
                                 elif scoped == 'missing' and request.get('native_inbox') == 'enqueued':
                                     state = 'interrupted'
@@ -1468,35 +1458,7 @@ def work(root, ident):
                     if state == 'exhausted':
                         transcript = persist_transcript(root, ident, server_url, password, instance['session']) if privacy.diagnostics(instance) else {'native_session': instance['session']}
                         with store.transaction(root) as db:
-                            if store.require(db, 'instances', ident)['state'] == 'complete':
-                                return
-                            current = store.require(db, 'requests', request['id'])
-                            current.update(state='exhausted', completed_at=time.time())
-                            current.pop('retry_at', None)
-                            store.put(db, 'requests', request['id'], current)
-
-                            inst = store.require(db, 'instances', ident)
-                            inst['exhausted'] = True
-                            if inst['state'] not in ('paused', 'stopped', 'deleted'):
-                                inst['state'] = 'exhausted'
-                            inst.pop('active_request', None)
-                            store.put(db, 'instances', ident, inst)
-
-                            store.emit(db, ident, 'context.exhausted', {
-                                'session': instance['session'],
-                                'request': request['id'],
-                                'transcript_available': transcript is not None,
-                            })
-                            store.emit(db, ident, 'request.exhausted', {'id': request['id']})
-                            store.emit(db, ident, 'instance.exhausted', {'id': ident})
-
-                            for inj_id in active_injected:
-                                inj_req = store.get(db, 'requests', inj_id)
-                                if inj_req and inj_req['state'] != 'cancelled':
-                                    inj_req.update(state='exhausted', completed_at=time.time())
-                                    inj_req.pop('retry_at', None)
-                                    store.put(db, 'requests', inj_id, inj_req)
-                                    store.emit(db, ident, 'request.exhausted', {'id': inj_id})
+                            native_events.exhaust(db, ident, request['id'], transcript_available=transcript is not None)
                         return
                     elif state == 'interrupted':
                         with store.transaction(root) as db:

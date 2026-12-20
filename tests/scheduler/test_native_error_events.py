@@ -57,6 +57,38 @@ def test_leased_refusal_observation_leaves_retry_to_worker(tmp_path, state):
   assert [e['kind'] for e in store.events(db,'coin')]==['credential.renewal_needed']
 
 
+def test_terminal_refusal_after_identical_gateway_rejection_exhausts_once(tmp_path):
+ root,inst=setup(tmp_path,state='running',active_request='input')
+ error={'code':'context_length_exceeded'}
+ with store.transaction(root) as db:
+  store.put(db,'requests','input',{'id':'input','instance':'coin','state':'running'})
+  assert native_events.failure(db,inst,error,request='input',terminal=False,native_type='gateway.context_rejected')
+  assert store.require(db,'instances','coin')['state']=='running'
+  assert native_events.failure(db,inst,error,request='input')
+  assert not native_events.failure(db,inst,error,request='input')
+  native_events.exhaust(db,'coin','input',transcript_available=True)
+  assert store.require(db,'instances','coin')['state']=='exhausted'
+  assert store.require(db,'requests','input')['state']=='exhausted'
+  for kind in ('context.exhausted','instance.exhausted','request.exhausted'):
+   assert sum(e['kind']==kind for e in store.events(db,'coin'))==1
+
+
+@pytest.mark.parametrize('with_id',[True,False])
+def test_native_batch_refusal_in_idle_history_exhausts_instead_of_resuming(with_id):
+ request={'id':'input','recovery':True,'text':'work'}
+ user={'type':'user','text':'work'}
+ if with_id:user['id']=worker.request_message_id(request['id'])
+ error={'message':'native control: qwen4_serve: native batch tokens or context'}
+ messages=[user,{'type':'idle','error':error},{'type':'idle'}]
+ assert worker.reconcile_native_request(messages,request)[0]=='exhausted'
+ messages.insert(1,{'type':'assistant','finish':'stop'})
+ assert worker.reconcile_native_request(messages,request)[0]=='exhausted'
+ if with_id:
+  assert worker.reconcile_native_request(messages+[{'type':'user','id':'later'}],request)[0]=='exhausted'
+ messages.append({'type':'assistant','finish':'stop','text':'recovered'})
+ assert worker.reconcile_native_request(messages,request)[0]=='complete'
+
+
 def test_idle_error_survives_following_success_receipt_but_not_new_assistant():
  error={'type':'provider.auth','message':'Authentication refused: fixture'}
  messages=[{'type':'user'},{'type':'assistant','finish':'stop'},
