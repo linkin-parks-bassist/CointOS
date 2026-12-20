@@ -108,8 +108,16 @@ def renew_rejected(backend, ident, previous_access, config, executable):
     return access(backend, ident, config, executable)['access'] != previous_access
 
 
-def seed(path, row, *, ready=True):
-    """Replace even a newer local copy before native code can redeem its grant."""
+def seed(path, row):
+    """Replace even a newer local copy before native code can redeem its grant.
+
+    The worker row keeps the canonical access token and its real expiry. The
+    context hook refreshes this row from the parent before every provider
+    request, but native code can resolve credentials while location services
+    reload the plugin (for example when draining a session after a location
+    switch). An already-expired placeholder row would make that stock fallback
+    redeem or reject the placeholder as if the login had been revoked.
+    """
     if not path.exists():
         return
     with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True)) as db, db:
@@ -120,11 +128,7 @@ def seed(path, row, *, ready=True):
         if any(old['id'] != row['id'] for old in others):
             raise discovery.CredentialAccountMismatch('Worker holds another OpenAI login')
         value = json.loads(row['value'])
-        # Native resolves through the parent at every use. A commit can race
-        # delivery of the notification, so a worker row is never a cache hit.
         value['refresh'] = PLACEHOLDER
-        if ready:
-            value['expires'] = 1
         fields = {**row, 'value': json.dumps(value)}
         columns = discovery._CREDENTIAL_COLUMNS
         db.execute('INSERT INTO credential (' + ','.join(columns) + ') VALUES (' +
@@ -147,6 +151,8 @@ def listener(directory, backend, ident, config, executable):
             try:
                 if self.path == '/ready':
                     with self.server.seed_lock:
+                        value = access(backend, ident, config, executable)
+                        self.server.last_issued = value['access']
                         row = account(backend)
                         if not row or row['id'] != ident:
                             raise ValueError('Selected OpenAI credential changed')
@@ -157,7 +163,6 @@ def listener(directory, backend, ident, config, executable):
                     return
                 value = access(backend, ident, config, executable)
                 self.server.last_issued = value['access']
-                value['expires'] = 1
             except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
                 self.send_error(503, 'OpenAI login could not issue an access token')
                 return
@@ -207,7 +212,7 @@ async def propagate(backend, ident, worker_db, process, server):
                 row = account(backend)
                 if row and row['id'] == ident and row['value'] != last_value:
                     with server.seed_lock:
-                        seed(worker_db, row, ready=server.ready)
+                        seed(worker_db, row)
                     last_value = row['value']
             except (OSError, sqlite3.Error, ValueError, discovery.CredentialAccountMismatch):
                 last_value = None

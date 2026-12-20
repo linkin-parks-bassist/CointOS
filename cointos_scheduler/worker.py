@@ -428,7 +428,7 @@ def launch(directory, instance, config, url, credential):
                 subprocess.run([executable, '--standalone', 'models'], cwd=tmp, env=clean_env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45, check=True)
         row = {**row, 'value': json.dumps(bootstrap)}
-        openai_lease.seed(db_path, row, ready=False)
+        openai_lease.seed(db_path, row)
         env.update(COINTOS_OPENAI_LEASE_ID=row['id'],
                    COINTOS_OPENAI_LEASE_DIR='/state' if station.get('sandbox') else str(directory))
     base_command = [executable, 'serve', '--hostname', '127.0.0.1', '--port', '0']

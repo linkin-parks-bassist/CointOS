@@ -32,9 +32,10 @@ def test_worker_receives_only_access_and_cannot_publish_it_back(tmp_path):
     openai_lease.seed(worker_db, openai_lease.account(backend))
     seeded = json.loads(discovery._credential_rows(worker_db, 'openai')[0]['value'])
     assert seeded['refresh'] == openai_lease.PLACEHOLDER
-    assert seeded['access'] == value['access'] and seeded['expires'] == 1
+    assert seeded['access'] == value['access'] and seeded['expires'] == value['expires']
     issued = openai_lease.access(backend, baseline['id'], config, '')
     assert issued['access'] == value['access']
+    assert issued['expires'] == value['expires']
     assert issued['refresh'] == openai_lease.PLACEHOLDER
     set_value(worker_db, issued)
     assert discovery.reconcile_credential(canonical, worker_db, 'openai', baseline)['reason'] == 'access-only'
@@ -154,7 +155,8 @@ def test_canonical_commit_updates_idle_worker_without_a_request(tmp_path):
     async def verify():
         _, canonical, worker_db, config = setup(tmp_path)
         backend = config['backends']['openai/fixture']
-        set_value(canonical, credential())
+        expiry = int(time.time() * 1000 + 3_600_000)
+        set_value(canonical, credential(expires=expiry))
         with openai_lease.listener(tmp_path, backend, 'c1', config, '') as server, \
                 subprocess.Popen(['sleep', '30']) as process:
             server.ready = True
@@ -162,20 +164,22 @@ def test_canonical_commit_updates_idle_worker_without_a_request(tmp_path):
             dirty = watcher.subscribe()
             subscription = asyncio.create_task(openai_lease.propagate(backend, 'c1', worker_db, process, server))
 
-            async def observe(expected):
+            async def observe(expected, expected_expiry):
                 async with asyncio.timeout(5):
                     while True:
                         dirty.clear()
                         value = discovery._credential_rows(worker_db, 'openai')[0]['value']
                         if expected in value:
-                            assert json.loads(value)['refresh'] == openai_lease.PLACEHOLDER
+                            saved = json.loads(value)
+                            assert saved['refresh'] == openai_lease.PLACEHOLDER
+                            assert saved['expires'] == expected_expiry
                             return
                         await dirty.wait()
 
             try:
-                await observe('old-access')
-                set_value(canonical, credential('rotated-access'))
-                await observe('rotated-access')
+                await observe('old-access', expiry)
+                set_value(canonical, credential('rotated-access', expiry + 1000))
+                await observe('rotated-access', expiry + 1000)
                 assert server.last_issued is None  # Neither worker request nor socket lookup.
             finally:
                 process.terminate()
@@ -184,17 +188,21 @@ def test_canonical_commit_updates_idle_worker_without_a_request(tmp_path):
     asyncio.run(verify())
 
 
-def test_bootstrap_seed_preserves_usable_access_until_plugin_ready(tmp_path):
+def test_seed_preserves_usable_access_without_exposing_refresh(tmp_path):
     _, canonical, worker_db, config = setup(tmp_path)
     value = credential('bootstrap-access', time.time() * 1000 + 3_600_000)
     set_value(canonical, value)
-    row = openai_lease.account(config['backends']['openai/fixture'])
-    openai_lease.seed(worker_db, row, ready=False)
+    backend = config['backends']['openai/fixture']
+    openai_lease.seed(worker_db, openai_lease.account(backend))
     saved = json.loads(discovery._credential_rows(worker_db, 'openai')[0]['value'])
-    assert saved['expires'] == value['expires']
+    assert saved['access'] == value['access'] and saved['expires'] == value['expires']
     assert saved['refresh'] == openai_lease.PLACEHOLDER
-    openai_lease.seed(worker_db, row)
-    assert json.loads(discovery._credential_rows(worker_db, 'openai')[0]['value'])['expires'] == 1
+    rotated = credential('rotated-access', value['expires'] + 1000)
+    set_value(canonical, rotated)
+    openai_lease.seed(worker_db, openai_lease.account(backend))
+    saved = json.loads(discovery._credential_rows(worker_db, 'openai')[0]['value'])
+    assert saved['access'] == rotated['access'] and saved['expires'] == rotated['expires']
+    assert saved['refresh'] == openai_lease.PLACEHOLDER
 
 
 @pytest.mark.slow
@@ -243,8 +251,8 @@ export default {id:'fixture-after-access-hook',async setup(ctx) {
   await ctx.session.hook('context', async()=>{
   const connection=await ctx.integration.connection.active('openai');
   const value=await ctx.integration.connection.resolve(connection);
-  if(value.access!=='bootstrap-access' || value.expires!==1 || value.refresh!=='cointos-managed-access-only')
-    throw Error('Access hook did not resolve through parent');
+  if(value.access!=='bootstrap-access' || value.expires<=Date.now() || value.refresh!=='cointos-managed-access-only')
+    throw Error('Access hook did not receive usable parent-managed access');
   writeFileSync(%s,'ok');
   throw Error('Generated fixture finished before inference');
   });
@@ -271,3 +279,142 @@ export default {id:'fixture-after-access-hook',async setup(ctx) {
         assert json.loads(openai_lease.account(config['backends']['openai/fixture'])['value'])['refresh'] == 'single-use-grant'
     finally:
         processes.stop(process.pid, process=process)
+
+
+@pytest.mark.slow
+def test_real_native_location_switch_keeps_usable_worker_access(tmp_path):
+    """A mid-session location switch must not send the placeholder through stock refresh."""
+    import base64
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import urllib.request
+    from cointos_scheduler import store, worker, processes
+
+    native = Path.home() / '.opencode/bin/opencode'
+    if not native.is_file():
+        pytest.skip('stock OpenCode unavailable')
+    root, canonical, worker_db, config = setup(tmp_path)
+    worker_db.unlink()  # Exercise first launch and stock schema initialization.
+    expiry = int(time.time() * 1000 + 3_600_000)
+    set_value(canonical, credential('location-access', expiry))
+    directory = worker_db.parents[2]
+    target = tmp_path / 'target'
+    target.mkdir()
+    requests = []
+
+    class Provider(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests.append(body)
+            if len(requests) > 1:
+                items = [{'id': 'msg_fixture', 'type': 'message', 'status': 'completed',
+                          'role': 'assistant', 'content': [
+                              {'type': 'output_text', 'text': 'Fixture complete.', 'annotations': []}]}]
+            else:
+                code = ('return await tools.opencode.session.move({directory: %s})'
+                        % json.dumps(str(target)))
+                items = [{'id': 'fc_fixture', 'type': 'function_call', 'status': 'completed',
+                          'call_id': 'call_fixture', 'name': 'execute',
+                          'arguments': json.dumps({'code': code})}]
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Connection', 'close')
+            events = []
+
+            def event(payload):
+                events.append(b'data: ' + json.dumps(payload).encode() + b'\n\n')
+
+            base = {'id': 'resp_fixture', 'object': 'response', 'created_at': int(time.time()),
+                    'status': 'in_progress', 'model': 'gpt-6.1-sol', 'output': [],
+                    'parallel_tool_calls': True, 'tool_choice': 'auto', 'tools': [], 'usage': None}
+            event({'type': 'response.created', 'response': base})
+            for index, item in enumerate(items):
+                if item['type'] == 'message':
+                    event({'type': 'response.output_item.added', 'output_index': index,
+                           'item': {**item, 'content': [], 'status': 'in_progress'}})
+                    part = {'type': 'output_text', 'text': '', 'annotations': []}
+                    text = item['content'][0]['text']
+                    event({'type': 'response.content_part.added', 'item_id': item['id'],
+                           'output_index': index, 'content_index': 0, 'part': part})
+                    event({'type': 'response.output_text.delta', 'item_id': item['id'],
+                           'output_index': index, 'content_index': 0, 'delta': text})
+                    event({'type': 'response.output_text.done', 'item_id': item['id'],
+                           'output_index': index, 'content_index': 0, 'text': text})
+                    event({'type': 'response.content_part.done', 'item_id': item['id'],
+                           'output_index': index, 'content_index': 0,
+                           'part': {**part, 'text': text}})
+                    event({'type': 'response.output_item.done', 'output_index': index, 'item': item})
+                else:
+                    event({'type': 'response.output_item.added', 'output_index': index,
+                           'item': {**item, 'arguments': '', 'status': 'in_progress'}})
+                    arguments = item['arguments']
+                    event({'type': 'response.function_call_arguments.delta', 'item_id': item['id'],
+                           'output_index': index, 'delta': arguments})
+                    event({'type': 'response.function_call_arguments.done', 'item_id': item['id'],
+                           'output_index': index, 'arguments': arguments})
+                    event({'type': 'response.output_item.done', 'output_index': index, 'item': item})
+            completed = {**base, 'status': 'completed', 'output': items,
+                         'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2,
+                                   'input_tokens_details': {'cached_tokens': 0},
+                                   'output_tokens_details': {'reasoning_tokens': 0}}}
+            event({'type': 'response.completed', 'response': completed})
+            events.append(b'data: [DONE]\n\n')
+            raw = b''.join(events)
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+    threading.Thread(target=provider.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+    backend = config['backends']['openai/fixture']
+    backend.update(model='gpt-6.1-sol', provider_config={
+        'settings': {'baseURL': f'http://127.0.0.1:{provider.server_port}', 'retry': 0}})
+    config['opencode_binary'] = str(native)
+    with store.connect(root) as db:
+        instance = store.require(db, 'instances', 'child')
+    instance.pop('session', None)
+    instance['station']['tools'] = ['*']
+    worker.prepare_native_context(directory, {'context': {
+        'version': 1, 'instructions': 'Location switch fixture.'}}, backend)
+    process, url, _ = worker.launch(directory, instance, config, 'http://127.0.0.1:1', 'fixture')
+    password = (directory / 'password').read_text()
+    try:
+        session = worker.native(url, password, 'session', {
+            'title': 'Location switch fixture',
+            'location': {'directory': instance['station']['directory']},
+            'agent': 'build'})['data']['id']
+        worker.native(url, password, f'session/{session}/prompt', {
+            'text': 'Move location, then finish.', 'resume': True})
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            messages = worker.native(url, password, f'experimental/session/{session}/export',
+                                     timeout=5)['data']['messages']
+            switched = any(m.get('type') == 'location-switched' and
+                           m.get('location', {}).get('directory') == str(target) for m in messages)
+            complete = any(m.get('type') == 'assistant' and m.get('finish') == 'stop' and
+                           any(part.get('type') == 'text' and part.get('text') == 'Fixture complete.'
+                               for part in m.get('content', [])) for m in messages)
+            if switched and complete and any(m.get('type') == 'idle' for m in messages):
+                break
+            time.sleep(.1)
+        else:
+            pytest.fail('location switch did not complete: ' + json.dumps(messages))
+        assert not [m for m in messages if m.get('error')], messages
+        assert len(requests) >= 2
+        saved = json.loads(discovery._credential_rows(worker_db, 'openai')[0]['value'])
+        assert saved['refresh'] == openai_lease.PLACEHOLDER
+        assert saved['access'] == 'location-access' and saved['expires'] == expiry
+        assert process.lease_server.ready
+        assert process.lease_server.last_issued == 'location-access'
+        logs = '\n'.join(p.read_text(errors='replace')
+                         for p in (directory / 'data/opencode/log').glob('*.log'))
+        assert 'Failed to drain Session' not in logs
+    finally:
+        processes.stop(process.pid, process=process)
+        provider.shutdown()
+        provider.server_close()

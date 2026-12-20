@@ -114,8 +114,9 @@ export default {
     }
     let orientation;
     await ctx.session.hook('context', async event => {
-      // Registrations are applied after plugin activation completes. Only a
-      // session hook can acknowledge that the replacement refresh is live.
+      // Registrations are applied after plugin activation completes. Refresh
+      // the worker row from canonical access before each provider request, and
+      // acknowledge that the replacement refresh is live.
       if (process.env.COINTOS_OPENAI_LEASE_DIR) await leaseRequest('/ready');
       const path = process.env.COINTOS_NATIVE_CONTEXT;
       orientation ??= startupOrientations();
