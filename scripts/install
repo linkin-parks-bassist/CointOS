@@ -131,15 +131,21 @@ def maintenance(profile, action, targets=(), seconds=300, reason=''):
         try:
             status = subprocess.run([cli, 'maintenance', 'status', '--profile', profile],
                                     capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f'Warning: could not check restart maintenance: {exc}', file=sys.stderr)
+            return False
+        if status.returncode:
+            print(f'Warning: could not check restart maintenance: {status.stderr.strip()}', file=sys.stderr)
             return False
         if status.stdout.strip() != 'null':
+            print('Reusing existing maintenance window; verify target coverage and expiry.', file=sys.stderr)
             return False
         args += ['--seconds', str(seconds), '--reason', reason]
     try:
         run(*args, capture_output=True)
         return True
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f'Warning: could not {action} restart maintenance: {exc}', file=sys.stderr)
         return False
 
 

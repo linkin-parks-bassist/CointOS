@@ -119,16 +119,16 @@ def wait(url):
 
 
 SETTLE_SECONDS = 10
-SERVICE_URLS = {'cointos-inference.service': 'http://127.0.0.1:8731'}
-SERVICE_TARGETS = {'cointos-inference.service': 'inference'}
 
 
 def _restart_targets(units):
     """Maintenance targets covering the profile-aware units being restarted."""
-    names = dict(SERVICE_TARGETS)
-    names['cointos-scheduler@' + PROFILE + '.service'] = 'scheduler'
-    names['cointos@' + PROFILE + '.service'] = 'cointos'
-    return sorted({names[unit] for unit in units if unit in names})
+    targets = {target for target in ('scheduler', 'cointos', 'inference')
+               if _service_units(PROFILE, [target])[0] in units}
+    # Both the trial and templated controller are PartOf their scheduler.
+    if 'scheduler' in targets:
+        targets.add('cointos')
+    return sorted(targets)
 
 
 def await_restart(units):
@@ -138,14 +138,12 @@ def await_restart(units):
     maintenance window must outlive the engine's cold start, not merely the
     ``systemctl restart`` call.
     """
-    urls = dict(SERVICE_URLS)
-    urls['cointos-scheduler@' + PROFILE + '.service'] = RURL
-    urls['cointos@' + PROFILE + '.service'] = EURL
-    for unit in units:
-        url = urls.get(unit)
-        if url:
+    targets = _restart_targets(units)
+    for target, url in [('inference', 'http://127.0.0.1:8731'),
+                        ('scheduler', RURL), ('cointos', EURL)]:
+        if target in targets:
             wait(url)
-    if any(unit in urls for unit in units):
+    if targets:
         time.sleep(SETTLE_SECONDS)
 
 

@@ -88,6 +88,16 @@ class MessengerAndCliTests(unittest.TestCase):
             ]), ['cointos', 'inference', 'scheduler'])
             self.assertEqual(trial._restart_targets(['cointos-messenger.service']), [])
 
+    def test_scheduler_restart_covers_part_of_controller_in_both_profiles(self):
+        for profile, unit in [('trial', 'cointos-scheduler-trial.service'),
+                              ('demo', 'cointos-scheduler@demo.service')]:
+            with self.subTest(profile=profile), patch.object(trial, 'PROFILE', profile), \
+                 patch.object(trial, 'wait') as wait, patch.object(trial.time, 'sleep') as sleep:
+                self.assertEqual(trial._restart_targets([unit]), ['cointos', 'scheduler'])
+                trial.await_restart([unit])
+                self.assertEqual(wait.call_args_list, [call(trial.RURL), call(trial.EURL)])
+                sleep.assert_called_once_with(trial.SETTLE_SECONDS)
+
     def test_cli_restart_waits_for_health_then_settle(self):
         with patch.object(trial, 'PROFILE', 'cointel'), \
              patch.object(trial, 'RURL', 'http://runtime-fixture'), \
