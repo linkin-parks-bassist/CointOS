@@ -54,6 +54,23 @@ class WeightLockPlanning(unittest.TestCase):
         weight_lock.add_locked(locked, [(path, 20, 30), (path, 45, 60)])
         self.assertEqual(locked[path], [(10, 40), (45, 60)])
 
+    def test_find_engine_process_picks_largest_rss_and_engine_alive_tracks_pid(self):
+        import tempfile
+        weight_lock = load_weight_lock()
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            for pid, comm, rss in ((10, 'flash_serve', 100), (11, 'flash_serve', 300), (12, 'other', 900)):
+                entry = proc / str(pid)
+                entry.mkdir()
+                (entry / 'comm').write_text(comm + '\n')
+                (entry / 'status').write_text(f'Name:\t{comm}\nVmRSS:\t{rss} kB\n')
+            self.assertEqual(weight_lock.find_engine_process('flash_serve', proc), (11, 300))
+            self.assertTrue(weight_lock.engine_alive(11, 'flash_serve', proc))
+            self.assertFalse(weight_lock.engine_alive(12, 'flash_serve', proc))
+            self.assertFalse(weight_lock.engine_alive(99, 'flash_serve', proc))
+            (proc / '11' / 'comm').unlink()
+            self.assertFalse(weight_lock.engine_alive(11, 'flash_serve', proc))
+
     def test_collect_spans_default_halogen_shape(self):
         weight_lock = load_weight_lock()
         weight_lock.SPARSE = False

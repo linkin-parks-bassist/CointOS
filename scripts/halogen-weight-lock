@@ -47,10 +47,10 @@ REFRESH_SECONDS = float(os.environ.get("WEIGHT_LOCK_REFRESH_SECONDS", "0"))
 MIN_TOPUP_BYTES = int(float(os.environ.get("WEIGHT_LOCK_MIN_TOPUP_MIB", "16")) * 1024 ** 2)
 
 
-def find_engine_rss_kb(comm: str) -> int | None:
-    """Return the largest VmRSS (KiB) among processes with this comm."""
+def find_engine_process(comm: str, proc_root: Path = Path("/proc")) -> tuple[int, int] | None:
+    """Return (pid, VmRSS KiB) for the largest process with this comm."""
     best = None
-    for entry in Path("/proc").iterdir():
+    for entry in proc_root.iterdir():
         if not entry.name.isdigit():
             continue
         try:
@@ -60,21 +60,42 @@ def find_engine_rss_kb(comm: str) -> int | None:
             for line in (entry / "status").read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("VmRSS:"):
                     rss = int(line.split()[1])
-                    best = rss if best is None else max(best, rss)
+                    candidate = (rss, int(entry.name))
+                    if best is None or candidate > best:
+                        best = candidate
                     break
         except (OSError, ValueError):
             continue
-    return best
+    return None if best is None else (best[1], best[0])
 
 
-def wait_for_loaded_engine() -> None:
+def find_engine_rss_kb(comm: str) -> int | None:
+    """Return the largest VmRSS (KiB) among processes with this comm."""
+    found = find_engine_process(comm)
+    return None if found is None else found[1]
+
+
+def engine_alive(pid: int, comm: str, proc_root: Path = Path("/proc")) -> bool:
+    """Return whether pid still exists and is the expected engine process."""
+    try:
+        name = (proc_root / str(pid) / "comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return False
+    return name == comm
+
+
+def wait_for_loaded_engine() -> int:
     last_rss = None
     while True:
-        rss = find_engine_rss_kb(ENGINE_COMM)
-        if rss is not None and rss >= READY_RSS_GIB * 1024 * 1024:
-            if last_rss is not None and abs(rss - last_rss) <= 64 * 1024:
-                return
-            last_rss = rss
+        found = find_engine_process(ENGINE_COMM)
+        if found is not None:
+            pid, rss = found
+            if rss >= READY_RSS_GIB * 1024 * 1024:
+                if last_rss is not None and abs(rss - last_rss) <= 64 * 1024:
+                    return pid
+                last_rss = rss
+            else:
+                last_rss = None
         else:
             last_rss = None
         time.sleep(1)
@@ -352,7 +373,7 @@ def main() -> int:
           f"memlock_limit={limit / 1024**3:.2f} GiB max_gib={MAX_LOCK_BYTES / 1024**3:.1f} "
           f"refresh={REFRESH_SECONDS:.0f}s", flush=True)
     while True:
-        wait_for_loaded_engine()
+        engine_pid = wait_for_loaded_engine()
         children: list[int] = []
         locked: dict[Path, list[tuple[int, int]]] = {}
         locked_bytes = 0
@@ -375,6 +396,8 @@ def main() -> int:
                 time.sleep(1)
                 if any(os.waitpid(pid, os.WNOHANG) != (0, 0) for pid in children):
                     raise RuntimeError("a lock worker exited")
+                if not engine_alive(engine_pid, ENGINE_COMM):
+                    raise RuntimeError(f"{ENGINE_COMM} {engine_pid} exited; releasing weights")
                 if next_refresh is None or time.monotonic() < next_refresh:
                     continue
                 next_refresh = time.monotonic() + REFRESH_SECONDS
