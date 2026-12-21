@@ -213,6 +213,56 @@ def native_prefill_progress(scheduler_url, token, owner, *, timeout=2.0, fetcher
     return position
 
 
+def declared_tool_running(db, owner, *, since=None, until=None):
+    """Return True while `owner` has an open tool call inside its declared timeout.
+
+    The native harness emits `session.tool.called` with the caller's
+    `input.timeout` in milliseconds and `session.tool.success`/`failed` when
+    that call ends. A long bounded call is active work, not a silent wedge,
+    until its declared timeout expires. Calls without a declared timeout or
+    already past it remain alertable and abortable.
+    """
+    if not isinstance(owner, str) or not owner:
+        return False
+    query = (
+        "SELECT at, json_extract(body, '$.output.type'), "
+        "json_extract(body, '$.output.data.id'), "
+        "json_extract(body, '$.output.data.input.timeout') "
+        "FROM events WHERE owner=? AND kind='output' "
+        "AND json_extract(body, '$.output.type') IN "
+        "('session.tool.called','session.tool.success','session.tool.failed') "
+    )
+    params = [owner]
+    if since is not None:
+        query += "AND +at>=? "
+        params.append(float(since))
+    if until is not None:
+        query += "AND +at<=? "
+        params.append(float(until))
+    query += "ORDER BY seq DESC LIMIT 4000"
+    try:
+        rows = db.execute(query, params).fetchall()
+    except Exception:
+        return False
+    pending = {}
+    for at, event_type, call_id, timeout in reversed(rows):
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or not isinstance(call_id, str):
+            continue
+        if event_type == 'session.tool.called':
+            seconds = (
+                float(timeout) / 1000.0
+                if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
+                else None
+            )
+            pending[call_id] = (float(at), seconds)
+        elif event_type in ('session.tool.success', 'session.tool.failed'):
+            pending.pop(call_id, None)
+    if not pending:
+        return False
+    now = time.time() if until is None else float(until)
+    return any(seconds is not None and (now - started) < seconds for started, seconds in pending.values())
+
+
 class ProgressWatchdog:
     """Track silent native waits: report once at seconds, and abort once at abort_seconds."""
     def __init__(self, seconds=300, *, abort_seconds=None, now=None):
@@ -221,6 +271,12 @@ class ProgressWatchdog:
         self.changed_at = time.monotonic() if now is None else now
         self.signature = None
         self.progress = None
+        self.reported = False
+        self.aborted = False
+
+    def hold(self, *, now=None):
+        """Record bounded activity (such as a declared tool call) without inventing generation."""
+        self.changed_at = time.monotonic() if now is None else now
         self.reported = False
         self.aborted = False
 

@@ -1,4 +1,5 @@
 import contextlib
+import json
 import tempfile
 from unittest.mock import patch
 from pathlib import Path
@@ -164,6 +165,49 @@ def test_item_level_reasoning_advances_receipt_without_storing_encrypted_content
             health.record_stream_progress(db, instance, {
                 'id': 'item-missing-session', 'type': 'session.reasoning.ended', 'data': {}})
             assert health.stream_progress(db, instance, request) == 'item-1'
+
+
+def test_declared_tool_call_holds_watchdog_until_its_own_timeout():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = store.initialize(tmp)
+        with store.transaction(root) as db:
+            def tool(event_type, call_id, at, timeout=None):
+                data = {'id': call_id}
+                if timeout is not None:
+                    data['input'] = {'timeout': timeout}
+                db.execute(
+                    "INSERT INTO events(owner,kind,body,at) VALUES(?,?,?,?)",
+                    ('job', 'output', json.dumps({'output': {'type': event_type, 'data': data}}), at),
+                )
+            tool('session.tool.called', 'bounded', 1000.0, timeout=2400000)
+            # Active inside the declared 40-minute bound, including past the
+            # old 900 s scan window.
+            assert health.declared_tool_running(db, 'job', since=900.0, until=1600.0)
+            assert health.declared_tool_running(db, 'job', until=2800.0)
+            # Past its declared timeout it must not mask a wedge or abort.
+            assert not health.declared_tool_running(db, 'job', until=3401.0)
+        with store.transaction(root) as db:
+            db.execute("DELETE FROM events WHERE owner='job'")
+            tool('session.tool.called', 'unbounded', 1000.0)
+            assert not health.declared_tool_running(db, 'job', until=1200.0)
+            tool('session.tool.success', 'unbounded', 1100.0)
+            assert not health.declared_tool_running(db, 'job', until=1200.0)
+            tool('session.tool.called', 'done', 1000.0, timeout=2400000)
+            tool('session.tool.failed', 'done', 1100.0)
+            assert not health.declared_tool_running(db, 'job', until=1200.0)
+
+    # A held watchdog reports and aborts 300/600 s after the bounded tool ends.
+    watchdog = health.ProgressWatchdog(seconds=300, abort_seconds=600, now=0)
+    assert not watchdog.observe('still running tool', now=0)
+    assert watchdog.observe('still running tool', now=300)
+    for at in range(315, 1500, 15):
+        watchdog.hold(now=at)
+        assert not watchdog.observe('still running tool', now=at)
+        assert not watchdog.should_abort(now=at)
+    assert not watchdog.observe('still running tool', now=1699)
+    assert watchdog.observe('still running tool', now=1800)
+    assert not watchdog.should_abort(now=2084)
+    assert watchdog.should_abort(now=2085)
 
 
 def test_watchdog_should_abort_fires_once_at_hard_limit_and_resets_on_progress():

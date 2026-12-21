@@ -1243,7 +1243,7 @@ def _open_tool_call(
     conn: sqlite3.Connection,
     instance: str,
     *,
-    since: float,
+    since: float | None = None,
     until: float | None = None,
 ) -> tuple[float, float | None] | None:
     """Return `(started_at, timeout_seconds)` for a tool call still running for `instance`.
@@ -1260,6 +1260,8 @@ def _open_tool_call(
     A slow probe captures `now` and then scans for many seconds; without the
     upper bound it can read calls that started and finished after `now`,
     conclude the still-open benchmark call had returned, and flag live work.
+    Omit `since` to scan the most recent 4000 tool events regardless of age,
+    so a declared timeout longer than the default scan window is still seen.
     """
     pending: dict[str, tuple[float, float | None]] = {}
     # Unary + on +at keeps SQLite on events_owner_kind_seq(owner, kind, seq)
@@ -1268,9 +1270,14 @@ def _open_tool_call(
         "SELECT at, json_extract(body, '$.output.type'), "
         "json_extract(body, '$.output.data.id'), "
         "json_extract(body, '$.output.data.input.timeout') "
-        "FROM events WHERE owner=? AND kind='output' AND +at>=? "
+        "FROM events WHERE owner=? AND kind='output' "
+        "AND json_extract(body, '$.output.type') IN "
+        "('session.tool.called','session.tool.success','session.tool.failed') "
     )
-    params: list[object] = [instance, since]
+    params: list[object] = [instance]
+    if since is not None:
+        query += "AND +at>=? "
+        params.append(since)
     if until is not None:
         query += "AND +at<=? "
         params.append(until)
@@ -1692,11 +1699,7 @@ def check_hanging_requests(
         # A tool call that is still running is worker activity, not a silent
         # request. Honour only the timeout the caller declared, within a bounded
         # scan window, so a wedged tool still alerts.
-        open_call = _open_tool_call(
-            conn, instance,
-            since=ts_now - max_age_seconds - 600.0,
-            until=ts_now,
-        )
+        open_call = _open_tool_call(conn, instance, until=ts_now)
         if open_call is not None:
             call_at, call_timeout = open_call
             if call_timeout is not None and (ts_now - call_at) < call_timeout:
@@ -3486,7 +3489,7 @@ class HealthSidecar:
         try:
             conn = sqlite3.connect(f"file:{self.runtime_db}?mode=ro", uri=True, timeout=5)
             try:
-                call = _open_tool_call(conn, owner, since=now - 900.0, until=now)
+                call = _open_tool_call(conn, owner, until=now)
             finally:
                 conn.close()
         except Exception:

@@ -1457,6 +1457,41 @@ class HealthSidecarTests(unittest.TestCase):
         with patch.object(health_sidecar.urllib.request, 'urlopen', side_effect=OSError('down')):
             self.assertFalse(helper('http://127.0.0.1:4212', 'tok', 'inst_queued'))
 
+    def test_inference_stalled_suppressed_for_declared_tool_longer_than_scan_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            from cointos_scheduler import store
+            store.configure_stream_log(conn, False)
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            event_at = time.time()
+            started_at = event_at - 2000.0
+            conn.execute(
+                'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                ('inst_tool', 'output',
+                 json.dumps({'output': {'type': 'session.tool.called', 'data': {
+                     'id': 'call_long', 'input': {'command': 'long bounded work', 'timeout': 2400000}}}}),
+                 started_at),
+            )
+            conn.commit()
+            conn.close()
+
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True, runtime_db=rt_db)
+            emitted = []
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))), \
+                 patch.object(health_sidecar, 'engine_busy_for_another_owner', return_value=False):
+                sidecar.handle_runtime_event({
+                    'seq': 1, 'at': event_at, 'kind': 'inference.stalled', 'owner': 'inst_tool',
+                    'data': {'id': 'job', 'backend': 'opencode-go/x',
+                             'reason': 'no_native_progress', 'seconds': 300},
+                })
+            self.assertEqual(emitted, [])
+
     def test_inference_stalled_without_declared_tool_timeout_remains_alertable(self):
         with tempfile.TemporaryDirectory() as tmp:
             rt_db = Path(tmp) / 'state.sqlite3'

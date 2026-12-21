@@ -1305,6 +1305,14 @@ def work(root, ident):
                             abort_seconds = config.get("inference_stall_abort_seconds", max(float(stall_seconds) * 2, 600))
                             max_stall_recoveries = int(config.get("inference_stall_max_recoveries", 2))
                             watchdog = inference_health.ProgressWatchdog(stall_seconds, abort_seconds=abort_seconds)
+                            tool_since = next((
+                                float(value) for value in (
+                                    request.get('created_at'), request.get('admitted_at'),
+                                    instance.get('created_at'))
+                                if isinstance(value, (int, float)) and not isinstance(value, bool)
+                            ), None)
+                            if tool_since is not None:
+                                tool_since -= 5.0
                             stalled_abort = False
                             stall_terminal = False
                             try:
@@ -1321,6 +1329,8 @@ def work(root, ident):
                                             with contextlib.closing(store.connect(root)) as db:
                                                 live = store.require(db, 'instances', ident)
                                                 streamed = inference_health.stream_progress(db, live, request)
+                                                declared_tool = inference_health.declared_tool_running(
+                                                    db, ident, since=tool_since, until=time.time())
                                             waiting = live.get('awaiting_event') or live['state'] == 'paused'
                                             try:
                                                 sched_token = (root / 'token').read_text().strip()
@@ -1332,7 +1342,15 @@ def work(root, ident):
                                                 signature = store.digest(progress)
                                             except Exception:
                                                 signature = watchdog.signature
-                                            if watchdog.observe(signature, progress=(streamed, prefilled), waiting=waiting):
+                                            reported = watchdog.observe(signature, progress=(streamed, prefilled), waiting=waiting)
+                                            if declared_tool:
+                                                # A tool call inside its caller-declared timeout is
+                                                # bounded active work, not a silent wedge. Keep the
+                                                # silence clock from firing or aborting until it ends
+                                                # or exceeds that declared bound.
+                                                watchdog.hold()
+                                                reported = False
+                                            if reported:
                                                 try:
                                                     sched_token = (root / 'token').read_text().strip()
                                                 except OSError:
@@ -1352,6 +1370,8 @@ def work(root, ident):
                                                 if queued_local:
                                                     # Legitimate local GPU queue wait: never abort or kill healthy work.
                                                     watchdog.changed_at = time.monotonic()
+                                                elif declared_tool:
+                                                    watchdog.hold()
                                                 elif watchdog.should_abort(waiting=waiting):
                                                     with store.transaction(root) as db:
                                                         store.emit(db, ident, 'inference.stall_abort', {
