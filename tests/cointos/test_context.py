@@ -136,6 +136,10 @@ class Windows(unittest.TestCase):
         receipt={'id':'evt_rc','seq':2,'at':0,'stream':'telegram.a.receipts','type':'telegram.message.delivered','publisher':'a',
             'payload':{'method':'sendMessage','text':'my reply','receipt':{'ok':True,'result':{'message_id':143}}}}
         self.assertIn('Telegram delivery of sendMessage (telegram message_id 143): my reply',context.brief(receipt,Path('/r.json')))
+        retried={'id':'evt_rc3','seq':5,'at':0,'stream':'telegram.a.receipts','type':'telegram.message.delivered','publisher':'a',
+            'payload':{'method':'sendMessage','text':'my reply','attempts':3,'receipt':{'ok':True,'result':{'message_id':145}}}}
+        self.assertIn('Telegram delivery of sendMessage (telegram message_id 145): my reply [attempt 3; earlier attempts may have been delivered too]',
+                      context.brief(retried, Path('/r3.json')))
         long_receipt={'id':'evt_rc2','seq':4,'at':0,'stream':'telegram.a.receipts','type':'telegram.message.delivered','publisher':'a',
             'payload':{'method':'sendMessage','text':'One two three four five six seven eight nine ten','receipt':{'ok':True,'result':{'message_id':144}}}}
         long_brief = context.brief(long_receipt, Path('/r2.json'))

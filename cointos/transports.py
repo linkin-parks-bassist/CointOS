@@ -2,7 +2,10 @@
 import asyncio
 import contextlib
 import importlib
+import time
 from . import storage as dbs
+
+MAX_ATTEMPT_ERRORS = 10
 
 
 async def deliver(service, row, subscription, event, publish):
@@ -29,6 +32,7 @@ async def deliver(service, row, subscription, event, publish):
         fingerprint = dbs.digest(operation)
         with dbs.transaction(service['root']) as db:
             old = dbs.get(db, 'effects', key)
+            attempt_errors = []
             if old:
                 old_fingerprint = old.get('fingerprint', dbs.digest(old['operation']))
                 if old_fingerprint != fingerprint or old['operation'] != operation:
@@ -37,6 +41,7 @@ async def deliver(service, row, subscription, event, publish):
                     continue
                 attempts = int(old.get('attempts', 0 if old['state'] == 'pending' else 1)) + 1
                 last_error = old.get('error') or (old.get('receipt') or {}).get('error')
+                attempt_errors = list(old.get('attempt_errors') or [])
             else:
                 attempts = 1
                 last_error = None
@@ -46,6 +51,7 @@ async def deliver(service, row, subscription, event, publish):
                 'operation': operation,
                 'state': 'sending',
                 'attempts': attempts,
+                'attempt_errors': attempt_errors,
                 'error': last_error,
             })
             db.execute('UPDATE deliveries SET status=? WHERE id=?', ('sending', row['id']))
@@ -59,8 +65,12 @@ async def deliver(service, row, subscription, event, publish):
             result = {'ok': False, 'error': 'outbound transport returned invalid response'}
         state = 'accepted' if result.get('ok') else 'uncertain'
         error = None if state == 'accepted' else result.get('error', 'outbound request refused')
+        if state != 'accepted':
+            attempt_errors = (attempt_errors + [
+                {'attempt': attempts, 'at': time.time(), 'error': error},
+            ])[-MAX_ATTEMPT_ERRORS:]
         with dbs.transaction(service['root']) as db:
-            dbs.put(db, 'effects', key, {
+            effect = {
                 'id': key,
                 'fingerprint': fingerprint,
                 'operation': operation,
@@ -68,11 +78,17 @@ async def deliver(service, row, subscription, event, publish):
                 'attempts': attempts,
                 'error': error,
                 'receipt': result,
-            })
+            }
+            if attempt_errors:
+                effect['attempt_errors'] = attempt_errors
+            dbs.put(db, 'effects', key, effect)
             if state == 'accepted' and sink.get('receipt_stream'):
-                publish(db, sink['receipt_stream'], sink.get('receipt_type', 'delivery.accepted'),
-                    {'sender': event['publisher'], 'source_event': event['id'], 'operation': operation,
-                     'receipt': result, 'text': operation.get('parameters', {}).get('text', '')},
+                receipt_payload = {'sender': event['publisher'], 'source_event': event['id'], 'operation': operation,
+                                   'attempts': attempts, 'receipt': result,
+                                   'text': operation.get('parameters', {}).get('text', '')}
+                if attempt_errors:
+                    receipt_payload['attempt_errors'] = attempt_errors
+                publish(db, sink['receipt_stream'], sink.get('receipt_type', 'delivery.accepted'), receipt_payload,
                     'sink:' + sink['id'], 'receipt:' + key, event['id'])
             if state != 'accepted':
                 db.execute('UPDATE deliveries SET status=?,error=? WHERE id=?', (state, error, row['id']))

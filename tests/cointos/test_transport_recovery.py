@@ -289,11 +289,53 @@ class TransportRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 replayed_receipt = svc.publish_tx(
                     db, 'receipts', 'delivery.accepted',
                     {'sender': first['publisher'], 'source_event': first['id'], 'operation': op,
-                     'receipt': receipt_result, 'text': 'idempotent'},
+                     'attempts': 1, 'receipt': receipt_result, 'text': 'idempotent'},
                     'sink:out', 'receipt:' + key, first['id'],
                 )
                 self.assertEqual(replayed_receipt, existing_receipt)
                 self.assertEqual(len(dbs.events(db, stream='receipts')), 1)
+
+    async def test_receipt_and_effect_expose_retry_attempts_for_duplicate_detection(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = dbs.initialize(temporary)
+            event, delivery = _setup_root(root, receipt_stream='receipts')
+            adapter = GeneratedAdapter(outcomes=[
+                {'ok': False, 'error': 'Telegram transport failed; acceptance is unknown. Inspect before repeating an effect.'},
+                {'ok': True, 'result': {'message_id': 1695}},
+            ])
+            sub = {'id': 'sub-out', 'sink': 'out'}
+            key = dbs.digest([delivery['id'], 0])
+
+            with patch.object(transports.importlib, 'import_module', return_value=adapter):
+                await transports.deliver({'root': root}, delivery, sub, event, svc.publish_tx)
+                await transports.deliver({'root': root}, delivery, sub, event, svc.publish_tx)
+
+            with dbs.connect(root) as db:
+                effect = dbs.get(db, 'effects', key)
+                receipts = dbs.events(db, stream='receipts')
+            self.assertEqual(effect['attempts'], 2)
+            self.assertIsNone(effect['error'])
+            self.assertEqual([item['error'] for item in effect['attempt_errors']],
+                             ['Telegram transport failed; acceptance is unknown. Inspect before repeating an effect.'])
+            self.assertEqual(len(receipts), 1)
+            payload = receipts[0]['payload']
+            self.assertEqual(payload['attempts'], 2)
+            self.assertEqual(payload['attempt_errors'], effect['attempt_errors'])
+            self.assertEqual(payload['receipt']['result']['message_id'], 1695)
+
+    async def test_first_try_receipt_reports_single_attempt_without_error_history(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = dbs.initialize(temporary)
+            event, delivery = _setup_root(root, receipt_stream='receipts')
+            adapter = GeneratedAdapter(outcomes=[{'ok': True, 'result': {'message_id': 42}}])
+            with patch.object(transports.importlib, 'import_module', return_value=adapter):
+                await transports.deliver({'root': root}, delivery, {'id': 'sub-out', 'sink': 'out'},
+                                         event, svc.publish_tx)
+            with dbs.connect(root) as db:
+                receipts = dbs.events(db, stream='receipts')
+            self.assertEqual(len(receipts), 1)
+            self.assertEqual(receipts[0]['payload']['attempts'], 1)
+            self.assertNotIn('attempt_errors', receipts[0]['payload'])
 
 
 if __name__ == '__main__':

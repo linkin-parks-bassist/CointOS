@@ -361,6 +361,9 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
             preview = (' '.join(words[:6]) + '...') if len(words) > 6 else ' '.join(words)
         description = ('Telegram delivery of ' + str(payload.get('method', 'message')) + telegram_id(result)
             + ': ' + preview)
+        attempts = payload.get('attempts')
+        if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 1:
+            description += f' [attempt {attempts}; earlier attempts may have been delivered too]'
     elif event.get('type') == 'context.refreshed' and isinstance(payload, dict) and isinstance(payload.get('handoff'), str):
         description = 'Context refreshed. Resume from this handoff: ' + payload['handoff']
     elif isinstance(payload, dict) and isinstance(payload.get('text'), str):
