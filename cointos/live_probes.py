@@ -115,6 +115,11 @@ def probe_db_invariants(db_path: Path, *, max_pending_age_seconds: float = 120.0
         ))
 
         # 3. No stuck pending/admitting deliveries for active (non-held) persistent identities.
+        # Pending deliveries intentionally retained by an explicit hold (stopped/paused
+        # job, inactive identity, paused scheduled job) come from the health sidecar's
+        # single hold-reason list rather than counting as stuck.
+        from .health_sidecar import INTENTIONALLY_HELD_DELIVERY_ERRORS
+        held_errors = set(INTENTIONALLY_HELD_DELIVERY_ERRORS)
         active_ids = {iid for iid, rec in identities.items() if rec.get('state') == 'active'}
         now = time.time()
         stuck: list[tuple[str, str, str | None]] = []
@@ -122,6 +127,8 @@ def probe_db_invariants(db_path: Path, *, max_pending_age_seconds: float = 120.0
             "SELECT id, event, target, status, error FROM deliveries WHERE status IN ('pending', 'admitting')"
         ):
             if target not in active_ids:
+                continue
+            if status == 'pending' and error in held_errors:
                 continue
             ev_row = conn.execute("SELECT at FROM events WHERE id=?", (eid,)).fetchone()
             age = (now - float(ev_row[0])) if ev_row and ev_row[0] is not None else max_pending_age_seconds + 1.0

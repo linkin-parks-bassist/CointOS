@@ -69,6 +69,19 @@ class LiveProbesTests(unittest.TestCase):
                 "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
                 ('d_held', 'evt_held', 'paused_id', 'messages.paused_id', 'pending', None, 'identity is inactive; delivery retained'),
             )
+            # Retained delivery for a stopped ephemeral job addressed through an active identity is also intentional.
+            dbs.put(db, 'subscriptions', 'job.lifecycle.stopped', {
+                'id': 'job.lifecycle.stopped', 'stream': 'agent.lifecycle', 'target': 'alpha',
+                'execution': 'event_stopped_job', 'enabled': True,
+            })
+            db.execute(
+                "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+                ('evt_job_held', 'agent.lifecycle', 'job.stopped', '{}', 'sys', now - 3600, None, 'op-job-held', 'fp-job-held'),
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('d_job_held', 'evt_job_held', 'alpha', 'job.lifecycle.stopped', 'pending', None, 'job is explicitly stopped; delivery retained'),
+            )
 
         inf = _StubHTTP({'/v1/models': (200, {'object': 'list', 'data': [{'id': 'generated-model'}]})})
         self.addCleanup(inf.close)
