@@ -1359,6 +1359,47 @@ class HealthSidecarTests(unittest.TestCase):
             self.assertEqual(len(emitted), 1)
             self.assertEqual(emitted[0][0][0], 'inference.failure')
 
+    def test_late_buffered_stall_stays_suppressed_after_declared_tool_returns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_db = Path(tmp) / 'state.sqlite3'
+            conn = sqlite3.connect(rt_db)
+            conn.execute(
+                'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'owner TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL)'
+            )
+            conn.execute('CREATE TABLE records(kind TEXT, id TEXT, body TEXT NOT NULL)')
+            from cointos_scheduler import store
+            store.configure_stream_log(conn, False)
+            conn.execute('CREATE INDEX events_owner ON events(owner, seq)')
+            event_at = time.time() - 30.0
+            started_at = event_at - 313.2
+            def tool(event_type, call_id, at, timeout=None):
+                data = {'id': call_id}
+                if timeout is not None:
+                    data['input'] = {'timeout': timeout}
+                conn.execute(
+                    'INSERT INTO events(owner, kind, body, at) VALUES (?, ?, ?, ?)',
+                    ('inst_tool', 'output',
+                     json.dumps({'output': {'type': event_type, 'data': data}}), at),
+                )
+            tool('session.tool.called', 'call_gradle', started_at, timeout=1500000)
+            # The tool returned before the reconnecting sidecar processed the
+            # buffered stall event; the event instant still had it running.
+            tool('session.tool.success', 'call_gradle', event_at + 19.1)
+            conn.commit()
+            conn.close()
+
+            sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True, runtime_db=rt_db)
+            emitted = []
+            with patch.object(sidecar, 'emit', side_effect=lambda *a, **k: emitted.append((a, k))), \
+                 patch.object(health_sidecar, 'engine_busy_for_another_owner', return_value=False):
+                sidecar.handle_runtime_event({
+                    'seq': 1, 'at': event_at, 'kind': 'inference.stalled', 'owner': 'inst_tool',
+                    'data': {'id': 'job', 'backend': 'openai/gpt-6.3-astra',
+                             'reason': 'no_native_progress', 'seconds': 300},
+                })
+            self.assertEqual(emitted, [])
+
     def test_inference_stalled_queued_behind_active_local_turn_stays_silent(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = health_sidecar.HealthSidecar(state_dir=Path(tmp), dry_run=True)

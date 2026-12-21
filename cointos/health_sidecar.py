@@ -3474,9 +3474,15 @@ class HealthSidecar:
                     except OSError:
                         pass
 
-    def _open_tool_call_running(self, owner: str) -> bool:
-        """True when the owner's worker is inside a tool call bounded by its own timeout."""
-        now = time.time()
+    def _open_tool_call_running(self, owner: str, at: float | None = None) -> bool:
+        """True when the owner's worker was inside a tool call bounded by its own timeout.
+
+        Evaluate at the lifecycle event's durable timestamp when supplied. A
+        reconnecting sidecar can process a buffered stall event after the tool
+        already returned; using wall clock then hides the call that was open
+        when the worker emitted the stall.
+        """
+        now = float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else time.time()
         try:
             conn = sqlite3.connect(f"file:{self.runtime_db}?mode=ro", uri=True, timeout=5)
             try:
@@ -3575,7 +3581,7 @@ class HealthSidecar:
             suppress_tool_call = (
                 kind == "inference.stalled"
                 and reason == "no_native_progress"
-                and self._open_tool_call_running(owner)
+                and self._open_tool_call_running(owner, payload.get("at"))
             )
             # The worker watchdog also cannot see that the shared single-slot
             # local engine is mid-turn for another owner. A queued ephemeral
