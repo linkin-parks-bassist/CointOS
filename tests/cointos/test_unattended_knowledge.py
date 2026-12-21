@@ -51,3 +51,21 @@ class UnattendedKnowledge(unittest.TestCase):
             registry=json.loads(Path(env['KT_CONFIG']).read_text())
             self.assertFalse(any(k.startswith('managed-deny-') for k in registry['roots']))
             self.assertEqual(registry['actors']['managed-agent'],'allow')
+
+    def test_registry_regeneration_preserves_caller_roots_and_sets_managed_station_actor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary);personal=base/'agent';personal.mkdir()
+            personal_tree=personal/'.knowledge';personal_tree.mkdir()
+            project=base/'repo';(project/'.knowledge').mkdir(parents=True)
+            scope=personal/'knowledge-tools';scope.mkdir()
+            (scope/'roots.json').write_text(json.dumps({
+                'roots':{'root-caller1234':{'path':str(personal_tree),'access':'ask'}},
+                'projects':{'/generated/project':{str(personal_tree):{'access':'allow','subdirectories':True}}},
+                'actors':{'managed-agent':'allow'},
+            }))
+            env=knowledge.environment(personal,None,project=str(project),actor='alpha')
+            registry=json.loads(Path(env['KT_CONFIG']).read_text())
+            self.assertEqual(registry['roots']['root-caller1234'],{'path':str(personal_tree),'access':'ask'})
+            self.assertEqual(registry['projects'],{'/generated/project':{str(personal_tree):{'access':'allow','subdirectories':True}}})
+            self.assertEqual(registry['roots']['station'],{'path':str((project/'.knowledge').resolve()),'access':'allow'})
+            self.assertEqual(registry['actors'],{'managed-agent':'allow','alpha':'allow'})
