@@ -879,6 +879,23 @@ def pool_name(backend, name):
     return backend.get('pool') or ('native:' + backend.get('socket', name) if backend['mode'] == 'step' else 'local:' + backend['url'])
 
 
+def _backend_for_messages(backend, name, messages):
+    """Keep visual turns in the same pool while Halogen places image embeddings."""
+    if (backend.get('mode') != 'step' or backend.get('location') != 'local'
+            or backend.get('model') != 'Qwen3.8-Flash-Next-Halogen'
+            or not backend.get('url')):
+        return backend
+    if not any(isinstance(part, dict) and part.get('type') in ('image_url', 'input_image')
+               for message in messages if isinstance(message, dict) and isinstance(message.get('content'), list)
+               for part in message['content']):
+        return backend
+    # Native /control only carries token IDs. The chat frontend owns the
+    # matching pixels and pad positions throughout a whole generation.
+    url = backend['url'].rstrip('/')
+    return {**backend, 'mode': 'request', 'pool': pool_name(backend, name),
+            'url': url if url.endswith('/v1') else url + '/v1'}
+
+
 def _is_local_job(job):
     return job['backend'].get('location') == 'local'
 
@@ -1518,6 +1535,7 @@ async def inference(request, service):
     started_at = time.time()
     telemetry = metrics.new(ident, instance['id'], instance['backend'], backend['location'],
                             cache_identity=store.digest(scheduling_client))
+    backend = _backend_for_messages(backend, instance['backend'], body['messages'])
     request_metrics = backend['mode'] == 'request' and backend['location'] == 'local'
     if request_metrics:
         service.setdefault('request_metrics', {})[ident] = telemetry

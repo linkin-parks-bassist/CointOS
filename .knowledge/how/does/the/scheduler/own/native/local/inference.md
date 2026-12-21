@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-14T08:43:13+00:00"
+revised_at: "2026-12-21T04:06:37+00:00"
 ---
 
-cointos-scheduler owns local scheduling directly. A step backend uses `adapter:cointos_scheduler.control_socket` with a compatible UNIX control socket or HTTP URL; `native_http.py` transports the same token/cache operations over `/control`. Arbitrary OpenAI-compatible endpoints retain request mode; safe preemption requires the native step protocol. See [[why/does/qwen4/decode/slow/down/during/long/prefill.md]] for the observed effect on concurrent requests.
+cointos-scheduler owns local scheduling directly. A step backend uses `adapter:cointos_scheduler.control_socket` with a compatible UNIX control socket or HTTP URL; `native_http.py` transports the same token/cache operations over `/control`. Local Qwen3.8-Flash-Next-Halogen turns containing images use whole requests through the same pool at `/v1/chat/completions` because `/control` only carries tokens. Only native steps support chunk preemption. [[why/does/qwen4/decode/slow/down/during/long/prefill.md]]
 
 [[what/is/the/current/qwen4/native/deployment.md]] owns the active Cointel backend. The retained Podman Halogen supervisor, `engine.py`, uses `systemd/cointos-inference.service` with `Delegate=yes`, configured image/weights/state/context/port and packaged `halogen_control.py`. It retries startup, stops its container on termination and mounts engine/model resources rather than CointOS state. [Gated health recovery](how/does/inference/control/health/recover/from/stalls.md) owns liveness.
 
