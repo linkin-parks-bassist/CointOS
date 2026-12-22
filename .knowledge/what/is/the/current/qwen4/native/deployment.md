@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-22T10:02:27+00:00"
+revised_at: "2026-12-22T15:07:30+00:00"
 ---
 
 Native Qwen4 was active on `127.0.0.1:8731` with 262144 tokens from 18:36 to 20:57 on 22 December 2026 via `cointos-inference.service` drop-in `95-native-qwen4.conf` pointing at `native-release-progress/start`. At 20:57:45 it was switched back to Halogen Flash Next; the Qwen4 configuration is preserved in `~/.local/state/cointos/switch-to-halogen-20261222T205745/`, the pre-Qwen4 Halogen state in `~/.local/state/cointos/switch-to-qwen4-20261222T183617/`, and earlier Qwen4 scheduler/override recovery files in `~/.local/state/cointos/flash-return-kK8Zbd/`. All four local routes had used Qwen4 steps in namespace `cointos-native-qwen4-effort-v1`; the custom Gufo build rejects Qwen4's kernel geometry, so Gufo was not the server. The following details describe the native build.
@@ -19,6 +19,6 @@ Proof:
 
 ```bash
 printf '%s  %s\n' 27a9c88f7005b8f298ec4d776f884133cb3e76206293ae1bd3e27bc37016136f "$HOME/.local/state/cointos/qwen4-cutover-20261211T012151/native-release-progress/bin/qwen4_serve" | sha256sum --check &&
-test -f "$HOME/.config/systemd/user/cointos-inference.service.d/95-native-qwen4.conf" &&
-python3 -c 'import json,urllib.request; h=json.load(urllib.request.urlopen("http://127.0.0.1:8731/health")); assert h["service"]=="qwen4serve" and h["model"]=="Qwen4-35B-A3B-Q4_K_M", h'
+test -f "$HOME/.local/state/cointos/switch-to-halogen-20261222T205745/95-native-qwen4.conf" &&
+python3 -c 'import json,urllib.request; h=json.load(urllib.request.urlopen("http://127.0.0.1:8731/health")); assert h["model"]=="halogen-qwen3.8-flash-next", h'
 ```
