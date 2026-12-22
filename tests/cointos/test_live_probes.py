@@ -149,6 +149,22 @@ class LiveProbesTests(unittest.TestCase):
         self.assertFalse(by_name['db.no_deleted_identity_active_traces'].ok)
         self.assertFalse(by_name['db.no_stuck_active_deliveries'].ok)
 
+    def test_uncertain_active_delivery_is_flagged_as_stuck(self):
+        now = time.time()
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alpha', {'id': 'alpha', 'state': 'active'})
+            db.execute(
+                "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+                ('evt_uncertain', 'work', 'tick', '{}', 'sys', now - 600, None, 'op-uncertain', 'fp-uncertain'),
+            )
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+                ('d_uncertain', 'evt_uncertain', 'alpha', 'sub.1', 'uncertain', None, 'outbound transport failed'),
+            )
+        by_name = {r.name: r for r in live_probes.probe_db_invariants(self.db_path, max_pending_age_seconds=60.0)}
+        self.assertFalse(by_name['db.no_stuck_active_deliveries'].ok)
+        self.assertIn('d_uncertain', by_name['db.no_stuck_active_deliveries'].detail)
+
     def test_stale_sidecar_and_unhealthy_source_fail_probes(self):
         now = time.time()
         sched = _StubHTTP({
