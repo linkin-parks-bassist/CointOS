@@ -289,11 +289,24 @@ print('An unpunctuated final after a click sends once at eight seconds before to
 # Exercise the installed detector and decoder together without a microphone,
 # a real recipient, or a stop sentinel that could mask a missed pause.
 import subprocess
-wav = subprocess.check_output(['espeak-ng', '--stdout', 'The quick brown fox jumps over the lazy dog.'])
-speech = np.frombuffer(subprocess.check_output(
-    ['ffmpeg', '-loglevel', 'error', '-i', '-', '-f', 'f32le', '-ar', str(rate), '-'],
-    input=wav), dtype=np.float32)
+def synthesize(text):
+    wav = subprocess.check_output(['espeak-ng', '--stdout', text])
+    return np.frombuffer(subprocess.check_output(
+        ['ffmpeg', '-loglevel', 'error', '-i', '-', '-f', 'f32le', '-ar', str(rate), '-'],
+        input=wav), dtype=np.float32)
+
+
+speech = synthesize('The quick brown fox jumps over the lazy dog.')
 real_engine = module['Engine']()
+# An independent, short decode distinguishes recognizer errors from lost
+# samples at a 28-second cut. Report the model's choice without requiring it.
+uncut = np.tile(speech, 6)
+assert len(uncut) < 28 * rate
+print('Six repetitions without VAD or rotation:', real_engine.transcribe(uncut))
+colors = 'red green blue yellow orange purple white black silver pink brown golden gray'
+script = ' '.join(f'Please open the {color} folder and read the message.' for color in colors.split())
+distinct = synthesize(script)
+assert 28 * rate < len(distinct) < 50 * rate
 with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
     session = Session(real_engine, output, False, 'voice-toggle')
 delivered = queue.Queue()
@@ -317,6 +330,22 @@ try:
         assert not changes or (repeats > 1 and set(changes) == {('dog', 'non')}), text
         print(f'gain={gain} noise={level} words={len(words)} substitutions={len(changes)} {set(changes)}')
         assert not session.stop_evt.is_set()
+
+    # Cross ten minutes of PCM in the same open toggle, then force a cut
+    # with uniquely ordered sentences. Repetition alone can hide a skip.
+    quiet = np.zeros(rate, dtype=np.float32)
+    while session.total <= 600 * rate:
+        session._voice_audio(quiet)
+    with patch.object(session, '_voice_segment', wraps=session._voice_segment) as segment:
+        audio = np.pad(distinct, (0, 4 * rate))
+        for i in range(0, len(audio), 128):
+            session._voice_audio(audio[i:i+128])
+        text = delivered.get(timeout=10)
+        words = re.findall(r'\w+', re.sub(r'\bgrey\b', 'gray', text.lower()))
+        assert words == re.findall(r'\w+', script.lower()), text
+        assert not session.stop_evt.is_set()
+        assert [call.kwargs for call in segment.call_args_list] == [{'continuing': True}, {}]
+    print('All 13 distinct sentences arrived in order after ten minutes of accelerated PCM')
 finally:
     session.q.put(None)
     worker.join(5)

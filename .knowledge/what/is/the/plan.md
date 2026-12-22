@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-19T15:05:30+00:00"
+revised_at: "2026-12-22T02:06:22+00:00"
 ---
 
-Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and toggles over ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows, including the repeated synthetic word substitution in [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]]. Confirm overlay spacing, centering and disappearance on the compositor. Look for independent HP follow-up evidence after a qualifying release in the helper journal.
+Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
