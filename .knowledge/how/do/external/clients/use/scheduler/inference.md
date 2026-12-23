@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-11T22:39:02+00:00"
+revised_at: "2026-12-23T02:05:06+00:00"
 ---
 
 Create an instance with driver:"external", backend and station, then send OpenAI-compatible requests directly to /v1/chat/completions using its instance-bound HMAC credential. External clients own their conversation/history; the controller starts no OpenCode worker or native session and accepts no /inputs for that driver. Managed instances retain their existing input/native-session contract. Local-only bindings refuse hosted backends.
@@ -10,6 +10,8 @@ External calls are fresh inference by default. Idempotency-Key explicitly identi
 With diagnostics:false, diagnostic prompt, response-chunk and native-array copies are suppressed. Retained clients may keep local operational snapshots during inference, idle capture and retirement; token IDs and model state encode prompt information. Explicit completed-turn discard disables completed cache snapshots. Durable control receipts contain hashes, operational IDs, numeric metrics and sanitized error classes; native cache manifests separately retain exact token prefixes locally. The native application determines its own transcript retention; this driver cannot make an ordinary OpenCode database private.
 
 python -m cointos_scheduler.local_client --root STATE_ROOT --url URL --config OPENCODE_JSON configures an ordinary V2 provider without touching its session database, other providers or selected default. --provider can retain an existing provider ID during migration. Its native plugin assigns a stable random client header per process. No runtime connection is required when launching an unrelated hosted session.
+
+![[how/do/interactive/opencode/sessions/choose/model/defaults.md]]
 
 cointos-private --root STATE_ROOT --url URL starts the standard installed OpenCode with a unique local external binding, in-memory database and mode-0700 tmpfs ancillary stores. It inherits ordinary tool/preferences configuration, restricts its model catalog to its bound local provider, redirects the actual prompt-bearing log to /dev/null and keeps browser profile/output in tmpfs. An independent pipe-watching cleanup process kills the child group after launcher death and removes transient stores; the scheduler also reaps its binding by PID/start ticks/boot ID. Explicit termination escalates TERM to KILL; normal native leader exit also reaps surviving group children. Ctrl+C is forwarded without ending the conversation. Existing sessions and private agents are never inspected by migration.
 
