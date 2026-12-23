@@ -274,18 +274,23 @@ def _turn_triggers(service, running):
     if not running:
         return {}
     marks = ','.join('?' for _ in running)
+    req_id_expr = (
+        "CASE WHEN json_valid(d.request) AND substr(d.request,1,1)='{' "
+        "THEN json_extract(d.request,'$.id') ELSE d.request END"
+    )
     with contextlib.closing(dbs.reader(service['root'])) as db:
         rows = db.execute(
-            'SELECT d.request, e.type, e.publisher, e.stream, '
+            f'SELECT {req_id_expr} AS request_id, e.type, e.publisher, e.stream, '
             "CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.job') END AS job "
-            "FROM deliveries d JOIN events e ON e.id = d.event WHERE d.request IS NOT NULL AND "
-            "CASE WHEN json_valid(d.request) AND substr(d.request,1,1)='{' THEN json_extract(d.request,'$.id') "
-            f"ELSE d.request END IN ({marks}) ORDER BY e.seq",
+            f'FROM deliveries d JOIN events e ON e.id = d.event WHERE d.request IS NOT NULL AND '
+            f'{req_id_expr} IN ({marks}) ORDER BY e.seq',
             list(running)).fetchall()
     triggers = {}
     for row in rows:
-        triggers[running[row['request']]] = {'type': _text(row['type']), 'from': _text(row['publisher']),
-                                             'stream': _text(row['stream']), 'job': _text(row['job'])}
+        owner = running.get(row['request_id'])
+        if owner is not None:
+            triggers[owner] = {'type': _text(row['type']), 'from': _text(row['publisher']),
+                               'stream': _text(row['stream']), 'job': _text(row['job'])}
     return triggers
 
 

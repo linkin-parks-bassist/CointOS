@@ -539,5 +539,39 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snap['counts']['pending_controls'], 1)
         self.assertNotIn(secret, json.dumps(snap))
 
+    def test_turn_triggers_extracts_id_from_json_delivery_request_without_keyerror(self):
+        import time
+        self._seed_state()
+        now = time.time()
+        with dbs.transaction(self.root) as db:
+            db.execute(
+                'INSERT INTO events(id, stream, type, payload, publisher, at, causation, operation, fingerprint) '
+                'VALUES(?,?,?,?,?,?,?,?,?)',
+                ('ev-json-req', 'agent.messages', 'message.sent', json.dumps({'to': 'alpha', 'text': 'secret'}),
+                 'peer', now, None, 'op-json-req', 'fp-json-req'),
+            )
+            db.execute(
+                'INSERT INTO events(id, stream, type, payload, publisher, at, causation, operation, fingerprint) '
+                'VALUES(?,?,?,?,?,?,?,?,?)',
+                ('ev-plain-req', 'agent.jobs', 'ephemeral.complete', json.dumps({'job': 'job-9'}),
+                 'runtime', now + 1, None, 'op-plain-req', 'fp-plain-req'),
+            )
+            db.execute(
+                'INSERT INTO deliveries(id, event, target, subscription, status, request, error) VALUES(?,?,?,?,?,?,?)',
+                ('del-json', 'ev-json-req', 'alpha', 'sub-1', 'accepted',
+                 json.dumps({'id': 'delivery_json_1', 'text': 'do not leak'}), None),
+            )
+            db.execute(
+                'INSERT INTO deliveries(id, event, target, subscription, status, request, error) VALUES(?,?,?,?,?,?,?)',
+                ('del-plain', 'ev-plain-req', 'beta', 'sub-2', 'accepted', 'delivery_plain_1', None),
+            )
+        triggers = dashboard._turn_triggers(
+            self.service,
+            {'delivery_json_1': 'alpha', 'delivery_plain_1': 'beta'},
+        )
+        self.assertEqual(triggers['alpha'], {'type': 'message.sent', 'from': 'peer', 'stream': 'agent.messages', 'job': None})
+        self.assertEqual(triggers['beta'], {'type': 'ephemeral.complete', 'from': 'runtime', 'stream': 'agent.jobs', 'job': 'job-9'})
+        self.assertNotIn('do not leak', json.dumps(triggers))
+
 if __name__ == '__main__':
     unittest.main()
