@@ -36,6 +36,14 @@ def initialize(root):
           json_extract(body,'$.instance'),json_extract(body,'$.state'),id,json_extract(body,'$.admitted_at'))
           WHERE kind='requests';
         DROP INDEX IF EXISTS requests_admission;
+        -- Cross-instance health checks and restart recovery have no instance key.
+        CREATE INDEX IF NOT EXISTS requests_live ON records(kind)
+          WHERE kind='requests' AND json_extract(body,'$.state') IN ('queued','running');
+        -- SQLite appends rowid to the index key, so metric cursors can seek
+        -- directly without sorting the (kind,id) primary key.
+        CREATE INDEX IF NOT EXISTS metrics_cursor ON records(kind) WHERE kind='metrics';
+        CREATE INDEX IF NOT EXISTS metrics_completed_at ON records(kind,json_extract(body,'$.recorded_at'))
+          WHERE kind='metrics' AND json_valid(body) AND json_extract(body,'$.state')='complete';
         CREATE INDEX IF NOT EXISTS request_context_expiry ON records(kind,
           COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0), id)
           WHERE kind='requests' AND json_extract(body,'$.state') IN ('complete','cancelled')
@@ -247,6 +255,7 @@ def open_inference_for_instance(db, ident, states=('running', 'paused', 'uncerta
     placeholders = ','.join('?' for _ in states)
     rows = db.execute(
         f"SELECT body FROM records WHERE kind='inference' "
+        f"AND json_extract(body, '$.state') IN ('running','paused','uncertain') "
         f"AND json_extract(body, '$.instance')=? "
         f"AND json_extract(body, '$.state') IN ({placeholders})",
         (ident, *states),

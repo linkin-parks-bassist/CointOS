@@ -2169,10 +2169,37 @@ class HealthSidecarTests(unittest.TestCase):
                     ('metrics', 'inf_corrupt', '{bad json'),
                 ],
             )
+            for kind in ('metrics', 'requests'):
+                conn.executemany("INSERT INTO records VALUES (?, ?, ?)", (
+                    (kind, str(i), '{"instance":"old","state":"complete","recorded_at":1}')
+                    for i in range(1000)
+                ))
+            cursor = conn.execute("SELECT MAX(rowid) FROM records WHERE kind='metrics'").fetchone()[0]
             conn.commit()
             conn.close()
 
-            hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1600.0)
+            # Upgrade a populated store, including the malformed legacy metric.
+            from cointos_scheduler import store
+            store.initialize(db.parent)
+            queries = []
+            connect = sqlite3.connect
+
+            def traced(*args, **kwargs):
+                reader = connect(*args, **kwargs)
+                reader.set_trace_callback(queries.append)
+                return reader
+
+            with patch.object(sqlite3, 'connect', traced):
+                hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1600.0)
+                self.assertEqual(health_sidecar.check_kv_cache_misses(db, cursor), (cursor, []))
+            conn = store.reader(db.parent)
+            try:
+                plans = [row[3] for sql in queries if sql.lstrip().startswith('SELECT')
+                         for row in conn.execute('EXPLAIN QUERY PLAN ' + sql)]
+            finally:
+                conn.close()
+            for index in ('requests_live', 'metrics_completed_at', 'metrics_cursor'):
+                self.assertTrue(any(index in plan for plan in plans), plans)
             self.assertEqual(
                 {item['request_id'] for item in hanging},
                 {'req_priv_queued_stalled', 'req_priv_failed', 'req_priv_stale', 'req_priv_predated'},

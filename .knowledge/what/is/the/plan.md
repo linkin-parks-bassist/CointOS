@@ -1,9 +1,7 @@
 ---
 status: green
-revised_at: "2026-12-23T12:59:01+00:00"
+revised_at: "2026-12-23T22:09:18+00:00"
 ---
-
-Finish the line-by-line SQL review of CointOS and the scheduler. Trace remaining direct and indirect reads and writes to their callers, including scripts, helpers and tests. Remove avoidable work while preserving durable delivery, privacy and recovery. Check query plans against populated stores and distinguish logical reads from physical disk activity.
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
 
@@ -11,7 +9,7 @@ Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can s
 
 Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
 
-Compare whole-drive writes and flushes against the baseline during the next local two-agent conversation. Measure fresh workers externally, separating scheduler, event service and journal traffic.
+Compare whole-drive writes and flushes against the baseline during the next local two-agent conversation. Measure fresh workers externally, separating scheduler, event service and journal traffic. After normal scheduler initialization, check the live health-probe plans for `requests_live`, `metrics_cursor` and `metrics_completed_at`. Account for index maintenance separately from first-build writes. Compare logical reads with physical I/O.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 

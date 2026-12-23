@@ -415,7 +415,7 @@ def purge(root, ids, *, retired_before=None):
                     continue
                 if row[0] not in (None, 'persistent') or row[1] or row[2] not in ('stopped', 'deleted'):
                     continue
-                stopped = db.execute("""SELECT max(at) FROM events WHERE owner=?
+                stopped = db.execute("""SELECT max(at) FROM events INDEXED BY events_owner_kind_seq WHERE owner=?
                     AND kind IN ('instance.stop','instance.delete')""", (ident,)).fetchone()[0]
                 if not stopped or stopped > retired_before:
                     continue

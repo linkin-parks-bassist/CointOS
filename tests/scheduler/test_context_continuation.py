@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from cointos_scheduler import context,service,store,privacy
 
 class ContextContinuation(unittest.TestCase):
@@ -75,7 +76,15 @@ class ContextContinuation(unittest.TestCase):
   # warm selection here used to demand a fresh boundary and raise HTTP 400.
   recovered=[{'role':'system','content':'Native harness'},*self.trace,
              {'role':'user','content':'Continue the interrupted turn.'}]
-  again=service._context_episode(Path(self.root),dict(self.instance),self.second,{'messages':recovered},self.now+5000)
+  queries=[]
+  connect=store.connect
+  def traced(*args,**kwargs):
+   db=connect(*args,**kwargs)
+   db.set_trace_callback(queries.append)
+   return db
+  with patch.object(store,'connect',traced):
+   again=service._context_episode(Path(self.root),dict(self.instance),self.second,{'messages':recovered},self.now+5000)
+  self.assertFalse(any('FROM events' in sql or "kind='contexts'" in sql for sql in queries),queries)
   self.assertEqual((again[0]['id'],again[1],again[2]),('first',offset,key))
   projected=context.project({'messages':recovered},again[0],native_anchor_offset=again[1])
   self.assertIn(self.trace[1],projected['messages'])

@@ -1771,30 +1771,31 @@ def _context_episode(root, instance, active, body, now):
         packet=context.validate(active['context'])
         enabled=packet.get('continuation_seconds',0)>0 and not packet.get('preserve_native_history',False)
         episode=store.get(db,'context_episodes',instance['id'])
-        last=db.execute("SELECT MAX(at) FROM events WHERE owner=? AND kind='request.complete'",(instance['id'],)).fetchone()[0]
-        if enabled and episode is None:
-            previous=store.get(db,'contexts',instance['id']) or {}
-            candidate=store.get(db,'requests',previous.get('anchor_request',previous.get('request','')))
-            if context.continuation_request(active,candidate,last,now) is candidate and candidate is not None:
-                compacted=store.get(db,'compactions',store.digest([instance['id'],candidate['id']]))
-                try:offset=None if compacted else context.native_offset(body,candidate)
-                except ValueError:offset=-1  # Keep native working state through the visible projection fallback.
-                episode={'request':candidate['id'],'native_offset':offset}
-        prior=store.get(db,'requests',episode['request']) if episode else None
         # Recency is an admission decision, not a deadline for an in-flight
         # turn. Retain its selected anchor across tools, pauses and replacement.
-        receipt=store.get(db,'contexts',instance['id']) or {}
-        admitted=(episode or {}).get('active_request') == active['id'] or (
-            receipt.get('request') == active['id'] and prior is not None
-            and receipt.get('anchor_request') == prior['id'])
-        selected=prior if enabled and admitted and prior is not None else context.continuation_request(active,prior,last,now)
+        selected=active
+        prior=None
+        if enabled:
+            admitted=episode is not None and episode.get('active_request') == active['id']
+            receipt={} if admitted else store.get(db,'contexts',instance['id']) or {}
+            anchor=episode['request'] if episode else receipt.get('anchor_request',receipt.get('request'))
+            prior=store.get(db,'requests',anchor) if anchor else None
+            if prior is not None:
+                if admitted or (episode and receipt.get('request') == active['id']
+                                and receipt.get('anchor_request') == prior['id']):
+                    selected=prior
+                else:
+                    last=db.execute("SELECT MAX(at) FROM events INDEXED BY events_owner_kind_seq "
+                                    "WHERE owner=? AND kind='request.complete'",(instance['id'],)).fetchone()[0]
+                    selected=context.continuation_request(active,prior,last,now)
         key=store.digest([instance['id'],selected['id']])
         compacted=store.get(db,'compactions',key)
         if enabled:
             if episode and selected['id']==episode['request']:
                 offset=episode['native_offset']
             else:
-                if compacted or body.get('runtime_purpose')=='compaction':
+                # A legacy receipt can still supply the original native boundary.
+                if compacted or (body.get('runtime_purpose')=='compaction' and not (episode is None and selected is prior)):
                     offset=None
                 else:
                     try:offset=context.native_offset(body,selected)
