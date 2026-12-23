@@ -1075,23 +1075,9 @@ def reconcile_local_agents(service, *, now=None):
                 owner = job.get('owner')
                 if owner:
                     local_pool_owners.add(owner)
-    rows = []
     with contextlib.closing(store.connect(service['root'])) as db:
-        rows = db.execute(
-            "SELECT json_remove(body, '$.history') FROM records WHERE kind='instances' AND ("
-            "  json_extract(body,'$.local_admission') IS NOT NULL"
-            "  OR json_extract(body,'$.local_event_priority') IS NOT NULL"
-            "  OR (COALESCE(json_extract(body,'$.state'),'') NOT IN "
-            "      ('deleted','complete','failed','paused','stopped','exhausted')"
-            "      AND COALESCE(json_extract(body,'$.exhausted'),0) != 1)"
-            ")"
-        ).fetchall()
         existing = {}
-        for row in rows:
-            try:
-                instance = json.loads(row[0])
-            except (TypeError, ValueError):
-                continue
+        for instance in store.local_admission_instances(db):
             ident = instance.get('id')
             if not isinstance(ident, str) or not ident:
                 continue
@@ -1105,8 +1091,13 @@ def reconcile_local_agents(service, *, now=None):
                 continue
             if instance.get('state') in local_agents.TERMINAL_INSTANCE_STATES or instance.get('exhausted'):
                 continue
-            requests = store.request_metadata(db, ident)
-            if not local_agents.pending_work(instance, requests, pool_owners=local_pool_owners, now=now):
+            requests = store.pending_request_metadata(db, ident)
+            has_terminal = None
+            if (not requests and ident not in local_pool_owners
+                    and not instance.get('active_request')
+                    and instance.get('lifetime') == 'job' and instance.get('state') == 'idle'):
+                has_terminal = store.has_terminal_requests(db, ident)
+            if not local_agents.pending_work(instance, requests, pool_owners=local_pool_owners, now=now, has_terminal=has_terminal):
                 continue
             tier = local_agents.highest_event_priority(requests)
             previous = instance.get('local_admission')
@@ -1224,54 +1215,78 @@ def reconcile_local_agents(service, *, now=None):
     changed_pools = False
     became_active = []
     fresh_records = {}
-    with store.transaction(service['root']) as db:
-        for ident in set(existing) | set(desired):
-            current = store.get(db, 'instances', ident)
-            if current is None:
-                continue
-            location = _local_backend_location(service, current)
-            fields = desired.get(ident)
-            terminal = (location != 'local'
-                        or current.get('state') in local_agents.TERMINAL_INSTANCE_STATES
-                        or bool(current.get('exhausted')))
-            if terminal:
-                fields = None
-            previous = current.get('local_admission')
-            previous_tier = current.get('local_event_priority')
-            if fields is None:
-                if previous is None and previous_tier is None and not any(key in current for key in local_agents.ADMISSION_FIELDS):
+    dirty_ids = []
+    for ident in set(existing) | set(desired):
+        prev_inst = existing.get(ident)
+        fields = desired.get(ident)
+        if prev_inst is None:
+            if fields is not None:
+                dirty_ids.append(ident)
+            continue
+        if fields is None:
+            if any(key in prev_inst for key in local_agents.ADMISSION_FIELDS):
+                dirty_ids.append(ident)
+        elif not all(prev_inst.get(key) == fields.get(key) for key in local_agents.ADMISSION_FIELDS):
+            dirty_ids.append(ident)
+    if dirty_ids:
+        with store.transaction(service['root']) as db:
+            for ident in dirty_ids:
+                current = store.get(db, 'instances', ident)
+                if current is None:
                     continue
-                _clear_local_admission(current)
+                location = _local_backend_location(service, current)
+                fields = desired.get(ident)
+                terminal = (location != 'local'
+                            or current.get('state') in local_agents.TERMINAL_INSTANCE_STATES
+                            or bool(current.get('exhausted')))
+                if terminal:
+                    fields = None
+                previous = current.get('local_admission')
+                previous_tier = current.get('local_event_priority')
+                if fields is None:
+                    if previous is None and previous_tier is None and not any(key in current for key in local_agents.ADMISSION_FIELDS):
+                        continue
+                    _clear_local_admission(current)
+                    store.put(db, 'instances', ident, current)
+                    fresh_records[ident] = current
+                    changed_pools = True
+                    if previous in ('active', 'benched'):
+                        store.emit(db, ident, 'local_agent.admission', {
+                            'state': 'released', 'previous': previous,
+                        })
+                    continue
+                if all(current.get(key) == fields.get(key) for key in local_agents.ADMISSION_FIELDS):
+                    continue
+                for key in local_agents.ADMISSION_FIELDS:
+                    if key in fields:
+                        current[key] = fields[key]
+                    else:
+                        current.pop(key, None)
                 store.put(db, 'instances', ident, current)
                 fresh_records[ident] = current
                 changed_pools = True
-                if previous in ('active', 'benched'):
+                if previous != current.get('local_admission'):
                     store.emit(db, ident, 'local_agent.admission', {
-                        'state': 'released', 'previous': previous,
+                        'state': current.get('local_admission'),
+                        'previous': previous,
+                        'event_priority': current.get('local_event_priority'),
+                        'pool': 'exempt' if current.get('local_agent_exempt') else 'general',
                     })
-                continue
-            if all(current.get(key) == fields.get(key) for key in local_agents.ADMISSION_FIELDS):
-                continue
-            for key in local_agents.ADMISSION_FIELDS:
-                if key in fields:
-                    current[key] = fields[key]
-                else:
-                    current.pop(key, None)
-            store.put(db, 'instances', ident, current)
-            fresh_records[ident] = current
-            changed_pools = True
-            if previous != current.get('local_admission'):
-                store.emit(db, ident, 'local_agent.admission', {
-                    'state': current.get('local_admission'),
-                    'previous': previous,
-                    'event_priority': current.get('local_event_priority'),
-                    'pool': 'exempt' if current.get('local_agent_exempt') else 'general',
-                })
-                if current.get('local_admission') == 'active':
-                    became_active.append(ident)
+                    if current.get('local_admission') == 'active':
+                        became_active.append(ident)
     active_ids = sorted(record['id'] for record in engaged.values() if record['active'])
     benched_ids = sorted(record['id'] for record in engaged.values() if not record['active'])
     active_exempt = sum(1 for record in engaged.values() if record['active'] and record['exempt'])
+    next_dwell_at = None
+    if benched_ids and min_active_seconds > 0:
+        dwell_deadlines = [
+            float(record['active_since']) + min_active_seconds
+            for record in engaged.values()
+            if record['active'] and isinstance(record.get('active_since'), (int, float))
+            and float(record['active_since']) + min_active_seconds > now
+        ]
+        if dwell_deadlines:
+            next_dwell_at = min(dwell_deadlines)
     service['local_agents_status'] = {
         'general_cap': general_cap,
         'exempt_cap': exempt_cap,
@@ -1285,6 +1300,7 @@ def reconcile_local_agents(service, *, now=None):
         'overloaded': bool(overloaded),
         'overload_reason': overload_reason,
         'overload': overload_detail,
+        'next_dwell_at': next_dwell_at,
         'sampled_at': now,
     }
     for ident in became_active:
@@ -1571,15 +1587,23 @@ async def dispatch_pool(service, name):
                         position_before = before.get('prefill_position') if type(before.get('prefill_position')) is int else 0
                         position_after = after.get('prefill_position') if type(after.get('prefill_position')) is int else 0
                         prefill_delta = max(0, prefill_after - prefill_before) or max(0, position_after - position_before)
+                        window_seconds = float(service['config'].get(
+                            'local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS))
+                        samples = service.setdefault('local_agents_samples', [])
+                        step_now = time.time()
                         local_agents.record_step(
-                            service.setdefault('local_agents_samples', []),
-                            now=time.time(), owner=job.get('owner'),
+                            samples,
+                            now=step_now, owner=job.get('owner'),
                             seconds=time.monotonic() - step_started,
                             prefill=prefill_delta, generated=generated_delta,
                             cache_reset=bool(result.get('cache_reset')),
-                            window_seconds=float(service['config'].get(
-                                'local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS)),
+                            window_seconds=window_seconds,
                         )
+                        if (prefill_delta > 0 or result.get('cache_reset')) and not (service.get('local_agents_status') or {}).get('overloaded'):
+                            ratio = float(service['config'].get(
+                                'local_agent_overload_prefill_ratio', local_agents.DEFAULT_OVERLOAD_PREFILL_RATIO))
+                            if local_agents.prefill_grind(samples, now=step_now, window_seconds=window_seconds, prefill_ratio=ratio)[0]:
+                                _notify_local_agents(service)
                 if result.get('blocked'):
                     job['retry_at'] = time.monotonic() + service['config']['poll_seconds']
                 job['native'] = result['state']
@@ -2849,23 +2873,45 @@ def scheduling_tier(service, instance):
             'base_priority': base, 'event_priority': level}
 
 
+def _local_agents_wait_timeout(service, status):
+    """Compute the next time-based deadline for local_agents_loop, or None when idle."""
+    now = time.time()
+    deadlines = []
+    if status.get('overloaded'):
+        until = (service.get('local_agents_overload') or {}).get('until')
+        if isinstance(until, (int, float)) and not isinstance(until, bool) and until > now:
+            deadlines.append(max(0.05, until - now))
+        else:
+            deadlines.append(1.0)
+    if status.get('benched', 0) > 0:
+        dwell_at = status.get('next_dwell_at')
+        if isinstance(dwell_at, (int, float)) and not isinstance(dwell_at, bool) and dwell_at > now:
+            deadlines.append(max(0.05, dwell_at - now))
+        aging = float((service.get('config') or {}).get('local_agent_aging_seconds', local_agents.DEFAULT_AGING_SECONDS))
+        deadlines.append(min(5.0, max(0.5, aging / 20.0)))
+    return min(deadlines) if deadlines else None
+
+
 async def local_agents_loop(service):
-    """Reconcile local-agent seats on arrivals, completions and a short poll."""
-    while not service.get('closing'):
-        try:
-            await asyncio.to_thread(reconcile_local_agents, service)
-        except Exception as error:
-            service['last_local_agent_error'] = str(error)
-        if service.get('closing'):
-            break
-        wake = service.get('local_agents_wake')
-        if wake is None:
-            await asyncio.sleep(0.1)
-            continue
-        try:
-            await asyncio.wait_for(wake.wait(), timeout=0.25)
-        except asyncio.TimeoutError:
-            pass
+    """Reconcile local-agent seats on wakes, SQLite commits, and bounded deadlines."""
+    wake = service.setdefault('local_agents_wake', asyncio.Event())
+    watcher = lifecycle_push.get_watcher(service)
+    dirty = watcher.subscribe()
+    try:
+        while not service.get('closing'):
+            wake.clear()
+            dirty.clear()
+            try:
+                status = await asyncio.to_thread(reconcile_local_agents, service)
+            except Exception as error:
+                service['last_local_agent_error'] = str(error)
+                status = {}
+            if service.get('closing'):
+                break
+            timeout = _local_agents_wait_timeout(service, status)
+            await _wait_pool_signal(wake, dirty, timeout=timeout)
+    finally:
+        watcher.unsubscribe(dirty)
 
 
 def application(root, config, url):
@@ -2960,6 +3006,7 @@ def application(root, config, url):
         service['closing'] = True
         _notify_all_pools(service)
         _notify_maintain(service)
+        _notify_local_agents(service)
         lifecycle_push.close_watcher(service)
         for pid,fd in service.get('worker_watchers',{}).values():
             asyncio.get_running_loop().remove_reader(fd);os.close(fd)

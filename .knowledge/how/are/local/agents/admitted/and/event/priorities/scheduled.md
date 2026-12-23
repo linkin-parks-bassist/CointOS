@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-23T00:37:31+00:00"
+revised_at: "2026-12-23T01:53:31+00:00"
 ---
 
 Local agent admission has two configurable pools in `cointos_scheduler/local_agents.py` and `service.reconcile_local_agents` (settings through `/scheduler`, persisted like other scheduler tuning):
@@ -13,6 +13,8 @@ Ordering and preemption use event tier (critical > high > normal) and standing p
 Benching suspends an active inference request through `LocalAdmissionPool.suspend` without promoting another or spilling snapshots; the paused native state/resident stays warm in RAM and no SSD snapshot writes occur on the Halogen path (Halogen prompt cache mode 2 is active; its scheduler save/restore ops and `HALOGEN_CACHE_DIR` disk mode are not enabled).
 
 Events have levels normal/high/critical in `cointos/event_priority.py`. Explicit `priority` on publish is stored in event_labels; otherwise `event_priorities` config classifies streams/types/publishers, with bound Telegram messages, dashboard messages and dashboard chat defaulting to critical (`user`). Delivery passes `event_priority` to the scheduler input; the scheduler stores the normalized level and derives the instance's `local_event_priority` from its pending inputs. Numeric scheduling uses multipliers 1000/1e6 in `scheduling_tier`; a critical request is unbenched or given a dominant share until its input finishes. When all active contenders are critical, priority+age decides.
+
+`local_agents_loop` clears and waits on `local_agents_wake` + WAL inotify (`timeout=None` when idle; timed deadlines only when benched/overloaded), querying via `instances_local_admission` and `requests_admission` pending-only lookups and skipping no-op write transactions.
 
 Overload detection records step samples (prefill vs generated tokens) in `dispatch_pool`. Repeated prefill (`local_agent_overload_window_seconds` default 45, `local_agent_overload_prefill_ratio` default 0.6, at least 2 s/2 events) or memory headroom below `local_agent_min_headroom_bytes` (default 1 GiB) triggers overload for `local_agent_overload_hold_seconds` (default 15). Overload caps the general pool at `local_agent_overload_cap` (default 1), benches lower non-critical general agents, and never benches critical agents. Telemetry exposes `admission.local_agents` counts, IDs, caps, overload state and request numbers.
 

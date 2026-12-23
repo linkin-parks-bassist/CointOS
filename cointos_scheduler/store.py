@@ -42,6 +42,15 @@ def initialize(root):
             OR json_extract(body,'$.pid') IS NOT NULL
             OR json_extract(body,'$.retire_pending') IS NOT NULL
           );
+        CREATE INDEX IF NOT EXISTS instances_local_admission ON records(kind,id)
+          WHERE kind='instances' AND (
+            json_extract(body,'$.local_admission') IS NOT NULL
+            OR json_extract(body,'$.local_event_priority') IS NOT NULL
+            OR (
+              COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed','paused','stopped','exhausted')
+              AND COALESCE(json_extract(body,'$.exhausted'),0) != 1
+            )
+          );
         CREATE INDEX IF NOT EXISTS inference_open_by_instance ON records(
           json_extract(body,'$.instance'),json_extract(body,'$.state'))
           WHERE kind='inference' AND json_extract(body,'$.state') IN ('running','paused','uncertain');
@@ -214,6 +223,42 @@ def request_metadata(db, ident):
     rows = db.execute("SELECT json_remove(body, '$.text', '$.context', '$.history') "
                       "FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? ORDER BY rowid", (ident,))
     return [json.loads(row[0]) for row in rows]
+
+
+def local_admission_instances(db):
+    """Read only live or admission-tagged instances via instances_local_admission."""
+    rows = db.execute(
+        "SELECT json_remove(body, '$.history') FROM records WHERE kind='instances' AND ("
+        "  json_extract(body,'$.local_admission') IS NOT NULL"
+        "  OR json_extract(body,'$.local_event_priority') IS NOT NULL"
+        "  OR ("
+        "    COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed','paused','stopped','exhausted')"
+        "    AND COALESCE(json_extract(body,'$.exhausted'),0) != 1"
+        "  )"
+        ")"
+    )
+    return [json.loads(row[0]) for row in rows]
+
+
+def pending_request_metadata(db, ident):
+    """Read only pending request metadata (queued/running/interrupted/failed) via requests_admission."""
+    rows = db.execute(
+        "SELECT json_remove(body, '$.text', '$.context', '$.history') "
+        "FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? "
+        "AND json_extract(body, '$.state') IN ('queued','running','interrupted','failed') "
+        "ORDER BY rowid",
+        (ident,),
+    )
+    return [json.loads(row[0]) for row in rows]
+
+
+def has_terminal_requests(db, ident):
+    """Return True when an instance already has any complete or cancelled request."""
+    return db.execute(
+        "SELECT 1 FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? "
+        "AND json_extract(body, '$.state') IN ('complete','cancelled') LIMIT 1",
+        (ident,),
+    ).fetchone() is not None
 
 
 def queued_injections(db, ident):

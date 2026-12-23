@@ -99,7 +99,7 @@ def highest_event_priority(requests):
     return level
 
 
-def pending_work(instance, requests, *, pool_owners=(), now=None):
+def pending_work(instance, requests, *, pool_owners=(), now=None, has_terminal=None):
     """Whether a local instance currently needs an agent seat."""
     if not isinstance(instance, dict):
         return False
@@ -116,6 +116,8 @@ def pending_work(instance, requests, *, pool_owners=(), now=None):
     if instance.get('lifetime') == 'job' and state == 'idle':
         # A freshly spawned job waits for its initial input and still owns a
         # seat request; once it completes its state becomes terminal.
+        if has_terminal is not None:
+            return not has_terminal
         if not any(request.get('state') in ('complete', 'cancelled') for request in requests or ()):
             return True
     return False

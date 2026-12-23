@@ -327,6 +327,81 @@ class DispatchPoolAgentAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(step_order, ['high', 'low'])
         self.assertEqual(svc['admission_pools']['local-gpu'].status()['active'], 0)
 
+    async def test_local_agents_loop_clears_wake_and_does_not_busy_spin(self):
+        tmp = tempfile.TemporaryDirectory(prefix='local-agents-wake-')
+        self.addCleanup(tmp.cleanup)
+        root = store.initialize(Path(tmp.name) / 'state')
+        svc = _make_service(root)
+        svc['local_agents_wake'] = asyncio.Event()
+        calls = 0
+        first_done = asyncio.Event()
+        second_done = asyncio.Event()
+        original = service.reconcile_local_agents
+
+        def counted(s, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            result = original(s, *args, **kwargs)
+            if calls == 1:
+                first_done.set()
+            elif calls == 2:
+                second_done.set()
+            return result
+
+        with mock.patch.object(service, 'reconcile_local_agents', side_effect=counted):
+            task = asyncio.create_task(service.local_agents_loop(svc))
+            try:
+                await asyncio.wait_for(first_done.wait(), timeout=2.0)
+                # Trigger one wake; the loop must clear it and return to idle sleep.
+                service._notify_local_agents(svc)
+                await asyncio.wait_for(second_done.wait(), timeout=2.0)
+                await asyncio.sleep(0.05)
+                self.assertEqual(calls, 2)
+                self.assertFalse(svc['local_agents_wake'].is_set())
+            finally:
+                svc['closing'] = True
+                service._notify_local_agents(svc)
+                service.lifecycle_push.close_watcher(svc)
+                await asyncio.wait_for(task, timeout=2.0)
+
+    def test_reconcile_uses_partial_indexes_and_skips_noop_write_transaction(self):
+        tmp = tempfile.TemporaryDirectory(prefix='local-agents-idx-')
+        self.addCleanup(tmp.cleanup)
+        root = store.initialize(Path(tmp.name))
+        svc = _make_service(root)
+        _put(root, _instance('coin', priority=100, lifetime='persistent'))
+        # Seed historical completed requests that must not be scanned.
+        with store.transaction(root) as db:
+            for idx in range(5):
+                store.put(db, 'requests', f'done-{idx}', {
+                    'id': f'done-{idx}', 'instance': 'coin', 'state': 'complete',
+                    'text': 'x' * 4096, 'created_at': 10.0 + idx,
+                })
+            plan_inst = [tuple(r) for r in db.execute(
+                "EXPLAIN QUERY PLAN SELECT json_remove(body, '$.history') FROM records WHERE kind='instances' AND ("
+                "  json_extract(body,'$.local_admission') IS NOT NULL"
+                "  OR json_extract(body,'$.local_event_priority') IS NOT NULL"
+                "  OR ("
+                "    COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed','paused','stopped','exhausted')"
+                "    AND COALESCE(json_extract(body,'$.exhausted'),0) != 1"
+                "  )"
+                ")"
+            )]
+            plan_req = [tuple(r) for r in db.execute(
+                "EXPLAIN QUERY PLAN SELECT json_remove(body, '$.text', '$.context', '$.history') "
+                "FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? "
+                "AND json_extract(body, '$.state') IN ('queued','running','interrupted','failed') ORDER BY rowid",
+                ('coin',),
+            )]
+        self.assertTrue(any('instances_local_admission' in str(row) for row in plan_inst), plan_inst)
+        self.assertTrue(any('requests_admission' in str(row) for row in plan_req), plan_req)
+
+        with mock.patch.object(store, 'transaction', wraps=store.transaction) as tx:
+            status = service.reconcile_local_agents(svc, now=100.0)
+            self.assertEqual(status['active'], 0)
+            self.assertEqual(tx.call_count, 0)
+            self.assertIsNone(service._local_agents_wait_timeout(svc, status))
+
 
 if __name__ == '__main__':
     unittest.main()
