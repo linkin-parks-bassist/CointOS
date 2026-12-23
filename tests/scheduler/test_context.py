@@ -189,6 +189,32 @@ class PreservedNativeHistoryGateway(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Retained current work',str(delivered))
         self.assertEqual(delivered[-1]['content'],'Direct typed follow-up')
 
+    async def test_scheduler_input_without_context_packet_keeps_episode_projection(self):
+        ident = 'notice-input'
+        service.create(self.app['service'], {'id': ident, 'backend': 'hosted',
+            'station': {'directory': str(self.work), 'tools': []}})
+        anchor = {'id': 'anchor', 'instance': ident, 'text': 'episode anchor', 'state': 'complete',
+                  'context': {'version': 1, 'instructions': 'Current identity', 'history': [],
+                              'wake': '', 'continuation_seconds': 900}}
+        notice = {'id': 'ctxrefresh_generated', 'instance': ident,
+                  'text': 'Close to the hard limit. Save and refresh.', 'state': 'running'}
+        with store.transaction(self.app['service']['root']) as db:
+            store.put(db, 'requests', 'anchor', anchor)
+            store.put(db, 'requests', 'ctxrefresh_generated', notice)
+            store.put(db, 'context_episodes', ident, {'request': 'anchor', 'native_offset': 2})
+        self._activate(ident, 'ctxrefresh_generated')
+        await self._infer(ident, {'stream': True, 'messages': [
+            {'role': 'system', 'content': 'Native system'},
+            {'role': 'user', 'content': 'ANCIENT-USER'},
+            {'role': 'assistant', 'content': 'ANCIENT-ASSISTANT'},
+            {'role': 'user', 'content': 'episode anchor'},
+            {'role': 'assistant', 'content': 'Retained current work'},
+            {'role': 'user', 'content': notice['text']}]})
+        delivered = self.received[-1]['messages']
+        self.assertNotIn('ANCIENT-', str(delivered))
+        self.assertIn('Retained current work', str(delivered))
+        self.assertEqual(delivered[-1]['content'], notice['text'])
+
     async def test_revived_ephemeral_followup_sends_prior_assistant_and_tool_trace_to_provider(self):
         # 1. Original job records a distinctive assistant + completed tool trace, then completes.
         service.create(self.app['service'], {

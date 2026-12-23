@@ -1904,8 +1904,8 @@ async def inference(request, service):
     selected=active
     # Direct native UI turns still belong to the retained managed episode.
     # Absence of a queued scheduler input must not resurrect pre-episode history.
-    if active is None and instance.get('driver') != 'external' and not (
-            request.headers.get('X-OpenCode-Session-Id') and request.headers['X-OpenCode-Session-Id'] != instance.get('session')):
+    if (not (active and active.get('context')) and instance.get('driver') != 'external' and not (
+            request.headers.get('X-OpenCode-Session-Id') and request.headers['X-OpenCode-Session-Id'] != instance.get('session'))):
         with contextlib.closing(store.connect(service['root'])) as db:
             episode = store.get(db, 'context_episodes', instance['id'])
             previous = store.get(db, 'contexts', instance['id']) or {}
