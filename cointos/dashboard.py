@@ -92,6 +92,25 @@ def _merge_instance_telemetry(input_counts, live):
     return entry
 
 
+def _schedule_label(source):
+    zone = source.get('timezone')
+    zone = zone if isinstance(zone, str) and zone else 'UTC'
+    if zone == 'Australia/Sydney':
+        zone = 'Sydney time'
+    if isinstance(source.get('daily'), str):
+        return f"Daily at {source['daily']} {zone}"
+    if isinstance(source.get('cron'), str):
+        return f"{source['cron']} ({zone})"
+    interval = source.get('every_seconds')
+    if type(interval) in (int, float) and interval > 0 and math.isfinite(interval):
+        for scale, unit in ((86400, 'day'), (3600, 'hour'), (60, 'minute')):
+            if interval % scale == 0:
+                count = int(interval / scale)
+                return f'Every {unit}' if count == 1 else f'Every {count} {unit}s'
+        return 'Every second' if interval == 1 else f'Every {interval} seconds'
+    return 'One-time' if 'at' in source else 'Timer'
+
+
 def _schedule_views(sources, cursors):
     schedules = []
     for source in sources:
@@ -103,6 +122,7 @@ def _schedule_views(sources, cursors):
         schedules.append({
             'id': source['id'], 'kind': source.get('kind', 'timer'),
             'enabled': source.get('enabled', True),
+            'label': _schedule_label(source),
             'cron': source.get('cron') if isinstance(source.get('cron'), str) else None,
             'timezone': source.get('timezone') if isinstance(source.get('timezone'), str) else None,
             'next_due': due if type(due) in (int, float) and math.isfinite(due) else None,
@@ -259,12 +279,12 @@ def _turn_triggers(service, running):
 
 def _read_snapshot_db(root):
     with contextlib.closing(dbs.connect(root)) as db:
-        identities = dbs.objects(db, 'identities')
+        identities = [item for item in dbs.objects(db, 'identities') if item.get('state') != 'deleted']
         stations = {station['id']: station for station in dbs.objects(db, 'stations')}
         jobs = []
         for row in db.execute(
             "SELECT id, json_remove(body, '$.history', '$.input') AS body "
-            "FROM objects WHERE kind='ephemera'"
+            "FROM objects WHERE kind='ephemera' AND json_extract(body, '$.state') IS NOT 'deleted'"
         ):
             item = json.loads(row['body'])
             res = item.get('result') if isinstance(item.get('result'), dict) else None
@@ -356,6 +376,8 @@ async def _build_snapshot(service, runtime):
     return {
         'generated_at': time.time(), 'identities': views, 'telemetry':machine,
         'backends': backends_list,
+        'local_models': {name: info['model'] for name, info in backends.items()
+                         if info.get('location') == 'local' and isinstance(info.get('model'), str)},
         'scheduled_jobs': scheduled_jobs,
         'children': {'total': len(children), 'by_phase': dict(Counter(child['actual_phase'] for child in children)), 'items': children},
         'metrics': metrics, 'lifecycle': {'latest': recent[0] if recent else None, 'recent': recent},
@@ -1144,6 +1166,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
   function backendParts(b) {
     if (!b) return ['none', ''];
+    const local = lastData?.local_models?.[b];
+    if (local) return [local, ''];
     const i = b.indexOf('/');
     return i < 0 ? [b, ''] : [b.slice(i + 1), b.slice(0, i)];
   }
@@ -1606,7 +1630,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     };
     swap($('agent-body'), [
       kv('State', stateOf(lastData, a, a.instance).label + (a.desired_phase ? ' · requested ' + a.desired_phase : '')),
-      kv('Model', a.backend || 'none'),
+      kv('Model', backendParts(a.backend)[0]),
+      kv('Backend', a.backend || 'none'),
       kv('Runs on', a.locality || 'unknown'),
       kv('Station', (a.station || '—') + (grants.directory ? ' · ' + grants.directory : '')),
       kv('MCP servers', grants.mcp_servers && grants.mcp_servers.length ? grants.mcp_servers.join(', ') : 'none'),
@@ -1706,7 +1731,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const dot = id.indexOf('.');
       const main = el('div', 'row-main');
       main.append(t('div', 'l1', dot > 0 ? id.slice(dot + 1) : id, s.id || ''));
-      main.append(t('div', 'l2', [dot > 0 ? id.slice(0, dot) : '', (s.cron || 'once') + (s.timezone ? ' ' + s.timezone : '')].filter(Boolean).join(' · ')));
+      main.append(t('div', 'l2', [dot > 0 ? id.slice(0, dot) : '', s.label].filter(Boolean).join(' · ')));
       const end = t('div', 'row-end', isNum(s.next_due) ? '' : 'unscheduled', isNum(s.next_due) ? fmtStamp(s.next_due) : '');
       if (isNum(s.next_due)) end.dataset.due = String(s.next_due);
       r.append(main, end);
@@ -1823,7 +1848,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     for (const g of order) {
       const og = document.createElement('optgroup');
       og.label = g;
-      for (const b of groups[g]) { const o = el('option', '', backendParts(b)[0]); o.value = b; og.append(o); }
+      for (const b of groups[g]) { const o = el('option', '', lastData.local_models?.[b] ? lastData.local_models[b] + ' · ' + b : backendParts(b)[0]); o.value = b; og.append(o); }
       bSel.append(og);
     }
     if (prevB) bSel.value = prevB;

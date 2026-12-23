@@ -11,6 +11,15 @@ from cointos import storage as dbs
 
 
 class DashboardTests(unittest.TestCase):
+    def test_schedule_labels(self):
+        rows = dashboard._schedule_views([
+            {'id': 'nightly', 'daily': '02:30', 'timezone': 'Australia/Sydney'},
+            {'id': 'repeat', 'every_seconds': 900},
+            {'id': 'single', 'at': 1700050000},
+        ], {})
+        self.assertEqual([row['label'] for row in rows],
+                         ['Daily at 02:30 Sydney time', 'Every 15 minutes', 'One-time'])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = dbs.initialize(Path(self.tmp.name) / 'state')
@@ -50,6 +59,8 @@ class DashboardTests(unittest.TestCase):
                     'metrics.emit',
                 ],
             })
+            for kind in ('identities', 'ephemera'):
+                dbs.put(db, kind, 'gone', {'id': 'gone', 'state': 'deleted', 'instance': 'gone'})
             dbs.put(db, 'identities', 'alpha', {
                 'id': 'alpha',
                 'instance': 'inst-alpha',
@@ -148,7 +159,7 @@ class DashboardTests(unittest.TestCase):
         async def runtime(service, action, body=None):
             if action == 'backends':
                 return {
-                    'local-ollama': {'location': 'local'},
+                    'local-ollama': {'location': 'local', 'model': 'Qwen3.8-Flash-Next-Halogen'},
                     'cloud-gpt': {'location': 'hosted'},
                 }
             if action == 'instances/inst-alpha/status':
@@ -183,6 +194,8 @@ class DashboardTests(unittest.TestCase):
         snap = asyncio.run(dashboard.snapshot(self.service, self._fake_runtime()))
 
         self.assertEqual(snap['counts']['identities'], 2)
+        self.assertEqual(snap['local_models'], {'local-ollama': 'Qwen3.8-Flash-Next-Halogen'})
+        self.assertNotIn('gone', [job['id'] for job in snap['children']['items']])
         self.assertEqual(snap['counts']['children'], 1)
         self.assertEqual(snap['counts']['pending_deliveries'], 2)
         self.assertEqual(snap['counts']['deliveries_by_status'], {'pending': 2, 'accepted': 1})
@@ -441,6 +454,7 @@ class DashboardTests(unittest.TestCase):
             'kind': 'timer',
             'enabled': True,
             'cron': '0 9 * * 1-5',
+            'label': '0 9 * * 1-5 (UTC)',
             'timezone': 'UTC',
             'next_due': 1700050000.0,
             'finished': False,

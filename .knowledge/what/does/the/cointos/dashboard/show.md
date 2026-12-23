@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-18T02:17:53+00:00"
+revised_at: "2026-12-23T12:20:11+00:00"
 ---
 
 The loopback `/dashboard` reads top to bottom: what the GPU is doing, who is working and on what, the agent roster, and what happened recently. It shows only what someone would act on (what/information/does/david/reject/on/the/cointos/dashboard.md). Its skeleton is rigid: fixed-size panels and rows that scroll inside, with every text line cut by an ellipsis rather than wrapping (how/does/the/cointos/dashboard/keep/a/rigid/layout.md).
@@ -13,9 +13,9 @@ The loopback `/dashboard` reads top to bottom: what the GPU is doing, who is wor
 
 **Working now.** Who is working, on what, and what they are doing now (what/does/the/working/now/panel/show.md).
 
-**Agents.** Each row shows its state (with its live share while decoding), model, the latest completed request's tokens and cached share, and Console, Message, Pause or Resume, and Stop. Clicking a name opens details. Stop and the bulk actions ask for confirmation.
+**Agents.** Snapshots exclude deleted identities and jobs. Local rows show configured models when available. Each row shows its state (with its live share while decoding), model, the latest completed request's tokens and cached share, and Console, Message, Pause or Resume, and Stop. Clicking a name opens details. Stop and the bulk actions ask for confirmation.
 
-**Bottom row.** Upcoming lists enabled schedules by due time. Activity lists recent events except health probes, collapses consecutive repeats, and names the agent or job. Runtime totals shows requests, cache reuse, request time, tokens, source health and the last health probe.
+**Bottom row.** Upcoming lists pending schedules by due time with recurrence. Activity lists recent events except health probes, collapses consecutive repeats, and names the agent or job. Runtime totals shows requests, cache reuse, request time, tokens, source health and the last health probe.
 
 **Rules.** On unified-memory hosts, omit swap and BIOS VRAM carveouts. OS MemAvailable is not GPU admission headroom, and model weights are never added to OS RAM totals. Red is reserved for errors, offline states and faults. Live rates never sum per-slice speeds. Unknown telemetry stays unavailable.
 
