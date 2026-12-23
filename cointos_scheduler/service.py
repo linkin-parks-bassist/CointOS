@@ -699,6 +699,20 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                 _sync_open_inference_state(db, ident, 'cancelled', ('running', 'paused', 'uncertain'))
             else:
                 raise ValueError('unknown instance action')
+            if action in ('stop', 'delete', 'complete'):
+                # Deliberate teardown is not a crash. Record the retiring worker
+                # identities before the signal so a late pidfd death callback
+                # (for example stop -> rebind -> resume in quick succession)
+                # cannot misclassify the intentional exit as daemon.died after
+                # resume has already returned the instance to idle.
+                child = (service.get('children') or {}).get(ident)
+                stopped = instance.get('stopped_workers')
+                if not isinstance(stopped, dict): stopped = {}
+                for pid in (instance.get('pid'), getattr(child, 'pid', None)):
+                    if isinstance(pid, int):
+                        stopped[str(pid)] = instance.get('process_started')
+                if stopped:
+                    instance['stopped_workers'] = dict(list(stopped.items())[-4:])
             if action == 'resume' and after_requests is not None:
                 if instance.get('exhausted'):raise ValueError('exhausted execution cannot resume into a wait')
                 arm_wait(service,db,instance,after_requests)
@@ -2609,6 +2623,9 @@ async def reconcile_death(service,ident,pid):
         if current['state'] in ('stopped','deleted','exhausted','complete') or current.get('exhausted'):return
         owns=current.get('pid')==pid or (child and child.pid==pid)
         if not owns:return
+        stopped=current.get('stopped_workers')
+        if isinstance(stopped,dict) and str(pid) in stopped and stopped[str(pid)]==current.get('process_started'):
+            return
         dead=[pid,current.get('process_started')]
         if current.get('last_dead_worker')!=dead:
             current['last_dead_worker']=dead;current.pop('active_request',None)

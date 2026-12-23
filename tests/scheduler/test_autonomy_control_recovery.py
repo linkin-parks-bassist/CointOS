@@ -118,3 +118,33 @@ class ControlRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(paced.call_count,1)
         self.assertGreater(paced.call_args.args[2],0)
         stopped.assert_called()
+
+    async def test_late_death_after_deliberate_stop_rebind_resume_is_not_daemon_death(self):
+        with store.transaction(self.svc['root']) as db:
+            instance=store.require(db,'instances','job')
+            instance.update(pid=4242,process_started=4242)
+            store.put(db,'instances','job',instance)
+        with patch.object(service,'process_alive',return_value=True), \
+             patch.object(service.processes,'stop',return_value=None), \
+             patch.object(worker,'_reconcile_credentials',return_value=None):
+            await service.control(self.svc,'job','stop','planned-stop')
+        service.rebind(self.svc,'job',{'id':'planned-backend','backend':'fixture'})
+        await service.control(self.svc,'job','resume','planned-resume')
+        # The pidfd death callback queued during stop can run only after
+        # resume has returned the instance to idle while the old pid is still
+        # recorded; it must not be reported as a worker crash.
+        await service.reconcile_death(self.svc,'job',4242)
+        instance=self.status()['instance']
+        self.assertEqual(instance['state'],'idle')
+        self.assertNotIn('worker_recovery',instance)
+        with store.transaction(self.svc['root']) as db:
+            self.assertFalse(any(e['kind']=='daemon.died' for e in store.events(db,'job')))
+            instance=store.require(db,'instances','job')
+            instance.update(pid=4243,process_started=4243)
+            store.put(db,'instances','job',instance)
+        # A real death of the replacement worker still alerts.
+        await service.reconcile_death(self.svc,'job',4243)
+        self.assertEqual(self.status()['instance']['worker_recovery']['failures'],1)
+        with store.transaction(self.svc['root']) as db:
+            died=[e for e in store.events(db,'job') if e['kind']=='daemon.died']
+        self.assertEqual([e['data']['pid'] for e in died],[4243])
