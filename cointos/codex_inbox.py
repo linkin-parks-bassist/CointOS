@@ -28,9 +28,23 @@ def addressed_voice(thread, event):
             and bool(event.get('payload', {}).get('recording')))
 
 
+def addressed_message(thread, event):
+    return (event.get('stream') == 'agent.messages'
+            and event.get('type') == 'message.sent'
+            and (event.get('payload') or {}).get('to') == 'codex_' + thread)
+
+
+def wakes_idle(thread, event):
+    return addressed_voice(thread, event) or addressed_message(thread, event)
+
+
 def deliver(thread, event):
     from .codex_steer import steer
-    return asyncio.run(steer(thread, event_text(event), event['id'], voice=addressed_voice(thread, event)))
+    return asyncio.run(steer(
+        thread, event_text(event), event['id'],
+        voice=addressed_voice(thread, event),
+        start_if_idle=addressed_message(thread, event),
+    ))
 
 
 def publish(root, thread, event):
@@ -84,16 +98,16 @@ def follow(url, token, identity, thread, stop, *, root=None, initial_after=0):
                         event = json.loads(line[5:])
                         if event['seq'] <= after:
                             continue
-                        # Read past idle observations so speech can wake the thread.
+                        # Read past idle observations so speech or addressed messages can wake the thread.
                         # Persist out-of-order acceptance before replaying the gap.
                         seq = event['seq']
-                        if waiting and not addressed_voice(thread, event):
+                        if waiting and not wakes_idle(thread, event):
                             continue
                         if seq not in accepted:
                             try:
                                 receipt = deliver(thread, event)
                             except NoActiveTurn:
-                                if addressed_voice(thread, event):
+                                if wakes_idle(thread, event):
                                     raise
                                 waiting = True
                                 continue

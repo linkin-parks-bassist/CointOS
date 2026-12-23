@@ -95,3 +95,114 @@ class NativeSteerTests(unittest.IsolatedAsyncioTestCase):
         self.wrong_turn = True
         with self.assertRaisesRegex(SteeringUnavailable, 'turn-mismatch'):
             await steer('thread', 'observation', 'evt-mismatch', socket=self.socket)
+
+    async def test_addressed_message_wakes_idle_immediately_and_handles_active_to_idle_race(self):
+        self.status = 'idle'
+        first = await steer('thread', 'hello idle', 'evt-msg-1', socket=self.socket, start_if_idle=True)
+        self.assertEqual(first['mode'], 'start')
+        self.assertEqual(first['turnId'], 'active-turn')
+        second = await steer('thread', 'hello active', 'evt-msg-2', socket=self.socket, start_if_idle=True)
+        self.assertEqual(second['mode'], 'steer')
+        for self.status in ('notLoaded', 'systemError'):
+            with self.assertRaises(NoActiveTurn):
+                await steer('thread', 'stopped', 'evt-msg-3', socket=self.socket, start_if_idle=True)
+
+    async def test_dispatch_race_active_to_idle_recovers_without_double_delivery(self):
+        # First turn/steer fails because the active turn just finished; recheck sees idle and starts once.
+        self.calls.clear()
+        orig_socket = self.socket
+        tmp = tempfile.TemporaryDirectory(prefix='cx-race-')
+        self.addCleanup(tmp.cleanup)
+        sock = Path(tmp.name)/'race.sock'
+        state = {'status': 'active', 'steers': 0, 'starts': 0, 'msg_ids': []}
+
+        async def handle(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for message in ws:
+                value = json.loads(message.data)
+                if 'id' not in value:
+                    continue
+                method, params = value['method'], value['params']
+                if method == 'initialize':
+                    result = {}
+                elif method == 'thread/read':
+                    result = {'thread': {'status': {'type': state['status']}}}
+                elif method == 'thread/turns/list':
+                    result = {'data': [{'id': 'turn-1', 'status': 'inProgress'}]}
+                elif method == 'turn/steer':
+                    state['steers'] += 1
+                    state['msg_ids'].append(params['clientUserMessageId'])
+                    state['status'] = 'idle'
+                    await ws.send_json({'id': value['id'], 'error': {'code': -1, 'message': 'turn ended'}})
+                    continue
+                elif method == 'turn/start':
+                    state['starts'] += 1
+                    state['msg_ids'].append(params['clientUserMessageId'])
+                    state['status'] = 'active'
+                    result = {'turn': {'id': 'turn-2'}}
+                else:
+                    self.fail('Unexpected method: ' + method)
+                await ws.send_json({'id': value['id'], 'result': result})
+            return ws
+
+        app = web.Application()
+        app.router.add_get('/', handle)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.UnixSite(runner, str(sock)).start()
+
+        receipt = await steer('thread', 'race msg', 'evt-race-1', socket=sock, start_if_idle=True)
+        self.assertEqual(receipt['mode'], 'start')
+        self.assertEqual(receipt['turnId'], 'turn-2')
+        self.assertEqual((state['steers'], state['starts']), (1, 1))
+        self.assertEqual(len(set(state['msg_ids'])), 1)
+
+    async def test_dispatch_race_idle_to_active_recovers_with_steer(self):
+        tmp = tempfile.TemporaryDirectory(prefix='cx-race2-')
+        self.addCleanup(tmp.cleanup)
+        sock = Path(tmp.name)/'race2.sock'
+        state = {'status': 'idle', 'steers': 0, 'starts': 0, 'msg_ids': []}
+
+        async def handle(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for message in ws:
+                value = json.loads(message.data)
+                if 'id' not in value:
+                    continue
+                method, params = value['method'], value['params']
+                if method == 'initialize':
+                    result = {}
+                elif method == 'thread/read':
+                    result = {'thread': {'status': {'type': state['status']}}}
+                elif method == 'thread/turns/list':
+                    result = {'data': [{'id': 'turn-live', 'status': 'inProgress'}]}
+                elif method == 'turn/start':
+                    state['starts'] += 1
+                    state['msg_ids'].append(params['clientUserMessageId'])
+                    state['status'] = 'active'
+                    await ws.send_json({'id': value['id'], 'error': {'code': -1, 'message': 'already active'}})
+                    continue
+                elif method == 'turn/steer':
+                    state['steers'] += 1
+                    state['msg_ids'].append(params['clientUserMessageId'])
+                    result = {'turnId': 'turn-live'}
+                else:
+                    self.fail('Unexpected method: ' + method)
+                await ws.send_json({'id': value['id'], 'result': result})
+            return ws
+
+        app = web.Application()
+        app.router.add_get('/', handle)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.UnixSite(runner, str(sock)).start()
+
+        receipt = await steer('thread', 'race msg 2', 'evt-race-2', socket=sock, start_if_idle=True)
+        self.assertEqual(receipt['mode'], 'steer')
+        self.assertEqual(receipt['turnId'], 'turn-live')
+        self.assertEqual((state['starts'], state['steers']), (1, 1))
+        self.assertEqual(len(set(state['msg_ids'])), 1)

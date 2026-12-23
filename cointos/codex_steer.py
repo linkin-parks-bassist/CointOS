@@ -59,10 +59,11 @@ class Control:
             raise SteeringUnavailable('codex-control-closed')
         return await asyncio.wait_for(response(), 10)
 
-    async def active_turn(self, thread, *, voice=False):
+    async def active_turn(self, thread, *, voice=False, start_if_idle=False):
+        allow_start = bool(voice or start_if_idle)
         value = await self.rpc('thread/read', {'threadId': thread, 'includeTurns': False})
         status = value['thread']['status']['type']
-        if voice and status == 'idle':
+        if allow_start and status == 'idle':
             return None
         if status != 'active':
             raise NoActiveTurn('codex-thread-has-no-active-turn')
@@ -70,31 +71,52 @@ class Control:
             'threadId': thread, 'limit': 1, 'sortDirection': 'desc', 'itemsView': 'notLoaded'})
         turns = value.get('data', [])
         if not turns or turns[0]['status'] != 'inProgress':
+            if allow_start:
+                recheck = await self.rpc('thread/read', {'threadId': thread, 'includeTurns': False})
+                if recheck['thread']['status']['type'] == 'idle':
+                    return None
             raise NoActiveTurn('codex-thread-has-no-active-turn')
         return turns[0]['id']
 
-    async def steer(self, thread, text, event_id, *, voice=False):
-        turn = await self.active_turn(thread, voice=voice)
+    async def steer(self, thread, text, event_id, *, voice=False, start_if_idle=False):
+        allow_start = bool(voice or start_if_idle)
         params = {
             'threadId': thread,
             'clientUserMessageId': str(uuid.uuid5(uuid.NAMESPACE_URL, 'cointos:' + event_id)),
             'input': [{'type': 'text', 'text': text}],
         }
-        if turn is None:
-            result = await self.rpc('turn/start', params)
-            started = (result.get('turn') or {}).get('id')
-            if not started:
-                raise SteeringUnavailable('codex-start-missing-turn')
-            return {'mode': 'start', 'threadId': thread, 'turnId': started, 'eventId': event_id}
-        result = await self.rpc('turn/steer', dict(params, expectedTurnId=turn))
-        if result.get('turnId') != turn:
-            raise SteeringUnavailable('codex-steer-turn-mismatch')
-        return {'mode': 'steer', 'threadId': thread, 'turnId': turn, 'eventId': event_id}
+        attempted_turn = None
+        for attempt in range(2 if allow_start else 1):
+            turn = await self.active_turn(thread, start_if_idle=allow_start)
+            if turn is None:
+                try:
+                    result = await self.rpc('turn/start', params)
+                except SteeringUnavailable as error:
+                    if attempt == 0 and allow_start and str(error) == 'codex-rpc-error:turn/start':
+                        continue
+                    raise
+                started = (result.get('turn') or {}).get('id')
+                if not started:
+                    raise SteeringUnavailable('codex-start-missing-turn')
+                return {'mode': 'start', 'threadId': thread, 'turnId': started, 'eventId': event_id}
+            if attempted_turn is not None and turn == attempted_turn:
+                raise SteeringUnavailable('codex-rpc-error:turn/steer')
+            attempted_turn = turn
+            try:
+                result = await self.rpc('turn/steer', dict(params, expectedTurnId=turn))
+            except SteeringUnavailable as error:
+                if attempt == 0 and allow_start and str(error) == 'codex-rpc-error:turn/steer':
+                    continue
+                raise
+            if result.get('turnId') != turn:
+                raise SteeringUnavailable('codex-steer-turn-mismatch')
+            return {'mode': 'steer', 'threadId': thread, 'turnId': turn, 'eventId': event_id}
+        raise SteeringUnavailable('codex-dispatch-race-exhausted')
 
 
-async def steer(thread, text, event_id, *, voice=False, socket=None):
+async def steer(thread, text, event_id, *, voice=False, start_if_idle=False, socket=None):
     try:
         async with Control(socket) as control:
-            return await control.steer(thread, text, event_id, voice=voice)
+            return await control.steer(thread, text, event_id, voice=voice, start_if_idle=start_if_idle)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
         raise SteeringUnavailable('codex-control-unavailable') from None

@@ -40,6 +40,8 @@ class CodexInboxTests(unittest.TestCase):
 
     def test_idle_observation_cannot_block_or_duplicate_speech(self):
         stop = threading.Event()
+        obs = dict(id='evt_1', seq=1, stream='agent.lifecycle.job', type='ephemeral.complete',
+                   publisher='runtime', at=1, payload=dict(job='j1', state='complete'))
         speech = dict(self.event(2), publisher='system', type='words',
                       stream=codex_inbox.voice_stream('codex_thread', True),
                       payload={'recording': 'fixture', 'text': 'hello'})
@@ -48,7 +50,7 @@ class CodexInboxTests(unittest.TestCase):
         self.assertFalse(codex_inbox.addressed_voice('thread', dict(speech, publisher='worker')))
         self.assertFalse(codex_inbox.addressed_voice('thread', dict(self.event(), brief='User (via voice transcription):')))
         frames = b''.join(('data: '+json.dumps(e)+'\n\n').encode()
-                          for e in (self.event(), speech, self.event(3)))
+                          for e in (obs, speech, self.event(3)))
         delivered = []
 
         def deliver(thread, event):
@@ -58,6 +60,33 @@ class CodexInboxTests(unittest.TestCase):
             if len(delivered) == 3:
                 stop.set()
             return {'eventId': event['id']}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                codex_inbox.urllib.request, 'urlopen', side_effect=[io.BytesIO(frames), io.BytesIO(frames)]), \
+                patch.object(codex_inbox, 'deliver', side_effect=deliver):
+            codex_inbox.follow('http://fixture', 'token', 'codex_thread', 'thread', stop, root=tmp)
+            self.assertEqual(delivered, [2, 1, 3])
+            cursor = Path(tmp)/'thread/cointos-relay/codex_thread.json'
+            self.assertEqual(json.loads(cursor.read_text()), {'after': 3})
+
+    def test_addressed_message_wakes_idle_and_does_not_wake_sibling(self):
+        msg = self.event(2)
+        self.assertTrue(codex_inbox.addressed_message('thread', msg))
+        self.assertFalse(codex_inbox.addressed_message('sibling', msg))
+        self.assertFalse(codex_inbox.addressed_message('thread', dict(msg, stream='other.stream')))
+        stop = threading.Event()
+        obs = dict(id='evt_1', seq=1, stream='agent.lifecycle.job', type='ephemeral.complete',
+                   publisher='runtime', at=1, payload=dict(job='j1', state='complete'))
+        frames = b''.join(('data: '+json.dumps(e)+'\n\n').encode() for e in (obs, msg, self.event(3)))
+        delivered = []
+
+        def deliver(thread, event):
+            if not delivered and event['seq'] == 1:
+                raise codex_inbox.NoActiveTurn()
+            delivered.append(event['seq'])
+            if len(delivered) == 3:
+                stop.set()
+            return {'mode': 'start' if event['seq'] == 2 else 'steer', 'eventId': event['id']}
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(
                 codex_inbox.urllib.request, 'urlopen', side_effect=[io.BytesIO(frames), io.BytesIO(frames)]), \
