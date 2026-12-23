@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-14T07:31:12+00:00"
+revised_at: "2026-12-23T12:59:01+00:00"
 ---
 
 CointOS (`cointos`) is the persistent, event-driven agent environment: it owns identities, stations, messaging, event sources, subscriptions, wake policy and semantic triggers. It is the whole system and can operate without the CointOS Scheduler, for example with externally hosted agents; when it needs local execution it uses only the scheduler's public `cointos_scheduler.client` contract to create execution handles, submit generic inject/queue inputs, observe output and control retained sessions. It must not import private scheduling/session implementation or absorb scheduler policy. Authenticated HTTP, SQLite outboxes/cursors and caller-bound MCP tools implement this surface.
@@ -15,4 +15,4 @@ A plain-English condition can launch an ephemeral evaluator to inspect evidence;
 
 Stations preserve CointOS's directory/tool environment concept independently of identity and inference location. Native-session TUI popups and a live event/lifecycle dashboard provide visibility while preserving sessions. The dashboard retains CointOS theming and updates useful execution/queue/lifecycle statistics in real time, including generation speed and host/GPU memory usage. It exposes scheduler generation-batch and time-slice controls through the scheduler's owning API and preserves authenticated local controls without a bearer-token form. Native decode, smoothed rates and whole-request throughput must be distinguished; unavailable data remains unavailable. how/to/view/the/trial.md owns commands; configured profile viewers open on agent wake and reuse the existing window.
 
-Operation IDs and transactions support replay; purge, stronger ordering and broader operational qualification remain in the plan. Native generated tests cover the implemented contracts; Amateur supplies bounded user-confirmed local/hosted replies. Existing CointOS inhabitants and professional/private data are excluded from test fixtures.
+Operation IDs and transactions support replay. Keep observers quiet between changes and limit database reads to the records and fields the caller needs. Investigate aggregate CPU use in core equivalents on high-core machines. A high idle percentage alone cannot explain the work or dismiss a reported load. See [[why/does/the/dashboard/consume/cpu.md]]. Exclude existing inhabitants and professional/private data from test fixtures.

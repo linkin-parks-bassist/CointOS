@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-23T02:05:06+00:00"
+revised_at: "2026-12-23T12:59:01+00:00"
 ---
+
+Finish the line-by-line SQL review of CointOS and the scheduler. Trace remaining direct and indirect reads and writes to their callers, including scripts, helpers and tests. Remove avoidable work while preserving durable delivery, privacy and recovery. Check query plans against populated stores and distinguish logical reads from physical disk activity.
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
 
@@ -35,6 +37,6 @@ Optimize single-token expert projections against [scalar](does/sharing/attention
 
 Preserve Cointelpersonal's live worker and native session throughout follow-up work. Keep Work data confined to the user's authorized provider and return only sanitized technical evidence to the OpenAI parent.
 
-Qualify the declared restart window at the next planned deployment: `cointos restart` and `scripts/install --restart` must record a guardian window with no `inference.failure`; raw `systemctl` restarts still need the operator window ([[how/to/install/cointos.md]]).
+When the system guardian is active, verify that `cointos restart` and `scripts/install --restart` each record a maintenance window without `inference.failure`. For direct `systemctl` restarts follow [[how/to/install/cointos.md]].
 
 Verify at the next native batch context refusal that the execution exhausts instead of retrying. Check incomplete responses.
