@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 from collections import Counter
+from pathlib import Path
 import json
 import math
 import os
@@ -21,7 +22,7 @@ _METRIC_KEYS = ('requests', 'completed', 'failed', 'uncertain', 'queued',
                 'generation_tps_avg', 'prefill_tps_ewma', 'generation_tps_ewma')
 _GRANT_KEYS = {'scope', 'mode', 'path', 'access', 'read', 'write', 'execute'}
 _COUNT_KEYS = ('queued', 'running', 'completed', 'failed')
-# Event-log tail scanned for activity and alerts; the events table has no time index.
+# Event-log tail scanned for activity and alerts; preserve receipt order across clock changes.
 _EVENT_TAIL = 5000
 _ALERT_WINDOW_SECONDS = 3600
 _STREAM_RETRY_MIN = 0.5
@@ -219,7 +220,7 @@ def _external_phase(subject):
     return 'active'
 
 
-async def _execution_view(service, runtime, subject, execution_id, backends, sem=None):
+async def _execution_view(service, runtime, subject, execution_id, backends, sem=None, summaries=None):
     if subject.get('_driver') == 'external':
         return _project_execution(subject, {'phase': _external_phase(subject)}, backends)
     cached_phase = subject.get('_cached_phase')
@@ -234,6 +235,15 @@ async def _execution_view(service, runtime, subject, execution_id, backends, sem
             'locality': backends.get(subject.get('backend'), {}).get('location', 'unknown'),
             'activity': None, '_running': [],
         }
+    if summaries is not None:
+        status = summaries.get(execution_id) or {}
+        view = _project_execution(subject, status, backends)
+        counts = status.get('counts')
+        if isinstance(counts, dict):
+            view['input_counts'] = {key: counts.get('complete' if key == 'completed' else key, 0)
+                                    for key in _COUNT_KEYS}
+            view['_running'] = [key for key in status.get('running', []) if _text(key)]
+        return view
     if sem is not None:
         async with sem:
             status = await _runtime_get(service, runtime, 'instances/' + execution_id + '/status') or {}
@@ -268,7 +278,9 @@ def _turn_triggers(service, running):
         rows = db.execute(
             'SELECT d.request, e.type, e.publisher, e.stream, '
             "CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.job') END AS job "
-            f'FROM deliveries d JOIN events e ON e.id = d.event WHERE d.request IN ({marks}) ORDER BY e.seq',
+            "FROM deliveries d JOIN events e ON e.id = d.event WHERE d.request IS NOT NULL AND "
+            "CASE WHEN json_valid(d.request) AND substr(d.request,1,1)='{' THEN json_extract(d.request,'$.id') "
+            f"ELSE d.request END IN ({marks}) ORDER BY e.seq",
             list(running)).fetchall()
     triggers = {}
     for row in rows:
@@ -305,8 +317,14 @@ def _read_snapshot_db(root):
         controls = dbs.objects(db, 'control_intents')
         sources = dbs.objects(db, 'sources')
         source_status = dbs.objects(db, 'source_status')
-        cursors = {row['id']: json.loads(row['body'])
-                   for row in db.execute("SELECT id, body FROM objects WHERE kind='cursors'")}
+        timer_ids = [s['id'] for s in sources if s.get('kind') == 'timer'
+                     or any(k in s for k in ('cron', 'daily', 'every_seconds', 'at'))]
+        cursors = {}
+        for start in range(0, len(timer_ids), 400):
+            batch = timer_ids[start:start + 400]
+            marks = ','.join('?' for _ in batch)
+            cursors.update((key, json.loads(body)) for key, body in db.execute(
+                f"SELECT id,body FROM objects WHERE kind='cursors' AND id IN ({marks})", batch))
         # Only the subject id is read from payloads, to time each agent's and job's latest activity.
         tail = [dict(row) for row in db.execute(
             "SELECT id, type, at, publisher, CASE WHEN json_valid(payload) THEN "
@@ -320,16 +338,35 @@ def _read_snapshot_db(root):
 
 async def _build_snapshot(service, runtime):
     """Whitelist public metadata at this boundary; never serialize stored objects wholesale."""
-    identities, stations, jobs, controls, sources, source_status, cursors, tail, delivery_rows, scheduled_jobs = (
-        await asyncio.to_thread(_read_snapshot_db, service['root'])
-    )
+    # Runtime-only changes do not invalidate the upper-layer projection.
+    revision = dbs.file_revision(Path(service['root']) / 'events.sqlite3')
+    cached = service.get('_dashboard_projection')
+    if cached and revision is not None and cached[0] == revision:
+        projection = cached[1]
+    else:
+        projection = await asyncio.to_thread(_read_snapshot_db, service['root'])
+        service['_dashboard_projection'] = (revision, projection)
+    identities, stations, jobs, controls, sources, source_status, cursors, tail, delivery_rows, scheduled_jobs = projection
 
     recent, last_probe, last_active, alerts = _event_views(tail, time.time())
     backends = await _runtime_get(service, runtime, 'backends') or {}
     metrics = _metrics(await _runtime_get(service, runtime, 'metrics'))
     subjects = [(identity, identity['instance']) for identity in identities] + [(job, job['id']) for job in jobs]
+    live = [ident for subject, ident in subjects if subject.get('_driver') != 'external'
+            and not (subject.get('_cached_phase') is not None and subject.get('state') in _TERMINAL_JOB_PHASES)]
+    summaries = None
+    if live:
+        try:
+            response = await asyncio.wait_for(runtime(service, 'execution-summaries', {'ids': live}), 1.2)
+            if isinstance(response, dict):
+                summaries = response
+        except (KeyError, TypeError, ValueError):
+            # Legacy schedulers expose only individual status reads.
+            pass
+        except Exception:
+            summaries = {}
     sem = asyncio.Semaphore(4)
-    observations = await asyncio.gather(*(_execution_view(service, runtime, subject, ident, backends, sem=sem)
+    observations = await asyncio.gather(*(_execution_view(service, runtime, subject, ident, backends, sem=sem, summaries=summaries)
                                         for subject, ident in subjects))
     machine = await telemetry.snapshot(service)
     live_instances = machine.get('instances') if isinstance(machine.get('instances'), dict) else {}

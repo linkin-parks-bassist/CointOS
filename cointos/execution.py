@@ -23,10 +23,11 @@ def record_observation(service, ident, observed):
         raise ValueError('runtime status belongs to another execution')
     instance = observed['instance']
     backend = instance.get('backend')
-    if backend:
+    if backend and instance.get('lifetime') != 'persistent':
         with contextlib.closing(dbs.reader(service['root'])) as db:
-            job = dbs.get(db, 'ephemera', ident)
-        if job and job.get('backend') != backend:
+            row = db.execute("SELECT json_extract(body,'$.backend') FROM objects "
+                             "WHERE kind='ephemera' AND id=?", (ident,)).fetchone()
+        if row and row[0] != backend:
             with dbs.transaction(service['root']) as db:
                 job = dbs.get(db, 'ephemera', ident)
                 if job and job.get('backend') != backend:
@@ -65,7 +66,7 @@ def stage_control(db, service, ident, action, operation, identity=None, result=N
         if old.get('result')!=result:
             raise ValueError('control operation reused with different result')
         return old
-    prior = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == ident]
+    prior = dbs.execution_controls(db, ident)
     latest=max(prior,key=lambda row:row.get('sequence',0),default=None)
     if identity is None and latest and latest.get('identity') and latest['state'] in ('pending','applied') and (latest['action'] == 'delete' and action in ('wait', 'complete') or action == 'wait' and latest['action'] in ('pause', 'stop')):
         raise ValueError('explicit parent hold prevents job wait or completion after deletion')
@@ -158,7 +159,7 @@ async def _control(service, ident, action, operation, api, identity=None, result
                 raise
             with dbs.transaction(service['root']) as db:
                 current = dbs.require(db, 'control_intents', operation)
-                intents = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == ident]
+                intents = dbs.execution_controls(db, ident)
                 newest = max(r.get('sequence', 0) for r in intents)
                 owner = dbs.get(db, 'identities', identity) if identity else None
                 desired = {'pause':'paused','resume':'active','stop':'stopped','delete':'deleted'}.get(action)

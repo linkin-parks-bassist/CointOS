@@ -146,6 +146,19 @@ DEFAULT_TRANSCRIPT_MAX_AGE = 86400.0
 DEFAULT_MAX_NATIVE_EVENTS = 0
 
 
+def _anchors(db):
+    """Requests that still own a live episode or its continuation."""
+    anchored = set()
+    for row in db.execute(
+        "SELECT json_extract(body,'$.request'), json_extract(body,'$.active_request'),"
+        " json_extract(body,'$.anchor_request') FROM records WHERE kind IN ('context_episodes','contexts')"
+    ):
+        for val in row:
+            if val:
+                anchored.add(val)
+    return anchored
+
+
 def prune_scheduler_db(
     root,
     *,
@@ -185,6 +198,7 @@ def prune_scheduler_db(
                'instances_scrubbed': 0, 'transcripts': 0, 'native_events': 0}
 
     with contextlib.closing(store.reader(root)) as db:
+        db.execute('BEGIN')
         chunk_seqs = [
             row[0] for row in db.execute(
                 "SELECT seq FROM events WHERE kind='chunk' AND at<? LIMIT ?",
@@ -209,14 +223,7 @@ def prune_scheduler_db(
                 (inf_cutoff, min(batch_limit, 500)),
             )
         ]
-        anchored = set()
-        for row in db.execute(
-            "SELECT json_extract(body,'$.request'), json_extract(body,'$.active_request'),"
-            " json_extract(body,'$.anchor_request') FROM records WHERE kind IN ('context_episodes','contexts')"
-        ):
-            for val in row:
-                if val:
-                    anchored.add(val)
+        anchored = _anchors(db)
         req_ids = [
             row[0] for row in db.execute(
                 "SELECT id FROM records WHERE kind='requests' "
@@ -294,15 +301,21 @@ def prune_scheduler_db(
         if inf_ids:
             _delete_batched(db, 'records', 'id', inf_ids, "kind='inference' AND ")
         if req_ids:
+            # An episode can be bound between the read snapshot and this lock.
+            anchored = _anchors(db)
+            req_ids = [key for key in req_ids if key not in anchored]
+            summary['requests_scrubbed'] = 0
             for i in range(0, len(req_ids), 200):
                 part = req_ids[i:i + 200]
                 placeholders = ','.join('?' for _ in part)
-                db.execute(
+                cursor = db.execute(
                     f"UPDATE records SET body=json_remove(body,'$.context','$.history') "
                     f"WHERE kind='requests' AND id IN ({placeholders}) "
-                    f"AND json_extract(body,'$.state') IN ('complete','cancelled')",
-                    part,
+                    "AND json_extract(body,'$.state') IN ('complete','cancelled') "
+                    "AND COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0)<?",
+                    (*part, req_cutoff),
                 )
+                summary['requests_scrubbed'] += cursor.rowcount
         if inst_ids:
             for i in range(0, len(inst_ids), 200):
                 part = inst_ids[i:i + 200]

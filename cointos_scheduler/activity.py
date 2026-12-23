@@ -219,7 +219,7 @@ class Tracker:
         try:
             while not service.get('closing'):
                 dirty.clear()
-                self.reconcile(await asyncio.to_thread(_targets, self.root))
+                self.reconcile(await store.background(_targets, self.root))
                 await dirty.wait()
                 await asyncio.sleep(RECONCILE_MIN_SECONDS)
         finally:

@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import fcntl
 import hmac
+import hashlib
 import http.client
 import importlib
 import json
@@ -247,7 +248,7 @@ class PublicationConflict(ValueError):
 
 
 def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, at=None, dispatch=True, priority=None):
-    dbs.require(db, 'streams', stream)
+    stream_config = dbs.require(db, 'streams', stream)
     explicit_priority = event_priority.normalize(priority)
     if priority is not None and explicit_priority is None:
         print(f"cointos.service: ignoring unusable event priority={priority!r}; using event_priorities policy", file=sys.stderr)
@@ -260,13 +261,15 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
         if row['fingerprint'] != fingerprint:
             raise PublicationConflict('publication ID reused with different content')
         return dbs.event(row)
-    stream_config=dbs.require(db,'streams',stream)
     publisher_actor=dbs.get(db,'actors',publisher)
     owner=dbs.get(db,'identities',(publisher_actor or {}).get('identity',publisher))
     if owner:owner=backend_access.bind(db, owner)
-    subject=dbs.get(db,'identities',payload.get('identity') or payload.get('parent') or '') if isinstance(payload,dict) else None
-    source_actor=dbs.get(db,'actors',payload.get('execution','')) if isinstance(payload,dict) else None
-    if not subject and source_actor:subject=dbs.get(db,'identities',source_actor['identity'])
+    subject_id = (payload.get('identity') or payload.get('parent')) if isinstance(payload, dict) else None
+    subject = dbs.get(db, 'identities', subject_id) if subject_id else None
+    if not subject and isinstance(payload, dict) and payload.get('execution'):
+        source_actor = dbs.get(db, 'actors', payload['execution'])
+        if source_actor:
+            subject = dbs.get(db, 'identities', source_actor['identity'])
     if subject:subject=backend_access.bind(db, subject)
     inherited=dbs.get(db,'event_labels',causation) if causation else None
     publishing_job=dbs.get(db,'ephemera',publisher) if publisher_actor and publisher_actor.get('ephemeral') else None
@@ -276,9 +279,11 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     if disclosure.public_contact_message(db, stream, kind, payload):
         allowed_provs = None
     ident = dbs.identifier('evt')
-    db.execute('INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)',
-               (ident, stream, kind, dbs.canonical(payload), publisher, at if at is not None else time.time(), causation, operation, fingerprint))
-    event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (ident,)).fetchone())
+    row = db.execute('INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) '
+                     'VALUES(?,?,?,?,?,?,?,?,?) RETURNING *',
+                     (ident, stream, kind, dbs.canonical(payload), publisher, at if at is not None else time.time(),
+                      causation, operation, fingerprint)).fetchone()
+    event = dbs.event(row)
     labels = {'allowed_providers': allowed_provs} if allowed_provs is not None else {}
     if explicit_priority is not None:
         labels['priority'] = explicit_priority
@@ -370,13 +375,13 @@ def _notify_sources(service):
 
 async def _wait_for_event(service, seen_gen, timeout=15.0, *, streams=(), recipients=(), wildcard=False):
     if service.get('event_gen', 0) != seen_gen or service.get('closing'):
-        return
+        return True
     use_wildcard = wildcard or (not streams and not recipients)
     router = _router(service)
     with router.subscribe(streams=streams, recipients=recipients, wildcard=use_wildcard) as waiter:
         if service.get('event_gen', 0) != seen_gen or service.get('closing'):
-            return
-        await router.wait(waiter, timeout=timeout)
+            return True
+        return await router.wait(waiter, timeout=timeout)
 
 
 def _replayed_message(db, sender, body):
@@ -435,6 +440,27 @@ def init_knowledge(directory):
 
 def tool_token(service, execution):
     return hmac.new(service['token'].encode(), execution.encode(), 'sha256').hexdigest()
+
+
+def _authenticated_actor(db, service, supplied):
+    # Cache only a lookup hint. Deletion/revocation takes effect on the next call.
+    hints = service.setdefault('_actor_hints', {})
+    fingerprint = hashlib.sha256(supplied.encode()).digest()
+    ident = hints.get(fingerprint)
+    if ident is not None:
+        actor = dbs.get(db, 'actors', ident)
+        if actor and hmac.compare_digest(supplied, tool_token(service, actor['execution'])):
+            return actor
+        hints.pop(fingerprint, None)
+    for row in db.execute("SELECT id,json_extract(body,'$.execution') FROM objects WHERE kind='actors'"):
+        if hmac.compare_digest(supplied, tool_token(service, row[1])):
+            actor = dbs.get(db, 'actors', row[0])
+            if actor and actor['execution'] == row[1]:
+                if len(hints) >= 512:
+                    hints.pop(next(iter(hints)))
+                hints[fingerprint] = row[0]
+                return actor
+    return None
 
 
 def execution(service, key):
@@ -854,21 +880,29 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             definition['event_history'] = setting
         request_id = existing['request'] if existing else 'job_' + dbs.digest([ident, 'initial'])[:32]
         created_at = existing['created_at'] if existing else time.time()
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            events = [item for item in dbs.events(db) if disclosure.readable(db, item, options['backend_location'])] if include_history else []
-            delivered_ids = None
-            event_flags = None
-            if include_history:
+        events, delivered_ids = [], None
+        latest = []
+        if include_history:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
+                location = options['backend_location']
+                # Preserve the synthetic job sequence even when the last visible
+                # event lies outside the parent's selected streams.
+                for row in db.execute('SELECT * FROM events ORDER BY seq DESC'):
+                    item = dbs.event(row)
+                    if disclosure.readable(db, item, location):
+                        latest.append(item)
+                        break
                 delivered_ids = event_context.delivered_event_ids(db, identity)
-                event_flags = telegram_replies.event_flags(db, identity)
                 if parent_job:
                     delivered_ids |= event_context.delivered_event_ids(
                         db, identity, execution=parent_job, origin=parent_record.get('origin') if parent_record else None
                     )
-        current = _idempotent_job_event(folder, request_id, identity, text, events, created_at)
+                if latest:
+                    events = event_context.history_events(db, setting, delivered_ids, latest[0]['seq'], location, None)
+        current = _idempotent_job_event(folder, request_id, identity, text, latest, created_at)
         projection = await asyncio.to_thread(
             event_context.packet, folder, definition, events, current,
-            service['config'].get('global_tree'), delivered_ids=delivered_ids, event_flags=event_flags, job_root=service['root'],
+            service['config'].get('global_tree'), delivered_ids=delivered_ids, flag_identity=identity if include_history else None, job_root=service['root'],
         )
         if guidance not in projection['context']['instructions']:
             projection['context']['instructions']+=guidance
@@ -1297,20 +1331,14 @@ async def _deliver(service, row):
             await _hold_injection_for_context(service, row, recipient, held)
             return CONTEXT_GUARD_HELD
     if not prior_request and not subscription.get('condition'):
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            if ephemeral:
-                delivered_ids = event_context.delivered_event_ids(
-                    db, identity['id'], execution=ephemeral['id'], origin=ephemeral.get('origin')
-                )
-                event_flags = telegram_replies.event_flags(db, identity['id']) if ephemeral.get('include_history') else None
-                if ephemeral.get('include_history'):
-                    delivered_ids |= event_context.delivered_event_ids(db, identity['id'])
-            else:
-                delivered_ids = event_context.delivered_event_ids(db, identity['id'])
-                event_flags = telegram_replies.event_flags(db, identity['id'])
-
+        delivered_ids = set()
         def observations(setting):
             with contextlib.closing(dbs.reader(service['root'])) as db:
+                if ephemeral:
+                    delivered_ids.update(event_context.delivered_event_ids(
+                        db, identity['id'], execution=ephemeral['id'], origin=ephemeral.get('origin')))
+                if not ephemeral or ephemeral.get('include_history'):
+                    delivered_ids.update(event_context.delivered_event_ids(db, identity['id']))
                 return event_context.history_events(db, setting, delivered_ids, event['seq'],
                                                     target_location, target_provider)
 
@@ -1321,7 +1349,8 @@ async def _deliver(service, row):
             definition['context']='You are an ephemeral agent with one assigned job and no persistent persona.'
         projection=await asyncio.to_thread(
             event_context.packet,folder,definition,observations,event,
-            service['config'].get('global_tree'),delivered_ids=delivered_ids,event_flags=event_flags, job_root=service['root'],
+            service['config'].get('global_tree'),delivered_ids=delivered_ids, job_root=service['root'],
+            flag_identity=identity['id'] if not ephemeral or ephemeral.get('include_history') else None,
         )
         if ephemeral:
             guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']))
@@ -1436,7 +1465,7 @@ async def revive_ephemeral(service, identity, body):
             if existing.get('admission')=='creating':return await _admit_ephemeral(service,ident)
             return execution_state.job_view(existing,await execution_state.snapshot(service,ident,runtime))
         with contextlib.closing(dbs.reader(service['root'])) as db:
-            intents=[row for row in dbs.objects(db,'control_intents') if row['execution']==current['id']]
+            intents=dbs.execution_controls(db, current['id'])
         latest=max(intents,key=lambda row:row.get('sequence',0),default=None)
         if latest and latest.get('identity')==identity and latest['action'] in ('pause','stop','delete') and latest['state'] in ('pending','applied'):
             raise ValueError('explicit child hold prevents revival; delivery retained')
@@ -2208,16 +2237,11 @@ async def _tool(service, actor, name, body):
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                subs = [row for row in dbs.objects(db, 'subscriptions')
-                        if row.get('target') == '__interactive__' and row.get('execution') == sender and row.get('enabled', True)]
-                if not subs:
-                    return [ev for ev in dbs.events(db, 'agent.messages', after)
-                            if disclosure.readable(db, ev, loc, prov) and ev['payload'].get('to') == sender]
-                return [ev for ev in dbs.events(db, None, after)
-                        if disclosure.readable(db, ev, loc, prov) and (
-                            (ev['stream'] == 'agent.messages' and ev['payload'].get('to') == sender)
-                            or any(matches(sub, ev) for sub in subs)
-                        )]
+                subs = dbs.active_interactive_subscriptions(db, {sender})
+                return [ev for ev in dbs.inbox_events(db, {sender}, after, subs)
+                        if ((ev['stream'] == 'agent.messages' and ev['payload'].get('to') == sender)
+                            or any(matches(sub, ev) for sub in subs))
+                        and disclosure.readable(db, ev, loc, prov)]
         if name == 'spawn_ephemeral':
             from . import tool_views as _tool_views
             text = body.get('text', '')
@@ -2252,7 +2276,7 @@ async def _tool(service, actor, name, body):
                         raise ValueError('ephemeral job belongs to another identity')
             observed = await execution_state.snapshot(service, current['id'], runtime)
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
+                controls = dbs.execution_controls(db, current['id'])
             return _tool_views.job(current, observed, requested=job['id'], controls=controls)
         if name == 'read_transcript':
             from . import transcript_cli
@@ -2777,8 +2801,8 @@ async def _tool(service, actor, name, body):
                 } or {sender}
             else:
                 recipients = {sender}
-            return [event for event in dbs.events(db, 'agent.messages', after)
-                    if event['payload'].get('to') in recipients and disclosure.readable(db,event,location)]
+            return [event for event in dbs.inbox_events(db, recipients, after)
+                    if disclosure.readable(db,event,location)]
     if name == 'list_streams':
         with contextlib.closing(dbs.reader(service['root'])) as db:
             location = disclosure.execution_location(db, identity, actor['execution'] if actor['ephemeral'] else None)
@@ -2891,7 +2915,7 @@ async def _tool(service, actor, name, body):
             )
         observed=await execution_state.snapshot(service,current['id'],runtime)
         with contextlib.closing(dbs.reader(service['root'])) as db:
-            controls=[r for r in dbs.objects(db,'control_intents') if r['execution']==current['id']]
+            controls=dbs.execution_controls(db, current['id'])
         from . import tool_views
         return tool_views.job(current,observed,requested=child['id'],controls=controls)
     if name == 'read_transcript':
@@ -2921,15 +2945,29 @@ async def _tool(service, actor, name, body):
     raise ValueError('unknown agent tool')
 
 
+def _source_state(service, ident):
+    """Share one read across watch setup and polling, invalidated by any write."""
+    revision = dbs.file_revision(Path(service['root']) / 'events.sqlite3')
+    cache = service.setdefault('_source_state', {})
+    cached = cache.get(ident)
+    if revision is None or not cached or cached[0] != revision:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
+            rows = dict(db.execute("SELECT kind,body FROM objects WHERE id=? "
+                                   "AND kind IN ('sources','cursors','source_status')", (ident,)))
+        if not rows.get('sources'):
+            cache.pop(ident, None)
+            return None, None, None
+        cached = cache[ident] = (revision, rows)
+    # Plugin code may mutate arguments. Keep the cached representation immutable.
+    return tuple(json.loads(cached[1].get(k, 'null')) for k in ('sources','cursors','source_status'))
+
+
 async def poll_source(service, source):
     lock = service['source_locks'].setdefault(source['id'], asyncio.Lock())
     async with lock:
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            current=dbs.get(db,'sources',source['id'])
-            if current is None or not current.get('enabled',True):return
-            source=current
-            cursor = dbs.get(db, 'cursors', source['id'])
-            prev_status = dbs.get(db, 'source_status', source['id'])
+        source, cursor, prev_status = _source_state(service, source['id'])
+        if source is None or not source.get('enabled', True):
+            return None
         try:
             observations, following = await asyncio.to_thread(sources.poll, source, cursor, time.time())
             now = time.time()
@@ -2939,7 +2977,7 @@ async def poll_source(service, source):
                 or (now - float(prev_status.get('observed_at') or 0)) >= 300.0
             )
             if not observations and following == cursor and not needs_status_write:
-                return
+                return cursor
             published_events = []
             with dbs.transaction(service['root']) as db:
                 if dbs.get(db,'sources',source['id'])!=source:return
@@ -2956,13 +2994,15 @@ async def poll_source(service, source):
                     service['wake'].set()
                 for ev in published_events:
                     _notify_event(service, ev)
+            return following
         except Exception as error:
             err_str = str(error)
             if isinstance(prev_status, dict) and prev_status.get('ok') is False and prev_status.get('error') == err_str and (time.time() - float(prev_status.get('observed_at') or 0)) < 300.0:
-                return
+                return cursor
             with dbs.transaction(service['root']) as db:
                 if dbs.get(db,'sources',source['id'])!=source:return
                 dbs.put(db, 'source_status', source['id'], {'ok': False, 'error': err_str, 'observed_at': time.time()})
+            return cursor
 
 
 async def sources_tick(service):
@@ -3085,7 +3125,9 @@ async def reconcile_identity_scheduling(service):
 
 async def reconcile_creating_identities(service):
     with contextlib.closing(dbs.reader(service['root'])) as db:
-        creating = [item for item in dbs.objects(db, 'identities') if item.get('state') == 'creating' or item.get('admission')=='creating']
+        creating = [json.loads(row[0]) for row in db.execute(
+            "SELECT body FROM objects WHERE kind='identities' AND "
+            "(json_extract(body,'$.state')='creating' OR json_extract(body,'$.admission')='creating')")]
     for record in creating:
         absent = False
         try:
@@ -3255,7 +3297,8 @@ async def _apply_backend_change(service, existing, backends):
 
 async def reconcile_backend_changes(service):
     with contextlib.closing(dbs.reader(service['root'])) as db:
-        pending = [item for item in dbs.objects(db, 'backend_changes') if item.get('state') == 'applying']
+        pending = [json.loads(row[0]) for row in db.execute(
+            "SELECT body FROM objects WHERE kind='backend_changes' AND json_extract(body,'$.state')='applying'")]
     if not pending:
         return
     try:
@@ -3961,7 +4004,7 @@ async def _control_ephemeral_impl(service, job, action, operation, actor_identit
             service['wake'].set()
     with contextlib.closing(dbs.reader(service['root'])) as db:
         current = dbs.get(db, 'ephemera', current['id']) or current
-        controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
+        controls = dbs.execution_controls(db, current['id'])
     from . import tool_views as _tool_views
     view = _tool_views.job(current, observed, requested=job['id'], controls=controls)
     if hereditary:
@@ -4127,7 +4170,7 @@ def _pending_deliveries(db, exclude=None):
         "SELECT d.*, COALESCE(a.replay,0) AS replay FROM deliveries d "
         "LEFT JOIN delivery_acks a ON a.delivery=d.id "
         "WHERE d.status IN ('pending','uncertain') "
-        "AND NOT EXISTS (SELECT 1 FROM delivery_acks x WHERE x.delivery=d.id AND x.acked_at IS NOT NULL) "
+        "AND a.acked_at IS NULL "
         "ORDER BY d.rowid")]
     if exclude:
         rows = [row for row in rows if row['id'] not in exclude]
@@ -4315,78 +4358,39 @@ async def _nudge_idle_ephemeral(service, ephemeral):
             dbs.put(db, 'ephemera', current['id'], current)
 
 
-async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respect_backoff=False, raise_on_observation_error=False):
-    service.pop('delivery_retry_at', None)
-    if service.get('runtime_synced') is False:
-        await sync_runtime_metadata(service)
-    with contextlib.closing(dbs.reader(service['root'])) as db:
-        has_admitting = db.execute("SELECT 1 FROM deliveries WHERE status='admitting' LIMIT 1").fetchone() is not None
-    if has_admitting:
-        with dbs.transaction(service['root']) as db:
-            db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
-    await reconcile_creating_identities(service)
-    if not service.get('identity_scheduling_synced') and time.monotonic() >= service.get('identity_scheduling_retry_at', 0):
-        await reconcile_identity_scheduling(service)
-    await reconcile_backend_changes(service)
-    await execution_state.reconcile_controls(service, runtime, respect_backoff=respect_backoff)
-    await reconcile_creating_ephemera(service)
-    if reconcile_runtime:
-        try:
-            await lifecycle.poll(service, runtime, publish_tx)
-        except Exception as error:
-            with dbs.transaction(service['root']) as db:
-                dbs.put(db,'service_status','runtime_poll',{'ok':False,'error':str(error),'at':time.time()})
-    if poll:
-        await sources_tick(service)
-    # Replay happens after runtime reconciliation so a context-exhaustion
-    # replacement's new execution is already visible as the recipient.
-    replay_unacked(service)
-    telegram_replies.check_unhandled(service, publish)
-    with contextlib.closing(dbs.reader(service['root'])) as db:
-        pending,subscriptions=_pending_deliveries(db)
-    attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
+async def _observe_jobs(service, owners, raise_on_observation_error):
+    if owners is not None and not owners:
+        return False
+    # Look up observations and failures only for the jobs in this wake.
+    query = """
+        SELECT e.body, o.body AS observation, err.id AS failed,
+               json_extract(e.body,'$.state') AS state
+        FROM objects e
+        LEFT JOIN objects o ON o.kind='job_lifecycle_observations' AND o.id=e.id
+        LEFT JOIN objects err ON err.kind='job_observation_errors' AND err.id=e.id
+        WHERE e.kind='ephemera' AND json_extract(e.body,'$.successor') IS NULL
+        AND COALESCE(json_extract(e.body,'$.driver'),'') != 'external'"""
+    args = list(owners or ())
+    if args:
+        query += ' AND e.id IN (' + ','.join('?' for _ in args) + ')'
     ephemera = []
-    obs_by_id = {}
-    err_ids = set()
-    if owners is None or owners:
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            obs_by_id = {row['id']: json.loads(row['body']) for row in db.execute("SELECT id, body FROM objects WHERE kind='job_lifecycle_observations'")}
-            err_ids = {row['id'] for row in db.execute("SELECT id FROM objects WHERE kind='job_observation_errors'")}
-            if owners is not None:
-                owner_list = list(owners)
-                placeholders = ','.join('?' for _ in owner_list)
-                rows = db.execute(
-                    f"SELECT id, body, json_extract(body, '$.state') AS state FROM objects "
-                    f"WHERE kind='ephemera' AND id IN ({placeholders}) "
-                    "AND json_extract(body, '$.successor') IS NULL "
-                    "AND COALESCE(json_extract(body, '$.driver'), '') != 'external'",
-                    owner_list,
-                )
-            else:
-                rows = db.execute(
-                    "SELECT id, body, json_extract(body, '$.state') AS state FROM objects "
-                    "WHERE kind='ephemera' AND json_extract(body, '$.successor') IS NULL "
-                    "AND COALESCE(json_extract(body, '$.driver'), '') != 'external'"
-                )
-            for row in rows:
-                ident = row['id']
-                state = row['state']
-                if owners is None and state in TERMINAL_JOB_PHASES and ident not in err_ids:
-                    prior_obs = obs_by_id.get(ident)
-                    if prior_obs and prior_obs.get('phase') == state:
-                        continue
-                ephemera.append(json.loads(row['body']))
-    for ephemeral in ephemera:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        for row in db.execute(query, args):
+            prior = json.loads(row['observation']) if row['observation'] else None
+            if (owners is None and row['state'] in TERMINAL_JOB_PHASES and not row['failed']
+                    and prior and prior.get('phase') == row['state']):
+                continue
+            ephemera.append((json.loads(row['body']), prior, row['failed']))
+    for ephemeral, prior, failed in ephemera:
         try:
             observed=await execution_state.snapshot(service,ephemeral['id'],runtime)
             request=next((item for item in observed['requests'] if item['id']==ephemeral['request']),None)
             phase=observed['phase']
-            prior=obs_by_id.get(ephemeral['id'])
             if _should_nudge_idle_ephemeral(service, ephemeral, observed, request, time.time()):
                 await _nudge_idle_ephemeral(service, ephemeral)
                 continue
             if prior and prior['phase']==phase:
-                if ephemeral['id'] in err_ids:
+                if failed:
                     with dbs.transaction(service['root']) as db:db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(ephemeral['id'],))
                 continue
             final=[]
@@ -4424,7 +4428,8 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
                     job_lifecycle.publish(db,current,phase,publish_tx,{'runtime_revision':observed['revision'],
                         'runtime_phase':observed['phase'],'request':current['request']})
                 dbs.put(db,'job_lifecycle_observations',current['id'],{'phase':phase,'revision':observed['revision']})
-                db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(current['id'],))
+                if failed:
+                    db.execute("DELETE FROM objects WHERE kind='job_observation_errors' AND id=?",(current['id'],))
                 evaluation=dbs.get(db,'evaluations',current['id'])
                 if phase in TERMINAL_JOB_PHASES:
                     # Shared job results remain available to explicit consumers; parent notification
@@ -4446,17 +4451,57 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
             if raise_on_observation_error:raise
             # Unavailable runtime state remains unknown, never guessed complete or alive.
 
+    return bool(ephemera)
+
+
+async def _drain_deliveries(service, respect_backoff, exclude=None):
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        pending, subscriptions = _pending_deliveries(db, exclude)
+    attempted, _, _ = await _deliver_batch(service, pending, subscriptions, respect_backoff=respect_backoff)
+    return attempted
+
+
+async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respect_backoff=False, raise_on_observation_error=False):
+    service.pop('delivery_retry_at', None)
+    if service.get('runtime_synced') is False:
+        await sync_runtime_metadata(service)
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        has_admitting = db.execute("SELECT 1 FROM deliveries WHERE status='admitting' LIMIT 1").fetchone() is not None
+    if has_admitting:
+        with dbs.transaction(service['root']) as db:
+            db.execute("UPDATE deliveries SET status='pending' WHERE status='admitting'")
+    await reconcile_creating_identities(service)
+    if not service.get('identity_scheduling_synced') and time.monotonic() >= service.get('identity_scheduling_retry_at', 0):
+        await reconcile_identity_scheduling(service)
+    await reconcile_backend_changes(service)
+    await execution_state.reconcile_controls(service, runtime, respect_backoff=respect_backoff)
+    await reconcile_creating_ephemera(service)
+    if reconcile_runtime:
+        try:
+            await lifecycle.poll(service, runtime, publish_tx)
+        except Exception as error:
+            with dbs.transaction(service['root']) as db:
+                dbs.put(db,'service_status','runtime_poll',{'ok':False,'error':str(error),'at':time.time()})
+    if poll:
+        await sources_tick(service)
+    # Replay happens after runtime reconciliation so a context-exhaustion
+    # replacement's new execution is already visible as the recipient.
+    replay_unacked(service)
+    telegram_replies.check_unhandled(service, publish)
+    attempted = await _drain_deliveries(service, respect_backoff)
+    ephemera = await _observe_jobs(service, owners, raise_on_observation_error)
     now_mono = time.monotonic()
     if now_mono - service.get('last_prune_at', 0.0) >= 60.0:
         service['last_prune_at'] = now_mono
         with contextlib.closing(dbs.reader(service['root'])) as db:
-            completed={item['id'] for item in dbs.objects(db,'completed_inputs')}
+            completed = {row[0] for row in db.execute("SELECT id FROM objects WHERE kind='completed_inputs'")}
         await asyncio.to_thread(retention.prune,service,completed)
 
+    # Without a delivery or observation there is no new work to drain.
+    if not attempted and not ephemera:
+        return
     # Deliver only newly created lifecycle notifications in this wake.
-    with contextlib.closing(dbs.reader(service['root'])) as db:
-        following,subscriptions=_pending_deliveries(db,attempted)
-    await _deliver_batch(service,following,subscriptions,respect_backoff=respect_backoff)
+    await _drain_deliveries(service, respect_backoff, attempted)
 
 
 async def _chat(request, service, parts, body):
@@ -4511,8 +4556,7 @@ async def handle(request):
         metadata_auth=False
         if (parts[0] == 'tools' and len(parts) == 2) or (metadata_events and not admin):
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                actor = next((actor for actor in dbs.objects(db, 'actors') if hmac.compare_digest(
-                    supplied, tool_token(service, actor['execution']))), None)
+                actor = _authenticated_actor(db, service, supplied)
             if actor is None:
                 raise web.HTTPUnauthorized()
             if metadata_events:
@@ -4636,29 +4680,14 @@ async def handle(request):
                     subs = dbs.active_interactive_subscriptions(db, target_ids)
                     max_row = db.execute('SELECT MAX(seq) AS m FROM events').fetchone()
                     high_water = max(cursor, int(max_row['m']) if max_row and max_row['m'] is not None else cursor)
-                    if not subs:
-                        matched = [ev for ev in dbs.events(db, 'agent.messages', cursor)
-                                   if ev['payload'].get('to') in target_ids and disclosure.readable(db, ev, loc, prov)]
-                        if matched and request.query.get('brief') == '1':
-                            settings.update(event_context.display_settings(db, matched))
-                        return matched, high_water, target_ids, (), False
-                    streams = {sub.get('stream') for sub in subs}
-                    has_wildcard = None in streams or '*' in streams
-                    if has_wildcard:
-                        candidates = dbs.events(db, None, cursor)
-                    else:
-                        wanted = sorted(streams | {'agent.messages'})
-                        placeholders = ','.join('?' for _ in wanted)
-                        rows = db.execute(
-                            f'SELECT * FROM events WHERE seq>? AND stream IN ({placeholders}) ORDER BY seq',
-                            (cursor, *wanted),
-                        ).fetchall()
-                        candidates = [{**dict(r), 'payload': json.loads(r['payload'])} for r in rows]
+                    candidates = dbs.inbox_events(db, target_ids, cursor, subs)
                     matched = [ev for ev in candidates
                                if disclosure.readable(db, ev, loc, prov) and (
                                    (ev['stream'] == 'agent.messages' and ev['payload'].get('to') in target_ids)
                                    or any(matches(sub, ev) for sub in subs)
                                )]
+                    streams = {sub.get('stream') for sub in subs}
+                    has_wildcard = None in streams or '*' in streams
                     watched_streams = tuple(s for s in streams if isinstance(s, str) and s and s != '*')
                     if matched and request.query.get('brief') == '1':
                         settings.update(event_context.display_settings(db, matched))
@@ -4694,6 +4723,7 @@ async def handle(request):
                         and not request.transport.is_closing()
                     ):
                         gen = service.get('event_gen', 0)
+                        revision = dbs.file_revision(service['root'] / 'events.sqlite3')
                         events, high_water, target_ids, watched_streams, has_wildcard = _unread(after)
                         for ev in events:
                             if archive_codex:
@@ -4714,10 +4744,15 @@ async def handle(request):
                             await response.write(('id: ' + str(after) + '\n: keepalive\n\n').encode())
                         else:
                             after = max(after, high_water)
-                        await _wait_for_event(
+                        while not await _wait_for_event(
                             service, gen, timeout=15.0,
                             streams=watched_streams, recipients=target_ids, wildcard=has_wildcard,
-                        )
+                        ):
+                            if revision is None or revision != dbs.file_revision(service['root'] / 'events.sqlite3'):
+                                break
+                            if request.transport is None or request.transport.is_closing():
+                                return response
+                            await response.write(b': keepalive\n\n')
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 finally:
@@ -4812,6 +4847,7 @@ async def handle(request):
                 try:
                     while not service['closing'] and request.transport is not None and not request.transport.is_closing():
                         gen = service.get('event_gen', 0)
+                        revision = dbs.file_revision(service['root'] / 'events.sqlite3')
                         with contextlib.closing(dbs.reader(service['root'])) as db:
                             max_row = db.execute('SELECT MAX(seq) AS m FROM events').fetchone()
                             high_water = max(after, int(max_row['m']) if max_row and max_row['m'] is not None else after)
@@ -4822,15 +4858,29 @@ async def handle(request):
                         after = max(after, high_water)
                         if not events:await response.write(b': keepalive\n\n')
                         follow_stream = request.query.get('stream')
-                        await _wait_for_event(
+                        while not await _wait_for_event(
                             service, gen, timeout=15.0,
                             streams=(follow_stream,) if follow_stream else (),
                             wildcard=not bool(follow_stream),
-                        )
+                        ):
+                            if revision is None or revision != dbs.file_revision(service['root'] / 'events.sqlite3'):
+                                break
+                            if request.transport is None or request.transport.is_closing():
+                                return response
+                            await response.write(b': keepalive\n\n')
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 return response
             with contextlib.closing(dbs.reader(service['root'])) as db:
+                if 'tail' in request.query:
+                    limit = max(0, int(request.query['tail']))
+                    query = 'SELECT * FROM events WHERE seq>?'
+                    args = [after]
+                    if 'stream' in request.query:
+                        query += ' AND stream=?'
+                        args.append(request.query['stream'])
+                    rows = db.execute(query + ' ORDER BY seq DESC LIMIT ?', (*args, limit))
+                    return web.json_response([dbs.event(row) for row in rows][::-1])
                 return web.json_response(dbs.events(db, request.query.get('stream'), after))
         if parts == ['tick'] and request.method == 'POST':
             async with service['delivery_lock']:
@@ -4854,6 +4904,14 @@ async def handle(request):
             with contextlib.closing(dbs.reader(service['root'])) as db:return web.json_response(dbs.objects(db,'control_intents'))
         if parts == ['deliveries']:
             with contextlib.closing(dbs.reader(service['root'])) as db:
+                if request.query.get('summary') == '1':
+                    counts = dict(db.execute('SELECT status,count(*) FROM deliveries GROUP BY status'))
+                    errors = [row[0] for row in db.execute(
+                        "SELECT error FROM deliveries WHERE error IS NOT NULL AND error<>'' ORDER BY rowid DESC LIMIT 3")]
+                    issues = [dict(row) for row in db.execute(
+                        "SELECT event,target,status,error FROM deliveries WHERE status IS NOT 'accepted' "
+                        "OR error<>'' ORDER BY rowid DESC LIMIT 10")]
+                    return web.json_response({'counts': counts, 'errors': errors[::-1], 'issues': issues[::-1]})
                 return web.json_response([dict(row) for row in db.execute(
                     "SELECT d.*, COALESCE(a.ack_required,0) AS ack_required, a.acked_at, "
                     "a.ack_execution, COALESCE(a.replay,0) AS replay, "
@@ -4861,7 +4919,14 @@ async def handle(request):
                     "ELSE 'acked' END AS ack_status FROM deliveries d "
                     "LEFT JOIN delivery_acks a ON a.delivery=d.id ORDER BY d.rowid")])
         if parts==['identities'] and request.method=='GET':
-            with contextlib.closing(dbs.reader(service['root'])) as db:identities=dbs.objects(db,'identities')
+            with contextlib.closing(dbs.reader(service['root'])) as db:
+                if 'binding' in request.query:
+                    identity = dbs.require(db, 'identities', request.query['binding'])
+                    return web.json_response({'instance': identity['instance']})
+                identities = dbs.objects(db,'identities')
+                if request.query.get('summary') == '1':
+                    return web.json_response([{k: item.get(k) for k in ('id','state','station','instance')}
+                                              for item in identities])
             async def _identity_view(identity):
                 try:observed=await execution_state.snapshot(service,identity['instance'],runtime)
                 except Exception as error:observed={'phase':'unknown','error':str(error)}
@@ -5087,8 +5152,11 @@ def application(root, config, url):
                'runtime_token': Path(config['scheduler_token_file']).expanduser().read_text().strip(),
                'token': secret(root), 'closing': False, 'source_locks': {}, 'source_tasks': {}, 'delivery_lock': asyncio.Lock(),'wake':asyncio.Event()}
     with dbs.transaction(root) as db:
-        dbs.put(db, 'streams', 'agent.messages', dbs.get(db,'streams','agent.messages') or {'id':'agent.messages','delivery_mode':'inject','recipient_field':'payload.to'})
-        message_stream=dbs.require(db,'streams','agent.messages');message_stream['recipient_field']='payload.to';dbs.put(db,'streams','agent.messages',message_stream)
+        message_stream = dbs.get(db, 'streams', 'agent.messages') or {'id':'agent.messages','delivery_mode':'inject'}
+        if message_stream.get('recipient_field') != 'payload.to':
+            message_stream['recipient_field'] = 'payload.to'
+            dbs.put(db, 'streams', 'agent.messages', message_stream)
+        lifecycle.ensure_subscriptions(db)
         dbs.put(db, 'streams', 'user.messages', {'id': 'user.messages'})
         dbs.put(db, 'streams', 'agent.jobs', {'id': 'agent.jobs'})
         for parent in dbs.objects(db,'identities'):
@@ -5139,17 +5207,17 @@ def application(root, config, url):
             try:
                 if not service.get('runtime_synced'):await sync_runtime_metadata(service,start_push=start_push)
                 with contextlib.closing(dbs.reader(root)) as db:
-                    configured=dbs.objects(db,'sources')
+                    configured=[row[0] for row in db.execute("SELECT id FROM objects WHERE kind='sources'")]
                     errored={item['execution'] for item in dbs.objects(db,'job_observation_errors')}
-                for source in configured:
-                    previous=service['source_tasks'].get(source['id'])
+                for source_id in configured:
+                    previous=service['source_tasks'].get(source_id)
                     if previous is None or previous.done():
                         if previous and not previous.cancelled():
                             error=previous.exception()
                             if error is not None:
                                 with dbs.transaction(root) as db:
-                                    dbs.put(db,'source_status',source['id'],{'ok':False,'error':str(error),'at':time.time()})
-                        service['source_tasks'][source['id']]=asyncio.create_task(source_loop(source['id']))
+                                    dbs.put(db,'source_status',source_id,{'ok':False,'error':str(error),'at':time.time()})
+                        service['source_tasks'][source_id]=asyncio.create_task(source_loop(source_id))
                 async with service['delivery_lock']:
                     await tick(service,poll=False,reconcile_runtime=not service.get('push_enabled'),
                         owners=errored if service.get('push_enabled') else None,respect_backoff=True)
@@ -5171,11 +5239,10 @@ def application(root, config, url):
                 src_gen = service.get('source_gen', 0)
                 use_file_watch = False
                 try:
-                    with contextlib.closing(dbs.reader(root)) as db:
-                        source = dbs.get(db, 'sources', ident)
-                        if source is None:
-                            return
-                        enabled = source.get('enabled', True)
+                    source, _, _ = _source_state(service, ident)
+                    if source is None:
+                        return
+                    enabled = source.get('enabled', True)
                     kind = source.get('kind')
                     if kind == 'files' and enabled:
                         sig = (source.get('path'), source.get('glob'), source.get('file'),
@@ -5194,10 +5261,7 @@ def application(root, config, url):
                         file_watcher = None
                         watched_signature = None
                     if enabled:
-                        await poll_source(service, source)
-                        if kind in ('startup', 'timer'):
-                            with contextlib.closing(dbs.reader(root)) as db:
-                                cursor = dbs.get(db, 'cursors', ident)
+                        cursor = await poll_source(service, source)
                     if not enabled:
                         delay = None
                     elif kind == 'startup' and isinstance(cursor, dict) and cursor.get('fired'):
@@ -5357,7 +5421,7 @@ def application(root, config, url):
                         _clear_owner_delivery_backoff(service, record.get('owner'))
                     async with service['delivery_lock']:
                         # Observe jobs before committing the cursor, so a failed observation replays.
-                        await tick(service,poll=False,reconcile_runtime=False,owners={record['owner']},respect_backoff=True,raise_on_observation_error=True)
+                        await _observe_jobs(service, {record['owner']}, True)
                         lifecycle.consume(service,record,publish_tx)
                         if record.get('kind') in ('request.complete', 'native.turn.complete', 'request.running'):
                             cp_wake = service.get('context_pressure_wake')
@@ -5374,7 +5438,8 @@ def application(root, config, url):
                                 except Exception as rollover_err:
                                     with dbs.transaction(root) as db:
                                         dbs.put(db,'service_status','context_rollover',{'ok':False,'owner':record['owner'],'error':str(rollover_err),'at':time.time()})
-                        await tick(service,poll=False,reconcile_runtime=False,owners=set(),respect_backoff=True)
+                        replay_unacked(service)
+                        await _drain_deliveries(service, True)
                         with dbs.transaction(root) as db:
                             dbs.put(db,'service_status','runtime_push',{'ok':True,'revision':record['seq'],'at':time.time()})
             except asyncio.CancelledError:raise

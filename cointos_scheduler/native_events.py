@@ -141,9 +141,9 @@ def exhaust(db, ident, request, *, transcript_available=None):
     store.emit(db, ident, 'instance.exhausted', {'id': ident})
 
 
-def drain(service, after, limit=256):
+def drain(service, after, limit=256, *, reader=None):
     """Promote outputs from retained older workers without restarting them."""
-    with contextlib.closing(store.reader(service['root'])) as db:
+    with (contextlib.nullcontext(reader) if reader is not None else contextlib.closing(store.reader(service['root']))) as db:
         rows = db.execute(
             "SELECT seq,owner,kind,body FROM events WHERE kind IN ('output','native.turn.complete') AND seq>? ORDER BY seq LIMIT ?",
             (after, limit),
@@ -177,6 +177,7 @@ async def follow(service):
     import asyncio
     from . import lifecycle_push
     watcher=lifecycle_push.get_watcher(service)
+    reader = store.reader(service['root'], check_same_thread=False)
     dirty=watcher.subscribe()
     try:
         with store.transaction(service['root']) as db:
@@ -185,9 +186,11 @@ async def follow(service):
             if saved is None:store.put(db,'native_event_cursor','push',{'after':after})
         while not service.get('closing'):
             dirty.clear()
-            after,count=await asyncio.to_thread(drain,service,after)
-            cache_snapshots.schedule_pending(service)
+            after,count=await store.background(drain,service,after,reader=reader)
+            if count:
+                cache_snapshots.schedule_pending(service)
             if count==256:continue
             await dirty.wait()
     finally:
         watcher.unsubscribe(dirty)
+        reader.close()

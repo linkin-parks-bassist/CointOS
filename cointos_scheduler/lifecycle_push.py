@@ -272,16 +272,18 @@ async def stream_events(request, service, *, heartbeat_seconds=None, kinds=LIFEC
     # Subscribe BEFORE the initial SQLite query so commits racing with the read are never missed.
     dirty = watcher.subscribe()
     try:
+        # Drain the entire matching tail once per dirty wake. A transport
+        # heartbeat alone has no new state to read.
+        dirty.set()
         while not service.get('closing') and not watcher.closed:
             if request.transport is None or request.transport.is_closing():
                 break
-            dirty.clear()
-            events = read_lifecycle_events(service['root'], after=after, owner=owner, kinds=kinds)
-            if events:
+            if dirty.is_set():
+                dirty.clear()
+                events = read_lifecycle_events(service['root'], after=after, owner=owner, kinds=kinds)
                 for event in events:
                     await response.write(format_sse(event))
                     after = event['seq']
-                continue
             try:
                 await asyncio.wait_for(dirty.wait(), timeout=heartbeat_seconds)
             except asyncio.TimeoutError:

@@ -3,7 +3,7 @@ import tracemalloc
 import unittest
 from unittest.mock import patch
 
-from cointos_scheduler import injection, service, store
+from cointos_scheduler import execution_status, injection, service, store
 from tests.scheduler import test_wait_admission as fixtures
 
 
@@ -22,6 +22,20 @@ class RequestReadBounds(unittest.IsolatedAsyncioTestCase):
                 'id': 'own-old', 'instance': 'job', 'state': 'complete',
                 'text': 'x' * 131072,
             })
+
+    async def test_dashboard_summary_matches_status_without_request_content(self):
+        self.seed_history()
+        with store.transaction(self.svc['root']) as db:
+            expected = execution_status.snapshot(db, 'job')
+            views = execution_status.summaries(db, ['job', 'missing'])
+        self.assertEqual(set(views), {'job'})
+        view = views['job']
+        self.assertEqual(view['phase'], expected['phase'])
+        self.assertEqual(view['revision'], expected['revision'])
+        self.assertEqual(view['running'], ['active'])
+        self.assertEqual(view['counts'], {'complete': 1, 'running': 1})
+        self.assertNotIn('own-old', str(view))
+        self.assertNotIn('Generated original job', str(view))
 
     async def test_control_filters_history_before_decoding(self):
         self.seed_history()

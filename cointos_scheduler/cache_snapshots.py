@@ -131,6 +131,9 @@ async def capture(service, ident):
 
 def schedule_pending(service):
     from .service import pool_name
+    if not any(b.get('snapshots') and b.get('adapter') == 'cointos_scheduler.control_socket'
+               for b in service['config']['backends'].values()):
+        return None
     tasks = service.setdefault('idle_snapshot_tasks', {})
     now = time.time()
     retry_delay = None

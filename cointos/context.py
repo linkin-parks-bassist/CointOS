@@ -266,7 +266,10 @@ def history_events(db, setting, delivered_ids, through, location, provider):
         if rule.get('stream') is not None:
             collect("stream=?", (rule['stream'],))
         else:
-            collect("substr(stream,1,length(?))=?", (rule['stream_prefix'],) * 2)
+            prefix = rule['stream_prefix']
+            # Escape glob metacharacters so prefix matching stays literal.
+            pattern = ''.join('[' + c + ']' if c in '*?[' else c for c in prefix)
+            collect("stream GLOB ?", (pattern + '*',))
     return sorted(found.values(), key=lambda item: item['seq'])
 
 
@@ -322,13 +325,22 @@ def validate_truncate(value):
     return value
 
 
+def _by_ids(db, kind, ids):
+    result = {}
+    keys = list(ids)
+    for start in range(0, len(keys), 400):
+        batch = keys[start:start + 400]
+        marks = ','.join('?' for _ in batch)
+        for key, body in db.execute(f'SELECT id,body FROM objects WHERE kind=? AND id IN ({marks})', (kind, *batch)):
+            result[key] = json.loads(body)
+    return result
+
+
 def display_settings(db, events):
-    settings = {}
-    for stream in {ev.get('stream') for ev in events}:
-        if stream:
-            record = dbs.get(db, 'streams', stream) or {}
-            settings[stream] = {key: record[key] for key in ('burst_seconds', 'truncate') if key in record}
-    return settings
+    streams = {ev['stream'] for ev in events if ev.get('stream')}
+    records = _by_ids(db, 'streams', streams)
+    return {stream: {k: record[k] for k in ('burst_seconds', 'truncate') if k in record}
+            for stream, record in records.items()}
 
 
 class Burst:
@@ -458,7 +470,7 @@ def immediate_message(event):
     return {**event, 'payload': {**payload, 'message': clean, 'event': clean}}
 
 
-def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None, job_root=None):
+def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None, job_root=None, flag_identity=None):
     directory = register(directory, definition, global_tree)
     config, instructions = configuration(directory, global_tree)
     continuation = validate_continuation_seconds(config.get('continuation_seconds', DEFAULT_CONTINUATION_SECONDS))
@@ -484,7 +496,10 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     burst = Burst()
     if job_root:
         with closing(dbs.reader(job_root)) as db:
-            jobs = {key: dbs.get(db, 'ephemera', key) for key in ids}
+            jobs = _by_ids(db, 'ephemera', ids)
+            if flag_identity:
+                from . import telegram_replies
+                event_flags = telegram_replies.event_flags(db, flag_identity, retained)
             settings = display_settings(db, retained)
     messages = []
     for event in retained:

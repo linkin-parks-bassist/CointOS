@@ -35,7 +35,12 @@ def initialize(root):
           type TEXT,payload TEXT,publisher TEXT,at REAL,causation TEXT,operation TEXT UNIQUE,fingerprint TEXT);
         CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,event TEXT,target TEXT,subscription TEXT,
           status TEXT,request TEXT,error TEXT);
-        CREATE INDEX IF NOT EXISTS idx_deliveries_request ON deliveries(request);
+        DROP INDEX IF EXISTS idx_deliveries_request;
+        CREATE INDEX IF NOT EXISTS idx_delivery_request_id ON deliveries(
+          CASE WHEN json_valid(request) AND substr(request,1,1)='{' THEN json_extract(request,'$.id') ELSE request END)
+          WHERE request IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_old_probes ON events(at)
+          WHERE stream='system.health.probe' AND type='health.probe';
         CREATE TABLE IF NOT EXISTS delivery_acks(delivery TEXT PRIMARY KEY,ack_required INTEGER NOT NULL DEFAULT 0,
           acked_at REAL,ack_execution TEXT,replay INTEGER NOT NULL DEFAULT 0);
         DROP INDEX IF EXISTS idx_ephemera_uninit;
@@ -55,15 +60,40 @@ def initialize(root):
         CREATE INDEX IF NOT EXISTS idx_subs_interactive_exec ON objects(json_extract(body, '$.execution'), id)
           WHERE kind='subscriptions' AND json_extract(body, '$.target')='__interactive__'
             AND COALESCE(json_extract(body, '$.enabled'), 1) = 1;
+        CREATE INDEX IF NOT EXISTS idx_control_execution ON objects(kind,json_extract(body,'$.execution'))
+          WHERE kind='control_intents';
+        CREATE INDEX IF NOT EXISTS idx_telegram_unhandled ON objects(kind,json_extract(body,'$.received_at'))
+          WHERE kind='telegram_reply_state' AND json_extract(body,'$.handled_at') IS NULL;
         CREATE INDEX IF NOT EXISTS idx_control_intents_pending ON objects(json_extract(body, '$.state'), id)
           WHERE kind='control_intents' AND json_extract(body, '$.state')='pending';
+        CREATE INDEX IF NOT EXISTS idx_message_recipient ON events(json_extract(payload,'$.to'),seq)
+          WHERE stream='agent.messages';
+        CREATE INDEX IF NOT EXISTS idx_telegram_event ON objects(json_extract(body,'$.event_id'))
+          WHERE kind='telegram_reply_state';
+        CREATE INDEX IF NOT EXISTS idx_events_activity ON events(at,id,publisher);
+        CREATE INDEX IF NOT EXISTS idx_delivery_event ON deliveries(event);
         CREATE INDEX IF NOT EXISTS idx_events_stream_seq ON events(stream, seq);
         CREATE INDEX IF NOT EXISTS idx_deliveries_status ON deliveries(status);
-        CREATE INDEX IF NOT EXISTS idx_deliveries_target_status ON deliveries(target, status);
+        CREATE INDEX IF NOT EXISTS idx_delivery_recipient ON deliveries(target,status,event,subscription);
+        DROP INDEX IF EXISTS idx_deliveries_target_status;
         CREATE INDEX IF NOT EXISTS idx_delivery_acks_unacked ON delivery_acks(ack_required, acked_at);
         ''')
     os.chmod(root / 'events.sqlite3', 0o600)
     return root
+
+
+def file_revision(path):
+    """Cheap invalidation for display and source observers. Missing files force retry."""
+    try:
+        main = path.stat()
+        try:
+            wal = path.with_name(path.name + '-wal').stat()
+            log = (wal.st_ino, wal.st_mtime_ns, wal.st_size)
+        except FileNotFoundError:
+            log = None
+        return main.st_ino, main.st_mtime_ns, main.st_size, log
+    except OSError:
+        return None
 
 
 def reader(root):
@@ -78,7 +108,8 @@ def connect(root, *, create=False):
     path = (Path(root) / 'events.sqlite3').absolute()
     mode = 'rwc' if create else 'rw'
     db = sqlite3.connect(f'{path.as_uri()}?mode={mode}', uri=True, timeout=30)
-    db.execute('PRAGMA journal_mode=WAL')
+    if create:  # Journal mode persists across connections.
+        db.execute('PRAGMA journal_mode=WAL')
     db.execute('PRAGMA synchronous=FULL')
     db.row_factory = sqlite3.Row
     return db
@@ -250,7 +281,7 @@ def close_watcher(service):
 
 def get(db, kind, key):
     row = db.execute('SELECT body FROM objects WHERE kind=? AND id=?', (kind, key)).fetchone()
-    return json.loads(row['body']) if row else None
+    return json.loads(row[0]) if row else None
 
 
 def require(db, kind, key):
@@ -270,6 +301,37 @@ def put(db, kind, key, value):
 
 def objects(db, kind):
     return [json.loads(row['body']) for row in db.execute('SELECT body FROM objects WHERE kind=?', (kind,))]
+
+
+def execution_controls(db, ident):
+    return [json.loads(row[0]) for row in db.execute(
+        "SELECT body FROM objects WHERE kind='control_intents' AND json_extract(body,'$.execution')=? ORDER BY rowid",
+        (ident,))]
+
+
+def optional_get(db, kind, key):
+    """Standalone attachment and report callers can supply an empty connection."""
+    try:
+        return get(db, kind, key)
+    except sqlite3.OperationalError as error:
+        if str(error) != 'no such table: objects':
+            raise
+        db.execute('CREATE TABLE IF NOT EXISTS objects(kind TEXT,id TEXT,body TEXT NOT NULL,PRIMARY KEY(kind,id))')
+        return None
+
+
+def owned_objects(db, kind, identity=None):
+    sql = 'SELECT body FROM objects WHERE kind=?'
+    args = [kind]
+    if identity is not None:
+        sql += " AND json_extract(body,'$.identity')=?"
+        args.append(identity)
+    try:
+        return [json.loads(row[0]) for row in db.execute(sql + ' ORDER BY rowid', args)]
+    except sqlite3.OperationalError as error:
+        if str(error) != 'no such table: objects':
+            raise
+        return []
 
 
 def active_subscriptions_for_stream(db, stream):
@@ -314,6 +376,22 @@ def event(row):
     return {'id': row['id'], 'seq': row['seq'], 'stream': row['stream'], 'type': row['type'],
             'payload': json.loads(row['payload']), 'publisher': row['publisher'],
             'at': row['at'], 'causation': row['causation']}
+
+
+def inbox_events(db, targets, after, subscriptions=()):
+    """Fetch addressed messages plus any subscribed streams in sequence order."""
+    streams = {s.get('stream') for s in subscriptions}
+    if None in streams or '*' in streams:
+        return events(db, after=after)
+    if streams:
+        streams.add('agent.messages')
+        marks = ','.join('?' for _ in streams)
+        where, args = f'stream IN ({marks})', streams
+    else:
+        marks = ','.join('?' for _ in targets)
+        where, args = f"stream='agent.messages' AND json_extract(payload,'$.to') IN ({marks})", targets
+    return [event(row) for row in db.execute(
+        f'SELECT * FROM events WHERE seq>? AND {where} ORDER BY seq', (after, *args))]
 
 
 def events(db, stream=None, after=0):

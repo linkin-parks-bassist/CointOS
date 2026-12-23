@@ -1,5 +1,6 @@
 """Single authority for tracking handled status and 10-minute escalation of received Telegram messages."""
 import contextlib
+import json
 from datetime import datetime
 import time
 from . import storage as dbs
@@ -84,24 +85,38 @@ def normalize_message_ids(raw):
     return normalized
 
 
-def event_flags(db, identity_id):
-    """Return mutable per-event presentation flags for identity_id from telegram_reply_state."""
+def event_flags(db, identity_id, events=None):
+    """Look up handled flags only for messages the recipient will see."""
     if not identity_id:
         return {}
-    flags = {}
-    for rec in dbs.objects(db, KIND):
-        if rec.get('identity') != identity_id:
-            continue
-        eid = rec.get('event_id')
-        if not eid:
-            continue
-        flags[eid] = {'handled': rec.get('handled_at') is not None}
-    return flags
+    query = """SELECT json_extract(body,'$.event_id'),json_extract(body,'$.handled_at') IS NOT NULL
+               FROM objects WHERE kind='telegram_reply_state' AND json_extract(body,'$.identity')=?"""
+    args = [identity_id]
+    if events is not None:
+        ids = [e['id'] for e in events if e.get('type') == 'telegram.message']
+        if not ids:
+            return {}
+        query += " AND json_extract(body,'$.event_id') IN (" + ','.join('?' for _ in ids) + ')'
+        args.extend(ids)
+    return {eid: {'handled': bool(handled)} for eid, handled in db.execute(query, args) if eid}
+
+
+def _requested_records(db, identity_id, message_ids):
+    keys = [f'{identity_id}:{item}' for item in message_ids if isinstance(item, int)]
+    events = [item for item in message_ids if isinstance(item, str)]
+    rows = []
+    for column, values in [('id', keys), ("json_extract(body,'$.event_id')", events)]:
+        if values:
+            marks = ','.join('?' for _ in values)
+            rows.extend(json.loads(r[0]) for r in db.execute(
+                f"SELECT body FROM objects WHERE kind='telegram_reply_state' AND {column} IN ({marks}) "
+                "AND json_extract(body,'$.identity')=?", (*values, identity_id)))
+    return rows
 
 
 def resolve_event_ids(db, identity_id, message_ids):
     """Resolve any matching CointOS event IDs for the given message_ids."""
-    records = [r for r in dbs.objects(db, KIND) if r.get('identity') == identity_id]
+    records = _requested_records(db, identity_id, message_ids)
     by_mid = {r['message_id']: r for r in records if r.get('message_id') is not None}
     by_eid = {r['event_id']: r for r in records if r.get('event_id')}
     out = []
@@ -117,7 +132,7 @@ def resolve_event_ids(db, identity_id, message_ids):
 def mark_handled(db, identity_id, message_ids, *, reply_event_id=None, now=None):
     """Mark the given Telegram message IDs or event IDs handled for identity_id."""
     ts = float(now if now is not None else time.time())
-    records = [r for r in dbs.objects(db, KIND) if r.get('identity') == identity_id]
+    records = _requested_records(db, identity_id, message_ids)
     by_mid = {r['message_id']: r for r in records if r.get('message_id') is not None}
     by_eid = {r['event_id']: r for r in records if r.get('event_id')}
 
@@ -160,14 +175,13 @@ def check_unhandled(service, publish_fn, *, now=None):
     ts = float(now if now is not None else time.time())
     due_by_identity = {}
     with contextlib.closing(dbs.reader(service['root'])) as db:
-        identities = {item['id']: item for item in dbs.objects(db, 'identities')}
-        for rec in dbs.objects(db, KIND):
-            if rec.get('handled_at') is not None:
-                continue
-            ident_id = rec.get('identity')
-            ident = identities.get(ident_id)
-            if not ident or ident.get('state') != 'active':
-                continue
+        rows = db.execute(
+            "SELECT r.body FROM objects r JOIN objects i ON i.kind='identities' "
+            "AND i.id=json_extract(r.body,'$.identity') WHERE r.kind='telegram_reply_state' "
+            "AND json_extract(r.body,'$.handled_at') IS NULL AND json_extract(i.body,'$.state')='active'")
+        for row in rows:
+            rec = json.loads(row[0])
+            ident_id = rec['identity']
             age = ts - float(rec.get('received_at') or ts)
             if age < timeout:
                 continue

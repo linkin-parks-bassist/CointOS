@@ -3,7 +3,7 @@
 Consume the existing authenticated source's events; never compete for getUpdates.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import json
@@ -75,8 +75,9 @@ def collect_once(state_dir=health.DEFAULT_STATE_DIR, events_db=health.DEFAULT_EV
     """Persist addressed requests before advancing the local source cursor."""
     state_dir = Path(state_dir)
     cursor_path = state_dir / 'telegram-cursor.json'
-    with sqlite3.connect(Path(events_db).resolve().as_uri() + '?mode=ro', uri=True, timeout=2) as db:
-        sources = [json.loads(row[0]) for row in db.execute("SELECT body FROM objects WHERE kind='sources'")]
+    with closing(sqlite3.connect(Path(events_db).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+        sources = [json.loads(row[0]) for row in db.execute(
+            "SELECT body FROM objects WHERE kind='sources' AND json_extract(body,'$.bot')=?", (health.DEFAULT_BOT,))]
         sources = [source for source in sources if source.get('bot') == health.DEFAULT_BOT
                    and source.get('enabled', True) and source.get('stream')]
         if not cursor_path.exists():
@@ -98,7 +99,9 @@ def collect_once(state_dir=health.DEFAULT_STATE_DIR, events_db=health.DEFAULT_EV
                 path = state_dir / 'telegram-inbox' / (hashlib.sha256(event_id.encode()).hexdigest() + '.json')
                 if not path.exists():
                     save(path, request)
+    if rows:
         save(cursor_path, {'after': seq})
+    return len(rows) >= 100
 
 
 def pending_requests(state_dir):
@@ -305,10 +308,14 @@ def drain(state_dir=health.DEFAULT_STATE_DIR):
 
 
 def watch():
+    from .storage import file_revision
     process = None
+    previous = None
     while not health.STOP_EVENT.is_set():
         try:
-            collect_once()
+            current = file_revision(Path(health.DEFAULT_EVENTS_DB))
+            if current is None or current != previous:
+                previous = None if collect_once() else current
             pending = any(json.loads(path.read_text()).get('status') in ('pending', 'running', 'answered')
                           for path in (health.DEFAULT_STATE_DIR / 'telegram-inbox').glob('*.json'))
             if pending and (process is None or process.poll() is not None):

@@ -279,9 +279,12 @@ def main():
         def selected():
             if args.job:
                 return resolve_job(args.job)['id']
-            identity=next((item for item in api('events','identities') if item['id']==args.identity),None)
-            if identity is None:raise ValueError('unknown identity: '+args.identity)
-            return identity['instance']
+            from urllib.parse import urlencode
+            return api('events','identities?' + urlencode({'binding': args.identity}))['instance']
+        def revision():
+            from .storage import file_revision
+            upper, runtime = file_revision(EVENTS/'events.sqlite3'), file_revision(RUNTIME/'state.sqlite3')
+            return (upper, runtime) if upper and runtime else None
         if args.job:
             job=resolve_job(args.job)
             handle=job['id']
@@ -301,10 +304,10 @@ def main():
             return
         with viewer_window.claim(registry,args.viewer_ticket,title,args.action) as owned:
             if not owned:return
-            if args.action=='tui':attach(RUNTIME,handle,resolve=selected)
+            if args.action=='tui':attach(RUNTIME,handle,resolve=selected,revision=revision)
             else:
                 from .monitor import run
-                run(api,once=args.once,label=title)
+                run(api,once=args.once,label=title,revision=revision)
         return
     if args.popup:parser.error('--popup is available for tui or monitor')
     if args.action == 'start':
@@ -313,10 +316,9 @@ def main():
             print('Started: ' + ', '.join(result['started']))
             return
     elif args.action == 'status':
-        identities = [{key: item.get(key) for key in ('id', 'state', 'station', 'instance')}
-                      for item in api('events', 'identities')]
+        identities = api('events', 'identities?summary=1')
         sources = api('events', 'source_status')
-        raw_instances = api('runtime', 'instances')
+        raw_instances = api('runtime', 'instances?summary=1')
         inst_counts = {}
         active_instances = []
         for item in raw_instances:
@@ -324,19 +326,14 @@ def main():
             inst_counts[st] = inst_counts.get(st, 0) + 1
             if st not in ('complete', 'completed', 'deleted', 'stopped', 'cancelled'):
                 active_instances.append({key: item.get(key) for key in ('id', 'state', 'session', 'pid')})
-        raw_deliveries = api('events', 'deliveries')
-        deliv_counts = {}
-        recent_issues = []
-        for item in raw_deliveries:
-            st = item.get('status') or 'unknown'
-            deliv_counts[st] = deliv_counts.get(st, 0) + 1
-            if st != 'accepted' or item.get('error'):
-                recent_issues.append({key: item.get(key) for key in ('event', 'target', 'status', 'error')})
+        summary = api('events', 'deliveries?summary=1')
+        deliv_counts = summary['counts']
+        recent_issues = summary['issues']
         result = {
             'identities': identities,
             'sources': sources,
             'instances': {'counts': inst_counts, 'active': active_instances[:25]},
-            'deliveries': {'total': len(raw_deliveries), 'counts': deliv_counts, 'issues': recent_issues[-10:]},
+            'deliveries': {'total': sum(deliv_counts.values()), 'counts': deliv_counts, 'issues': recent_issues[-10:]},
         }
         if not args.json:
             print('Identities:')
@@ -349,7 +346,7 @@ def main():
             print(f"Sources: {len(sources) if isinstance(sources, (dict, list)) else 0} total, {len(src_errors)} with errors")
             for k, v in list(src_errors.items())[:10]:
                 print(f"  {k}: {v.get('error')}")
-            print(f"Deliveries: {len(raw_deliveries)} total ({deliv_counts})")
+            print(f"Deliveries: {sum(deliv_counts.values())} total ({deliv_counts})")
             if recent_issues:
                 print(f"Recent delivery issues (last {min(len(recent_issues), 10)}):")
                 for iss in recent_issues[-10:]:

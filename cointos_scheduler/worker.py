@@ -875,8 +875,10 @@ def admit_and_inject(root, ident, url, password, session, active_injected):
     return injected_count
 
 
-def recover_with_input_admission(root, ident, url, password, session, active_injected, process, poll_seconds):
+def recover_with_input_admission(root, ident, url, password, session, active_injected, process, poll_seconds,
+                                 wake_fd=-1, wake_database=None):
     """Keep incoming events admissible while native recovery waits for completion."""
+    done_r, done_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     outcome = []
     def run():
         try:
@@ -884,15 +886,24 @@ def recover_with_input_admission(root, ident, url, password, session, active_inj
             outcome.append(None)
         except Exception as error:
             outcome.append(error)
+        finally:
+            os.close(done_w)
     recovery = threading.Thread(target=run, daemon=True)
-    recovery.start()
-    next_form_check=0
-    while recovery.is_alive() and process.poll() is None:
-        if time.monotonic()>=next_form_check:
-            next_form_check=time.monotonic()+1
-            with contextlib.suppress(OSError,ValueError,KeyError):cancel_unattended_forms(url,password,session)
-        admit_and_inject(root, ident, url, password, session, active_injected)
-        recovery.join(poll_seconds)
+    try:
+        recovery.start()
+        version = wake_database.execute('PRAGMA data_version').fetchone()[0] if wake_fd >= 0 else None
+        while recovery.is_alive() and process.poll() is None:
+            with contextlib.suppress(OSError,ValueError,KeyError):
+                cancel_unattended_forms(url,password,session)
+            admit_and_inject(root, ident, url, password, session, active_injected)
+            if wake_fd < 0:
+                recovery.join(poll_seconds)
+            else:
+                # A commit or recovery completion wakes immediately. Retry
+                # failed native admission on the one-second form check.
+                version = _wait_for_commit(wake_fd, wake_database, version, 1.0, done_r)
+    finally:
+        os.close(done_r)
     if not outcome:
         raise RuntimeError('native recovery interrupted before completion')
     if outcome[0] is not None:
@@ -1183,11 +1194,6 @@ def work(root, ident):
                 if instance['station'].get('mcp'):
                     threading.Thread(target=monitor_mcp,args=(process,server_url,password,instance['station'],mcp_stop,root,ident),daemon=True).start()
 
-                def configuration_changed():
-                    with contextlib.closing(store.reader(root)) as db:
-                        current = store.require(db, 'instances', ident)
-                    return current.get('compaction', True) != instance.get('compaction', True)
-
                 # Health receipts are content-free; output retention remains gated
                 # inside the observer by the diagnostics policy.
                 threading.Thread(target=observe, args=(root, ident, server_url, password, instance['session']), daemon=True).start()
@@ -1200,7 +1206,7 @@ def work(root, ident):
                     now = time.time()
                     request = None
                     # Idle inspection reuses the read-only wake connection and reads
-                    # only pending request rows via requests_admission.
+                    # only pending request rows via requests_admission_status.
                     if wake_database is not None:
                         idle_instance = store.require_instance_metadata(wake_database, ident)
                         idle_pending = store.pending_request_metadata(wake_database, ident)
@@ -1327,7 +1333,7 @@ def work(root, ident):
                                 need_wait = False
                             elif reconciled == 'interrupted':
                                 recover_with_input_admission(root, ident, server_url, password,
-                                    instance['session'], active_injected, process, poll_seconds)
+                                    instance['session'], active_injected, process, poll_seconds, wake_fd, wake_database)
                             else:
                                 native(server_url, password, 'session/' + instance['session'] + '/prompt', {
                                     'id': request_message_id(request['id']), 'text': request['text'], 'resume': True},

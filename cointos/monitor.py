@@ -7,13 +7,15 @@ import time
 
 def snapshot(api):
     identities = api('events', 'identities')
-    instances = api('runtime', 'instances')
-    return {'identities': identities, 'instances': instances,
-        'requests': {item['id']: api('runtime', 'instances/' + item['id'] + '/status')['requests'] for item in instances},
-        'contexts': {item['id']: api('events', 'identities/' + item['id'] + '/context') for item in identities},
-        'prefixes': {item['id']: api('runtime', 'instances/' + item['id'] + '/context') for item in instances},
-        'sources': api('events', 'source_status'), 'deliveries': api('events', 'deliveries'),
-        'events': api('events', 'events')}
+    statuses = {i['instance']: i.get('execution_status') or {} for i in identities}
+    contexts = {i['id']: api('events', 'identities/' + i['id'] + '/context') for i in identities}
+    return {'identities': identities, 'instances': [v['instance'] for v in statuses.values() if v.get('instance')],
+        'requests': {key: v.get('requests', []) for key, v in statuses.items()},
+        'contexts': contexts,
+        'prefixes': {i['instance']: api('runtime', 'instances/' + i['instance'] + '/context')
+                     for i in identities if (contexts[i['id']] or {}).get('policy')},
+        'sources': api('events', 'source_status'), 'deliveries': api('events', 'deliveries?summary=1'),
+        'events': api('events', 'events?tail=8')}
 
 
 def lines(state, width, label="agent"):
@@ -33,7 +35,7 @@ def lines(state, width, label="agent"):
         output.extend([identity['id'] + ' | identity=' + identity['state'] + ' | runtime=' + instance.get('state', 'unavailable'),
             '  station=' + identity['station'] + ' | backend=' + instance.get('backend', '?') + ' | ' + counts,
             '  session=' + instance.get('session', '?') + ' | worker=' + str(instance.get('pid', '?'))])
-    deliveries = Counter(item['status'] for item in state['deliveries'])
+    deliveries = state['deliveries']['counts']
     output.extend(['', 'Sources: ' + str(sum(bool(item.get('ok')) for item in state['sources'])) + '/' + str(len(state['sources'])) + ' healthy',
         'Deliveries: ' + (', '.join(str(n) + ' ' + status for status, n in deliveries.items()) or 'none'), '', 'Recent events and replies:'])
     for event in state['events'][-8:]:
@@ -43,13 +45,13 @@ def lines(state, width, label="agent"):
         detail = payload.get('text') or payload.get('path')
         if detail:
             output.extend('  ' + line for line in textwrap.wrap(detail, max(10, width - 4))[:4])
-    errors = [item.get('error') for item in state['sources'] + state['deliveries'] if item.get('error')]
+    errors = [item.get('error') for item in state['sources'] if item.get('error')] + state['deliveries']['errors']
     if errors:
         output.extend(['', 'Errors:'] + errors[-3:])
     return output
 
 
-def run(api, once=False, label="agent"):
+def run(api, once=False, label="agent", revision=None):
     if once:
         print('\n'.join(lines(snapshot(api), 100, label)))
         return
@@ -58,12 +60,17 @@ def run(api, once=False, label="agent"):
         curses.curs_set(0)
         content = ['Connecting to agent services...']
         due = 0
+        previous = None
         while True:
             height, width = screen.getmaxyx()
             if time.monotonic() >= due:
                 try:
-                    content = lines(snapshot(api), width, label)
+                    current = revision() if revision else None
+                    if current is None or previous != (current, width):
+                        content = lines(snapshot(api), width, label)
+                        previous = (current, width)
                 except Exception as error:
+                    previous = None
                     content = ['AGENT ' + label.upper() + ' | service unavailable | q quits', str(error), 'Retrying...']
                 due = time.monotonic() + 2
             screen.erase()

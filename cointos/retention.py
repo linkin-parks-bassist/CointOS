@@ -262,7 +262,38 @@ def _plan_origin(item):
     return item['id'] if item['origin_missing'] else item['origin']
 
 
-def _plan(root, completed):
+def _private_candidates(db, meta, protected, cache, root):
+    """Only new events, newly delivered IDs and released windows need classification.
+
+    Event content is immutable except for terminal redaction and deletion. Never
+    cache payloads. A change of ownership, policy, or database invalidates the
+    entire classification. Apply still checks live ownership and deliveries.
+    """
+    if not meta:
+        cache.clear()
+        return []
+    scope = {k: [policy, sorted(executions), sorted(jobs), sorted(origins)]
+             for k, (policy, executions, jobs, origins, _) in meta.items()}
+    stat = (Path(root) / 'events.sqlite3').stat()
+    signature = (stat.st_dev, stat.st_ino, dbs.digest(scope))
+    last = db.execute('SELECT COALESCE(MAX(seq),0) FROM events').fetchone()[0]
+    delivered = set().union(*(v[-1] for v in meta.values()))
+    after = cache.get('seq', 0)
+    if cache.get('scope') != signature or after > last:
+        after = 0
+    revisit = set()
+    if after:
+        revisit = (cache['protected'] - protected) | cache['retry'] | (delivered - cache['delivered'])
+    candidates = dbs.events(db, after=after)
+    for chunk in _chunks(list(revisit - protected)):
+        marks = ','.join('?' for _ in chunk)
+        candidates.extend(dbs.event(row) for row in db.execute(
+            f'SELECT * FROM events WHERE id IN ({marks}) AND seq<=?', (*chunk, after)))
+    cache.update(scope=signature, seq=last, protected=protected, delivered=delivered)
+    return candidates
+
+
+def _plan(root, completed, event_cache=None):
     """Read-only pass that decides what pruning would remove.
 
     Runs entirely outside the write transaction so the event loop's synchronous
@@ -275,38 +306,58 @@ def _plan(root, completed):
             private_identities = {item['id']: item for item in identities if _is_private(item)}
             private_ids = set(private_identities)
             actors = dbs.objects(db, 'actors')
-            # Projection only: full ephemera bodies can total hundreds of MiB and
-            # are streamed later for the few compaction candidates. Parsing all of
-            # them here made every 60s prune pass peak with the retained DB size.
-            ephemera = [
-                {
-                    'id': item_id,
-                    'parent': parent,
-                    'origin': origin,
-                    'origin_missing': origin_type is None,
-                    'successor': successor,
-                    'state': state,
-                }
-                for item_id, parent, origin, origin_type, successor, state in db.execute(
-                    "SELECT id, json_extract(body, '$.parent'), json_extract(body, '$.origin'),"
-                    " json_type(body, '$.origin'), json_extract(body, '$.successor'),"
-                    " json_extract(body, '$.state')"
-                    " FROM objects WHERE kind='ephemera' AND json_valid(body)"
-                )
-            ]
+            ephemera = []
+            ephemera_updates = []
+            ephemera_history_scrubs = []
+            # Stream terminal results for compaction in the same pass as window
+            # ownership. Retain only metadata and changed rows.
+            for ident, parent, origin, origin_type, successor, state, raw, scrub in db.execute("""
+                    SELECT id, json_extract(body,'$.parent'), json_extract(body,'$.origin'),
+                        json_type(body,'$.origin'), json_extract(body,'$.successor'),
+                        json_extract(body,'$.state'),
+                        CASE WHEN json_extract(body,'$.state') IN ('complete','failed','deleted','cancelled','stopped')
+                            AND json_type(body,'$.result')='object' THEN body END,
+                        json_type(body,'$.history') IS NOT NULL AND
+                            (json_extract(body,'$.instance_created')=1 OR
+                             json_extract(body,'$.state') IN ('complete','failed','deleted','cancelled','stopped'))
+                    FROM objects WHERE kind='ephemera' AND json_valid(body)"""):
+                ephemera.append(dict(id=ident, parent=parent, origin=origin,
+                                     origin_missing=origin_type is None, successor=successor, state=state))
+                if scrub:
+                    ephemera_history_scrubs.append(ident)
+                if raw:
+                    job = json.loads(raw)
+                    if _compact_ephemera(job):
+                        ephemera_updates.append({'id': ident, 'old': raw, 'new': dbs.canonical(job)})
             subscriptions = dbs.objects(db, 'subscriptions')
             obligations = dbs.objects(db, 'obligations')
             sources = dbs.objects(db, 'sources')
-            delivery_rows = db.execute(
-                'SELECT d.id, d.event, d.target, d.status, d.request, '
-                'a.ack_required, a.acked_at FROM deliveries d '
-                'LEFT JOIN delivery_acks a ON a.delivery=d.id ORDER BY d.rowid')
-            all_events = dbs.events(db)
+            # Closed deliveries matter only for ownership by a private identity.
+            # Acknowledgements with outstanding work have their own sparse index.
+            # Read request IDs from the sparse expression index. Do not load
+            # serialized context packets until there is evidence to scrub them.
+            delivery_rows = db.execute("""
+                WITH work AS (
+                    SELECT rowid AS rid,0 AS attached,NULL AS req FROM deliveries
+                    WHERE status IN ('pending','admitting','sending','uncertain','evaluating')
+                    UNION ALL
+                    SELECT rowid,1,CASE WHEN json_valid(request) AND substr(request,1,1)='{'
+                        THEN json_extract(request,'$.id') ELSE request END
+                    FROM deliveries INDEXED BY idx_delivery_request_id WHERE request IS NOT NULL
+                    UNION ALL
+                    SELECT d2.rowid,0,NULL FROM delivery_acks a2 JOIN deliveries d2 ON d2.id=a2.delivery
+                    WHERE a2.ack_required=1 AND a2.acked_at IS NULL)
+                SELECT d.id,d.event,d.status,work.attached,work.req,a.ack_required,a.acked_at
+                FROM work JOIN deliveries d ON d.rowid=work.rid LEFT JOIN delivery_acks a ON a.delivery=d.id
+                """)
+            all_events = None
 
             window_by_identity = {item['id']: _window_events(root, item) for item in identities}
             for identity in identities:
                 if window_by_identity[identity['id']] is None:
                     policies = _event_history_policies(root, identity)
+                    if all_events is None and (policies or _is_private(identity)):
+                        all_events = dbs.events(db)
                     if policies:
                         keep = set()
                         delivered_ids = context.delivered_event_ids(db, identity['id'])
@@ -327,25 +378,25 @@ def _plan(root, completed):
                             if _is_private(identity) else set()
                         )
 
-            delivered_to = {}
+            delivered_to = {
+                target: {row[0] for row in db.execute('SELECT event FROM deliveries WHERE target=?', (target,))}
+                for target in private_ids
+            }
             active_delivery_events = set()
             delivery_scrubs = []
-            for delivery_id, event_id, target, status, request, ack_required, acked_at in delivery_rows:
-                delivered_to.setdefault(target, set()).add(event_id)
-                if status in ACTIVE_DELIVERY_STATUSES:
+            scrub_ids = []
+            for delivery_id, event_id, status, attached, req_id, required, acked in delivery_rows:
+                if status in ACTIVE_DELIVERY_STATUSES or (status == 'accepted' and required and acked is None):
                     active_delivery_events.add(event_id)
-                elif status == 'accepted' and ack_required and acked_at is None:
-                    # A retained subscription delivery must keep its event and request
-                    # until the receiving agent acknowledges it.
-                    active_delivery_events.add(event_id)
-                elif status == 'accepted' and request:
-                    req_id = _parse_request_id(request)
-                    if req_id is not None and req_id in completed:
-                        delivery_scrubs.append({'id': delivery_id, 'request': request})
-                    else:
+                elif attached:
+                    if status == 'accepted' and req_id not in completed:
                         active_delivery_events.add(event_id)
-                elif request:
-                    delivery_scrubs.append({'id': delivery_id, 'request': request})
+                    else:
+                        scrub_ids.append(delivery_id)
+            for batch in _chunks(scrub_ids):
+                marks = ','.join('?' for _ in batch)
+                for key, raw in db.execute(f'SELECT id,request FROM deliveries WHERE id IN ({marks})', batch):
+                    delivery_scrubs.append({'id': key, 'request': raw})
 
             global_keep_events = set(active_delivery_events)
             for keep_ids in window_by_identity.values():
@@ -380,15 +431,17 @@ def _plan(root, completed):
                     delivered_to.get(ident_id, set()),
                 )
 
-            sources_with_active_deliveries = {
-                event.get('publisher') or ''
-                for event in all_events
-                if event['id'] in active_delivery_events
-                and (event.get('publisher') or '').startswith('source:')
-            }
-            sources_with_active_deliveries = {
-                publisher[len('source:'):] for publisher in sources_with_active_deliveries
-            }
+            sources_with_active_deliveries = set()
+            for chunk in _chunks(list(active_delivery_events)):
+                marks = ','.join('?' for _ in chunk)
+                sources_with_active_deliveries.update(
+                    row[0][7:] for row in db.execute(
+                        f"SELECT publisher FROM events WHERE id IN ({marks}) AND publisher GLOB 'source:*'", chunk))
+            if all_events is None:
+                event_cache = {} if event_cache is None else event_cache
+                all_events = _private_candidates(db, identity_meta, global_keep_events, event_cache, root)
+            elif event_cache is not None:
+                event_cache.clear()
             event_tombstones = []
             for event in all_events:
                 if event['id'] in active_delivery_events:
@@ -404,13 +457,17 @@ def _plan(root, completed):
                 if owners:
                     event_tombstones.append({'id': event['id'], 'owners': owners})
 
+            if event_cache is not None:
+                event_cache['retry'] = {item['id'] for item in event_tombstones}
             respawn_scrubs = []
-            for respawn in dbs.objects(db, 'respawns'):
-                input_record = respawn.get('input')
-                if respawn.get('state') == 'accepted' and isinstance(input_record, dict) and input_record.get('id') in completed:
-                    actor = dbs.get(db, 'actors', respawn['execution'])
-                    if actor and actor['identity'] in private_ids:
-                        respawn_scrubs.append(respawn['id'])
+            if private_ids and completed:
+                private_executions = {a['execution'] for a in actors if a.get('identity') in private_ids}
+                for ident, execution, request in db.execute("""
+                        SELECT id,json_extract(body,'$.execution'),json_extract(body,'$.input.id')
+                        FROM objects WHERE kind='respawns' AND json_extract(body,'$.state')='accepted'
+                        AND json_type(body,'$.input')='object'"""):
+                    if execution in private_executions and request in completed:
+                        respawn_scrubs.append(ident)
 
             obligation_scrubs = []
             for obligation in obligations:
@@ -427,6 +484,9 @@ def _plan(root, completed):
                 if 'instruction' in obligation:
                     obligation_scrubs.append(ob_id)
 
+            cursors = {row[0]: json.loads(row[1]) for row in db.execute("""
+                SELECT c.id,c.body FROM objects s JOIN objects c ON c.kind='cursors' AND c.id=s.id
+                WHERE s.kind='sources' AND json_extract(s.body,'$.kind')='timer' AND json_valid(c.body)""")}
             source_scrubs = []
             for source in sources:
                 if source.get('kind') != 'timer':
@@ -437,43 +497,17 @@ def _plan(root, completed):
                     continue
                 if not _source_belongs_to_private(source, private_ids, subscriptions):
                     continue
-                cursor = dbs.get(db, 'cursors', source['id'])
+                cursor = cursors.get(source['id'])
                 if not (isinstance(cursor, dict) and cursor.get('finished') is True):
                     continue
                 if source['id'] in sources_with_active_deliveries:
                     continue
                 source_scrubs.append(source['id'])
 
-            ephemera_updates = []
-            for (raw_body,) in db.execute(
-                "SELECT body FROM objects WHERE kind='ephemera' AND json_valid(body) "
-                "AND json_extract(body,'$.state') IN ('complete','failed','deleted','cancelled','stopped') "
-                "AND json_type(body,'$.result')='object'"
-            ):
-                try:
-                    job = json.loads(raw_body)
-                except ValueError:
-                    continue
-                if _compact_ephemera(job):
-                    new_body = dbs.canonical(job)
-                    if new_body != raw_body:
-                        ephemera_updates.append({
-                            'id': job['id'], 'old': raw_body, 'new': new_body,
-                        })
-
-            ephemera_history_scrubs = [
-                row[0] for row in db.execute(
-                    "SELECT id FROM objects WHERE kind='ephemera' AND json_valid(body) "
-                    "AND json_type(body,'$.history') IS NOT NULL "
-                    "AND (json_extract(body,'$.instance_created')=1 "
-                    "  OR json_extract(body,'$.state') IN ('complete','failed','deleted','cancelled','stopped'))"
-                )
-            ]
-
             probe_cutoff = time.time() - 86400.0
             probe_delete_seqs = [
                 row[0] for row in db.execute(
-                    "SELECT seq FROM events WHERE stream='system.health.probe' AND type='health.probe' "
+                    "SELECT seq FROM events INDEXED BY idx_old_probes WHERE stream='system.health.probe' AND type='health.probe' "
                     "AND at<? ORDER BY seq LIMIT 2000",
                     (probe_cutoff,),
                 )
@@ -489,10 +523,6 @@ def _plan(root, completed):
                 if sub.get('enabled', True)
                 and sub.get('target') not in terminal_ephemera
                 and sub.get('stream')
-            }
-            cursors = {
-                row[0]: json.loads(row[1])
-                for row in db.execute("SELECT id, body FROM objects WHERE kind='cursors' AND json_valid(body)")
             }
             orphan_source_disables = []
             finished_timer_disables = []
@@ -593,6 +623,11 @@ def _apply(root, plan, completed):
     private_ids = set()
     active_events = set()
     tombstone_json = dbs.canonical(TOMBSTONE)
+
+    if not any(value for key, value in plan.items() if key not in ('private_identities', 'file_keep_by_identity')):
+        with contextlib.closing(dbs.reader(root)) as db:
+            private_ids = {i['id'] for i in dbs.objects(db, 'identities') if _is_private(i)}
+        return counts, False, private_ids, active_events
 
     with dbs.transaction(root) as db:
         private_ids = {
@@ -803,7 +838,11 @@ def prune(service, completed_requests=None):
     root = Path(service['root']) if isinstance(service, dict) else Path(service)
     completed = set(completed_requests) if completed_requests is not None else set()
 
-    plan = _plan(root, completed)
+    # Publish a new watermark only after a complete successful planning pass.
+    cache = dict(service.get('_retention_events', {})) if isinstance(service, dict) else {}
+    plan = _plan(root, completed, cache)
+    if isinstance(service, dict):
+        service['_retention_events'] = cache
     if plan is None:
         return {
             'events_tombstoned': 0,

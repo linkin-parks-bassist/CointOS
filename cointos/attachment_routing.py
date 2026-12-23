@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -14,30 +13,6 @@ from . import storage
 RULES_KIND = 'attachment_routes'
 RECEIPTS_KIND = 'attachment_route_receipts'
 _CHUNK_SIZE = 65536
-
-
-def _ensure_schema(db) -> None:
-    db.execute('CREATE TABLE IF NOT EXISTS objects(kind TEXT,id TEXT,body TEXT NOT NULL,PRIMARY KEY(kind,id))')
-
-
-def _get(db, kind: str, key: str):
-    _ensure_schema(db)
-    row = db.execute('SELECT body FROM objects WHERE kind=? AND id=?', (kind, key)).fetchone()
-    return json.loads(row[0]) if row else None
-
-
-def _put(db, kind: str, key: str, value: dict) -> dict:
-    _ensure_schema(db)
-    db.execute(
-        'INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body',
-        (kind, key, storage.canonical(value)),
-    )
-    return value
-
-
-def _objects(db, kind: str) -> list[dict]:
-    _ensure_schema(db)
-    return [json.loads(row[0]) for row in db.execute('SELECT body FROM objects WHERE kind=? ORDER BY rowid', (kind,))]
 
 
 def _safe_filename(name: str, fallback: str = 'attachment.bin') -> str:
@@ -110,7 +85,7 @@ def add_rule(
     if not rule_id or not identity:
         raise ValueError('rule_id and identity are required')
     now = time.time()
-    existing = _get(db, RULES_KIND, rule_id)
+    existing = storage.optional_get(db, RULES_KIND, rule_id)
     normalized_kinds = sorted({str(k).lower() for k in kinds}) if kinds is not None else None
     rule = {
         'id': rule_id,
@@ -123,33 +98,29 @@ def add_rule(
         'created_at': existing['created_at'] if existing else now,
         'updated_at': now,
     }
-    return _put(db, RULES_KIND, rule_id, rule)
+    return storage.put(db, RULES_KIND, rule_id, rule)
 
 
 def stop_rule(db, rule_id: str, identity: str | None = None) -> dict:
     """Disable an existing attachment routing rule."""
-    rule = _get(db, RULES_KIND, rule_id)
+    rule = storage.optional_get(db, RULES_KIND, rule_id)
     if rule is None or (identity is not None and rule.get('identity') != identity):
         raise KeyError(f'attachment route {rule_id} not found')
     now = time.time()
     updated = {**rule, 'enabled': False, 'stopped_at': now, 'updated_at': now}
-    return _put(db, RULES_KIND, rule_id, updated)
+    return storage.put(db, RULES_KIND, rule_id, updated)
 
 
 def list_rules(db, identity: str | None = None) -> list[dict]:
     """List standing routing rules, optionally filtered by identity."""
-    rules = _objects(db, RULES_KIND)
-    if identity is not None:
-        rules = [rule for rule in rules if rule.get('identity') == identity]
+    rules = storage.owned_objects(db, RULES_KIND, identity)
     return rules
 
 
 def status(db, identity: str | None = None) -> dict:
     """Return routing rules and delivery receipts."""
     rules = list_rules(db, identity=identity)
-    receipts = _objects(db, RECEIPTS_KIND)
-    if identity is not None:
-        receipts = [item for item in receipts if item.get('identity') == identity]
+    receipts = storage.owned_objects(db, RECEIPTS_KIND, identity)
     return {'rules': rules, 'receipts': receipts}
 
 
@@ -223,7 +194,7 @@ def route_staged(
                     'created_at': now,
                     'updated_at': now,
                 }
-            _put(db, RECEIPTS_KIND, receipt_id, receipt)
+            storage.put(db, RECEIPTS_KIND, receipt_id, receipt)
             receipts.append(receipt)
 
     return {'routed': any(r['status'] == 'delivered' for r in receipts), 'receipts': receipts}
@@ -231,9 +202,7 @@ def route_staged(
 
 def retry_failed(db, identity: str | None = None) -> dict:
     """Retry failed delivery receipts whose staged source file still exists."""
-    receipts = _objects(db, RECEIPTS_KIND)
-    if identity is not None:
-        receipts = [item for item in receipts if item.get('identity') == identity]
+    receipts = storage.owned_objects(db, RECEIPTS_KIND, identity)
 
     updated: list[dict] = []
     delivered = 0
@@ -273,7 +242,7 @@ def retry_failed(db, identity: str | None = None) -> dict:
                 'updated_at': now,
             }
             failed += 1
-        _put(db, RECEIPTS_KIND, receipt['id'], new_receipt)
+        storage.put(db, RECEIPTS_KIND, receipt['id'], new_receipt)
         updated.append(new_receipt)
 
     return {

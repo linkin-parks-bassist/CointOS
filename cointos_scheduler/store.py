@@ -1,4 +1,5 @@
 """Transactional file-backed records and append-only output cursors."""
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -31,8 +32,10 @@ def initialize(root):
     with contextlib.closing(connect(root, create=True)) as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id));
-        CREATE INDEX IF NOT EXISTS requests_admission ON records(
-          json_extract(body,'$.instance'),json_extract(body,'$.state')) WHERE kind='requests';
+        CREATE INDEX IF NOT EXISTS requests_admission_status ON records(
+          json_extract(body,'$.instance'),json_extract(body,'$.state'),id,json_extract(body,'$.admitted_at'))
+          WHERE kind='requests';
+        DROP INDEX IF EXISTS requests_admission;
         CREATE INDEX IF NOT EXISTS request_context_expiry ON records(kind,
           COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0), id)
           WHERE kind='requests' AND json_extract(body,'$.state') IN ('complete','cancelled')
@@ -75,10 +78,20 @@ def initialize(root):
     return root
 
 
-def reader(root):
+async def background(operation, *args, **kwargs):
+    """Let an in-flight SQLite call finish before releasing its connection or root."""
+    work = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.gather(work, return_exceptions=True)
+        raise
+
+
+def reader(root, *, check_same_thread=True):
     """Read an existing store without writer setup or writable database handles."""
     path = (Path(root) / 'state.sqlite3').absolute()
-    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30)
+    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30, check_same_thread=check_same_thread)
     db.row_factory = sqlite3.Row
     return db
 
@@ -87,7 +100,8 @@ def connect(root, *, create=False):
     path = (Path(root) / 'state.sqlite3').absolute()
     mode = 'rwc' if create else 'rw'
     db = sqlite3.connect(f'{path.as_uri()}?mode={mode}', uri=True, timeout=30)
-    db.execute('PRAGMA journal_mode=WAL')
+    if create:  # Journal mode persists across connections.
+        db.execute('PRAGMA journal_mode=WAL')
     db.execute('PRAGMA synchronous=FULL')
     # Reclaim oversized WAL allocation when SQLite can reset it. A reader that
     # pins the WAL can still prevent reset; this is not a hard disk-usage cap.
@@ -197,7 +211,7 @@ def require_instance_metadata(db, ident):
 
 
 def instance_requests(db, ident, states=None):
-    """Read request records for one instance, optionally filtered by state via requests_admission."""
+    """Read request records for one instance, optionally filtered by state via requests_admission_status."""
     if states is None:
         rows = db.execute(
             "SELECT body FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? ORDER BY rowid",
@@ -262,16 +276,26 @@ def local_admission_instances(db):
     return [json.loads(row[0]) for row in rows]
 
 
+def pending_for_instances(db, instances):
+    """Use requests_admission_status for a batch of active instances in one snapshot."""
+    keys = list(instances)
+    pending = {}
+    for start in range(0, len(keys), 400):
+        batch = keys[start:start + 400]
+        marks = ','.join('?' for _ in batch)
+        rows = db.execute(
+            "SELECT json_remove(body, '$.text', '$.context', '$.history') "
+            f"FROM records INDEXED BY requests_admission_status WHERE kind='requests' AND json_extract(body, '$.instance') IN ({marks}) "
+            "AND json_extract(body, '$.state') IN ('queued','running','interrupted','failed') ORDER BY rowid",
+            batch)
+        for row in rows:
+            item = json.loads(row[0])
+            pending.setdefault(item['instance'], []).append(item)
+    return pending
+
+
 def pending_request_metadata(db, ident):
-    """Read only pending request metadata (queued/running/interrupted/failed) via requests_admission."""
-    rows = db.execute(
-        "SELECT json_remove(body, '$.text', '$.context', '$.history') "
-        "FROM records WHERE kind='requests' AND json_extract(body, '$.instance')=? "
-        "AND json_extract(body, '$.state') IN ('queued','running','interrupted','failed') "
-        "ORDER BY rowid",
-        (ident,),
-    )
-    return [json.loads(row[0]) for row in rows]
+    return pending_for_instances(db, [ident]).get(ident, [])
 
 
 def has_terminal_requests(db, ident):

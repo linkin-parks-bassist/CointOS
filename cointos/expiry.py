@@ -42,16 +42,16 @@ def candidates(db, cutoff):
         groups.setdefault(origin, {})[ident] = driver
         if stamp > cutoff:
             recent.add(ident)
+    groups = {o:g for o,g in groups.items() if o not in recent and recent.isdisjoint(g)}
     if not groups:
         return {}
     for row in db.execute("""SELECT publisher,json_extract(payload,'$.to'),
             json_extract(payload,'$.execution'),json_extract(payload,'$.job')
             FROM events WHERE at>? AND (stream IN ('agent.messages','agent.jobs','agent.lifecycle') OR stream LIKE 'agent.lifecycle.%')
-            UNION ALL SELECT publisher,NULL,NULL,NULL FROM events WHERE at>?
-            UNION ALL SELECT json_extract(s.body,'$.execution'),d.target,NULL,NULL
-            FROM deliveries d JOIN events e ON e.id=d.event
+            UNION ALL SELECT e.publisher,d.target,json_extract(s.body,'$.execution'),NULL
+            FROM events e LEFT JOIN deliveries d ON d.event=e.id
             LEFT JOIN objects s ON s.kind='subscriptions' AND s.id=d.subscription WHERE e.at>?""",
-                          (cutoff, cutoff, cutoff)):
+                          (cutoff, cutoff)):
         recent.update(row)
     return {o:g for o,g in groups.items() if o not in recent and recent.isdisjoint(g)}
 
@@ -65,6 +65,8 @@ def erase(db, groups):
     ids = set(groups).union(*groups.values())
     db.execute('CREATE TEMP TABLE expired(id TEXT PRIMARY KEY)')
     db.executemany('INSERT INTO expired VALUES(?)', ((i,) for i in ids))
+    db.execute("""DELETE FROM objects WHERE kind='completed_inputs' AND id IN
+        (SELECT json_extract(body,'$.request') FROM objects WHERE kind='ephemera' AND id IN expired)""")
     streams = {'agent.lifecycle.' + i for i in ids}
     sources = set()
     for kind, ident in db.execute("""SELECT kind,id FROM objects WHERE kind IN ('streams','sources')
@@ -127,10 +129,6 @@ def claim(root, cutoff, expected):
         groups = {o:g for o,g in expected.items() if current.get(o) == g}
         if not groups:
             return 0
-        requests = db.execute("""SELECT json_extract(body,'$.request'),id FROM objects WHERE kind='ephemera'""")
-        ids = set().union(*groups.values())
-        db.executemany("DELETE FROM objects WHERE kind='completed_inputs' AND id=?",
-                       [(r,) for r,i in requests if i in ids])
         events = erase(db, groups)
         dbs.put(db, 'expiry_cleanup', dbs.identifier('cleanup'), {'groups':groups, 'events':events})
         return len(groups)

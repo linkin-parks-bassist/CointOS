@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-04T05:05:17+00:00"
+revised_at: "2026-12-23T12:50:52+00:00"
 ---
 
 Open the CointOS service's loopback /dashboard for the live view. Its layout, attention rules, presentation rules and data projection:
@@ -9,7 +9,7 @@ Open the CointOS service's loopback /dashboard for the live view. Its layout, at
 
 Scheduler chunk, prefill-batch, and time-slice controls use the public scheduler API; identity pause/resume/stop uses durable control intent, alongside dashboard modals for messaging, spawning ephemera, bulk pause/resume, model discovery, and native TUI viewers for identities and live jobs. Forms retain edits across refreshes, and failed refreshes keep the last snapshot with a visible stale header state. Payloads, prompts, and credentials are excluded. With dashboard_local_controls:true, loopback requests enable dashboard controls directly under same-origin POST checks without granting other admin routes; other profiles use the one-use ticket/cookie flow via cointos-dashboard --profile NAME, with no bearer-token form.
 
-cointos-console --profile NAME tui --identity ID --popup opens the retained native OpenCode session. --job HANDLE selects an ephemeral job and follows its successor. Each persistent identity or job origin has one viewer: repeated opens focus or replace its owned wrapper; --if-closed leaves an existing window alone. monitor --popup uses the same ownership slot; monitor --once prints a snapshot.
+cointos-console --profile NAME tui --identity ID --popup opens the retained native OpenCode session. --job HANDLE selects an ephemeral job and follows its successor. Each persistent identity or job origin has one viewer: repeated opens focus or replace its owned wrapper; --if-closed leaves an existing window alone. monitor --popup uses the same ownership slot; monitor --once prints a snapshot. The terminal monitor requests the latest eight events and delivery counts. The profile monitor and attached viewer check database and WAL metadata before refreshing unchanged views.
 
 A profile with viewer_profile:NAME opens missing viewers on runtime request.accepted/request.running events for both persistent agents and ephemera. Opening occurs at wake-up, not after completion. Existing windows are not focused by automatic opens. Desktop failures are visible in service_status and never stop agent execution.
 

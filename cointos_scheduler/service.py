@@ -64,12 +64,9 @@ def _is_transient_inference_error(error):
 
 def _instance_unavailable(service, ident):
     with contextlib.closing(store.reader(service['root'])) as db:
-        instance = store.get(db, 'instances', ident)
-    return (
-        instance is None
-        or instance['state'] in ('deleted', 'stopped', 'paused', 'exhausted', 'complete')
-        or bool(instance.get('exhausted'))
-    )
+        row = db.execute("SELECT json_extract(body,'$.state'),json_extract(body,'$.exhausted') "
+                         "FROM records WHERE kind='instances' AND id=?", (ident,)).fetchone()
+    return row is None or row[0] in ('deleted','stopped','paused','exhausted','complete') or bool(row[1])
 
 
 def _pool_wake(service, name):
@@ -103,12 +100,14 @@ async def _sleep_paced(service, ident, request, delay):
     watcher = lifecycle_push.get_watcher(service)
     dirty = watcher.subscribe()
     try:
+        dirty.set()
         while not service['closing']:
-            dirty.clear()
             if request.transport is None or request.transport.is_closing():
                 return False
-            if _instance_unavailable(service, ident):
-                return False
+            if dirty.is_set():
+                dirty.clear()
+                if _instance_unavailable(service, ident):
+                    return False
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return True
@@ -1086,13 +1085,13 @@ def reconcile_local_agents(service, *, now=None, read_db=None):
             if location == 'local' or instance.get('local_admission') is not None or instance.get('local_event_priority') is not None:
                 existing[ident] = instance
         engaged = {}
-        for ident, instance in existing.items():
-            location = _local_backend_location(service, instance)
-            if location != 'local':
-                continue
-            if instance.get('state') in local_agents.TERMINAL_INSTANCE_STATES or instance.get('exhausted'):
-                continue
-            requests = store.pending_request_metadata(db, ident)
+        candidates = {ident: instance for ident, instance in existing.items()
+                      if _local_backend_location(service, instance) == 'local'
+                      and instance.get('state') not in local_agents.TERMINAL_INSTANCE_STATES
+                      and not instance.get('exhausted')}
+        pending = store.pending_for_instances(db, candidates)
+        for ident, instance in candidates.items():
+            requests = pending.get(ident, [])
             has_terminal = None
             if (not requests and ident not in local_pool_owners
                     and not instance.get('active_request')
@@ -1392,7 +1391,14 @@ def _dispatch_instances(db, owners, previous):
     version = db.execute('PRAGMA data_version').fetchone()[0]
     if previous and previous[0] == version and previous[1].keys() == owners:
         return previous
-    return version, {owner: store.get(db, 'instances', owner) for owner in owners}
+    instances = dict.fromkeys(owners)
+    keys = list(owners)
+    for start in range(0, len(keys), 400):
+        batch = keys[start:start + 400]
+        marks = ','.join('?' for _ in batch)
+        for key, raw in db.execute(f"SELECT id,body FROM records WHERE kind='instances' AND id IN ({marks})", batch):
+            instances[key] = json.loads(raw)
+    return version, instances
 
 
 async def dispatch_pool(service, name):
@@ -1814,12 +1820,13 @@ async def _wait_for_input(service, ident, request):
             dirty.clear()
             if request.transport is None or request.transport.is_closing():raise asyncio.CancelledError()
             with contextlib.closing(store.reader(service['root'])) as db:
-                current=store.require(db,'instances',ident)
+                current=store.require_instance_metadata(db,ident)
                 admitted=False
                 if current.get('blocking_wait') and current.get('awaiting_event'):
                     baseline=current.get('wait_after_requests',[])
-                    admitted=any(r['instance']==ident and r['id'] not in baseline and r.get('admitted_at')
-                                 for r in store.request_metadata(db,ident))
+                    admitted=any(key not in baseline and stamp for key,stamp in db.execute(
+                        "SELECT id,json_extract(body,'$.admitted_at') FROM records "
+                        "WHERE kind='requests' AND json_extract(body,'$.instance')=?", (ident,)))
             if admitted:
                 with store.transaction(service['root']) as db:
                     latest=store.require(db,'instances',ident)
@@ -1911,8 +1918,10 @@ async def inference(request, service):
             chunk={'choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}
             return web.Response(body=('data: '+json.dumps(chunk)+'\n\ndata: [DONE]\n\n').encode(),content_type='text/event-stream')
         return web.json_response({'choices':[{'index':0,'message':{'role':'assistant','content':''},'finish_reason':'stop'}]})
-    with contextlib.closing(store.reader(service['root'])) as db:
-        active = store.get(db, 'requests', instance.get('active_request', ''))
+    active = None
+    if instance.get('active_request'):
+        with contextlib.closing(store.reader(service['root'])) as db:
+            active = store.get(db, 'requests', instance['active_request'])
     native_body = body
     compacting = body.get('runtime_purpose') == 'compaction'
     selected=active
@@ -1922,8 +1931,11 @@ async def inference(request, service):
             request.headers.get('X-OpenCode-Session-Id') and request.headers['X-OpenCode-Session-Id'] != instance.get('session'))):
         with contextlib.closing(store.reader(service['root'])) as db:
             episode = store.get(db, 'context_episodes', instance['id'])
-            previous = store.get(db, 'contexts', instance['id']) or {}
-            anchor = store.get(db, 'requests', (episode or {}).get('request', previous.get('anchor_request', '')))
+            anchor_key = (episode or {}).get('request')
+            if not anchor_key:
+                previous = store.get(db, 'contexts', instance['id']) or {}
+                anchor_key = previous.get('anchor_request')
+            anchor = store.get(db, 'requests', anchor_key) if anchor_key else None
             compacted = store.get(db, 'compactions', store.digest([instance['id'], anchor['id']])) if anchor else None
         if anchor and anchor.get('context'):
             selected = anchor
@@ -2414,12 +2426,24 @@ async def handle(request):
                 for key in ('children','retire_backoff','control_locks'):
                     service.get(key,{}).pop(ident,None)
             return web.json_response({'done':len(ready)==len(ids),'pending':sorted(set(ids)-set(ready))})
+        if parts == ['execution-summaries'] and request.method == 'POST':
+            from . import execution_status
+            ids = body.get('ids')
+            if not isinstance(ids, list) or not all(isinstance(key, str) for key in ids):
+                raise ValueError('expected a list of execution IDs')
+            with contextlib.closing(store.reader(service['root'])) as db:
+                return web.json_response(execution_status.summaries(db, ids, service.get('activity')))
         if parts == ['instances']:
             if request.method == 'POST':
                 result = create(service, body)
             else:
                 with contextlib.closing(store.reader(service['root'])) as db:
-                    result = store.all_records(db, 'instances')
+                    if request.query.get('summary') == '1':
+                        result = [dict(row) for row in db.execute(
+                            "SELECT id,json_extract(body,'$.state') AS state,json_extract(body,'$.session') AS session,"
+                            "json_extract(body,'$.pid') AS pid FROM records WHERE kind='instances'")]
+                    else:
+                        result = store.all_records(db, 'instances')
             return web.json_response(result)
         if parts == ['events'] and request.query.get('follow')=='1':
             return await lifecycle_push.stream_events(request,service)
@@ -2509,10 +2533,13 @@ async def handle(request):
                             for event in events:
                                 await response.write(('id: ' + str(event['seq']) + '\ndata: ' + json.dumps(event) + '\n\n').encode())
                                 after = event['seq']
-                            try:
-                                await asyncio.wait_for(dirty.wait(), timeout=15.0)
-                            except asyncio.TimeoutError:
-                                await response.write(b': keepalive\n\n')
+                            while not dirty.is_set() and not service['closing'] and not watcher.closed:
+                                try:
+                                    await asyncio.wait_for(dirty.wait(), timeout=15.0)
+                                except asyncio.TimeoutError:
+                                    if request.transport is None or request.transport.is_closing():
+                                        return response
+                                    await response.write(b': keepalive\n\n')
                     except (ConnectionError, asyncio.CancelledError):
                         pass
                     finally:
@@ -2712,7 +2739,12 @@ async def maintain(service):
                     await reconcile_backend(service, instance)
                     if instance.get('retire_pending'):
                         _schedule_retire(service, instance['id'], instance.get('retire_pending'))
-                    ensure_worker(service, instance)
+                    # Only a possible launch or recovery needs an authoritative reread.
+                    if (instance.get('driver') != 'external' and not instance.get('worker_recovery')
+                            and process_alive(instance.get('pid'), instance.get('process_started'))):
+                        watch_worker(service, instance['id'], instance['pid'])
+                    else:
+                        ensure_worker(service, instance)
                     recovery_retry = (instance.get('worker_recovery') or {}).get('retry_at')
                     if isinstance(recovery_retry, (int, float)) and recovery_retry > now_wall:
                         delta = recovery_retry - now_wall
@@ -2725,7 +2757,7 @@ async def maintain(service):
                     delta = max(0.05, backoff_until - now_mono)
                     next_deadline = delta if next_deadline is None else min(next_deadline, delta)
             try:
-                await asyncio.to_thread(
+                await store.background(
                     retention.maintain,
                     service['root'],
                     state=service.setdefault('retention_state', {}),
@@ -2771,16 +2803,16 @@ def backend_error(service, instance):
             return 'hosted backend requires compaction'
 
 
-def _prepare_backend_refresh(service, ident):
-    with contextlib.closing(store.reader(service['root'])) as db:
-        instance = store.require_instance_metadata(db, ident)
-        if is_terminal_metadata(instance):
-            return
-        fault = backend_error(service, instance)
-        backend = service['config']['backends'].get(instance['backend'])
-        changed = backend is not None and instance.get('backend_signature') != backend_signature(backend)
-        if not fault and not changed and not instance.get('configuration_error'):
-            return
+def _prepare_backend_refresh(service, ident, instance=None):
+    if instance is None:
+        with contextlib.closing(store.reader(service['root'])) as db:
+            instance = store.require_instance_metadata(db, ident)
+    if is_terminal_metadata(instance):
+        return
+    backend = service['config']['backends'].get(instance['backend'])
+    if (not instance.get('configuration_error') and not backend_error(service, instance)
+            and instance.get('backend_signature') == backend_signature(backend)):
+        return
     with store.transaction(service['root']) as db:
         instance = store.require(db, 'instances', ident)
         if is_terminal_metadata(instance):
@@ -2828,7 +2860,7 @@ def _finish_backend_refresh(service, ident, changed, fault, backend):
 async def reconcile_backend(service, instance):
     """Reconcile backend policy without blocking the controller on SQLite writers."""
     ident=instance['id']
-    prepared=await asyncio.to_thread(_prepare_backend_refresh,service,ident)
+    prepared=await asyncio.to_thread(_prepare_backend_refresh,service,ident,instance)
     if prepared is None:return
     instance,fault,backend,changed=prepared
     # Gate new inference before retiring a runner configured for the old backend.
@@ -2912,19 +2944,16 @@ def _local_agents_wait_timeout(service, status):
 
 async def local_agents_loop(service):
     """Reconcile local-agent seats on wakes, SQLite commits, and bounded deadlines."""
-    import sqlite3
     wake = service.setdefault('local_agents_wake', asyncio.Event())
     watcher = lifecycle_push.get_watcher(service)
     dirty = watcher.subscribe()
-    db_path = (Path(service['root']) / 'state.sqlite3').resolve()
-    read_db = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=30, check_same_thread=False)
-    read_db.row_factory = sqlite3.Row
+    read_db = store.reader(service['root'], check_same_thread=False)
     try:
         while not service.get('closing'):
             wake.clear()
             dirty.clear()
             try:
-                status = await asyncio.to_thread(reconcile_local_agents, service, read_db=read_db)
+                status = await store.background(reconcile_local_agents, service, read_db=read_db)
             except Exception as error:
                 service['last_local_agent_error'] = str(error)
                 status = {}

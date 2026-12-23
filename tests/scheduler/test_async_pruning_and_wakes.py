@@ -17,6 +17,26 @@ class SchedulerPruningAndAsyncTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_anchor_bound_after_retention_read_preserves_its_context(self):
+        from unittest.mock import patch
+        transaction = store.transaction
+        with transaction(self.root) as db:
+            store.put(db, 'requests', 'anchor', {'id': 'anchor', 'state': 'complete',
+                      'instance': 'agent', 'completed_at': 1, 'context': {'version': 1}})
+
+        @contextlib.contextmanager
+        def bind_before_apply(root):
+            with transaction(root) as db:
+                store.put(db, 'context_episodes', 'agent', {'request': 'anchor'})
+            with transaction(root) as db:
+                yield db
+
+        with patch.object(store, 'transaction', bind_before_apply):
+            result = retention.prune_scheduler_db(self.root)
+        self.assertEqual(result['requests_scrubbed'], 0)
+        with contextlib.closing(store.reader(self.root)) as db:
+            self.assertIn('context', store.require(db, 'requests', 'anchor'))
+
     def test_retention_uses_expiry_indexes(self):
         from unittest.mock import patch
         queries = []

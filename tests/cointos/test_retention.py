@@ -55,6 +55,23 @@ class RetentionTests(unittest.TestCase):
         with contextlib.closing(dbs.connect(self.root)) as db:
             return dict(db.execute('SELECT * FROM deliveries WHERE id=?', (delivery_id,)).fetchone())
 
+    def test_released_window_and_late_delivery_revisit_old_events(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'alice', _make_identity('alice'))
+            protected = svc.publish_tx(db, 'user.messages', 'text', {'text': 'kept'}, 'alice', 'protected')
+            late = svc.publish_tx(db, 'user.messages', 'text', {'text': 'later'}, 'bob', 'later')
+        window = self.root / 'identities/alice/context/window.json'
+        _write_json(window, {'events': [protected['id']]})
+        cache = {}
+        self.assertFalse(retention._plan(self.root, set(), cache)['event_tombstones'])
+        _write_json(window, {'events': []})
+        with dbs.transaction(self.root) as db:
+            db.execute("INSERT INTO deliveries(id,event,target,status) VALUES('late',?,'alice','accepted')",
+                       (late['id'],))
+        planned = retention._plan(self.root, set(), cache)['event_tombstones']
+        self.assertEqual({e['id'] for e in planned}, {protected['id'], late['id']})
+        self.assertEqual(retention._plan(self.root, set(), cache)['event_tombstones'], planned)
+
     def test_tombstone_publication_idempotency_preserves_fingerprint(self):
         secret_text = 'TOP_SECRET_IDEMPOTENCY_PAYLOAD_9991'
         with dbs.transaction(self.root) as db:

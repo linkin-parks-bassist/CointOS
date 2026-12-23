@@ -12,7 +12,7 @@ from pathlib import Path
 import time
 
 from aiohttp import web
-from cointos_scheduler import service, store
+from cointos_scheduler import lifecycle_push, service, store
 
 
 async def run(args):
@@ -39,14 +39,20 @@ async def run(args):
             'station': {'directory': str(workspace), 'tools': []}})
         service.submit(app['service'], instance, {'id': request_id,
             'text': 'This is an authorized generated-content smoke test. Reply exactly: cointos-scheduler-native-smoke. Do not use any tools.'})
-        while True:
-            with contextlib.closing(store.connect(root / 'state')) as db:
-                request = store.require(db, 'requests', request_id)
-                agent = store.require(db, 'instances', instance)
-                output = store.events(db, instance)
-            if request['state'] in ('complete', 'interrupted', 'failed', 'cancelled') or agent['state']=='failed':
-                break
-            await asyncio.sleep(.2)
+        watcher = lifecycle_push.get_watcher(app['service'])
+        dirty = watcher.subscribe()
+        try:
+            with contextlib.closing(store.reader(root / 'state')) as db:
+                while True:
+                    dirty.clear()
+                    request = store.require(db, 'requests', request_id)
+                    agent = store.require_instance_metadata(db, instance)
+                    if request['state'] in ('complete', 'interrupted', 'failed', 'cancelled') or agent['state'] == 'failed':
+                        output = store.events(db, instance)
+                        break
+                    await dirty.wait()
+        finally:
+            watcher.unsubscribe(dirty)
         text = json.dumps(output)
         report = {'request_state': request['state'], 'instance_state': agent['state'],
                   'elapsed_seconds': round(time.time()-started,2), 'marker_in_output': 'cointos-scheduler-native-smoke' in text,

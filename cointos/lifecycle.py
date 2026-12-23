@@ -3,7 +3,7 @@ import contextlib
 import json
 import time
 from pathlib import Path
-from . import context, disclosure, storage as dbs, job_lifecycle, priorities, telegram_replies
+from . import context, disclosure, storage as dbs, job_lifecycle, priorities
 
 
 def current_job(db, subject):
@@ -75,7 +75,7 @@ def ensure_subscriptions(db):
             subject = json.loads(row['body'])
             ephemeral = kind == 'ephemera'
             origin = job_lifecycle.job_origin(subject) if ephemeral else subject['id']
-            original = dbs.get(db, kind, origin) or subject
+            original = subject if origin == subject['id'] else dbs.get(db, kind, origin) or subject
             if subject.get('lifecycle_initialized'):
                 continue
             if original.get('lifecycle_initialized'):
@@ -91,7 +91,7 @@ def ensure_subscriptions(db):
                 dbs.put(db, 'subscriptions', key, {'id': key, 'stream': 'agent.lifecycle',
                     'type': 'context.exhausted', 'target': subject['parent'] if ephemeral else origin,
                     'equals': equals, 'action': 'respawn'})
-            for record in (original, subject):
+            for record in ((subject,) if original['id'] == subject['id'] else (original, subject)):
                 record['lifecycle_initialized'] = True
                 dbs.put(db, kind, record['id'], record)
 
@@ -101,6 +101,9 @@ def materialize(db, record, publish):
     if not actor:
         return
     kind, data = record['kind'], record['data']
+    if kind == 'context.exhausted':
+        # A legacy or imported job can exhaust before normal admission.
+        ensure_subscriptions(db)
     if kind == 'request.complete':
         dbs.put(db, 'completed_inputs', data['id'], {'id': data['id']})
     job = dbs.get(db, 'ephemera', record['owner']) if actor['ephemeral'] else None
@@ -127,14 +130,16 @@ def materialize(db, record, publish):
 
 
 async def poll(service, api, publish):
-    with dbs.transaction(service['root']) as db:
-        ensure_subscriptions(db)
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        cursors = {row[0]: json.loads(row[1]) for row in db.execute(
+            "SELECT id,body FROM objects WHERE kind='runtime_cursors'")}
     for kind in ('context.exhausted', 'daemon.died', 'request.complete', 'inference.failed', 'inference.stalled', 'request.failed', 'request.interrupted', 'daemon.failed', 'daemon.crash_loop', 'native.error', 'backend.fallback'):
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            cursor = dbs.get(db, 'runtime_cursors', kind) or (
-                dbs.get(db, 'runtime_cursors', 'exhaustion') if kind == 'context.exhausted' else None) or {'after': 0}
+        cursor = cursors.get(kind) or (cursors.get('exhaustion') if kind == 'context.exhausted' else None) or {'after': 0}
         records = await api(service, 'events?kind=' + kind + '&after=' + str(cursor['after']))
+        if not records:
+            continue
         with dbs.transaction(service['root']) as db:
+            cursor = dbs.get(db, 'runtime_cursors', kind) or cursor
             for record in records:
                 if record['seq'] <= cursor['after']:
                     continue
@@ -146,7 +151,6 @@ async def poll(service, api, publish):
 
 def consume(service, record, publish):
     with dbs.transaction(service['root']) as db:
-        ensure_subscriptions(db)
         cursor = dbs.get(db, 'runtime_cursors', 'push') or {'after': 0}
         if record['seq'] <= cursor['after']:
             return False
@@ -366,10 +370,9 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
                 def events(setting):
                     return context.history_events(db, setting, delivered_ids, event['seq'], loc, prov)
                 delivered_ids = context.delivered_event_ids(db, current['id'])
-                event_flags = telegram_replies.event_flags(db, current['id'])
                 projection = context.packet(context.identity_directory(service['root'], current), current['definition'],
                                             events, event, service['config'].get('global_tree'),
-                                            delivered_ids=delivered_ids, event_flags=event_flags, job_root=service['root'])
+                                            delivered_ids=delivered_ids, flag_identity=current['id'], job_root=service['root'])
             projection['text'] += '\n' + continuation
             admission = {'id': 'respawn_' + event['id'], 'mode': 'inject', **projection}
             with dbs.transaction(service['root']) as db:

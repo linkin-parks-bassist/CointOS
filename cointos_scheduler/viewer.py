@@ -35,12 +35,13 @@ def _exit_viewer(_signal, _frame):
     raise SystemExit(0)
 
 
-def attach(root, ident, resolve=None):
+def attach(root, ident, resolve=None, revision=None):
     root=Path(root).expanduser().resolve(strict=True)
     controller=json.loads((root/'controller.json').read_text())
     token=(root/'token').read_text().strip()
     executable=worker.binary(controller['config'])
     process,current=None,None
+    previous = None
     previous_handler=signal.signal(signal.SIGTERM,_exit_viewer)
     try:
         while True:
@@ -48,6 +49,10 @@ def attach(root, ident, resolve=None):
             if process is not None and process.poll() is not None:
                 process,current=None,None
             try:
+                stamp = revision() if revision else None
+                if stamp is not None and previous == stamp and process is not None:
+                    time.sleep(2)
+                    continue
                 selected=resolve() if resolve else ident
                 instance=client.call(controller['url'],token,'instances/'+selected,timeout=3)
                 if instance['state'] in ('deleted','complete'):return
@@ -72,6 +77,7 @@ def attach(root, ident, resolve=None):
                     process=subprocess.Popen([executable,'--server',instance['server_url'],'--session',instance['session']],
                                              cwd=instance['station']['directory'],env=env)
                     current=binding
+                previous = stamp
             except (OSError,ValueError):
                 # Keep the terminal while its controller/server is being replaced.
                 pass

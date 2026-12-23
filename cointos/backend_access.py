@@ -31,7 +31,7 @@ def create_child(db, agent_id, parent):
     if existing:
         return existing
     policy = dbs.require(db, 'backend_policies', key(parent))
-    return create(db, agent_id, policy['providers'])
+    return set_policy(db, agent_id, policy['providers'])
 
 def bind(db, agent):
     """Materialize the canonical grant for pure policy functions, never persist it."""
@@ -80,21 +80,13 @@ def migrate(root):
     """
     identities = []
     with dbs.transaction(root) as db:
+        known = {r[0] for r in db.execute("SELECT id FROM objects WHERE kind='backend_policies'")}
         for kind in ('identities', 'ephemera'):
             for agent in dbs.objects(db, kind):
-                definition = agent.get('definition') or {}
-                options = agent.get('options') or {}
-                station = dbs.get(db, 'stations', agent.get('station')) or {}
-                if kind == 'identities':
-                    providers = definition.get('allowed_providers', agent.get('allowed_providers', station.get('allowed_providers')))
-                else:
-                    inherited = _inherited_policy(db, agent)
-                    providers = inherited['providers'] if inherited else agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers')))
-                create(db, key(agent), providers)
-                agent.pop('allowed_providers', None)
-                definition.pop('allowed_providers', None)
-                options.pop('allowed_providers', None)
-                dbs.put(db, kind, agent['id'], agent)
+                if key(agent) not in known or any('allowed_providers' in (part or {})
+                        for part in (agent, agent.get('definition'), agent.get('options'))):
+                    agent = dbs.put(db, kind, agent['id'], agent)
+                    known.add(key(agent))
                 if kind == 'identities':
                     identities.append(agent)
     for agent in identities:
@@ -110,14 +102,17 @@ def prepare_record(db, kind, agent):
     agent = normalize_providers(agent)
     definition = normalize_providers(agent.get('definition') or {})
     options = dict(agent.get('options') or {})
-    station = dbs.get(db, 'stations', agent.get('station')) or {}
-    if kind == 'identities':
-        initial = definition.get('allowed_providers', agent.get('allowed_providers', station.get('allowed_providers')))
-    else:
-        parent_policy = _inherited_policy(db, agent)
-        initial = (parent_policy['providers'] if parent_policy else
-                   agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers'))))
-    create(db, key(agent), initial)
+    if dbs.get(db, 'backend_policies', key(agent)) is None:
+        parent_policy = _inherited_policy(db, agent) if kind != 'identities' else None
+        if parent_policy:
+            initial = parent_policy['providers']
+        else:
+            station = dbs.get(db, 'stations', agent.get('station')) or {}
+            if kind == 'identities':
+                initial = definition.get('allowed_providers', agent.get('allowed_providers', station.get('allowed_providers')))
+            else:
+                initial = agent.get('allowed_providers', options.get('allowed_providers', station.get('allowed_providers')))
+        set_policy(db, key(agent), initial)
     agent.pop('allowed_providers', None)
     if 'definition' in agent:
         definition.pop('allowed_providers', None)
