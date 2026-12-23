@@ -13,7 +13,7 @@ def inbox_delivered(db, instance, event):
     if not isinstance(inbox_id, str) or not inbox_id:
         return False
     updated = False
-    for meta in store.request_metadata(db, instance['id']):
+    for meta in store.pending_request_metadata(db, instance['id']):
         if meta.get('state') not in ('queued', 'running') or meta.get('native_inbox') == 'delivered':
             continue
         if client.native_message_id(meta['id']) == inbox_id:

@@ -36,11 +36,13 @@ def initialize(root):
         CREATE INDEX IF NOT EXISTS inference_state ON records(
           json_extract(body,'$.state')) WHERE kind='inference';
         DROP INDEX IF EXISTS instances_active_maintenance;
-        CREATE INDEX IF NOT EXISTS instances_active_maintenance_v2 ON records(kind,id)
+        DROP INDEX IF EXISTS instances_active_maintenance_v2;
+        CREATE INDEX IF NOT EXISTS instances_active_maintenance_v3 ON records(kind,id)
           WHERE kind='instances' AND (
-            COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed')
-            OR json_extract(body,'$.pid') IS NOT NULL
+            COALESCE(json_extract(body,'$.state'),'') NOT IN ('stopped','deleted','complete','exhausted','failed')
             OR json_extract(body,'$.retire_pending') IS NOT NULL
+            OR (json_extract(body,'$.driver') = 'external' AND json_extract(body,'$.client_pid') IS NOT NULL AND COALESCE(json_extract(body,'$.state'),'') != 'deleted')
+            OR (COALESCE(json_extract(body,'$.state'),'') = 'failed' AND json_extract(body,'$.pid') IS NOT NULL)
           );
         CREATE INDEX IF NOT EXISTS instances_local_admission ON records(kind,id)
           WHERE kind='instances' AND (
@@ -159,9 +161,10 @@ def active_instance_metadata(db):
     rows = db.execute(
         "SELECT json_remove(body, '$.history') FROM records "
         "WHERE kind='instances' AND ("
-        "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed')"
-        "  OR json_extract(body,'$.pid') IS NOT NULL"
+        "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('stopped','deleted','complete','exhausted','failed')"
         "  OR json_extract(body,'$.retire_pending') IS NOT NULL"
+        "  OR (json_extract(body,'$.driver') = 'external' AND json_extract(body,'$.client_pid') IS NOT NULL AND COALESCE(json_extract(body,'$.state'),'') != 'deleted')"
+        "  OR (COALESCE(json_extract(body,'$.state'),'') = 'failed' AND json_extract(body,'$.pid') IS NOT NULL)"
         ")"
     )
     return [json.loads(row[0]) for row in rows]

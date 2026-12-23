@@ -1055,7 +1055,7 @@ def _clear_local_admission(instance):
     return changed
 
 
-def reconcile_local_agents(service, *, now=None):
+def reconcile_local_agents(service, *, now=None, read_db=None):
     """Reconcile local agent seats, event tiers and overload throttling.
 
     The controller is the sole writer of admission fields.  Worker processes
@@ -1075,7 +1075,8 @@ def reconcile_local_agents(service, *, now=None):
                 owner = job.get('owner')
                 if owner:
                     local_pool_owners.add(owner)
-    with contextlib.closing(store.connect(service['root'])) as db:
+    db_ctx = contextlib.nullcontext(read_db) if read_db is not None else contextlib.closing(store.connect(service['root']))
+    with db_ctx as db:
         existing = {}
         for instance in store.local_admission_instances(db):
             ident = instance.get('id')
@@ -2677,14 +2678,16 @@ async def maintain(service):
             with contextlib.closing(store.connect(service['root'])) as db:
                 instances = store.active_instance_metadata(db)
             for instance in instances:
-                if instance.get('state') in ('deleted', 'complete', 'failed') and not instance.get('pid') and not instance.get('retire_pending'):
-                    continue
                 try:
                     if instance.get('driver')=='external' and instance.get('client_pid') and instance['state']!='deleted':
                         same_boot=instance['client_boot']==Path('/proc/sys/kernel/random/boot_id').read_text().strip()
                         if not same_boot or not process_alive(instance['client_pid'],instance['client_started']):
                             await control(service,instance['id'],'delete')
                             continue
+                    if is_terminal_metadata(instance):
+                        if instance.get('retire_pending'):
+                            _schedule_retire(service, instance['id'], instance.get('retire_pending'))
+                        continue
                     if instance.get('pid') and not process_alive(instance['pid'], instance.get('process_started')):
                         await reconcile_death(service, instance['id'], instance['pid'])
                     else:
@@ -2894,15 +2897,19 @@ def _local_agents_wait_timeout(service, status):
 
 async def local_agents_loop(service):
     """Reconcile local-agent seats on wakes, SQLite commits, and bounded deadlines."""
+    import sqlite3
     wake = service.setdefault('local_agents_wake', asyncio.Event())
     watcher = lifecycle_push.get_watcher(service)
     dirty = watcher.subscribe()
+    db_path = (Path(service['root']) / 'state.sqlite3').resolve()
+    read_db = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=30, check_same_thread=False)
+    read_db.row_factory = sqlite3.Row
     try:
         while not service.get('closing'):
             wake.clear()
             dirty.clear()
             try:
-                status = await asyncio.to_thread(reconcile_local_agents, service)
+                status = await asyncio.to_thread(reconcile_local_agents, service, read_db=read_db)
             except Exception as error:
                 service['last_local_agent_error'] = str(error)
                 status = {}
@@ -2911,6 +2918,7 @@ async def local_agents_loop(service):
             timeout = _local_agents_wait_timeout(service, status)
             await _wait_pool_signal(wake, dirty, timeout=timeout)
     finally:
+        read_db.close()
         watcher.unsubscribe(dirty)
 
 

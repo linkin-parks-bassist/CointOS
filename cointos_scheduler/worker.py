@@ -1014,6 +1014,7 @@ def work(root, ident):
         if wake_fd >= 0 and libc.inotify_add_watch(wake_fd, os.fsencode(root), lifecycle_push._WATCH_MASK) < 0:
             os.close(wake_fd);wake_fd = -1
         wake_database=sqlite3.connect((root/'state.sqlite3').resolve().as_uri()+'?mode=ro',uri=True)
+        wake_database.row_factory=sqlite3.Row
         wake_version=wake_database.execute('PRAGMA data_version').fetchone()[0]
         with store.transaction(root) as db:
             instance = store.require(db, 'instances', ident)
@@ -1164,24 +1165,40 @@ def work(root, ident):
                         with contextlib.suppress(BlockingIOError):
                             while os.read(wake_fd, 65536):
                                 pass
-                    if configuration_changed():
-                        return
                     now = time.time()
                     request = None
-                    # Idle inspection never competes for SQLite's sole writer.
-                    # Recheck transactionally below only when an admission/state change is due.
-                    with contextlib.closing(store.connect(root)) as db:
-                        idle_instance=store.require(db,'instances',ident)
-                        idle_requests=store.request_metadata(db,ident)
+                    # Idle inspection reuses the read-only wake connection and reads
+                    # only pending request rows via requests_admission.
+                    if wake_database is not None:
+                        idle_instance = store.require(wake_database, 'instances', ident)
+                        idle_pending = store.pending_request_metadata(wake_database, ident)
+                        idle_has_terminal = (
+                            not idle_pending
+                            and idle_instance.get('lifetime') == 'job'
+                            and idle_instance.get('completion', 'turn') != 'explicit'
+                            and store.has_terminal_requests(wake_database, ident)
+                        )
+                    else:
+                        with contextlib.closing(store.connect(root)) as db:
+                            idle_instance = store.require(db, 'instances', ident)
+                            idle_pending = store.pending_request_metadata(db, ident)
+                            idle_has_terminal = (
+                                not idle_pending
+                                and idle_instance.get('lifetime') == 'job'
+                                and idle_instance.get('completion', 'turn') != 'explicit'
+                                and store.has_terminal_requests(db, ident)
+                            )
+                    if idle_instance.get('compaction', True) != instance.get('compaction', True):
+                        return
                     if is_terminal_instance(idle_instance):return
-                    recoverable=[item for item in idle_requests if item['state'] in ('interrupted','failed')]
-                    queued=any(item['state']=='queued' for item in idle_requests)
+                    recoverable=[item for item in idle_pending if item['state'] in ('interrupted','failed')]
+                    queued=any(item['state']=='queued' for item in idle_pending)
                     backend_info = (config.get('backends') or {}).get(idle_instance.get('backend')) or {}
                     local_agent = backend_info.get('location', idle_instance.get('backend_location')) == 'local'
                     admission_ready = (not local_agent) or idle_instance.get('local_admission') != 'benched'
                     due=admission_ready and ((bool(recoverable) and now>=recoverable[0].get('retry_at',0)) or (not recoverable and queued))
                     settles=(idle_instance.get('lifetime')=='job' and idle_instance.get('completion','turn')!='explicit'
-                             and idle_requests and all(item['state'] in ('complete','cancelled') for item in idle_requests))
+                             and not idle_pending and idle_has_terminal)
                     if idle_instance['state']!='failed' and (idle_instance['state']=='paused' or
                             (not due and not settles and not idle_instance.get('active_request'))):
                         retry_wait = (max(0.0, recoverable[0].get('retry_at', 0) - now)
@@ -1233,9 +1250,9 @@ def work(root, ident):
                                 changed_inst = False
                                 if instance.pop('active_request', None) is not None:
                                     changed_inst = True
-                                all_meta = store.request_metadata(db, ident)
-                                if (instance.get('lifetime') == 'job' and instance.get('completion', 'turn') != 'explicit' and all_meta
-                                        and all(r['state'] in ('complete', 'cancelled') for r in all_meta)):
+                                if (instance.get('lifetime') == 'job' and instance.get('completion', 'turn') != 'explicit'
+                                        and not store.pending_request_metadata(db, ident)
+                                        and store.has_terminal_requests(db, ident)):
                                     instance['state'] = 'complete'
                                     store.put(db, 'instances', ident, instance)
                                     store.emit(db, ident, 'instance.complete', {})
