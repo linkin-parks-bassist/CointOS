@@ -115,6 +115,16 @@ class LocalAdmissionPool:
 
     complete = release
 
+    def suspend(self, request_id: str) -> bool:
+        """Withdraw an active request without promoting another or spilling KV.
+
+        Used when its owning agent is benched: the native state stays warm and
+        resumable in the engine instead of being evicted to disk.
+        """
+        removed = self._active.pop(request_id, None) is not None
+        self._queued.pop(request_id, None)
+        return removed
+
     def mark_idle(self, request_id: str, idle: bool = True) -> bool:
         """Record whether an active request is safe to preempt."""
         entry = self._active.get(request_id)

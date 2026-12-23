@@ -2,9 +2,32 @@
 import math
 from pathlib import Path
 import time
-from . import backend_profiles, memory_guard, performance, store
+from . import backend_profiles, local_agents, memory_guard, performance, store
 
-FIELDS=('chunk_tokens','read_chunk_tokens','initial_prefill_chunk_tokens','slice_seconds','max_concurrent_local')
+_BACKEND_TUNING = ('chunk_tokens', 'read_chunk_tokens', 'initial_prefill_chunk_tokens')
+_SCHEDULER_ONLY = (
+    'slice_seconds', 'max_concurrent_local',
+    'max_local_agents', 'max_local_exempt_agents',
+    'local_agent_preempt_ratio', 'local_agent_aging_seconds',
+    'local_agent_min_active_seconds', 'local_agent_overload_cap',
+    'local_agent_overload_window_seconds', 'local_agent_overload_prefill_ratio',
+    'local_agent_overload_hold_seconds', 'local_agent_min_headroom_bytes',
+)
+FIELDS = _BACKEND_TUNING + _SCHEDULER_ONLY
+_INT_FIELDS = (
+    'chunk_tokens', 'read_chunk_tokens', 'initial_prefill_chunk_tokens',
+    'max_concurrent_local', 'max_local_agents', 'max_local_exempt_agents',
+    'local_agent_overload_cap', 'local_agent_min_headroom_bytes',
+)
+_FLOAT_FIELDS = (
+    'slice_seconds', 'local_agent_preempt_ratio', 'local_agent_aging_seconds',
+    'local_agent_min_active_seconds', 'local_agent_overload_window_seconds',
+    'local_agent_overload_prefill_ratio', 'local_agent_overload_hold_seconds',
+)
+_NONNEGATIVE_FIELDS = (
+    'local_agent_min_active_seconds', 'local_agent_overload_hold_seconds',
+    'local_agent_min_headroom_bytes',
+)
 _NATIVE_METRIC_KEYS=('generation_seconds','prefill_seconds','prefill_tokens','cache_tokens','kept_tokens','position')
 
 
@@ -26,14 +49,42 @@ def settings(service):
                 max(config.get('read_chunk_tokens',first.get('read_chunk_tokens',1024))*4,4096))),
             'slice_seconds':config['slice_seconds'],
             'max_concurrent_local':config.get('max_concurrent_local',4),
+            'max_local_agents':config.get('max_local_agents', local_agents.DEFAULT_GENERAL_CAP),
+            'max_local_exempt_agents':config.get('max_local_exempt_agents', local_agents.DEFAULT_EXEMPT_CAP),
+            'local_agent_preempt_ratio':config.get('local_agent_preempt_ratio', local_agents.DEFAULT_PREEMPT_RATIO),
+            'local_agent_aging_seconds':config.get('local_agent_aging_seconds', local_agents.DEFAULT_AGING_SECONDS),
+            'local_agent_min_active_seconds':config.get('local_agent_min_active_seconds', local_agents.DEFAULT_MIN_ACTIVE_SECONDS),
+            'local_agent_overload_cap':config.get('local_agent_overload_cap', local_agents.DEFAULT_OVERLOAD_CAP),
+            'local_agent_overload_window_seconds':config.get('local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS),
+            'local_agent_overload_prefill_ratio':config.get('local_agent_overload_prefill_ratio', local_agents.DEFAULT_OVERLOAD_PREFILL_RATIO),
+            'local_agent_overload_hold_seconds':config.get('local_agent_overload_hold_seconds', local_agents.DEFAULT_OVERLOAD_HOLD_SECONDS),
+            'local_agent_min_headroom_bytes':config.get('local_agent_min_headroom_bytes', local_agents.DEFAULT_MIN_HEADROOM_BYTES),
             'available':True,'can_control':bool(backends)}
 
 
-def apply(service,body,*,persist=True):
-    if not isinstance(body,dict) or not body or set(body)-set(FIELDS):raise ValueError('scheduler accepts chunk_tokens, read_chunk_tokens, initial_prefill_chunk_tokens, slice_seconds and max_concurrent_local')
+def _validate_scheduler_field(key, value):
+    if type(value) is bool or type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError('scheduler values must be positive finite numbers')
+    if key in _INT_FIELDS and type(value) is not int:
+        raise ValueError('scheduler token and concurrency limits must be positive integers')
+    if key == 'local_agent_preempt_ratio':
+        if value < 1:
+            raise ValueError('local_agent_preempt_ratio must be at least 1')
+    elif key == 'local_agent_overload_prefill_ratio':
+        if not 0 < value < 1:
+            raise ValueError('local_agent_overload_prefill_ratio must be strictly between 0 and 1')
+    elif key in _NONNEGATIVE_FIELDS:
+        if value < 0:
+            raise ValueError(key + ' must be nonnegative')
+    elif value <= 0:
+        raise ValueError('scheduler values must be positive')
+
+
+def apply(service,body,*,persist=True,reconcile=True):
+    if not isinstance(body,dict) or not body or set(body)-set(FIELDS):raise ValueError(
+        'scheduler accepts ' + ', '.join(FIELDS))
     for key,value in body.items():
-        if type(value) not in (int,float) or not math.isfinite(value) or value<=0 or (key!='slice_seconds' and type(value) is not int):
-            raise ValueError('scheduler values must be positive; token batches and local concurrency must be integers')
+        _validate_scheduler_field(key, value)
     service['config'].update(body)
     if 'max_concurrent_local' in body:
         limit = body['max_concurrent_local']
@@ -47,13 +98,17 @@ def apply(service,body,*,persist=True):
                         job['kv_snapshot'] = item.snapshot
                         job['snapshot_restored'] = True
     for backend in service['config']['backends'].values():
-        if backend['mode']=='step' and backend['location']=='local':backend.update({key:value for key,value in body.items() if key not in ('slice_seconds','max_concurrent_local')})
+        if backend['mode']=='step' and backend['location']=='local':
+            backend.update({key:value for key,value in body.items() if key in _BACKEND_TUNING})
     if persist:
         with store.transaction(service['root']) as db:
             key = backend_profiles.settings_key(service['config'])
             saved=store.get(db,'settings',key) or {}
             store.put(db,'settings',key,{**saved,**body})
             store.emit(db,'controller','scheduler.updated',body)
+    if reconcile and any(key in _SCHEDULER_ONLY for key in body):
+        from . import service as scheduler_service
+        scheduler_service.reconcile_local_agents(service)
     return settings(service)
 
 
@@ -114,6 +169,7 @@ def snapshot(service):
     jobs=[]
     by_owner={}
     paused_owners=service.get('paused_owners') or ()
+    benched_owners=set((service.get('local_agents_status') or {}).get('benched_ids') or ())
     for pool in service.get('pools',{}).values():
         for job in pool.values():
             if job.get('request_metrics') is not None:
@@ -149,9 +205,16 @@ def snapshot(service):
             stage = (job.get('step_observation') or {}).get('stage')
             if stage:
                 reading = stage == 'prefill'
+            benched = owner in benched_owners
+            if benched:
+                reading = executing = decoding = False
+            else:
+                executing = bool(stage or prompt_tokens)
+                decoding = stage == 'think' if stage else bool(generated_tokens and not reading)
             item={'instance':owner,'purpose':job.get('purpose','generation'),'prompt_tokens':prompt_tokens,'generated_tokens':generated_tokens,'reading':reading,
-                  'executing':bool(stage or prompt_tokens),
-                  'decoding':stage=='think' if stage else bool(generated_tokens and not reading),
+                  'executing':executing,
+                  'decoding':decoding,
+                  'benched':benched,
                   'queued_at':_num(job.get('queued_at')),
                   'last_step_phase':native.get('phase'),
                   'message_shapes':job.get('message_shapes',[]),
@@ -182,8 +245,11 @@ def snapshot(service):
         req_ptps = _num(live.get('prefill_tps')) or (req_prefill / req_psec if req_prefill and req_psec and req_psec > 0 else None)
         item = {'instance': metric['instance'], 'prompt_tokens': live['prompt_tokens'],
                 'queued_at': _num(live.get('queued_at')),
-                'generated_tokens': live['generated_tokens'], 'reading': phase == 'prefill',
-                'executing': phase != 'queued', 'decoding': phase == 'decode',
+                'generated_tokens': live['generated_tokens'],
+                'reading': phase == 'prefill' and metric['instance'] not in benched_owners,
+                'executing': phase != 'queued' and metric['instance'] not in benched_owners,
+                'decoding': phase == 'decode' and metric['instance'] not in benched_owners,
+                'benched': metric['instance'] in benched_owners,
                 'prefill_tokens': live['prefill_tokens'], 'prefill_seconds': req_psec,
                 'prefill_position': req_pos, 'prefill_tps': req_ptps, 'prefill_pct': req_pct,
                 'cache_tokens': live['cache_tokens'],
@@ -286,7 +352,8 @@ def snapshot(service):
     meter=service.get('throughput')
     return {'sampled_at':time.time(),'scheduler':settings(service),'instances':instances,
         'throughput':meter.rates() if meter is not None else None,
-        'admission':{'pools':admission_pools,'snapshots':snapshot_mgr.telemetry() if snapshot_mgr is not None else None},
+        'admission':{'pools':admission_pools,'snapshots':snapshot_mgr.telemetry() if snapshot_mgr is not None else None,
+                     'local_agents': service.get('local_agents_status') or {}},
         'generation':{'available':True,'native_chunk_tps':perf_state.get('native_chunk_tps'),
             'native_chunk_label':'Last completed native chunk','live_ewma_tps':perf_state.get('generation_tps'),
             'live_ewma_label':'Runtime native-chunk EWMA',

@@ -1,0 +1,332 @@
+"""Fast tests for local-agent pool admission, priority/age and critical events."""
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from aiohttp import ClientSession
+
+from cointos_scheduler import local_agents, service, store
+from tests.scheduler.test_runtime import start
+
+
+def _make_service(root: Path, **config):
+    backends = config.pop('backends', {
+        'local': {'location': 'local', 'mode': 'step', 'model': 'fixture'},
+    })
+    cfg = {
+        'slice_seconds': 1.0,
+        'max_concurrent_local': 1,
+        'max_local_agents': 2,
+        'max_local_exempt_agents': 2,
+        'local_agent_preempt_ratio': 2.0,
+        'local_agent_aging_seconds': 60.0,
+        'local_agent_min_active_seconds': 0.0,
+        'local_agent_overload_cap': 1,
+        'local_agent_overload_window_seconds': 45.0,
+        'local_agent_overload_prefill_ratio': 0.6,
+        'local_agent_overload_hold_seconds': 0.0,
+        'backends': backends,
+        **config,
+    }
+    return {
+        'root': root, 'config': cfg, 'url': 'http://generated',
+        'pools': {}, 'admission_pools': {}, 'local_agents_samples': [],
+        'local_agents_status': {}, 'closing': False,
+    }
+
+
+def _instance(ident: str, *, priority: float = 1, exempt: bool = False,
+              state: str = 'idle', lifetime: str = 'job', **extra):
+    return {
+        'id': ident, 'backend': 'local', 'backend_location': 'local',
+        'state': state, 'lifetime': lifetime, 'priority': priority,
+        'local_agent_exempt': exempt, 'station': {'directory': '/tmp', 'tools': []},
+        **extra,
+    }
+
+
+def _request(ident: str, *, state: str = 'queued', event_priority: str | None = None,
+             created_at: float = 100.0):
+    payload = {
+        'id': 'req-' + ident, 'instance': ident, 'state': state,
+        'created_at': created_at, 'text': 'fixture', 'mode': 'queue',
+    }
+    if event_priority is not None:
+        payload['event_priority'] = event_priority
+    return payload
+
+
+def _put(root: Path, instance: dict, request: dict | None = None):
+    with store.transaction(root) as db:
+        store.put(db, 'instances', instance['id'], instance)
+        if request is not None:
+            store.put(db, 'requests', request['id'], request)
+
+
+def _read(root: Path, ident: str) -> dict:
+    with store.transaction(root) as db:
+        return store.require(db, 'instances', ident)
+
+
+class LocalAgentAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = store.initialize(Path(self.tmp.name))
+        self.worker_patch = mock.patch.object(service, 'ensure_worker')
+        self.ensure_worker = self.worker_patch.start()
+        self.addCleanup(self.worker_patch.stop)
+
+    def test_general_pool_caps_active_agents_and_promotes_by_priority_then_age(self):
+        svc = _make_service(self.root)
+        for ident, priority, created in (
+            ('a-high', 10, 100.0),
+            ('a-low-old', 1, 101.0),
+            ('a-mid', 5, 102.0),
+            ('a-low-new', 1, 103.0),
+        ):
+            _put(self.root, _instance(ident, priority=priority), _request(ident, created_at=created))
+        status = service.reconcile_local_agents(svc, now=110.0)
+        self.assertEqual(status['active'], 2)
+        self.assertEqual(status['benched'], 2)
+        self.assertEqual(set(status['active_ids']), {'a-high', 'a-mid'})
+        self.assertEqual(_read(self.root, 'a-low-old')['local_admission'], 'benched')
+
+        # Completing the mid agent frees one seat; the older low-priority waiter wins.
+        with store.transaction(self.root) as db:
+            request = store.require(db, 'requests', 'req-a-mid')
+            request['state'] = 'complete'
+            store.put(db, 'requests', request['id'], request)
+            instance = store.require(db, 'instances', 'a-mid')
+            instance.pop('active_request', None)
+            store.put(db, 'instances', 'a-mid', instance)
+        status = service.reconcile_local_agents(svc, now=120.0)
+        self.assertIn('a-low-old', status['active_ids'])
+        self.assertIn('a-low-new', status['benched_ids'])
+
+        # Even with priority advantage, a long-waiting agent eventually ages ahead
+        # of a newer candidate when a seat frees.
+        svc['config']['local_agent_aging_seconds'] = 10.0
+        status = service.reconcile_local_agents(svc, now=600.0)
+        self.assertEqual(status['active'], 2)
+
+    def test_preemption_needs_ratio_dwell_and_tier_upgrade_bypasses_dwell(self):
+        svc = _make_service(self.root, max_local_agents=1,
+                            local_agent_min_active_seconds=5.0)
+        _put(self.root, _instance('holder', priority=10), _request('holder'))
+        status = service.reconcile_local_agents(svc, now=100.0)
+        self.assertEqual(status['active_ids'], ['holder'])
+
+        _put(self.root, _instance('small', priority=15), _request('small'))
+        status = service.reconcile_local_agents(svc, now=101.0)
+        self.assertEqual(status['active_ids'], ['holder'])
+        self.assertEqual(status['benched_ids'], ['small'])
+
+        _put(self.root, _instance('big', priority=20, lifetime='persistent'),
+             _request('big'))
+        # Priority ratio is met (20 >= 2 * 10), but holder is still inside its dwell.
+        status = service.reconcile_local_agents(svc, now=102.0)
+        self.assertEqual(status['active_ids'], ['holder'])
+        status = service.reconcile_local_agents(svc, now=106.0)
+        self.assertEqual(status['active_ids'], ['big'])
+        self.assertIn('holder', status['benched_ids'])
+
+        # A higher standing priority displaces after the dwell guard elapses.
+        _put(self.root, _instance('coin', priority=1000, lifetime='persistent'),
+             _request('coin'))
+        status = service.reconcile_local_agents(svc, now=106.5)
+        self.assertEqual(status['active_ids'], ['big'])
+        status = service.reconcile_local_agents(svc, now=112.0)
+        self.assertEqual(status['active_ids'], ['coin'])
+        self.assertIn('big', status['benched_ids'])
+
+        # Critical never preempts critical, even when standing priorities differ.
+        with store.transaction(self.root) as db:
+            for ident in ('big', 'coin'):
+                request = store.require(db, 'requests', 'req-' + ident)
+                request['event_priority'] = 'critical'
+                store.put(db, 'requests', request['id'], request)
+        status = service.reconcile_local_agents(svc, now=113.0)
+        self.assertEqual(status['active_ids'], ['coin'])
+
+    def test_critical_event_unbenches_waiting_agent_ahead_of_active_coin(self):
+        svc = _make_service(self.root, max_local_agents=1,
+                            local_agent_min_active_seconds=60.0)
+        _put(self.root, _instance('coin', priority=1000, lifetime='persistent'),
+             _request('coin'))
+        _put(self.root, _instance('child', priority=2), _request('child'))
+        status = service.reconcile_local_agents(svc, now=100.0)
+        self.assertEqual(status['active_ids'], ['coin'])
+        self.assertEqual(status['benched_ids'], ['child'])
+
+        with store.transaction(self.root) as db:
+            request = store.require(db, 'requests', 'req-child')
+            request['event_priority'] = 'critical'
+            store.put(db, 'requests', request['id'], request)
+        status = service.reconcile_local_agents(svc, now=101.0)
+        self.assertEqual(status['active_ids'], ['child'])
+        self.assertIn('coin', status['benched_ids'])
+        self.assertEqual(_read(self.root, 'child')['local_event_priority'], 'critical')
+        self.assertEqual(_read(self.root, 'child')['local_admission'], 'active')
+
+    def test_exempt_pool_does_not_consume_general_cap_and_adds_request_slots(self):
+        svc = _make_service(self.root, max_local_agents=1,
+                            max_local_exempt_agents=2, max_concurrent_local=1)
+        _put(self.root, _instance('general', priority=1), _request('general'))
+        _put(self.root, _instance('coin-a', priority=1, exempt=True), _request('coin-a'))
+        _put(self.root, _instance('coin-b', priority=1, exempt=True), _request('coin-b'))
+        _put(self.root, _instance('coin-c', priority=1, exempt=True), _request('coin-c'))
+        status = service.reconcile_local_agents(svc, now=110.0)
+        self.assertEqual(status['active'], 3)
+        self.assertEqual(status['active_exempt'], 2)
+        self.assertEqual(set(status['active_ids']), {'general', 'coin-a', 'coin-b'})
+        self.assertEqual(status['benched_ids'], ['coin-c'])
+        pool = service._admission_pool(svc, 'local-gpu')
+        self.assertEqual(pool.max_concurrent, 1 + 2)
+        # The general pool's exempt flag can be configured through the normal endpoint.
+        with store.transaction(self.root) as db:
+            inst = store.require(db, 'instances', 'general')
+            store.put(db, 'instances', 'general', inst)
+        service.configure(svc, 'general', {'local_agent_exempt': True})
+        self.assertTrue(_read(self.root, 'general')['local_agent_exempt'])
+
+    def test_overload_benches_lower_general_agents_but_keeps_critical_and_recovers(self):
+        svc = _make_service(self.root, max_local_agents=3,
+                            local_agent_overload_cap=1,
+                            local_agent_overload_hold_seconds=0.0)
+        for ident, priority in (('critical', 1), ('mid', 5), ('high', 9)):
+            request = _request(ident, created_at=100.0)
+            if ident == 'critical':
+                request['event_priority'] = 'critical'
+            _put(self.root, _instance(ident, priority=priority), request)
+        # Trigger fresh prefill-grind samples within the window.
+        svc['local_agents_samples'] = [
+            {'at': 100.0 + i, 'owner': 'mid', 'seconds': 1.0,
+             'prefill': 4096, 'generated': 0, 'cache_reset': False}
+            for i in range(4)
+        ]
+        status = service.reconcile_local_agents(svc, now=105.0)
+        self.assertTrue(status['overloaded'])
+        self.assertEqual(status['overload_reason'], 'prefill')
+        self.assertEqual(status['general_cap'], 1)
+        # The tightened cap benches lower-priority general agents, but never critical work.
+        self.assertEqual(status['active'], 1)
+        self.assertEqual(status['active_ids'], ['critical'])
+
+        # Clearing the samples and advancing beyond the hold window restores capacity.
+        svc['local_agents_samples'] = []
+        status = service.reconcile_local_agents(svc, now=106.0)
+        self.assertFalse(status['overloaded'])
+        self.assertEqual(status['general_cap'], 3)
+        self.assertEqual(status['active'], 3)
+
+    def test_disabled_or_terminal_agents_release_seats(self):
+        svc = _make_service(self.root, max_local_agents=1)
+        _put(self.root, _instance('a'), _request('a'))
+        _put(self.root, _instance('b'), _request('b'))
+        status = service.reconcile_local_agents(svc, now=100.0)
+        self.assertEqual(status['active_ids'], ['a'])
+        with store.transaction(self.root) as db:
+            inst = store.require(db, 'instances', 'a')
+            inst['state'] = 'paused'
+            store.put(db, 'instances', 'a', inst)
+        status = service.reconcile_local_agents(svc, now=101.0)
+        self.assertEqual(status['active_ids'], ['b'])
+        self.assertNotIn('local_admission', _read(self.root, 'a'))
+
+
+class DispatchPoolAgentAdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_benched_agents_inference_waits_for_seat_promotion(self):
+        tmp = tempfile.TemporaryDirectory(prefix='local-agents-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / 'state'
+        work = Path(tmp.name) / 'work'
+        work.mkdir()
+        config = {
+            'poll_seconds': 0.002,
+            'slice_seconds': 0.004,
+            'max_concurrent_local': 1,
+            'max_local_agents': 1,
+            'max_local_exempt_agents': 2,
+            'local_agent_min_active_seconds': 0.0,
+            'backends': {
+                'local': {
+                    'mode': 'step', 'location': 'local',
+                    'adapter': 'cointos_scheduler.control_socket',
+                    'url': 'http://127.0.0.1:1', 'namespace': 'testns',
+                    'pool': 'local-gpu', 'model': 'fixture-local',
+                    'context': 1024, 'output': 128, 'snapshots': False,
+                }
+            },
+        }
+        app = service.application(root, config, 'http://placeholder')
+        runner, url = await start(app)
+        self.addAsyncCleanup(runner.cleanup)
+        svc = app['service']
+        svc['url'] = url
+        http = ClientSession()
+        self.addAsyncCleanup(http.close)
+
+        def create(ident, priority):
+            service.create(svc, {
+                'id': ident, 'backend': 'local', 'priority': priority,
+                'lifetime': 'persistent',
+                'station': {'directory': str(work), 'tools': []},
+            })
+            return {'Authorization': 'Bearer ' + service.instance_token(svc, ident)}
+
+        high_headers = create('high', priority=10)
+        low_headers = create('low', priority=1)
+        high_started = asyncio.Event()
+        release_high = asyncio.Event()
+        low_started = asyncio.Event()
+        step_order = []
+
+        async def fake_step(backend, owner, body, state, emit):
+            step_order.append(owner)
+            if owner == 'high':
+                high_started.set()
+                await asyncio.wait_for(release_high.wait(), timeout=2.0)
+            else:
+                low_started.set()
+            return {'state': {'prompt': [1], 'generated': [2]},
+                    'done': True, 'chunks': [], 'text': 'done'}
+
+        async def post(headers, text):
+            async with http.post(url + '/v1/chat/completions', headers=headers,
+                                 json={'stream': True, 'messages': [{'role': 'user', 'content': text}]}) as response:
+                return response.status, await response.text()
+
+        with mock.patch.object(service, 'ensure_worker'), \
+             mock.patch.object(service.model, 'step', side_effect=fake_step), \
+             mock.patch.object(service.control_socket, 'release'):
+            high_task = asyncio.create_task(post(high_headers, 'high'))
+            await asyncio.wait_for(high_started.wait(), timeout=2.0)
+            low_task = asyncio.create_task(post(low_headers, 'low'))
+            # Low's request exists in the pool but is benched behind high's seat.
+            for _ in range(200):
+                if any(job.get('owner') == 'low' for pool in svc['pools'].values() for job in pool.values()):
+                    break
+                await asyncio.sleep(0.002)
+            await asyncio.sleep(0.02)
+            self.assertFalse(low_started.is_set())
+            self.assertEqual(step_order, ['high'])
+            high_instance = _read(svc['root'], 'high')
+            low_instance = _read(svc['root'], 'low')
+            self.assertEqual(high_instance['local_admission'], 'active')
+            self.assertEqual(low_instance['local_admission'], 'benched')
+
+            release_high.set()
+            high_status, _ = await asyncio.wait_for(high_task, timeout=2.0)
+            low_status, _ = await asyncio.wait_for(low_task, timeout=3.0)
+        self.assertEqual((high_status, low_status), (200, 200))
+        self.assertEqual(step_order, ['high', 'low'])
+        self.assertEqual(svc['admission_pools']['local-gpu'].status()['active'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

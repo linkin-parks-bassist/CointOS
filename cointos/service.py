@@ -26,7 +26,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import backend_access, bundles, chat, context as event_context, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
+from . import backend_access, bundles, chat, context as event_context, event_priority, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
 
 
 def _clean_title(value):
@@ -246,9 +246,14 @@ class PublicationConflict(ValueError):
     """The operation already belongs to a different immutable publication."""
 
 
-def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, at=None, dispatch=True):
+def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, at=None, dispatch=True, priority=None):
     dbs.require(db, 'streams', stream)
+    explicit_priority = event_priority.normalize(priority)
+    if priority is not None and explicit_priority is None:
+        print(f"cointos.service: ignoring unusable event priority={priority!r}; using event_priorities policy", file=sys.stderr)
     request = {'stream': stream, 'type': kind, 'payload': payload, 'publisher': publisher, 'causation': causation}
+    if explicit_priority is not None:
+        request['priority'] = explicit_priority
     fingerprint = dbs.digest(request)
     row = db.execute('SELECT * FROM events WHERE operation=?', (operation,)).fetchone() if operation else None
     if row:
@@ -274,7 +279,10 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
     db.execute('INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)',
                (ident, stream, kind, dbs.canonical(payload), publisher, at if at is not None else time.time(), causation, operation, fingerprint))
     event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (ident,)).fetchone())
-    dbs.put(db,'event_labels',ident,{'allowed_providers':allowed_provs} if allowed_provs is not None else {})
+    labels = {'allowed_providers': allowed_provs} if allowed_provs is not None else {}
+    if explicit_priority is not None:
+        labels['priority'] = explicit_priority
+    dbs.put(db,'event_labels',ident,labels)
     recipient=field(event,stream_config['recipient_field']) if stream_config.get('recipient_field') else None
     if allowed_provs is not None and recipient:
         recipient_job=dbs.get(db,'ephemera',recipient)
@@ -400,7 +408,8 @@ def publish(service, body, publisher='system'):
     with dbs.transaction(service['root']) as db:
         try:
             event=publish_tx(db, stream, body['type'], body.get('payload', {}), publisher,
-                              body.get('id'), body.get('causation'), body.get('at'))
+                              body.get('id'), body.get('causation'), body.get('at'),
+                              priority=body.get('priority'))
             db.execute("DELETE FROM objects WHERE kind='publication_conflicts' AND id=?", (key,))
         except PublicationConflict as error:
             # The replay check precedes event creation. Commit only the health observation.
@@ -542,6 +551,8 @@ async def identity_create(service, body):
         body['compaction'] = compaction
     else:
         compaction = event_context.validate_compaction(body['compaction'])
+    if 'local_agent_exempt' in body and type(body['local_agent_exempt']) is not bool:
+        raise ValueError('local_agent_exempt must be a boolean')
     if not compaction and backend_location != 'local':
         raise ValueError('only local agents may disable compaction')
     if not compaction and body.get('context_reset_threshold') is None:
@@ -675,6 +686,37 @@ async def change_backend(service, ident, body):
         dbs.put(db, 'identities', ident, identity)
     return await _apply_backend_change(service, existing, backends)
 
+
+
+async def configure_local_agent(service, ident, body):
+    """Assign the configurable local-agent accounting property on a persistent agent."""
+    if not isinstance(body, dict) or set(body) != {'local_agent_exempt'}:
+        raise ValueError('local-agent configuration requires only local_agent_exempt')
+    value = body['local_agent_exempt']
+    if type(value) is not bool:
+        raise ValueError('local_agent_exempt must be a boolean')
+    with dbs.transaction(service['root']) as db:
+        identity = dbs.require(db, 'identities', ident)
+        if identity.get('state') == 'deleted':
+            raise ValueError('deleted identity cannot be configured')
+        definition = dict(identity.get('definition') or {})
+        definition['local_agent_exempt'] = value
+        identity['definition'] = definition
+        dbs.put(db, 'identities', ident, identity)
+        config_path = event_context.identity_directory(service['root'], identity) / 'agent.json'
+        if config_path.is_file():
+            config = json.loads(config_path.read_text())
+            config['local_agent_exempt'] = value
+            event_context.atomic(config_path, json.dumps(config, indent=2) + '\n')
+        instance = identity.get('instance')
+    if instance:
+        try:
+            await runtime(service, 'instances/' + instance + '/configuration',
+                          {'local_agent_exempt': value})
+        except Exception as error:
+            if not lifecycle.not_found(error):
+                raise
+    return {'ok': True, 'id': ident, 'local_agent_exempt': value}
 
 
 async def spawn(service, identity, text, operation, *, condition=None, event=None, station_id=None, evaluation=None, backend=None, include_history=False, previous=None, configuration=None, retained_history=None, start_waiting=False, revival_request=None, parent_job=None, title=None, budget_actor=None, model_choice=None):
@@ -1125,11 +1167,17 @@ async def _deliver(service, row):
         else:
             identity=dbs.require(db,'identities',row['target'])
         event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
+        event_labels = dbs.get(db, 'event_labels', event['id']) or {}
+        delivery_priority = event_priority.for_event(
+            event, service.get('config'), event_labels.get('priority')
+        )
         prior_request = json.loads(row['request']) if row['request'] else None
         replay_count = row.get('replay') or 0
         request_id = 'delivery_' + row['id'] + (':replay:' + str(replay_count) if replay_count else '')
         request=prior_request if prior_request else {
             'id':request_id,'text':dbs.canonical({'identity':{'id':ephemeral['id'] if standalone_target else identity['id']},'event':event})}
+        if not subscription.get('condition'):
+            request['event_priority'] = delivery_priority
         recipient=subscription.get('execution',identity['instance'])
         if ephemeral:
             ephemeral = lifecycle.current_job(db, ephemeral)
@@ -2970,6 +3018,7 @@ def _identity_instance_payload(service, record, station):
         'station': station_binding(service, station, record['instance'], event_context.identity_knowledge(service['root'], record), lineage=[record['id']]),
         'compaction': record['compaction'],
         'priority': priorities.identity(service['config'], body), 'title': body.get('name', record['id']),
+        **({'local_agent_exempt': bool(body['local_agent_exempt'])} if 'local_agent_exempt' in body else {}),
         **({'privacy': body['privacy']} if 'privacy' in body else {}),
         **({'history': body['history']} if 'history' in body else {})}
 
@@ -3016,7 +3065,8 @@ async def reconcile_identity_scheduling(service):
         for record in live:
             try:
                 await runtime(service, 'instances/' + record['instance'] + '/configuration',
-                              {'priority': priorities.identity(service['config'], record['definition'])})
+                              {'priority': priorities.identity(service['config'], record['definition']),
+                               'local_agent_exempt': bool(record['definition'].get('local_agent_exempt', False))})
             except Exception as error:
                 if not lifecycle.not_found(error):
                     raise
@@ -3415,6 +3465,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
             **({'history':record['history']} if record.get('history') else {}),
             'compaction': record['compaction'],
             'priority': options['priority'],
+            **({'local_agent_exempt': options['local_agent_exempt']} if 'local_agent_exempt' in options else {}),
         })
     with dbs.transaction(service['root']) as db:
         current = dbs.require(db, 'ephemera', ident)
@@ -4913,6 +4964,13 @@ async def handle(request):
                 raw = body.get('stations') if 'stations' in body else body.get('station')
                 granted = _grant_spawn_stations(service, db, identity, raw)
             return web.json_response({'id': identity['id'], 'spawn_stations': granted})
+        if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'local-agent':
+            if request.method == 'GET':
+                with contextlib.closing(dbs.connect(service['root'])) as db:
+                    identity = dbs.require(db, 'identities', parts[1])
+                return web.json_response({'id': parts[1], 'local_agent_exempt': bool((identity.get('definition') or {}).get('local_agent_exempt', False))})
+            if request.method == 'POST':
+                return web.json_response(await configure_local_agent(service, parts[1], body))
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] in ('backend','binding') and request.method=='POST':
             async with service['delivery_lock']:
                 return web.json_response(await change_backend(service,parts[1],body))
@@ -5018,6 +5076,7 @@ def application(root, config, url):
     from . import expiry
     expiry.seconds(config)
     priorities.validate(config)
+    event_priority.validate(config)
     root = dbs.initialize(root)
     migrate_local_only(root)
     backend_access.migrate(root)

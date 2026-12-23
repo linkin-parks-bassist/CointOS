@@ -12,11 +12,11 @@ DEFAULT_EVENT_CHARS = 8192
 DEFAULT_CONTINUATION_SECONDS = 900
 
 EXECUTION_BINDING_FIELDS = ('id', 'station', 'backend')
-POLICY_FIELDS = {'context', 'event_history', 'instructions', 'event_delivery', 'stream_event_delivery', 'startup_knowledge', 'compaction', 'continuation_seconds', 'context_reset_threshold', 'child_instructions', 'release_orientation_to_children', 'priority', 'spawn_stations'}
+POLICY_FIELDS = {'context', 'event_history', 'instructions', 'event_delivery', 'stream_event_delivery', 'startup_knowledge', 'compaction', 'continuation_seconds', 'context_reset_threshold', 'child_instructions', 'release_orientation_to_children', 'priority', 'local_agent_exempt', 'spawn_stations'}
 # Grant copies are owned by backend_access and discarded from definitions at storage
 # ingress; a stale copy in agent.json never affects execution, so it cannot gate delivery.
 NON_DURABLE_FIELDS = {'allowed_providers', 'local_only', 'disclosure_local_only'}
-OPTIONAL_POLICY_KEYS = ('event_history', 'event_delivery', 'stream_event_delivery', 'compaction', 'startup_knowledge', 'continuation_seconds', 'instructions', 'context_reset_threshold')
+OPTIONAL_POLICY_KEYS = ('event_history', 'event_delivery', 'stream_event_delivery', 'compaction', 'startup_knowledge', 'continuation_seconds', 'instructions', 'context_reset_threshold', 'local_agent_exempt')
 
 
 def validate_delivery_mode(value, name='delivery_mode'):
@@ -147,6 +147,8 @@ def register(directory, definition, global_tree=None):
         validate_stream_event_delivery(cleaned['stream_event_delivery'])
     if 'compaction' in cleaned:
         validate_compaction(cleaned['compaction'])
+    if 'local_agent_exempt' in cleaned and type(cleaned['local_agent_exempt']) is not bool:
+        raise ValueError('local_agent_exempt must be boolean')
     if 'continuation_seconds' in cleaned:
         validate_continuation_seconds(cleaned['continuation_seconds'])
     if 'context_reset_threshold' in cleaned:
@@ -172,6 +174,8 @@ def configuration(directory, global_tree=None):
         validate_stream_event_delivery(value['stream_event_delivery'])
     if 'compaction' in value:
         validate_compaction(value['compaction'])
+    if 'local_agent_exempt' in value and type(value['local_agent_exempt']) is not bool:
+        raise ValueError('local_agent_exempt must be boolean')
     if 'continuation_seconds' in value:
         validate_continuation_seconds(value['continuation_seconds'])
     if 'context_reset_threshold' in value:

@@ -14,7 +14,7 @@ import sys
 import time
 
 from aiohttp import web
-from . import backend_profiles, admission, context, history, model, scheduler, snapshot_manager, store, injection, cache_snapshots
+from . import backend_profiles, admission, context, history, local_agents, model, scheduler, snapshot_manager, store, injection, cache_snapshots
 
 from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity, retention
 
@@ -140,6 +140,8 @@ def ensure_worker(service, instance):
     with contextlib.closing(store.connect(service['root'])) as db:
         instance=store.require_instance_metadata(db,instance['id'])
     if instance['state'] in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
+        return
+    if instance.get('local_admission') == 'benched' and _local_backend_location(service, instance) == 'local':
         return
     if instance.get('configuration_error') or backend_error(service, instance) or instance.get('backend_signature') != backend_signature(service['config']['backends'][instance['backend']]):
         return
@@ -314,6 +316,8 @@ def create(service, body):
                     **({'session':'ses_'+secrets.token_hex(16)} if driver=='opencode' else {}), 'created_at': time.time()}
         store.put(db, 'instances', ident, instance)
         store.emit(db, ident, 'instance.created', {'id': ident})
+    if _local_backend_location(service, instance) == 'local':
+        reconcile_local_agents(service)
     ensure_worker(service, instance)
     return instance
 
@@ -382,7 +386,19 @@ def _persist_input(service, instance_id, body):
     allowed = body.get('allowed_providers')
     if allowed is not None and (not isinstance(allowed, list) or any(not isinstance(p, str) or not p for p in allowed)):
         raise ValueError('allowed_providers must be a list of provider IDs')
+    event_priority = body.get('event_priority')
+    if event_priority is not None:
+        normalized_priority = local_agents.normalize_optional_event_priority(event_priority)
+        if normalized_priority is None:
+            print(f"cointos_scheduler.service: ignoring unusable event_priority={event_priority!r}; treating as normal", file=sys.stderr)
+            event_priority = None
+        else:
+            event_priority = normalized_priority
     request = {**body, 'instance': instance_id, 'id': ident, 'mode': mode}
+    if event_priority is not None:
+        request['event_priority'] = event_priority
+    elif 'event_priority' in request:
+        request.pop('event_priority', None)
     with store.transaction(service['root']) as db:
         instance = store.require(db, 'instances', instance_id)
         old = store.replay(db, 'requests', ident, request)
@@ -398,6 +414,13 @@ def _persist_input(service, instance_id, body):
         if instance['state'] in ('deleted', 'stopped', 'exhausted', 'complete') or instance.get('exhausted'):
             raise ValueError('instance is '+('exhausted' if instance.get('exhausted') else instance['state'])+'; create a replacement execution')
         value = {**request, 'fingerprint': store.digest(request), 'state': 'queued', 'created_at': time.time()}
+        if _local_backend_location(service, instance) == 'local' and instance.get('local_admission') != 'active':
+            # Close the worker race: the queued input is visible in this same
+            # transaction, so mark the agent benched until the controller
+            # reconciles it into an active seat (or keeps it waiting).
+            instance['local_admission'] = 'benched'
+            instance.setdefault('local_admission_queued_at', value['created_at'])
+            store.put(db, 'instances', instance_id, instance)
         if instance.get('awaiting_event'):
             value['wakes_wait'] = True
             if mode=='queue':value.update(mode='inject',requested_mode=mode)
@@ -414,6 +437,8 @@ def _finish_input(service, value, instance):
     if instance is not None:
         if value['mode'] == 'inject' or value.get('wakes_wait'):
             service['input_notices'].add(instance['id'])
+        if _local_backend_location(service, instance) == 'local':
+            reconcile_local_agents(service)
         ensure_worker(service, instance)
     return value
 
@@ -437,7 +462,7 @@ submit = submit_input
 def configure(service, ident, body):
     if not isinstance(body, dict):
         raise ValueError('configuration body must be a JSON object')
-    allowed = ('compaction', 'priority')
+    allowed = ('compaction', 'priority', 'local_agent_exempt')
     unknown = sorted(set(body) - set(allowed))
     if unknown:
         print(f'cointos_scheduler.service: ignoring unknown optional configuration keys {unknown}', file=sys.stderr)
@@ -453,17 +478,24 @@ def configure(service, ident, body):
             updates['priority'] = body['priority']
         except ValueError as error:
             print(f"cointos_scheduler.service: ignoring unusable priority={body['priority']!r} ({error}); retaining existing value", file=sys.stderr)
+    if 'local_agent_exempt' in body:
+        if type(body['local_agent_exempt']) is bool:
+            updates['local_agent_exempt'] = body['local_agent_exempt']
+        else:
+            print(f"cointos_scheduler.service: ignoring unusable local_agent_exempt={body['local_agent_exempt']!r}; retaining existing value", file=sys.stderr)
     with store.transaction(service['root']) as db:
         instance=store.require(db,'instances',ident)
         if instance['state']=='deleted':raise ValueError('instance is deleted')
         if updates.get('compaction') is False and service['config']['backends'][instance['backend']]['location']!='local':
             raise ValueError('only local agents may disable compaction')
         changed={key:value for key,value in updates.items()
-                 if instance.get(key,{'compaction':True,'priority':1}[key])!=value}
+                 if instance.get(key,{'compaction':True,'priority':1,'local_agent_exempt':False}[key])!=value}
         if changed:
             instance.update(changed)
             store.put(db,'instances',ident,instance)
             store.emit(db,ident,'instance.configuration',changed)
+    if changed and _local_backend_location(service, instance) == 'local':
+        reconcile_local_agents(service)
     return instance
 
 
@@ -719,6 +751,8 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
             await asyncio.to_thread(processes.stop,pid,process=child,group=True)
     if action in ('stop', 'delete', 'complete') and instance.get('retire_pending'):
         _schedule_retire(service, ident, instance.get('retire_pending'))
+    if _local_backend_location(service, instance) == 'local':
+        reconcile_local_agents(service)
     if action == 'resume':
         ensure_worker(service, instance)
     if command_id:
@@ -913,10 +947,347 @@ def _apply_restored_snapshot(job, result):
         job['snapshot_restored'] = True
 
 
+def _notify_local_agents(service):
+    wake = service.get('local_agents_wake')
+    if wake is not None:
+        wake.set()
+
+
+def _local_backend_location(service, instance):
+    backend = (service.get('config', {}).get('backends') or {}).get(instance.get('backend'))
+    if backend is not None:
+        return backend.get('location')
+    return instance.get('backend_location')
+
+
+def _local_memory_headroom(service):
+    config = service.get('config') or {}
+    backends = [b for b in (config.get('backends') or {}).values()
+                if b.get('location') == 'local' and b.get('mode') == 'step']
+    if not backends:
+        return None
+    try:
+        available = control_socket.available_bytes()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    reserve = max((b.get('reserve_bytes') or 0 for b in backends), default=0)
+    weights = 0
+    seen = set()
+    for backend in backends:
+        weights_bytes = backend.get('weights_bytes') or 0
+        key = (backend.get('model'), weights_bytes)
+        if key in seen:
+            continue
+        seen.add(key)
+        if backend.get('weights_resident') is True or control_socket._WEIGHTS_RESIDENT.get(backend.get('model')) is True:
+            continue
+        try:
+            weights += control_socket.reserved_weight_bytes(backend)
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return available - weights - reserve
+
+
+def _local_overload(service, now):
+    state = service.setdefault('local_agents_overload', {})
+    samples = service.setdefault('local_agents_samples', [])
+    config = service.get('config') or {}
+    window = float(config.get('local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS))
+    ratio = float(config.get('local_agent_overload_prefill_ratio', local_agents.DEFAULT_OVERLOAD_PREFILL_RATIO))
+    hold = max(0.0, float(config.get('local_agent_overload_hold_seconds', local_agents.DEFAULT_OVERLOAD_HOLD_SECONDS)))
+    grind, detail = local_agents.prefill_grind(samples, now=now, window_seconds=window, prefill_ratio=ratio)
+    headroom = _local_memory_headroom(service)
+    min_headroom = float(config.get('local_agent_min_headroom_bytes', local_agents.DEFAULT_MIN_HEADROOM_BYTES))
+    memory_low = headroom is not None and headroom < min_headroom
+    raw = grind or memory_low
+    until = float(state.get('until') or 0.0)
+    if raw:
+        state['until'] = max(until, now + hold)
+        state['reason'] = 'memory_headroom' if memory_low else 'prefill'
+    elif now >= until:
+        state['reason'] = None
+    overloaded = raw or now < until
+    # Prune old step samples so idle services do not retain an unbounded list.
+    horizon = now - max(window, 1.0) * 2.0
+    if samples and samples[0].get('at', 0) < horizon:
+        service['local_agents_samples'] = [item for item in samples if item.get('at', 0) >= horizon]
+    state['detail'] = {**detail, 'memory_headroom_bytes': headroom}
+    return overloaded, (state.get('reason') if overloaded else None), state['detail']
+
+
+def _first_work_time(instance, requests, now):
+    times = []
+    for request in requests or ():
+        if request.get('state') not in local_agents.PENDING_REQUEST_STATES:
+            continue
+        value = request.get('created_at')
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            times.append(float(value))
+    if times:
+        return min(times)
+    if instance.get('lifetime') == 'job':
+        created = instance.get('created_at')
+        if isinstance(created, (int, float)) and not isinstance(created, bool) and math.isfinite(created):
+            return float(created)
+    return now
+
+
+def _clear_local_admission(instance):
+    changed = False
+    for key in local_agents.ADMISSION_FIELDS:
+        if key in instance:
+            instance.pop(key, None)
+            changed = True
+    return changed
+
+
+def reconcile_local_agents(service, *, now=None):
+    """Reconcile local agent seats, event tiers and overload throttling.
+
+    The controller is the sole writer of admission fields.  Worker processes
+    read ``local_admission`` and never start a pending turn unless it is
+    ``active``.
+    """
+    if service.get('closing') or 'root' not in service:
+        return {}
+    now = time.time() if now is None else float(now)
+    config = service.get('config') or {}
+    backends = config.get('backends') or {}
+    local_pool_owners = set()
+    for pool in (service.get('pools') or {}).values():
+        for job in list(pool.values()):
+            future = job.get('future')
+            if future is not None and not future.done() and _is_local_job(job):
+                owner = job.get('owner')
+                if owner:
+                    local_pool_owners.add(owner)
+    rows = []
+    with contextlib.closing(store.connect(service['root'])) as db:
+        rows = db.execute(
+            "SELECT json_remove(body, '$.history') FROM records WHERE kind='instances' AND ("
+            "  json_extract(body,'$.local_admission') IS NOT NULL"
+            "  OR json_extract(body,'$.local_event_priority') IS NOT NULL"
+            "  OR (COALESCE(json_extract(body,'$.state'),'') NOT IN "
+            "      ('deleted','complete','failed','paused','stopped','exhausted')"
+            "      AND COALESCE(json_extract(body,'$.exhausted'),0) != 1)"
+            ")"
+        ).fetchall()
+        existing = {}
+        for row in rows:
+            try:
+                instance = json.loads(row[0])
+            except (TypeError, ValueError):
+                continue
+            ident = instance.get('id')
+            if not isinstance(ident, str) or not ident:
+                continue
+            location = _local_backend_location(service, instance)
+            if location == 'local' or instance.get('local_admission') is not None or instance.get('local_event_priority') is not None:
+                existing[ident] = instance
+        engaged = {}
+        for ident, instance in existing.items():
+            location = _local_backend_location(service, instance)
+            if location != 'local':
+                continue
+            if instance.get('state') in local_agents.TERMINAL_INSTANCE_STATES or instance.get('exhausted'):
+                continue
+            requests = store.request_metadata(db, ident)
+            if not local_agents.pending_work(instance, requests, pool_owners=local_pool_owners, now=now):
+                continue
+            tier = local_agents.highest_event_priority(requests)
+            previous = instance.get('local_admission')
+            active_since = instance.get('local_admission_active_at')
+            queued_at = instance.get('local_admission_queued_at')
+            if previous == 'active':
+                active = True
+                active_since = float(active_since) if isinstance(active_since, (int, float)) and not isinstance(active_since, bool) else now
+                waiting_since = None
+            elif previous == 'benched':
+                active = False
+                waiting_since = float(queued_at) if isinstance(queued_at, (int, float)) and not isinstance(queued_at, bool) else _first_work_time(instance, requests, now)
+                active_since = None
+            else:
+                active = False
+                waiting_since = _first_work_time(instance, requests, now)
+                active_since = None
+            engaged[ident] = {
+                'id': ident,
+                'instance': instance,
+                'tier': tier,
+                'tier_rank': local_agents.EVENT_RANK[tier],
+                'base_priority': _base_scheduling_priority(service, instance),
+                'exempt': bool(instance.get('local_agent_exempt')),
+                'prev_state': previous,
+                'active': active,
+                'active_since': active_since,
+                'waiting_since': waiting_since,
+            }
+    overloaded, overload_reason, overload_detail = _local_overload(service, now)
+    general_cap = max(1, int(config.get('max_local_agents', local_agents.DEFAULT_GENERAL_CAP)))
+    if overloaded:
+        general_cap = max(1, min(general_cap, int(config.get('local_agent_overload_cap', local_agents.DEFAULT_OVERLOAD_CAP))))
+    exempt_cap = max(1, int(config.get('max_local_exempt_agents', local_agents.DEFAULT_EXEMPT_CAP)))
+    pools = {
+        'general': {'cap': general_cap, 'active': [], 'waiting': []},
+        'exempt': {'cap': exempt_cap, 'active': [], 'waiting': []},
+    }
+    for record in engaged.values():
+        pool = pools['exempt' if record['exempt'] else 'general']
+        (pool['active'] if record['active'] else pool['waiting']).append(record)
+    aging_seconds = float(config.get('local_agent_aging_seconds', local_agents.DEFAULT_AGING_SECONDS))
+    preempt_ratio = float(config.get('local_agent_preempt_ratio', local_agents.DEFAULT_PREEMPT_RATIO))
+    min_active_seconds = max(0.0, float(config.get('local_agent_min_active_seconds', local_agents.DEFAULT_MIN_ACTIVE_SECONDS)))
+    # Bench excess non-critical active seats (config reduction or overload backstop).
+    for pool in pools.values():
+        while len(pool['active']) > pool['cap']:
+            victims = [record for record in pool['active'] if record['tier_rank'] < local_agents.EVENT_RANK['critical']]
+            if not victims:
+                break  # critical work keeps its floor; new critical work waits by priority/age
+            victim = min(victims, key=local_agents.victim_order)
+            pool['active'].remove(victim)
+            victim['active'] = False
+            victim['active_since'] = None
+            victim['waiting_since'] = now
+            pool['waiting'].append(victim)
+    # Fill free seats by event tier, aged priority and wait order.
+    for pool in pools.values():
+        while len(pool['active']) < pool['cap'] and pool['waiting']:
+            candidate = min(pool['waiting'], key=lambda record: local_agents.queue_order(record, now, aging_seconds))
+            pool['waiting'].remove(candidate)
+            candidate['active'] = True
+            candidate['waiting_since'] = None
+            candidate['active_since'] = now
+            pool['active'].append(candidate)
+    # Priority/tier-driven preemption at the admission boundary.
+    progress = True
+    while progress:
+        progress = False
+        for pool in pools.values():
+            if not pool['waiting'] or not pool['active']:
+                continue
+            Waiting = sorted(pool['waiting'], key=lambda record: local_agents.queue_order(record, now, aging_seconds))
+            Active = sorted(pool['active'], key=local_agents.victim_order)
+            chosen = None
+            for candidate in Waiting:
+                for victim in Active:
+                    if local_agents.can_preempt(candidate, victim, now=now,
+                                                preempt_ratio=preempt_ratio,
+                                                min_active_seconds=min_active_seconds):
+                        chosen = (candidate, victim)
+                        break
+                if chosen is not None:
+                    break
+            if chosen is None:
+                continue
+            candidate, victim = chosen
+            pool['waiting'].remove(candidate)
+            pool['active'].remove(victim)
+            victim['active'] = False
+            victim['active_since'] = None
+            victim['waiting_since'] = now
+            pool['waiting'].append(victim)
+            candidate['active'] = True
+            candidate['waiting_since'] = None
+            candidate['active_since'] = now
+            pool['active'].append(candidate)
+            progress = True
+            break
+    desired = {}
+    for ident, record in engaged.items():
+        if record['active']:
+            fields = {
+                'local_admission': 'active',
+                'local_admission_active_at': record['active_since'] or now,
+                'local_event_priority': record['tier'],
+            }
+        else:
+            fields = {
+                'local_admission': 'benched',
+                'local_admission_queued_at': record['waiting_since'] or now,
+                'local_event_priority': record['tier'],
+            }
+        desired[ident] = fields
+    changed_pools = False
+    became_active = []
+    fresh_records = {}
+    with store.transaction(service['root']) as db:
+        for ident in set(existing) | set(desired):
+            current = store.get(db, 'instances', ident)
+            if current is None:
+                continue
+            location = _local_backend_location(service, current)
+            fields = desired.get(ident)
+            terminal = (location != 'local'
+                        or current.get('state') in local_agents.TERMINAL_INSTANCE_STATES
+                        or bool(current.get('exhausted')))
+            if terminal:
+                fields = None
+            previous = current.get('local_admission')
+            previous_tier = current.get('local_event_priority')
+            if fields is None:
+                if previous is None and previous_tier is None and not any(key in current for key in local_agents.ADMISSION_FIELDS):
+                    continue
+                _clear_local_admission(current)
+                store.put(db, 'instances', ident, current)
+                fresh_records[ident] = current
+                changed_pools = True
+                if previous in ('active', 'benched'):
+                    store.emit(db, ident, 'local_agent.admission', {
+                        'state': 'released', 'previous': previous,
+                    })
+                continue
+            if all(current.get(key) == fields.get(key) for key in local_agents.ADMISSION_FIELDS):
+                continue
+            for key in local_agents.ADMISSION_FIELDS:
+                if key in fields:
+                    current[key] = fields[key]
+                else:
+                    current.pop(key, None)
+            store.put(db, 'instances', ident, current)
+            fresh_records[ident] = current
+            changed_pools = True
+            if previous != current.get('local_admission'):
+                store.emit(db, ident, 'local_agent.admission', {
+                    'state': current.get('local_admission'),
+                    'previous': previous,
+                    'event_priority': current.get('local_event_priority'),
+                    'pool': 'exempt' if current.get('local_agent_exempt') else 'general',
+                })
+                if current.get('local_admission') == 'active':
+                    became_active.append(ident)
+    active_ids = sorted(record['id'] for record in engaged.values() if record['active'])
+    benched_ids = sorted(record['id'] for record in engaged.values() if not record['active'])
+    active_exempt = sum(1 for record in engaged.values() if record['active'] and record['exempt'])
+    service['local_agents_status'] = {
+        'general_cap': general_cap,
+        'exempt_cap': exempt_cap,
+        'configured_general_cap': int(config.get('max_local_agents', local_agents.DEFAULT_GENERAL_CAP)),
+        'configured_exempt_cap': int(config.get('max_local_exempt_agents', local_agents.DEFAULT_EXEMPT_CAP)),
+        'active': len(active_ids),
+        'benched': len(benched_ids),
+        'active_exempt': active_exempt,
+        'active_ids': active_ids,
+        'benched_ids': benched_ids,
+        'overloaded': bool(overloaded),
+        'overload_reason': overload_reason,
+        'overload': overload_detail,
+        'sampled_at': now,
+    }
+    for ident in became_active:
+        record = fresh_records.get(ident)
+        if record is not None:
+            ensure_worker(service, record)
+    if changed_pools or became_active or active_exempt != service.get('_local_active_exempt_previous'):
+        service['_local_active_exempt_previous'] = active_exempt
+        _notify_all_pools(service)
+    return service['local_agents_status']
+
+
 def _admission_pool(service, name):
     pools = service.setdefault('admission_pools', {})
     pool = pools.get(name)
-    limit = int(service['config'].get('max_concurrent_local', 4))
+    exempt_active = int((service.get('local_agents_status') or {}).get('active_exempt', 0))
+    limit = int(service['config'].get('max_concurrent_local', 4)) + exempt_active
     if pool is None:
         pool = admission.LocalAdmissionPool(
             max_concurrent=limit,
@@ -944,6 +1315,7 @@ def _dequeue_job(service, pool, ident):
             promoted_job = queue.get(promoted.request_id)
             if promoted_job is not None:
                 _apply_restored_snapshot(promoted_job, promoted)
+    _notify_local_agents(service)
 
 
 async def _release_evicted_resident(service, pool, job):
@@ -1028,6 +1400,9 @@ async def dispatch_pool(service, name):
                             holder = None
                         continue
                     item['paused'] = instance['state'] == 'paused'
+                    item['benched'] = bool(
+                        _is_local_job(item) and instance.get('local_admission') != 'active'
+                    )
                     tier = scheduling_tier(service, instance)
                     item['priority'] = tier['priority']
                     # Boost only until the first decode token exists. A fresh
@@ -1044,14 +1419,26 @@ async def dispatch_pool(service, name):
             live_by_id = {item['id']: item for item in live_items}
             for tracked_id in reversed(admission_pool.tracked_ids()):
                 tracked_job = live_by_id.get(tracked_id)
-                if tracked_job is None or tracked_job.get('paused'):
+                if tracked_job is None:
                     promoted = admission_pool.release(tracked_id)
-                    if promoted is not None and tracked_job is not None:
+                    if promoted is not None:
+                        promoted_job = live_by_id.get(promoted.request_id)
+                        if promoted_job is not None:
+                            _apply_restored_snapshot(promoted_job, promoted)
+                    if holder == tracked_id:
+                        holder = None
+                elif tracked_job.get('benched'):
+                    # Keep the paused native state warm; do not spill to disk.
+                    admission_pool.suspend(tracked_id)
+                    if holder == tracked_id:
+                        holder = None
+                elif tracked_job.get('paused'):
+                    promoted = admission_pool.release(tracked_id)
+                    if promoted is not None:
                         # Free the paused turn's KV pins only for a replacement
                         # that now needs the room. An unclaimed pause keeps its
                         # warm resident, so resuming does not cold-prefill.
                         await _release_evicted_resident(service, name, tracked_job)
-                    if promoted is not None:
                         promoted_job = live_by_id.get(promoted.request_id)
                         if promoted_job is not None:
                             _apply_restored_snapshot(promoted_job, promoted)
@@ -1071,7 +1458,8 @@ async def dispatch_pool(service, name):
             }
             pending_local = [
                 item for item in live_items
-                if _is_local_job(item) and not item.get('paused') and not admission_pool.contains(item['id'])
+                if _is_local_job(item) and not item.get('paused') and not item.get('benched')
+                and not admission_pool.contains(item['id'])
             ]
             pending_local.sort(key=lambda item: (
                 0 if item.get('native') is not None else 1,
@@ -1096,7 +1484,7 @@ async def dispatch_pool(service, name):
                     victim = live_by_id.get(victim_id)
                     if victim is not None:
                         await _release_evicted_resident(service, name, victim)
-                        if not victim['future'].done() and not victim.get('paused'):
+                        if not victim['future'].done() and not victim.get('paused') and not victim.get('benched'):
                             victim_snapshot = victim.get('kv_snapshot') if victim['backend'].get('snapshots') else None
                             requeued = admission_pool.acquire(
                                 victim['id'],
@@ -1108,6 +1496,7 @@ async def dispatch_pool(service, name):
         candidates = [
             item for item in live_items
             if now >= item.get('retry_at', 0)
+            and not item.get('benched')
             and (not _is_local_job(item) or (admission_pool is not None and admission_pool.is_active(item['id'])))
         ]
         if not candidates:
@@ -1137,8 +1526,12 @@ async def dispatch_pool(service, name):
                     obs['timing'].setdefault('dispatch', time.time() - job.get('queued_at', time.time()))
                     trace = control_socket.step_observation.set(obs)
                     sink = throughput.bind(service.get('throughput'), job['owner'])
+                    before_native = job.get('native')
+                    step_started = time.monotonic()
+                    blocked_first = False
                     try:
                         result = await model.step(job['backend'], job.get('client',job['owner']), job['body'], job['native'], job['emit'])
+                        blocked_first = bool(result.get('blocked'))
                         if result.get('blocked') and job['backend'].get('adapter') == 'cointos_scheduler.control_socket':
                             reclaimed = await cache_snapshots.release_idle_resident(service, job['backend'], job['owner'], name)
                             if not reclaimed:
@@ -1152,6 +1545,27 @@ async def dispatch_pool(service, name):
                         obs.pop('stage', None)
                         control_socket.step_observation.reset(trace)
                         throughput.unbind(sink)
+                    if job['backend'].get('location') == 'local' and not blocked_first and not result.get('blocked'):
+                        before = before_native if isinstance(before_native, dict) else {}
+                        after = result.get('state') if isinstance(result.get('state'), dict) else {}
+                        def _count(state, key):
+                            value = state.get(key)
+                            return len(value) if isinstance(value, list) else int(value) if type(value) is int else 0
+                        generated_delta = max(0, _count(after, 'generated') - _count(before, 'generated'))
+                        prefill_before = before.get('prefill_tokens') if type(before.get('prefill_tokens')) is int else 0
+                        prefill_after = after.get('prefill_tokens') if type(after.get('prefill_tokens')) is int else 0
+                        position_before = before.get('prefill_position') if type(before.get('prefill_position')) is int else 0
+                        position_after = after.get('prefill_position') if type(after.get('prefill_position')) is int else 0
+                        prefill_delta = max(0, prefill_after - prefill_before) or max(0, position_after - position_before)
+                        local_agents.record_step(
+                            service.setdefault('local_agents_samples', []),
+                            now=time.time(), owner=job.get('owner'),
+                            seconds=time.monotonic() - step_started,
+                            prefill=prefill_delta, generated=generated_delta,
+                            cache_reset=bool(result.get('cache_reset')),
+                            window_seconds=float(service['config'].get(
+                                'local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS)),
+                        )
                 if result.get('blocked'):
                     job['retry_at'] = time.monotonic() + service['config']['poll_seconds']
                 job['native'] = result['state']
@@ -1633,6 +2047,8 @@ async def inference(request, service):
                         'request_metrics': telemetry if request_metrics else None,
                         **scheduling_tier(service, instance),
                         'future': future, 'emit': emit, 'yield_check': yield_check, 'native': None}
+                    if backend.get('location') == 'local' and instance.get('local_admission') != 'active':
+                        reconcile_local_agents(service)
                     _notify_pool(service, pool)
                     await _await_generation(future, request)
                     active_pool, active_future = None, None
@@ -2396,12 +2812,43 @@ def migrate_priority_field(root):
                 store.put(db, 'instances', instance['id'], instance)
 
 
-def scheduling_tier(service, instance):
-    """Lottery priority for one request; configured external_client_priority overrides clients' own."""
+def _base_scheduling_priority(service, instance):
     priority = instance.get('priority', 1)
     if instance.get('driver') == 'external' and 'external_client_priority' in service['config']:
         priority = service['config']['external_client_priority']
-    return {'priority': priority}
+    return priority
+
+
+def scheduling_tier(service, instance):
+    """Lottery priority for one request; configured external_client_priority overrides clients' own.
+
+    The instance's pending event priority is a separate tier above ordinary
+    standing priorities: critical events receive a dominant share until their
+    input finishes, while priorities inside one tier stay proportional.
+    """
+    base = _base_scheduling_priority(service, instance)
+    level = local_agents.normalize_event_priority(instance.get('local_event_priority'))
+    return {'priority': local_agents.effective_priority(base, level),
+            'base_priority': base, 'event_priority': level}
+
+
+async def local_agents_loop(service):
+    """Reconcile local-agent seats on arrivals, completions and a short poll."""
+    while not service.get('closing'):
+        try:
+            await asyncio.to_thread(reconcile_local_agents, service)
+        except Exception as error:
+            service['last_local_agent_error'] = str(error)
+        if service.get('closing'):
+            break
+        wake = service.get('local_agents_wake')
+        if wake is None:
+            await asyncio.sleep(0.1)
+            continue
+        try:
+            await asyncio.wait_for(wake.wait(), timeout=0.25)
+        except asyncio.TimeoutError:
+            pass
 
 
 def application(root, config, url):
@@ -2439,10 +2886,11 @@ def application(root, config, url):
         budget_bytes=int(config.get('snapshot_ram_budget_bytes', 256 * 1024 * 1024)),
     )
     service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set(),
+               'local_agents_samples': [], 'local_agents_status': {},
                'throughput': throughput.Meter(config.get('throughput_tau_seconds', throughput.DEFAULT_TAU_SECONDS))}
     with contextlib.closing(store.connect(root)) as db:
         settings=store.get(db,'settings',backend_profiles.settings_key(config))
-    if settings:inference_control.apply(service,settings,persist=False)
+    if settings:inference_control.apply(service,settings,persist=False,reconcile=False)
     with contextlib.closing(store.connect(root)) as db:
         service['input_notices'] = {
             row[0] for row in db.execute(
@@ -2476,6 +2924,9 @@ def application(root, config, url):
             await reconcile_backend(service, instance)
             if instance.get('retire_pending'):
                 _schedule_retire(service, instance['id'], instance.get('retire_pending'))
+        service['local_agents_wake'] = asyncio.Event()
+        reconcile_local_agents(service)
+        for instance in instances:
             ensure_worker(service, instance)
         with store.transaction(root) as db:
             for instance in instances:
@@ -2487,6 +2938,7 @@ def application(root, config, url):
         service['activity'] = activity.Tracker(root)
         service['activity_task'] = asyncio.create_task(service['activity'].run(service))
         service['maintenance'] = asyncio.create_task(maintain(service))
+        service['local_agents_task'] = asyncio.create_task(local_agents_loop(service))
     async def cleanup(app):
         service['closing'] = True
         _notify_all_pools(service)
@@ -2496,6 +2948,8 @@ def application(root, config, url):
             asyncio.get_running_loop().remove_reader(fd);os.close(fd)
         service.get('worker_watchers',{}).clear()
         tasks = [service['maintenance'], service['native_events'], service['activity_task'], *service['pool_tasks'], *service.get('retire_tasks', {}).values(), *service.get('idle_snapshot_tasks', {}).values()]
+        if service.get('local_agents_task') is not None:
+            tasks.append(service['local_agents_task'])
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

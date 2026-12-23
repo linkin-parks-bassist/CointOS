@@ -286,7 +286,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
         if ephemeral:
             options = job.get('options', {})
             controls = {**options.get('policy', {}), **{k: options[k] for k in
-                ('priority', 'instructions', 'parent_knowledge', 'notify_parent', 'agent_tools') if k in options}, 'compaction': compaction}
+                ('priority', 'local_agent_exempt', 'instructions', 'parent_knowledge', 'notify_parent', 'agent_tools') if k in options}, 'compaction': compaction}
             if options.get('station') and 'tools' in options['station']:
                 controls['tools'] = options['station']['tools']
             with contextlib.closing(dbs.connect(service['root'])) as db:
@@ -308,6 +308,8 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
                 body = {'id': new, 'backend': identity['backend'], 'station': binding(service, station, new, context.identity_knowledge(service['root'], identity)),
                     'compaction': compaction,
                     'priority': priorities.identity(service['config'], identity['definition']), 'title': identity['definition'].get('name', identity['id'])}
+                if 'local_agent_exempt' in identity['definition']:
+                    body['local_agent_exempt'] = bool(identity['definition']['local_agent_exempt'])
                 if 'privacy' in identity['definition']:
                     body['privacy'] = identity['definition']['privacy']
                 try:

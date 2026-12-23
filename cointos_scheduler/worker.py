@@ -1176,7 +1176,10 @@ def work(root, ident):
                     if is_terminal_instance(idle_instance):return
                     recoverable=[item for item in idle_requests if item['state'] in ('interrupted','failed')]
                     queued=any(item['state']=='queued' for item in idle_requests)
-                    due=(bool(recoverable) and now>=recoverable[0].get('retry_at',0)) or (not recoverable and queued)
+                    backend_info = (config.get('backends') or {}).get(idle_instance.get('backend')) or {}
+                    local_agent = backend_info.get('location', idle_instance.get('backend_location')) == 'local'
+                    admission_ready = (not local_agent) or idle_instance.get('local_admission') != 'benched'
+                    due=admission_ready and ((bool(recoverable) and now>=recoverable[0].get('retry_at',0)) or (not recoverable and queued))
                     settles=(idle_instance.get('lifetime')=='job' and idle_instance.get('completion','turn')!='explicit'
                              and idle_requests and all(item['state'] in ('complete','cancelled') for item in idle_requests))
                     if idle_instance['state']!='failed' and (idle_instance['state']=='paused' or
@@ -1195,10 +1198,17 @@ def work(root, ident):
                             instance['state'] = 'idle'
                             store.put(db, 'instances', ident, instance)
                         pending_requests = store.instance_requests(db, ident, states=('interrupted', 'failed', 'queued'))
+                        backend_info = (config.get('backends') or {}).get(instance.get('backend')) or {}
+                        local_agent = backend_info.get('location', instance.get('backend_location')) == 'local'
+                        admission_ready = (not local_agent) or instance.get('local_admission') != 'benched'
                         if instance['state'] != 'paused':
                             recoverable = [item for item in pending_requests if item['state'] in ('interrupted', 'failed')]
                             queued = [item for item in pending_requests if item['state'] == 'queued']
-                            if recoverable:
+                            if not admission_ready:
+                                # A benched local agent keeps its queued input; the
+                                # scheduler activates it when a seat is available.
+                                pass
+                            elif recoverable:
                                 candidate = recoverable[0]
                                 if now >= candidate.get('retry_at', 0):
                                     request = candidate

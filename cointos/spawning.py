@@ -110,6 +110,7 @@ def public_backends(backends, *, local_only=False, allowed_providers=None):
 
 FIELDS = {
     'event_delivery', 'stream_event_delivery', 'compaction', 'priority',
+    'local_agent_exempt',
     'instructions', 'parent_knowledge', 'notify_parent', 'tools', 'agent_tools',
     'routing',
 }
@@ -265,6 +266,9 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     priority = value.get('priority', priorities.child(config, parent))
     if isinstance(priority, bool) or not isinstance(priority, (float, int)) or not math.isfinite(priority) or priority <= 0:
         raise ValueError('priority must be a positive finite number')
+    local_agent_exempt = value.get('local_agent_exempt', False)
+    if type(local_agent_exempt) is not bool:
+        raise ValueError('local_agent_exempt must be boolean')
     instructions = value.get('instructions', PERSONA)
     if not isinstance(instructions, str) or not instructions.strip():
         raise ValueError('startup instructions must be nonempty text')
@@ -296,6 +300,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
         'station': station,
         'station_id': station_id,
         'priority': priority,
+        'local_agent_exempt': local_agent_exempt,
         'instructions': instructions,
         'compaction': compaction,
         'parent_knowledge': access,
