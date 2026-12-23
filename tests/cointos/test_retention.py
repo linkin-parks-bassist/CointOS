@@ -492,7 +492,18 @@ class RetentionTests(unittest.TestCase):
             })
             dbs.put(db, 'cursors', 'fresh_oneshot', {'finished': True, 'next': now - 600.0})
 
-        result = retention.prune(self.service, completed_requests=set())
+            dbs.put(db, 'sources', 'rescued', {
+                'id': 'rescued', 'kind': 'timer', 'every_seconds': 600,
+                'owner': 'eph_done', 'stream': 'late.stream', 'enabled': True,
+            })
+
+        plan = retention._plan(self.root, set())
+        self.assertIn('rescued', plan['orphan_source_disables'])
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'subscriptions', 'late', {
+                'id': 'late', 'stream': 'late.stream', 'target': 'alice', 'enabled': True,
+            })
+        result, *_ = retention._apply(self.root, plan, set())
 
         self.assertEqual(result['orphan_sources_disabled'], 2)
         self.assertNotIn('orphan_subscriptions_disabled', result)
@@ -501,6 +512,7 @@ class RetentionTests(unittest.TestCase):
         with contextlib.closing(dbs.connect(self.root)) as db:
             self.assertFalse(dbs.get(db, 'sources', 'wake_stopped')['enabled'])
             self.assertTrue(dbs.get(db, 'sources', 'shared_src')['enabled'])
+            self.assertTrue(dbs.get(db, 'sources', 'rescued')['enabled'])
             self.assertFalse(dbs.get(db, 'sources', 'old_oneshot')['enabled'])
             self.assertTrue(dbs.get(db, 'sources', 'fresh_oneshot')['enabled'])
             self.assertTrue(dbs.get(db, 'subscriptions', 'sub_done')['enabled'])

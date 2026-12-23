@@ -249,7 +249,7 @@ async def reconcile_controls(service, api, *, respect_backoff=False):
             (
                 json.loads(row['body'])
                 for row in db.execute(
-                    "SELECT body FROM objects WHERE kind='control_intents' "
+                    "SELECT body FROM objects INDEXED BY idx_control_intents_pending WHERE kind='control_intents' "
                     "AND json_extract(body, '$.state')='pending'"
                 )
             ),

@@ -769,36 +769,43 @@ def _apply(root, plan, completed):
         orphan_srcs = plan.get('orphan_source_disables') or []
         finished_timers = plan.get('finished_timer_disables') or []
         if orphan_srcs or finished_timers:
-            def _ephemeral_state(eid):
-                row = db.execute("SELECT json_extract(body,'$.state') FROM objects WHERE kind='ephemera' AND id=?",
-                                 (eid,)).fetchone()
-                return row[0] if row else None
-
             cancelled_deliveries = 0
             disabled_sources = 0
             if orphan_srcs:
-                live_streams = set()
-                for sub in dbs.objects(db, 'subscriptions'):
-                    if not sub.get('enabled', True) or not sub.get('stream'):
-                        continue
-                    if _ephemeral_state(sub.get('target')) not in TERMINAL_EPHEMERAL_STATES:
-                        live_streams.add(sub['stream'])
+                # Recheck only owners and subscribers of the candidate streams.
+                candidates = []
                 for src_id in orphan_srcs:
                     src = dbs.get(db, 'sources', src_id)
-                    if not src or not src.get('enabled', True):
-                        continue
-                    owner = src.get('owner') or src.get('created_by')
-                    if _ephemeral_state(owner) not in TERMINAL_EPHEMERAL_STATES:
-                        continue
-                    if src.get('stream') in live_streams:
+                    if src and src.get('enabled', True):
+                        candidates.append((src_id, src, src.get('owner') or src.get('created_by')))
+                streams = {src.get('stream') for _, src, _ in candidates}
+                subs = [sub for sub in (subscriptions if subscriptions is not None else dbs.objects(db, 'subscriptions'))
+                        if sub.get('enabled', True) and sub.get('stream') and sub['stream'] in streams]
+                targets = {sub.get('target') for sub in subs}
+                targets.update(owner for _, _, owner in candidates)
+                terminal = set()
+                for chunk in _chunks(list(targets)):
+                    marks = ','.join('?' * len(chunk))
+                    terminal.update(eid for eid, state in db.execute(
+                        "SELECT id,json_extract(body,'$.state') FROM objects "
+                        f"WHERE kind='ephemera' AND id IN ({marks})", chunk
+                    ) if state in TERMINAL_EPHEMERAL_STATES)
+                live_streams = {sub['stream'] for sub in subs if sub.get('target') not in terminal}
+                publishers = []
+                for src_id, src, owner in candidates:
+                    if owner not in terminal or src.get('stream') in live_streams:
                         continue
                     src['enabled'] = False
                     dbs.put(db, 'sources', src_id, src)
                     disabled_sources += 1
+                    publishers.append('source:' + src_id)
+                for chunk in _chunks(publishers):
+                    marks = ','.join('?' * len(chunk))
                     cur = db.execute(
                         "UPDATE deliveries SET status='cancelled', error='pruned: orphaned source for terminal ephemeral' "
-                        "WHERE status='pending' AND event IN (SELECT id FROM events WHERE publisher=?)",
-                        ('source:' + src_id,),
+                        "WHERE status='pending' AND EXISTS "
+                        f"(SELECT 1 FROM events WHERE id=deliveries.event AND publisher IN ({marks}))",
+                        chunk,
                     )
                     cancelled_deliveries += max(cur.rowcount, 0)
 
