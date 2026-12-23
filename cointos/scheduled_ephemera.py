@@ -138,7 +138,7 @@ def delete_job(root, ident):
 
 
 def list_jobs(root):
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         return dbs.objects(db, 'scheduled_jobs')
 
 
@@ -155,7 +155,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     if backend_name not in backends:
         raise ValueError('unknown backend: ' + str(backend_name))
     backend_info = backends[backend_name]
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         station = dbs.require(db, 'stations', job['station_id'])
         existing = dbs.get(db, 'ephemera', ident)
     if existing and existing.get('admission') == 'accepted':

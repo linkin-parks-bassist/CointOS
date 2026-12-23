@@ -24,7 +24,7 @@ def record_observation(service, ident, observed):
     instance = observed['instance']
     backend = instance.get('backend')
     if backend:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             job = dbs.get(db, 'ephemera', ident)
         if job and job.get('backend') != backend:
             with dbs.transaction(service['root']) as db:
@@ -107,7 +107,7 @@ async def _control(service, ident, action, operation, api, identity=None, result
         raise ValueError('control needs a stable operation ID')
     if action == 'complete' and not isinstance(result, str):
         raise ValueError('job completion needs a result string')
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         old = dbs.get(db, 'control_intents', operation)
     if old is not None:
         if any(old[k] != v for k, v in {'execution': ident, 'action': action, 'identity': identity}.items()):
@@ -217,7 +217,7 @@ async def _control(service, ident, action, operation, api, identity=None, result
             now = time.time()
             needs_write = refuse
             if not needs_write:
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     existing = dbs.get(db, 'control_intents', operation)
                 needs_write = (
                     existing is None
@@ -243,7 +243,7 @@ async def _control(service, ident, action, operation, api, identity=None, result
 
 
 async def reconcile_controls(service, api, *, respect_backoff=False):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         pending = sorted(
             (
                 json.loads(row['body'])
@@ -261,7 +261,7 @@ async def reconcile_controls(service, api, *, respect_backoff=False):
             entry = backoff.get(intent['id'])
             if entry is not None and now_mono < entry['next_at']:
                 continue
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             ephemeral = dbs.get(db, 'ephemera', intent['execution'])
         if ephemeral and ephemeral.get('driver') == 'external':
             with dbs.transaction(service['root']) as db:
@@ -274,7 +274,7 @@ async def reconcile_controls(service, api, *, respect_backoff=False):
             backoff.pop(intent['id'], None)
             continue
         if intent.get('identity') and intent['action'] == 'resume':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 identity = dbs.get(db, 'identities', intent['identity'])
                 actor = dbs.get(db, 'actors', intent['execution'])
             if identity and not (actor or {}).get('ephemeral') and identity.get('instance') != intent['execution']:

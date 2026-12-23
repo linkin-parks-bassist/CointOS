@@ -28,7 +28,7 @@ def initialize(root):
     root = Path(root).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(root, 0o700)
-    with connect(root, create=True) as db:
+    with contextlib.closing(connect(root, create=True)) as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS objects(kind TEXT,id TEXT,body TEXT NOT NULL,PRIMARY KEY(kind,id));
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,stream TEXT,
@@ -64,6 +64,14 @@ def initialize(root):
         ''')
     os.chmod(root / 'events.sqlite3', 0o600)
     return root
+
+
+def reader(root):
+    """Read an existing store without writer setup or writable database handles."""
+    path = (Path(root) / 'events.sqlite3').absolute()
+    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30)
+    db.row_factory = sqlite3.Row
+    return db
 
 
 def connect(root, *, create=False):
@@ -118,6 +126,8 @@ class CommitWatcher:
 
     def __init__(self, root, database_name='events.sqlite3'):
         self.root = Path(root).expanduser().resolve()
+        self.path = self.root / database_name
+        self._database = None
         self.files = {database_name, database_name + '-wal', database_name + '-journal'}
         self._fd = -1
         self._loop = None
@@ -144,8 +154,16 @@ class CommitWatcher:
             os.close(fd)
             raise OSError(err, os.strerror(err))
         self._fd = fd
-        self._loop = loop or asyncio.get_running_loop()
-        self._loop.add_reader(fd, self._on_readable)
+        try:
+            # A writable descriptor closing is not proof of a commit. Compare
+            # versions on one observer connection, without holding a transaction.
+            self._database = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=0)
+            self._version = self._database.execute('PRAGMA data_version').fetchone()[0]
+            self._loop = loop or asyncio.get_running_loop()
+            self._loop.add_reader(fd, self._on_readable)
+        except BaseException:
+            self.close()
+            raise
         return self
 
     def subscribe(self):
@@ -188,12 +206,23 @@ class CommitWatcher:
                 if not name or name in self.files:
                     dirty = True
         if dirty:
-            self.notify()
+            try:
+                version = self._database.execute('PRAGMA data_version').fetchone()[0]
+            except sqlite3.OperationalError:
+                # A busy observer must not suppress a real change.
+                self.notify()
+                return
+            if version != self._version:
+                self._version = version
+                self.notify()
 
     def close(self):
         if self._closed:
             return
         self._closed = True
+        if self._database is not None:
+            self._database.close()
+            self._database = None
         fd = self._fd
         self._fd = -1
         if fd >= 0:
@@ -235,7 +264,7 @@ def put(db, kind, key, value):
     if kind in ('identities', 'ephemera'):
         from . import backend_access
         value = backend_access.prepare_record(db, kind, value)
-    db.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', (kind,key,canonical(value)))
+    db.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body WHERE objects.body IS NOT excluded.body', (kind,key,canonical(value)))
     return value
 
 

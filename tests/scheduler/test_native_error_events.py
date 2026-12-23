@@ -383,3 +383,31 @@ def test_stream_log_off_bounds_writes_and_preserves_health(tmp_path):
   assert len(events)==6
   assert 'secret' not in str(events[-2:])
   assert health_sidecar._open_tool_call(db,'coin',since=0) is None
+
+
+def test_observer_suppressed_delta_burst_uses_one_writer(tmp_path):
+    root, _ = setup(tmp_path, active_request='one')
+    with store.transaction(root) as db:
+        store.configure_stream_log(db, False)
+    frames = [dict(id=str(n), type='session.text.delta', data=dict(sessionID='ses_1', delta='a'))
+              for n in range(100)]
+    response = io.BytesIO(b''.join(b'data: ' + json.dumps(frame).encode() + b'\n' for frame in frames))
+    with patch.object(worker.urllib.request, 'urlopen', return_value=response), \
+            patch.object(worker.time, 'time', return_value=1000), \
+            patch.object(store, 'transaction', wraps=store.transaction) as writes:
+        worker.observe(root, 'coin', 'http://fixture', 'fixture', 'ses_1')
+        assert writes.call_count == 1
+    from contextlib import closing
+    with closing(store.reader(root)) as db, patch.object(worker.time, 'time', return_value=1000):
+        cache = {}
+        assert worker._recent_delta(db, 'coin', frames[0], cache)
+        with store.transaction(root) as writer:
+            current = store.require(writer, 'instances', 'coin')
+            current['active_request'] = 'two'
+            store.put(writer, 'instances', 'coin', current)
+        assert not worker._recent_delta(db, 'coin', frames[1], cache)
+        worker.apply_native_event(root, 'coin', 'ses_1', {**frames[0], 'id': 'new'})
+        assert worker._recent_delta(db, 'coin', frames[2], cache)
+        with store.transaction(root) as writer:
+            store.configure_stream_log(writer, True)
+        assert not worker._recent_delta(db, 'coin', frames[3], cache)

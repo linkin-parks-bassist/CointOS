@@ -28,11 +28,19 @@ def initialize(root):
     root = Path(root).expanduser().resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(root, 0o700)
-    with connect(root, create=True) as db:
+    with contextlib.closing(connect(root, create=True)) as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id));
         CREATE INDEX IF NOT EXISTS requests_admission ON records(
           json_extract(body,'$.instance'),json_extract(body,'$.state')) WHERE kind='requests';
+        CREATE INDEX IF NOT EXISTS request_context_expiry ON records(kind,
+          COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0), id)
+          WHERE kind='requests' AND json_extract(body,'$.state') IN ('complete','cancelled')
+          AND (json_type(body,'$.context') IS NOT NULL OR json_type(body,'$.history') IS NOT NULL);
+        CREATE INDEX IF NOT EXISTS inference_expiry ON records(kind,
+          COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.last_error_at'),
+                   json_extract(body,'$.updated_at'),json_extract(body,'$.started_at'),0), id)
+          WHERE kind='inference' AND json_extract(body,'$.state') IN ('complete','failed');
         CREATE INDEX IF NOT EXISTS inference_state ON records(
           json_extract(body,'$.state')) WHERE kind='inference';
         DROP INDEX IF EXISTS instances_active_maintenance;
@@ -65,6 +73,14 @@ def initialize(root):
         ''')
     os.chmod(root / 'state.sqlite3', 0o600)
     return root
+
+
+def reader(root):
+    """Read an existing store without writer setup or writable database handles."""
+    path = (Path(root) / 'state.sqlite3').absolute()
+    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30)
+    db.row_factory = sqlite3.Row
+    return db
 
 
 def connect(root, *, create=False):
@@ -137,7 +153,7 @@ def require(db, kind, key):
 
 
 def put(db, kind, key, value):
-    db.execute('INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body',
+    db.execute('INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body WHERE records.body IS NOT excluded.body',
                (kind, key, canonical(value)))
     return value
 
@@ -156,17 +172,20 @@ def instance_metadata(db, ident=None):
     return [json.loads(row[0]) for row in db.execute(sql, args)]
 
 
+ACTIVE_INSTANCE_SQL = (
+    "SELECT json_remove(body, '$.history') FROM records "
+    "WHERE kind='instances' AND ("
+    "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('stopped','deleted','complete','exhausted','failed')"
+    "  OR json_extract(body,'$.retire_pending') IS NOT NULL"
+    "  OR (json_extract(body,'$.driver') = 'external' AND json_extract(body,'$.client_pid') IS NOT NULL AND COALESCE(json_extract(body,'$.state'),'') != 'deleted')"
+    "  OR (COALESCE(json_extract(body,'$.state'),'') = 'failed' AND json_extract(body,'$.pid') IS NOT NULL)"
+    ")"
+)
+
+
 def active_instance_metadata(db):
     """Maintenance projection: skips dormant terminal instances via partial index without sorting."""
-    rows = db.execute(
-        "SELECT json_remove(body, '$.history') FROM records "
-        "WHERE kind='instances' AND ("
-        "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('stopped','deleted','complete','exhausted','failed')"
-        "  OR json_extract(body,'$.retire_pending') IS NOT NULL"
-        "  OR (json_extract(body,'$.driver') = 'external' AND json_extract(body,'$.client_pid') IS NOT NULL AND COALESCE(json_extract(body,'$.state'),'') != 'deleted')"
-        "  OR (COALESCE(json_extract(body,'$.state'),'') = 'failed' AND json_extract(body,'$.pid') IS NOT NULL)"
-        ")"
-    )
+    rows = db.execute(ACTIVE_INSTANCE_SQL)
     return [json.loads(row[0]) for row in rows]
 
 

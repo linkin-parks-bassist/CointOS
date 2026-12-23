@@ -1,4 +1,5 @@
 """Durable inference outcomes; advertised models are not proof of availability."""
+import contextlib
 import json
 import re
 import time
@@ -90,7 +91,7 @@ def success(db, instance):
 
 
 def advertised(root, backends):
-    with store.connect(root) as db:
+    with contextlib.closing(store.reader(root)) as db:
         health = {item['backend']: item for item in store.all_records(db, 'backend_health')}
     now = time.time()
     advertised = dict(backends)

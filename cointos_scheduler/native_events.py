@@ -143,7 +143,7 @@ def exhaust(db, ident, request, *, transcript_available=None):
 
 def drain(service, after, limit=256):
     """Promote outputs from retained older workers without restarting them."""
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         rows = db.execute(
             "SELECT seq,owner,kind,body FROM events WHERE kind IN ('output','native.turn.complete') AND seq>? ORDER BY seq LIMIT ?",
             (after, limit),

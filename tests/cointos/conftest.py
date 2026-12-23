@@ -28,7 +28,7 @@ def event_connections(monkeypatch):
                 super().close()
 
     def checkout(path, **kwargs):
-        if threading.get_ident() != owner:
+        if threading.get_ident() != owner or '?mode=ro' in str(path):
             return sqlite3.connect(path, **kwargs)
         from pathlib import Path
         from urllib.parse import unquote, urlsplit

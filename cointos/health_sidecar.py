@@ -1331,20 +1331,20 @@ def _recent_inference_chunks_by_instance(
         return {}
 
     latest_by_instance: dict[str, float] = {}
-    for inf_id, at_f in latest_by_inf.items():
+    ids = list(latest_by_inf)
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
         try:
-            row = conn.execute(
-                "SELECT json_extract(body, '$.instance') FROM records "
-                "WHERE kind='inference' AND id=?",
-                (inf_id,),
-            ).fetchone()
+            rows = conn.execute(
+                "SELECT id, json_extract(body, '$.instance') FROM records "
+                f"WHERE kind='inference' AND id IN ({marks})", batch)
+            for inf_id, inst in rows:
+                if isinstance(inst, str) and inst:
+                    at_f = latest_by_inf[inf_id]
+                    latest_by_instance[inst] = max(at_f, latest_by_instance.get(inst, at_f))
         except sqlite3.OperationalError:
             continue
-        inst = row[0] if row else None
-        if isinstance(inst, str) and inst:
-            prev = latest_by_instance.get(inst)
-            if prev is None or at_f > prev:
-                latest_by_instance[inst] = at_f
     return latest_by_instance
 
 

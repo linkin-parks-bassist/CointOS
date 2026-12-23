@@ -88,7 +88,7 @@ async def apply(service, bundle, runtime, save, create, publish):
     checked = validate(bundle, service['config'], await runtime(service, 'backends'))
     bundle_digest = dbs.digest(bundle)
 
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         prior_import = dbs.get(db, 'imports', bundle['identity']['id'])
     if prior_import and prior_import.get('state') == 'active':
         if prior_import.get('digest') == bundle_digest:

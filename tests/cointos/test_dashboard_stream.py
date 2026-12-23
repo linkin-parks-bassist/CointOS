@@ -109,6 +109,28 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
             await runner.cleanup()
             await sched_runner.cleanup()
 
+    async def test_snapshot_and_rollback_do_not_trigger_refresh(self):
+        with tempfile.TemporaryDirectory() as root:
+            dbs.initialize(root)
+            watcher = dbs.CommitWatcher(root).start()
+            self.addCleanup(watcher.close)
+            dirty = watcher.subscribe()
+            dashboard._read_snapshot_db(root)
+            with self.assertRaises(ValueError):
+                with dbs.transaction(root) as db:
+                    dbs.put(db, 'sources', 'test', {'id': 'test'})
+                    raise ValueError()
+            watcher._on_readable()
+            self.assertFalse(dirty.is_set())
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'sources', 'test', {'id': 'test'})
+            await asyncio.wait_for(dirty.wait(), 1)
+            dirty.clear()
+            dashboard._read_snapshot_db(root)
+            watcher._on_readable()
+            self.assertFalse(dirty.is_set())
+            watcher.close()
+
     async def test_upper_database_commit_pushes_a_state_wake(self):
         release = asyncio.Event()
 

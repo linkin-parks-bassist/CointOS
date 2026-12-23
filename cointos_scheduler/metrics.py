@@ -263,7 +263,7 @@ def snapshot(root):
         cached = _SNAPSHOT_CACHE.get(cache_key)
         if cached is not None and stat_key is not None and cached['stat'] == stat_key:
             return cached['result']
-        with contextlib.closing(store.connect(root)) as db:
+        with contextlib.closing(store.reader(root)) as db:
             count, max_rowid = db.execute(
                 "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM records WHERE kind='metrics'"
             ).fetchone()

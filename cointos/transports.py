@@ -9,7 +9,7 @@ MAX_ATTEMPT_ERRORS = 10
 
 
 async def deliver(service, row, subscription, event, publish):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         sink = dbs.require(db, 'sinks', subscription['sink'])
     if not sink.get('enabled', True):
         return

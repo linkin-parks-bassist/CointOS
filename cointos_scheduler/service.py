@@ -63,7 +63,7 @@ def _is_transient_inference_error(error):
 
 
 def _instance_unavailable(service, ident):
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         instance = store.get(db, 'instances', ident)
     return (
         instance is None
@@ -137,7 +137,7 @@ def ensure_worker(service, instance):
     if instance.get('driver')=='external':
         watch_client(service, instance)
         return
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         instance=store.require_instance_metadata(db,instance['id'])
     if instance['state'] in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
         return
@@ -368,7 +368,7 @@ def first_response_fallback(root, ident, config, request_id, error):
 
 
 def _persist_input(service, instance_id, body):
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         if store.require(db,'instances',instance_id).get('driver')=='external':
             raise ValueError('external clients submit chat/completions directly')
     mode = body.get('mode', 'inject')
@@ -841,7 +841,7 @@ def _schedule_retire(service, ident, pending=None):
 async def _retire_instance(service, ident):
     backoff = service.setdefault('retire_backoff', {})
     while not service['closing']:
-        with contextlib.closing(store.connect(service['root'])) as db:
+        with contextlib.closing(store.reader(service['root'])) as db:
             instance = store.get(db, 'instances', ident)
         pending = instance.get('retire_pending') if instance else None
         if not pending:
@@ -863,7 +863,7 @@ async def _retire_instance(service, ident):
         async with lock:
             if service['closing']:
                 return
-            with contextlib.closing(store.connect(service['root'])) as db:
+            with contextlib.closing(store.reader(service['root'])) as db:
                 current = store.get(db, 'instances', ident)
             if not _owns_retire_pending(current, pending):
                 continue
@@ -1075,7 +1075,7 @@ def reconcile_local_agents(service, *, now=None, read_db=None):
                 owner = job.get('owner')
                 if owner:
                     local_pool_owners.add(owner)
-    db_ctx = contextlib.nullcontext(read_db) if read_db is not None else contextlib.closing(store.connect(service['root']))
+    db_ctx = contextlib.nullcontext(read_db) if read_db is not None else contextlib.closing(store.reader(service['root']))
     with db_ctx as db:
         existing = {}
         for instance in store.local_admission_instances(db):
@@ -1387,12 +1387,21 @@ async def _wait_pool_signal(wake, dirty, timeout=None):
         raise
 
 
+def _dispatch_instances(db, owners, previous):
+    """One pool-local read snapshot per commit or change of owners."""
+    version = db.execute('PRAGMA data_version').fetchone()[0]
+    if previous and previous[0] == version and previous[1].keys() == owners:
+        return previous
+    return version, {owner: store.get(db, 'instances', owner) for owner in owners}
+
+
 async def dispatch_pool(service, name):
     holder, since = None, 0
     queue = service['pools'][name]
     wake = _pool_wake(service, name)
     watcher = lifecycle_push.get_watcher(service)
     dirty = watcher.subscribe()
+    reader = snapshot = None
     try:
       while not service['closing']:
         wake.clear()
@@ -1416,31 +1425,34 @@ async def dispatch_pool(service, name):
                         holder = None
         if not live_items:
             # Zero polling when the pool is idle: wait until a job is enqueued or service closes.
+            snapshot = None
             await wake.wait()
             continue
         try:
-            with contextlib.closing(store.connect(service['root'])) as db:
-                for item in list(live_items):
-                    instance = store.get(db, 'instances', item['owner'])
-                    if instance is None or instance['state'] in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
-                        if not item['future'].done():
-                            item['future'].set_exception(web.HTTPForbidden(text='instance is unavailable'))
-                        _dequeue_job(service, name, item['id'])
-                        live_items.remove(item)
-                        if holder == item['id']:
-                            holder = None
-                        continue
-                    item['paused'] = instance['state'] == 'paused'
-                    item['benched'] = bool(
-                        _is_local_job(item) and instance.get('local_admission') != 'active'
-                    )
-                    tier = scheduling_tier(service, instance)
-                    item['priority'] = tier['priority']
-                    # Boost only until the first decode token exists. A fresh
-                    # job (native None) still needs its whole prompt prefilled.
-                    item['initial_prefill'] = bool(
-                        item['backend'].get('mode') == 'step' and item['backend'].get('location') == 'local'
-                        and not (item.get('native') or {}).get('generated'))
+            if reader is None:
+                reader = store.reader(service['root'])
+            snapshot = _dispatch_instances(reader, {item['owner'] for item in live_items}, snapshot)
+            for item in list(live_items):
+                instance = snapshot[1][item['owner']]
+                if instance is None or instance['state'] in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
+                    if not item['future'].done():
+                        item['future'].set_exception(web.HTTPForbidden(text='instance is unavailable'))
+                    _dequeue_job(service, name, item['id'])
+                    live_items.remove(item)
+                    if holder == item['id']:
+                        holder = None
+                    continue
+                item['paused'] = instance['state'] == 'paused'
+                item['benched'] = bool(
+                    _is_local_job(item) and instance.get('local_admission') != 'active'
+                )
+                tier = scheduling_tier(service, instance)
+                item['priority'] = tier['priority']
+                # Boost only until the first decode token exists. A fresh
+                # job (native None) still needs its whole prompt prefilled.
+                item['initial_prefill'] = bool(
+                    item['backend'].get('mode') == 'step' and item['backend'].get('location') == 'local'
+                    and not (item.get('native') or {}).get('generated'))
         except Exception as error:
             service['last_pool_error'] = str(error)
             await _wait_pool_signal(wake, dirty, timeout=service['config']['poll_seconds'])
@@ -1657,6 +1669,8 @@ async def dispatch_pool(service, name):
             _dequeue_job(service, name, selected)
             holder = None
     finally:
+        if reader is not None:
+            reader.close()
         watcher.unsubscribe(dirty)
 
 
@@ -1799,7 +1813,7 @@ async def _wait_for_input(service, ident, request):
         while not service['closing']:
             dirty.clear()
             if request.transport is None or request.transport.is_closing():raise asyncio.CancelledError()
-            with contextlib.closing(store.connect(service['root'])) as db:
+            with contextlib.closing(store.reader(service['root'])) as db:
                 current=store.require(db,'instances',ident)
                 admitted=False
                 if current.get('blocking_wait') and current.get('awaiting_event'):
@@ -1868,7 +1882,7 @@ async def _await_generation(future, request):
 async def inference(request, service):
     supplied = request.headers.get('Authorization', '').removeprefix('Bearer ')
     token_cache = service.setdefault('token_cache', {})
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         cached_ident = token_cache.get(supplied)
         if cached_ident is not None and hmac.compare_digest(supplied, instance_token(service, cached_ident)):
             ident = cached_ident
@@ -1897,7 +1911,7 @@ async def inference(request, service):
             chunk={'choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}
             return web.Response(body=('data: '+json.dumps(chunk)+'\n\ndata: [DONE]\n\n').encode(),content_type='text/event-stream')
         return web.json_response({'choices':[{'index':0,'message':{'role':'assistant','content':''},'finish_reason':'stop'}]})
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         active = store.get(db, 'requests', instance.get('active_request', ''))
     native_body = body
     compacting = body.get('runtime_purpose') == 'compaction'
@@ -1906,7 +1920,7 @@ async def inference(request, service):
     # Absence of a queued scheduler input must not resurrect pre-episode history.
     if (not (active and active.get('context')) and instance.get('driver') != 'external' and not (
             request.headers.get('X-OpenCode-Session-Id') and request.headers['X-OpenCode-Session-Id'] != instance.get('session'))):
-        with contextlib.closing(store.connect(service['root'])) as db:
+        with contextlib.closing(store.reader(service['root'])) as db:
             episode = store.get(db, 'context_episodes', instance['id'])
             previous = store.get(db, 'contexts', instance['id']) or {}
             anchor = store.get(db, 'requests', (episode or {}).get('request', previous.get('anchor_request', '')))
@@ -2382,7 +2396,7 @@ async def handle(request):
             recent = await asyncio.to_thread(retention.recent, service['root'], ids, body.get('cutoff',0))
             if parts[1] == 'recent':
                 return web.json_response(recent)
-            with contextlib.closing(store.connect(service['root'])) as db:
+            with contextlib.closing(store.reader(service['root'])) as db:
                 for ident in ids:
                     lock = service.setdefault('control_locks',{}).setdefault(ident,asyncio.Lock())
                     async with lock:
@@ -2404,25 +2418,26 @@ async def handle(request):
             if request.method == 'POST':
                 result = create(service, body)
             else:
-                with contextlib.closing(store.connect(service['root'])) as db:
+                with contextlib.closing(store.reader(service['root'])) as db:
                     result = store.all_records(db, 'instances')
             return web.json_response(result)
         if parts == ['events'] and request.query.get('follow')=='1':
             return await lifecycle_push.stream_events(request,service)
         if parts == ['events']:
-            with contextlib.closing(store.connect(service['root'])) as db:
+            with contextlib.closing(store.reader(service['root'])) as db:
                 return web.json_response(store.events(db, after=int(request.query.get('after', 0)), kind=request.query.get('kind')))
         if len(parts) >= 2 and parts[0] == 'instances':
             ident = parts[1]
             if len(parts) == 2:
-                with contextlib.closing(store.connect(service['root'])) as db:
+                with contextlib.closing(store.reader(service['root'])) as db:
                     return web.json_response(store.require(db, 'instances', ident))
             if parts[2] == 'status' and request.method == 'GET':
                 from . import execution_status
-                with contextlib.closing(store.connect(service['root'])) as db:
-                    if store.get(db,'instances',ident) is None:
-                        raise web.HTTPNotFound(text='instance not found')
-                    status = execution_status.snapshot(db,ident,request.query.get('authority'))
+                with contextlib.closing(store.reader(service['root'])) as db:
+                    try:
+                        status = execution_status.snapshot(db,ident,request.query.get('authority'))
+                    except KeyError as error:
+                        raise web.HTTPNotFound(text='instance not found') from error
                 tracker = service.get('activity')
                 status['activity'] = tracker.get(ident, status['instance'].get('session')) if tracker else None
                 return web.json_response(status)
@@ -2430,7 +2445,7 @@ async def handle(request):
                 if not isinstance(body.get('id'),str) or not body['id']:raise ValueError('control command requires a stable id')
                 await control(service,ident,body['action'],body['id'],body.get('authority'),body.get('sequence'),body.get('result'),body.get('after_requests'))
                 from . import execution_status
-                with contextlib.closing(store.connect(service['root'])) as db:
+                with contextlib.closing(store.reader(service['root'])) as db:
                     return web.json_response({'command':body['id'],'status':execution_status.snapshot(db,ident)})
             if parts[2] in ('backend','binding') and request.method == 'POST':
                 return web.json_response(rebind(service, ident, body))
@@ -2439,10 +2454,10 @@ async def handle(request):
             if parts[2] == 'inputs' and request.method == 'POST':
                 return web.json_response(await submit_input_async(service, ident, body))
             if parts[2] == 'context' and request.method == 'GET':
-                with contextlib.closing(store.connect(service['root'])) as db:
+                with contextlib.closing(store.reader(service['root'])) as db:
                     return web.json_response(store.get(db, 'contexts', ident))
             if parts[2] in ('transcript','session-export') and request.method == 'GET':
-                with contextlib.closing(store.connect(service['root'])) as db:
+                with contextlib.closing(store.reader(service['root'])) as db:
                     instance = store.require(db, 'instances', ident)
                     saved = store.get(db, 'transcripts', ident)
                 password_file = service['root'] / 'instances' / ident / 'password'
@@ -2489,7 +2504,7 @@ async def handle(request):
                     try:
                         while not service['closing'] and request.transport is not None and not request.transport.is_closing():
                             dirty.clear()
-                            with contextlib.closing(store.connect(service['root'])) as db:
+                            with contextlib.closing(store.reader(service['root'])) as db:
                                 events = store.events(db, ident, after)
                             for event in events:
                                 await response.write(('id: ' + str(event['seq']) + '\ndata: ' + json.dumps(event) + '\n\n').encode())
@@ -2503,10 +2518,10 @@ async def handle(request):
                     finally:
                         watcher.unsubscribe(dirty)
                     return response
-                with contextlib.closing(store.connect(service['root'])) as db:
+                with contextlib.closing(store.reader(service['root'])) as db:
                     return web.json_response(store.events(db, ident, after))
             if parts[2] == 'requests' and request.method == 'GET':
-                with contextlib.closing(store.connect(service['root'])) as db:
+                with contextlib.closing(store.reader(service['root'])) as db:
                     return web.json_response(store.instance_requests(db, ident))
             if request.method == 'POST' and parts[2] in ('wait', 'complete', 'finish'):
                 return web.json_response(await control(service, ident, 'complete' if parts[2] == 'finish' else parts[2], body.get('id'), result=body.get('result'), after_requests=body.get('after_requests')))
@@ -2614,7 +2629,7 @@ def watch_client(service, instance):
 
 
 async def _delete_dead_client(service, ident, pid):
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         current = store.get(db, 'instances', ident)
     if current and current.get('driver') == 'external' and current.get('client_pid') == pid and current['state'] != 'deleted':
         await control(service, ident, 'delete')
@@ -2675,7 +2690,7 @@ async def maintain(service):
         now_mono = time.monotonic()
         now_wall = time.time()
         try:
-            with contextlib.closing(store.connect(service['root'])) as db:
+            with contextlib.closing(store.reader(service['root'])) as db:
                 instances = store.active_instance_metadata(db)
             for instance in instances:
                 try:
@@ -2757,7 +2772,7 @@ def backend_error(service, instance):
 
 
 def _prepare_backend_refresh(service, ident):
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         instance = store.require_instance_metadata(db, ident)
         if is_terminal_metadata(instance):
             return
@@ -2959,10 +2974,10 @@ def application(root, config, url):
     service = {'root': root, 'config': config, 'url': url, 'token': token(root), 'pools': {}, 'admission_pools': {}, 'snapshot_manager': snapshots, 'pool_tasks': [], 'children': {}, 'inflight': {}, 'inference_tasks': set(), 'backend_locks': {}, 'retire_tasks': {}, 'retire_backoff': {}, 'request_backoff': {}, 'closing': False, 'input_notices': set(),
                'local_agents_samples': [], 'local_agents_status': {},
                'throughput': throughput.Meter(config.get('throughput_tau_seconds', throughput.DEFAULT_TAU_SECONDS))}
-    with contextlib.closing(store.connect(root)) as db:
+    with contextlib.closing(store.reader(root)) as db:
         settings=store.get(db,'settings',backend_profiles.settings_key(config))
     if settings:inference_control.apply(service,settings,persist=False,reconcile=False)
-    with contextlib.closing(store.connect(root)) as db:
+    with contextlib.closing(store.reader(root)) as db:
         service['input_notices'] = {
             row[0] for row in db.execute(
                 "SELECT DISTINCT json_extract(body,'$.instance') FROM records "
@@ -2989,7 +3004,7 @@ def application(root, config, url):
             for record in store.inference_by_state(db, 'running'):
                 record['state'] = 'uncertain'
                 store.put(db, 'inference', record['id'], record)
-        with contextlib.closing(store.connect(root)) as db:
+        with contextlib.closing(store.reader(root)) as db:
             instances = store.instance_metadata(db)
         for instance in instances:
             await reconcile_backend(service, instance)

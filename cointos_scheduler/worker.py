@@ -75,6 +75,7 @@ def _sleep_paced(root, ident, delay, poll_seconds):
             if libc.inotify_add_watch(fd, os.fsencode(Path(root).expanduser().resolve()), lifecycle_push._WATCH_MASK) >= 0:
                 wake_fd = fd
                 wake_db = sqlite3.connect((Path(root) / 'state.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
+                wake_db.row_factory = sqlite3.Row
                 wake_version = wake_db.execute('PRAGMA data_version').fetchone()[0]
             else:
                 os.close(fd)
@@ -82,8 +83,8 @@ def _sleep_paced(root, ident, delay, poll_seconds):
         pass
     try:
         while True:
-            with contextlib.closing(store.connect(root)) as db:
-                current = store.require(db, 'instances', ident)
+            with (contextlib.nullcontext(wake_db) if wake_db is not None else contextlib.closing(store.reader(root))) as db:
+                current = store.require_instance_metadata(db, ident)
                 if is_terminal_instance(current):
                     return False
             remaining = deadline - time.monotonic()
@@ -786,15 +787,46 @@ def apply_native_event(root, ident, session, event):
     return 'ok'
 
 
+def _recent_delta(db, ident, event, cache):
+    """Skip the write lock only for an already recorded, suppressed delta."""
+    if event.get('type') not in inference_health.DELTA_PROGRESS_TYPES:
+        return False
+    data = event.get('data')
+    session = data.get('sessionID') if isinstance(data, dict) else None
+    if not session:
+        return False
+    version = db.execute('PRAGMA data_version').fetchone()[0]
+    if cache.get('version') != version:
+        row = db.execute("""
+            SELECT json_extract(p.body,'$.session'), json_extract(p.body,'$.at')
+            FROM records p JOIN records i ON i.kind='instances' AND i.id=p.id
+            WHERE p.kind='native_progress' AND p.id=?
+              AND json_extract(i.body,'$.session')=json_extract(p.body,'$.session')
+              AND json_extract(i.body,'$.active_request') IS json_extract(p.body,'$.request')
+              AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='suppress_stream_log')
+        """, (ident,)).fetchone()
+        cache.update(version=version, receipt=row)
+    receipt = cache['receipt']
+    return bool(receipt and receipt[0] == session and isinstance(receipt[1], (int, float))
+                and 0 <= time.time() - receipt[1] < 1)
+
+
 def observe(root, ident, url, password, session=None):
     authorization = base64.b64encode(('opencode:' + password).encode()).decode()
     request = urllib.request.Request(url + '/api/event', headers={'Authorization': 'Basic ' + authorization})
     try:
-        with urllib.request.urlopen(request, timeout=None) as response:
+        cache = {}
+        with urllib.request.urlopen(request, timeout=None) as response, contextlib.ExitStack() as stack:
+            db = None
+            with contextlib.suppress(sqlite3.Error):
+                db = stack.enter_context(contextlib.closing(store.reader(root)))
             for line in response:
                 if not line.startswith(b'data:'):
                     continue
                 event = json.loads(line[5:])
+                with contextlib.suppress(sqlite3.OperationalError):
+                    if db is not None and _recent_delta(db, ident, event, cache):
+                        continue
                 if apply_native_event(root, ident, session, event) == 'stop':
                     return
     except (OSError, ValueError):
@@ -814,8 +846,8 @@ def prepare_native_context(directory, request, backend):
 
 def admit_and_inject(root, ident, url, password, session, active_injected):
     injected_count = 0
-    with contextlib.closing(store.connect(root)) as db:
-        instance = store.require(db, 'instances', ident)
+    with contextlib.closing(store.reader(root)) as db:
+        instance = store.require_instance_metadata(db, ident)
         if instance['state'] == 'paused' or is_terminal_instance(instance):
             return 0
         queued_injections = store.queued_injections(db,ident)
@@ -926,7 +958,7 @@ def _setup_native_session(root, ident, instance, server_url, password, config=No
 def _reconcile_credentials(root, ident):
     """Publish a stopped worker's refreshed credential only when canonical is unchanged."""
     try:
-        with contextlib.closing(store.connect(root)) as db:
+        with contextlib.closing(store.reader(root)) as db:
             current = store.require(db, 'instances', ident)
         sync = current.get('credential_sync')
         if not sync:
@@ -1034,7 +1066,7 @@ def work(root, ident):
 
         boot_attempts = 0
         while True:
-            with contextlib.closing(store.connect(root)) as db:
+            with contextlib.closing(store.reader(root)) as db:
                 instance = store.require(db, 'instances', ident)
             if is_terminal_instance(instance):
                 return
@@ -1152,7 +1184,7 @@ def work(root, ident):
                     threading.Thread(target=monitor_mcp,args=(process,server_url,password,instance['station'],mcp_stop,root,ident),daemon=True).start()
 
                 def configuration_changed():
-                    with contextlib.closing(store.connect(root)) as db:
+                    with contextlib.closing(store.reader(root)) as db:
                         current = store.require(db, 'instances', ident)
                     return current.get('compaction', True) != instance.get('compaction', True)
 
@@ -1170,7 +1202,7 @@ def work(root, ident):
                     # Idle inspection reuses the read-only wake connection and reads
                     # only pending request rows via requests_admission.
                     if wake_database is not None:
-                        idle_instance = store.require(wake_database, 'instances', ident)
+                        idle_instance = store.require_instance_metadata(wake_database, ident)
                         idle_pending = store.pending_request_metadata(wake_database, ident)
                         idle_has_terminal = (
                             not idle_pending
@@ -1179,7 +1211,7 @@ def work(root, ident):
                             and store.has_terminal_requests(wake_database, ident)
                         )
                     else:
-                        with contextlib.closing(store.connect(root)) as db:
+                        with contextlib.closing(store.reader(root)) as db:
                             idle_instance = store.require(db, 'instances', ident)
                             idle_pending = store.pending_request_metadata(db, ident)
                             idle_has_terminal = (
@@ -1353,7 +1385,7 @@ def work(root, ident):
                                                 cancel_unattended_forms(server_url,password,instance['session'])
                                         if now_mono >= next_progress_check:
                                             next_progress_check = now_mono + 15
-                                            with contextlib.closing(store.connect(root)) as db:
+                                            with contextlib.closing(store.reader(root)) as db:
                                                 live = store.require(db, 'instances', ident)
                                                 streamed = inference_health.stream_progress(db, live, request)
                                                 declared_tool = inference_health.declared_tool_running(
@@ -1477,7 +1509,7 @@ def work(root, ident):
                         last_error = type(error).__name__ + ': ' + str(error)
                         output({'type': 'error', 'message': last_error})
 
-                    with contextlib.closing(store.connect(root)) as db:
+                    with contextlib.closing(store.reader(root)) as db:
                         if store.require(db, 'instances', ident)['state'] == 'complete':
                             return
                         failed_request = store.require(db, 'requests', request['id'])
@@ -1602,7 +1634,7 @@ def work(root, ident):
                             store.put(db, 'instances', ident, inst)
                         privacy.scrub_completed(root, ident)
                         if privacy.policy(instance.get('privacy'))['completed_turns'] == 'discard':
-                            with contextlib.closing(store.connect(root)) as db:
+                            with contextlib.closing(store.reader(root)) as db:
                                 pending = bool(store.instance_requests(db, ident, states=('queued', 'running', 'interrupted', 'failed')))
                             if not pending:
                                 try:

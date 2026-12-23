@@ -52,7 +52,7 @@ def operation_id(watch_id):
 def list_owned(root, identity, include_finished=False):
     """List durable obligations owned by identity."""
     identity = _require_nonempty_str(identity, 'identity')
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         records = [
             record for record in dbs.objects(db, OBLIGATIONS_KIND)
             if record.get('identity') == identity
@@ -212,7 +212,7 @@ async def observe_watches(service, publish, lookup, *, max_hops=MAX_SUCCESSOR_HO
         raise TypeError('lookup must be callable')
     root = service['root'] if isinstance(service, Mapping) else service
 
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         pending = [
             watch for watch in dbs.objects(db, TASK_WATCHES_KIND)
             if watch.get('state') == 'pending'

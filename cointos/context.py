@@ -214,14 +214,16 @@ def _matches_rule(event, rule):
 
 def delivered_event_ids(db, target, *, execution=None, origin=None):
     """Return event IDs delivered to a recipient's model-facing subscriptions."""
-    subscriptions = {sub['id']: sub for sub in dbs.objects(db, 'subscriptions')}
+    subscriptions = {row['id']: json.loads(row['body']) for row in db.execute(
+        "SELECT id,body FROM objects WHERE kind='subscriptions' AND id IN "
+        "(SELECT subscription FROM deliveries WHERE target=? AND status='accepted')", (target,))}
     lineage = None
     if execution is not None:
         lineage = {execution}
         if origin:
-            for job in dbs.objects(db, 'ephemera'):
-                if job.get('origin', job['id']) == origin:
-                    lineage.add(job['id'])
+            lineage.update(row[0] for row in db.execute(
+                "SELECT id FROM objects WHERE kind='ephemera' AND "
+                "COALESCE(json_extract(body,'$.origin'),id)=?", (origin,)))
     delivered = set()
     rows = db.execute(
         "SELECT DISTINCT event, subscription FROM deliveries WHERE target=? AND status='accepted'",
@@ -242,6 +244,30 @@ def delivered_event_ids(db, target, *, execution=None, origin=None):
             continue
         delivered.add(row['event'])
     return delivered
+
+
+def history_events(db, setting, delivered_ids, through, location, provider):
+    """Decode only recipient deliveries and explicitly included streams."""
+    from . import disclosure
+    found = {}
+
+    def collect(predicate, args):
+        for row in db.execute("SELECT * FROM events WHERE seq<=? AND " + predicate, (through, *args)):
+            if row['id'] not in found:
+                item = dbs.event(row)
+                if disclosure.readable(db, item, location, provider):
+                    found[item['id']] = item
+
+    ids = list(delivered_ids)
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        collect("id IN (" + ",".join("?" for _ in batch) + ")", batch)
+    for rule in setting.get('include') or ():
+        if rule.get('stream') is not None:
+            collect("stream=?", (rule['stream'],))
+        else:
+            collect("substr(stream,1,length(?))=?", (rule['stream_prefix'],) * 2)
+    return sorted(found.values(), key=lambda item: item['seq'])
 
 
 def selected(events, config, *, delivered_ids=None):
@@ -441,6 +467,8 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     actual = {key: config[key] for key in EXECUTION_BINDING_FIELDS if key in config}
     if actual != expected:
         raise ValueError('agent execution binding changed on disk; explicitly rebind it before delivery')
+    if setting and callable(events):
+        events = events(setting)
     candidates = selected([event for event in events if event['seq'] <= current['seq']], setting, delivered_ids=delivered_ids) if setting else []
     if not any(event['id'] == current['id'] for event in candidates):
         candidates.append(current)
@@ -455,7 +483,7 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     settings = {}
     burst = Burst()
     if job_root:
-        with closing(dbs.connect(job_root)) as db:
+        with closing(dbs.reader(job_root)) as db:
             jobs = {key: dbs.get(db, 'ephemera', key) for key in ids}
             settings = display_settings(db, retained)
     messages = []

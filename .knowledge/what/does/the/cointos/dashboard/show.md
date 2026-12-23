@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-23T12:23:27+00:00"
+revised_at: "2026-12-23T12:33:18+00:00"
 ---
 
 The loopback `/dashboard` reads top to bottom: what the GPU is doing, who is working and on what, the agent roster, and what happened recently. It shows only what someone would act on (what/information/does/david/reject/on/the/cointos/dashboard.md). Its skeleton is rigid: fixed-size panels and rows that scroll inside, with every text line cut by an ellipsis rather than wrapping (how/does/the/cointos/dashboard/keep/a/rigid/layout.md).
 
-**Data arrival.** Agent, job and host state comes from the `/dashboard/data` snapshot, fetched initially, after manual actions and whenever a pushed change arrives; nothing polls on a timer, and requests never overlap. Live decode throughput, content-free agent activity wakes (`event: activity` from the scheduler tracker) and upper-layer database file notifications (`event: state` from the SQLite watcher) are pushed over `/dashboard/stream`, along with host gauges. Pushed changes debounce for 60 ms and refresh with `fresh=1` so the two-second snapshot cache cannot serve pre-change state; hidden tabs wait until visible. Read-only snapshot work can itself trigger another refresh. See [[why/does/the/dashboard/consume/cpu.md]]. The snapshot endpoint remains for initial/manual reads and API consumers (how/is/live/local/decode/throughput/measured.md).
+**Data arrival.** Agent, job and host state comes from the `/dashboard/data` snapshot, fetched initially, after manual actions and whenever a pushed change arrives; nothing polls on a timer, and requests never overlap. Live decode throughput, content-free agent activity wakes (`event: activity` from the scheduler tracker) and upper-layer commit notifications (`event: state` from the SQLite watcher) are pushed over `/dashboard/stream`, along with host gauges. Pushed changes debounce for 60 ms and refresh with `fresh=1` so the two-second snapshot cache cannot serve pre-change state; hidden tabs wait until visible. Snapshot reads do not trigger a refresh. See [[why/does/the/dashboard/consume/cpu.md]]. The snapshot endpoint remains for initial/manual reads and API consumers (how/is/live/local/decode/throughput/measured.md).
 
 **Header.** Agent activity and counts of jobs and interactive sessions grouped by running, queued, waiting or retrying, a connection pill, and Message, Spawn job and a More menu (pause all, resume all, rediscover models), or "Read-only".
 

@@ -81,7 +81,7 @@ def register(service, body, tool_token_fn):
     raw_id = body.get('id')
     # If an MCP subprocess registers without an explicit session ID, reuse its parent OpenCode server's active opencode_ses_* session.
     if client == 'opencode' and (not raw_id or str(raw_id).startswith('interactive_')) and ppid:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             matches = [
                 item for item in dbs.objects(db, 'ephemera')
                 if item.get('driver') == 'external' and item.get('id', '').startswith('opencode_ses_')
@@ -208,7 +208,7 @@ def disconnect(service, ident, registration_id=None):
 
 
 def list_active(root):
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         return [
             item for item in dbs.objects(db, 'ephemera')
             if item.get('driver') == 'external' and item.get('state') == 'active'

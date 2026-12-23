@@ -264,7 +264,7 @@ def _turn_triggers(service, running):
     if not running:
         return {}
     marks = ','.join('?' for _ in running)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         rows = db.execute(
             'SELECT d.request, e.type, e.publisher, e.stream, '
             "CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.job') END AS job "
@@ -278,7 +278,7 @@ def _turn_triggers(service, running):
 
 
 def _read_snapshot_db(root):
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         identities = [item for item in dbs.objects(db, 'identities') if item.get('state') != 'deleted']
         stations = {station['id']: station for station in dbs.objects(db, 'stations')}
         jobs = []

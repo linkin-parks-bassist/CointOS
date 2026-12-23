@@ -81,7 +81,7 @@ def page():
 
 
 def agents(root):
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         rows = db.execute("""SELECT kind, id, json_extract(body,'$.name') AS name,
             json_extract(body,'$.title') AS title, json_extract(body,'$.driver') AS driver,
             json_extract(body,'$.pid') AS pid, json_extract(body,'$.state') AS state, json_extract(body,'$.parent') AS owner,
@@ -114,7 +114,7 @@ def target(db, address):
 
 
 def history(root, address, after):
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         agent = target(db, address)
         origin = agent.get('origin') or agent['id']
         aliases = [row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='ephemera'

@@ -17,6 +17,20 @@ class SchedulerPruningAndAsyncTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_retention_uses_expiry_indexes(self):
+        from unittest.mock import patch
+        queries = []
+        reader = store.reader(self.root)
+        reader.set_trace_callback(queries.append)
+        with patch.object(store, 'reader', return_value=reader):
+            retention.prune_scheduler_db(self.root, apply=False)
+        with contextlib.closing(store.reader(self.root)) as db:
+            plans = [row[3] for sql in queries if sql.startswith('SELECT id FROM records')
+                     for row in db.execute('EXPLAIN QUERY PLAN ' + sql)]
+        for index in ('request_context_expiry', 'inference_expiry'):
+            self.assertTrue(any(index in plan for plan in plans), plans)
+        self.assertFalse(any('TEMP B-TREE' in plan for plan in plans), plans)
+
     def test_prune_scheduler_db_reclaims_aged_bloat_and_preserves_anchors(self):
         now = 1_700_100_000.0
         old = now - 100_000.0

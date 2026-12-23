@@ -50,7 +50,7 @@ def derive_phase(instance, requests):
 def snapshot(db, ident, authority=None):
     """Return an atomic read-only execution snapshot for an instance."""
     with _read_transaction(db):
-        instance = store.require(db, 'instances', ident)
+        instance = store.require_instance_metadata(db, ident)
         requests = store.request_metadata(db, ident)
         row = db.execute(
             'SELECT COALESCE(MAX(seq), 0) FROM events WHERE owner=?',

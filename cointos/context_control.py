@@ -154,7 +154,7 @@ def request(service, identity_id, owner, handoff, operation=None):
 async def advance(service, owner, request_id, api, binding, execution):
     """Evaluate pressure or advance its handoff after the current turn settles."""
     from .lifecycle import not_found, retire
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         actor = dbs.get(db, 'actors', owner)
         if not actor or actor.get('ephemeral'):
             return None
@@ -212,23 +212,26 @@ async def advance(service, owner, request_id, api, binding, execution):
             # A completed save/yield notice is also a handoff; older agents can
             # finish the transition without waiting for an unrelated event.
             request(service, identity['id'], old, CONTINUE, 'automatic:' + old)
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 record = dbs.require(db, 'context_controls', identity['id'])
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             station = dbs.require(db, 'stations', identity['station'])
             loc = disclosure.execution_location(db, identity)
             prov = disclosure.execution_provider(db, identity)
-            all_events = dbs.events(db)
-            events = [item for item in all_events if disclosure.readable(db, item, loc, prov)]
+            last_seq = db.execute('SELECT COALESCE(MAX(seq),0) FROM events').fetchone()[0]
             delivered_ids = context.delivered_event_ids(db, identity['id'])
             event_flags = telegram_replies.event_flags(db, identity['id'])
         new = execution(service, 'context-refresh:' + old)
         compaction = config.get('compaction', identity.get('compaction', True))
         wake = {'id': 'context_refresh_' + dbs.digest(old)[:24],
-                'seq': max((e['seq'] for e in all_events), default=0) + 1,
+                'seq': last_seq + 1,
                 'stream': 'agent.lifecycle', 'type': 'context.refreshed',
                 'publisher': identity['id'], 'at': record['at'],
                 'payload': {'previous': old, 'handoff': record['handoff']}}
+        def events(setting):
+            with contextlib.closing(dbs.reader(service['root'])) as db:
+                return context.history_events(db, setting, delivered_ids, last_seq, loc, prov)
+
         projection = context.packet(folder, identity['definition'], events, wake,
                                     service['config'].get('global_tree'),
                                     delivered_ids=delivered_ids, event_flags=event_flags, job_root=service['root'])
@@ -268,7 +271,7 @@ async def advance(service, owner, request_id, api, binding, execution):
             record['state'] = 'bound'
             dbs.put(db, 'context_controls', record['id'], record)
     await retire(service, old, api)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         current_identity = dbs.require(db, 'identities', identity['id'])
     if current_identity['state'] != 'active' or current_identity['instance'] != new:
         return None

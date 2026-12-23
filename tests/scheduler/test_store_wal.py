@@ -52,3 +52,20 @@ class StoreWalTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_pool_reuses_reads_until_commit_or_owner_change(tmp_path):
+    from cointos_scheduler import service
+    root = store.initialize(tmp_path)
+    with store.transaction(root) as db:
+        store.put(db, 'instances', 'a', {'state': 'running'})
+        changed = db.total_changes
+        store.put(db, 'instances', 'a', {'state': 'running'})
+        assert db.total_changes == changed
+    with contextlib.closing(store.reader(root)) as reader:
+        first = service._dispatch_instances(reader, {'a'}, None)
+        assert service._dispatch_instances(reader, {'a'}, first) is first
+        assert service._dispatch_instances(reader, {'a', 'b'}, first)[1]['b'] is None
+        with store.transaction(root) as db:
+            store.put(db, 'instances', 'a', {'state': 'paused'})
+        assert service._dispatch_instances(reader, {'a'}, first)[1]['a']['state'] == 'paused'

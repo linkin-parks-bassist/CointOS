@@ -143,16 +143,9 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
         with store.connect(self.root) as db:
             active_ids = {item['id'] for item in store.active_instance_metadata(db)}
             self.assertEqual(active_ids, {'live_1', 'paused_1', 'retiring_1'})
-            plan_active = ' '.join(
-                row[3] for row in db.execute(
-                    "EXPLAIN QUERY PLAN SELECT json_remove(body, '$.history') FROM records "
-                    "WHERE kind='instances' AND ("
-                    "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('deleted','complete','failed')"
-                    "  OR json_extract(body,'$.pid') IS NOT NULL"
-                    "  OR json_extract(body,'$.retire_pending') IS NOT NULL)"
-                )
-            )
-            self.assertIn('instances_active_maintenance_v2', plan_active)
+            plan_active = ' '.join(row[3] for row in db.execute(
+                "EXPLAIN QUERY PLAN " + store.ACTIVE_INSTANCE_SQL))
+            self.assertIn('instances_active_maintenance_v3', plan_active)
             self.assertNotIn('TEMP B-TREE', plan_active)
 
             plan_all = ' '.join(

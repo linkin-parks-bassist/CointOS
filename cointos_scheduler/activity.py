@@ -102,7 +102,7 @@ def step(state, event, now):
 
 def _targets(root):
     """Running native instances worth following: id -> (server URL, session)."""
-    with contextlib.closing(store.connect(root)) as db:
+    with contextlib.closing(store.reader(root)) as db:
         instances = store.active_instance_metadata(db)
     targets = {}
     for inst in instances:

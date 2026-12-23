@@ -184,7 +184,7 @@ def prune_scheduler_db(
     summary = {'chunks': 0, 'outputs': 0, 'inference': 0, 'requests_scrubbed': 0,
                'instances_scrubbed': 0, 'transcripts': 0, 'native_events': 0}
 
-    with contextlib.closing(store.connect(root)) as db:
+    with contextlib.closing(store.reader(root)) as db:
         chunk_seqs = [
             row[0] for row in db.execute(
                 "SELECT seq FROM events WHERE kind='chunk' AND at<? LIMIT ?",
@@ -203,7 +203,8 @@ def prune_scheduler_db(
                 "AND json_extract(body,'$.state') IN ('complete','failed') "
                 "AND COALESCE(json_extract(body,'$.completed_at'),"
                 "json_extract(body,'$.last_error_at'),"
-                "json_extract(body,'$.updated_at'),json_extract(body,'$.started_at'),0)<? "
+                "json_extract(body,'$.updated_at'),json_extract(body,'$.started_at'),0)<? ORDER BY COALESCE(json_extract(body,'$.completed_at'),"
+                "json_extract(body,'$.last_error_at'),json_extract(body,'$.updated_at'),json_extract(body,'$.started_at'),0) "
                 "LIMIT ?",
                 (inf_cutoff, min(batch_limit, 500)),
             )
@@ -222,11 +223,11 @@ def prune_scheduler_db(
                 "AND json_extract(body,'$.state') IN ('complete','cancelled') "
                 "AND (json_type(body,'$.context') IS NOT NULL OR json_type(body,'$.history') IS NOT NULL) "
                 "AND COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0)<? "
-                "LIMIT ?",
-                (req_cutoff, min(batch_limit, 500)),
+                "ORDER BY COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0) LIMIT ?",
+                (req_cutoff, min(batch_limit, 500) + len(anchored)),
             )
             if row[0] not in anchored
-        ]
+        ][:min(batch_limit, 500)]
         inst_ids = [
             row[0] for row in db.execute(
                 "SELECT id FROM records WHERE kind='instances' "
@@ -365,7 +366,7 @@ def maintain(root, *, interval=1800.0, db_interval=60.0, state=None, now=None):
 def recent(root, ids, cutoff):
     # Legacy scheduled ephemera were recorded with completion_mode=turn.
     from . import store
-    with contextlib.closing(store.connect(root)) as db:
+    with contextlib.closing(store.reader(root)) as db:
         result = []
         for ident in ids:
             if not ident or Path(ident).name != ident or ident in ('.', '..'):
@@ -386,7 +387,7 @@ def purge(root, ids, *, retired_before=None):
     """Forget retired executions. A busy worker or pending KV retirement retries later."""
     from . import store
     ready = []
-    with contextlib.closing(store.connect(root)) as db:
+    with contextlib.closing(store.reader(root)) as db:
         for ident in ids:
             row = db.execute("""SELECT CASE WHEN json_extract(body,'$.completion_mode')='turn' THEN 'job' ELSE json_extract(body,'$.lifetime') END,json_extract(body,'$.retire_pending'),
                     json_extract(body,'$.state') FROM records WHERE kind='instances' AND id=?""",

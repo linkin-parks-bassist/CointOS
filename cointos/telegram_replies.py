@@ -159,7 +159,7 @@ def check_unhandled(service, publish_fn, *, now=None):
     timeout = float(service.get('config', {}).get('telegram_reply_timeout_seconds', DEFAULT_TIMEOUT_SECONDS))
     ts = float(now if now is not None else time.time())
     due_by_identity = {}
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         identities = {item['id']: item for item in dbs.objects(db, 'identities')}
         for rec in dbs.objects(db, KIND):
             if rec.get('handled_at') is not None:

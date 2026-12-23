@@ -130,7 +130,7 @@ async def poll(service, api, publish):
     with dbs.transaction(service['root']) as db:
         ensure_subscriptions(db)
     for kind in ('context.exhausted', 'daemon.died', 'request.complete', 'inference.failed', 'inference.stalled', 'request.failed', 'request.interrupted', 'daemon.failed', 'daemon.crash_loop', 'native.error', 'backend.fallback'):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             cursor = dbs.get(db, 'runtime_cursors', kind) or (
                 dbs.get(db, 'runtime_cursors', 'exhaustion') if kind == 'context.exhausted' else None) or {'after': 0}
         records = await api(service, 'events?kind=' + kind + '&after=' + str(cursor['after']))
@@ -207,7 +207,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
         return settle(service, row, 'cancelled', 'respawn subscription disabled')
     old = event['payload']['execution']
     ephemeral = event['payload']['kind'] == 'ephemeral'
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         identity = dbs.get(db, 'identities', row['target'])
         receipt = dbs.get(db, 'respawns', event['id']) or {}
         job = dbs.get(db, 'ephemera', old) if ephemeral else None
@@ -259,7 +259,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
             transcript['unfinished_inputs'] = [r for r in pending if r['state'] not in ('complete', 'cancelled')]
             context.atomic(path, json.dumps(transcript, ensure_ascii=False, indent=2) + '\n')
         if ephemeral:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 station = dbs.require(db, 'stations', job.get('station', identity['station']))
             original = next((r for r in pending if r['id'] == job['request']), job.get('input', {}))
             text = original.get('text') or receipt.get('original_text')
@@ -289,7 +289,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
                 ('priority', 'local_agent_exempt', 'instructions', 'parent_knowledge', 'notify_parent', 'agent_tools') if k in options}, 'compaction': compaction}
             if options.get('station') and 'tools' in options['station']:
                 controls['tools'] = options['station']['tools']
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 evaluation = dbs.get(db, 'evaluations', old)
                 if evaluation and evaluation.get('outcome') != 'pending':
                     evaluation = None
@@ -303,7 +303,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
                 await api(service,'instances/'+new+'/status')
             except Exception as error:
                 if not not_found(error):raise
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     station=dbs.require(db,'stations',identity['station'])
                 body = {'id': new, 'backend': identity['backend'], 'station': binding(service, station, new, context.identity_knowledge(service['root'], identity)),
                     'compaction': compaction,
@@ -338,7 +338,7 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
             receipt.update(execution=new, state='bound'); dbs.put(db, 'respawns', event['id'], receipt)
 
     new = receipt['execution']
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         current = dbs.get(db, 'identities', identity['id'])
         current_blocked = _ephemeral_parent_blocked(db, current, job) if (ephemeral and current) else (bool(current) and current['state'] != 'active')
     if not current or current['state'] == 'deleted':
@@ -360,10 +360,11 @@ async def respawn(service, row, event, subscription, api, spawn, binding, execut
     if not ephemeral:
         admission = receipt.get('input')
         if admission is None:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 loc = disclosure.execution_location(db, current)
                 prov = disclosure.execution_provider(db, current)
-                events = [item for item in dbs.events(db) if disclosure.readable(db, item, loc, prov)]
+                def events(setting):
+                    return context.history_events(db, setting, delivered_ids, event['seq'], loc, prov)
                 delivered_ids = context.delivered_event_ids(db, current['id'])
                 event_flags = telegram_replies.event_flags(db, current['id'])
                 projection = context.packet(context.identity_directory(service['root'], current), current['definition'],

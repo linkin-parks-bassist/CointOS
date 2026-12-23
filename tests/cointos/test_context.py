@@ -213,3 +213,21 @@ class HumanReadableEvents(unittest.TestCase):
         self.assertIn('Error: Timeout', context.brief(event, None))
         event.update(stream='checks', type='done', payload={'tests':{'passed':3,'failed':1}})
         self.assertIn('Tests:\n  Passed: 3\n  Failed: 1', context.brief(event, None))
+
+
+def test_history_projection_filters_before_payload_decode(tmp_path):
+    from contextlib import closing
+    from cointos import storage
+    root = storage.initialize(tmp_path)
+    with storage.transaction(root) as db:
+        for key, stream in [('a', 'direct'), ('b', 'extra.1'), ('c', 'other'), ('d', 'extra.2')]:
+            db.execute("INSERT INTO events(id,stream,payload) VALUES(?,?,?)",
+                       (key, stream, 'invalid' if key in ('c', 'd') else '{}'))
+        storage.put(db, 'sources', 'x', {'id': 'x'})
+        changed = db.total_changes
+        storage.put(db, 'sources', 'x', {'id': 'x'})
+        assert db.total_changes == changed
+    with closing(storage.reader(root)) as db:
+        setting = {'include': [{'stream': 'extra.1'}, {'stream_prefix': 'extra.'}]}
+        events = context.history_events(db, setting, {'a'}, 3, 'local', None)
+        assert [item['id'] for item in events] == ['a', 'b']

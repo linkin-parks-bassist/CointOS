@@ -468,7 +468,7 @@ def station_binding(service, station, instance_id, private=None, *, lineage=None
     station['knowledge_read'] = list(dict.fromkeys([*station.get('knowledge_read', []),
         *(str(root) for root in knowledge.system_trees().values())]))
     if lineage is None and service.get('config', {}).get('protected_roots'):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             actor = dbs.get(db, 'actors', instance_id)
         lineage = [actor['identity']] if actor else []
     denied = grants.forbidden_roots(lineage, service.get('config', {}))
@@ -503,7 +503,7 @@ def station_binding(service, station, instance_id, private=None, *, lineage=None
         station['knowledge_write'] = list(dict.fromkeys([*station.get('knowledge_write', []), str(private), str(global_tree)]))
     if service.get('config', {}).get('protected_roots'):
         if lineage is None:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 actor = dbs.get(db, 'actors', instance_id)
             lineage = [actor['identity']] if actor else []
         grants.validate_station_config(station, lineage, service['config'])
@@ -557,7 +557,7 @@ async def identity_create(service, body):
         raise ValueError('only local agents may disable compaction')
     if not compaction and body.get('context_reset_threshold') is None:
         body['context_reset_threshold'] = _context_guard_threshold(service)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         old = dbs.get(db, 'identities', ident)
         if old:
             if old['definition'] != body and old['definition'] != raw_body:
@@ -573,7 +573,7 @@ async def identity_create(service, body):
             if not lifecycle.not_found(error):raise
         else:
             return await _activate_identity(service,old)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         station = dbs.require(db, 'stations', body['station'])
     station_ap = declared_providers if has_provider_declaration else spawning.intersect_allowed_providers(station)
     if not spawning.backend_permitted(body['backend'], backends[body['backend']], allowed_providers=station_ap):
@@ -630,7 +630,7 @@ async def change_backend(service, ident, body):
     """Durable explicit backend/station rebind preserves identity, queued inputs and explicit user holds."""
     if not {'id', 'backend'} <= set(body) or set(body) - {'id', 'backend', 'station'} or not isinstance(body['id'], str) or not body['id']:
         raise ValueError('backend change requires stable id and backend')
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         identity = backend_access.bind(db, dbs.require(db, 'identities', ident))
         existing = dbs.get(db, 'backend_changes', body['id'])
         station = dbs.require(db, 'stations', body.get('station', identity['station']))
@@ -729,7 +729,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         configuration = {**(configuration or {}), 'notify_parent': False}
     raw_configuration = json.loads(json.dumps(configuration)) if configuration is not None else None
     if parent_job is not None:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             prior_parent = dbs.require(db, 'ephemera', parent_job)
             if prior_parent['parent'] != identity:raise ValueError('parent job belongs to another identity')
             parent_job = prior_parent.get('origin', parent_job)
@@ -745,7 +745,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
     })
     lock = service.setdefault('spawn_locks', {}).setdefault(ident, asyncio.Lock())
     async with lock:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             parent, stations, parent_record = parentage.resolve(db, identity, parent_job)
             dbs.require(db, 'stations', station_id or parent['station'])
             existing = dbs.get(db, 'ephemera', ident)
@@ -801,7 +801,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                         options['child_instructions'] = standing.strip()
         selected_backend = options['backend']
         if isinstance(event, dict) and event.get('id'):
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 info = backends[selected_backend]
                 if not disclosure.readable(db, event, info['location'], spawning.backend_provider(selected_backend, info)):
                     raise ValueError('event provider policy refuses disclosure to selected backend')
@@ -812,7 +812,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
         inherited_name = None
         inherited_title = None
         if previous:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 predecessor = dbs.require(db, 'ephemera', previous)
             if predecessor['parent'] != identity or predecessor.get('parent_job') != parent_job:
                 raise ValueError('job predecessor belongs to another identity')
@@ -854,7 +854,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             definition['event_history'] = setting
         request_id = existing['request'] if existing else 'job_' + dbs.digest([ident, 'initial'])[:32]
         created_at = existing['created_at'] if existing else time.time()
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             events = [item for item in dbs.events(db) if disclosure.readable(db, item, options['backend_location'])] if include_history else []
             delivered_ids = None
             event_flags = None
@@ -901,7 +901,8 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
                 old['input'] = old.get('input') or job_request
                 record = old
             if not record.get('name'):
-                taken = {item.get('name', '') for item in dbs.objects(db, 'ephemera') if item.get('name')}
+                taken = {row[0] for row in db.execute(
+                    "SELECT json_extract(body,'$.name') FROM objects WHERE kind='ephemera'") if row[0]}
                 record['name'] = names.invent(taken)
             if evaluation is not None:
                 dbs.put(db, 'evaluations', ident, dbs.get(db, 'evaluations', ident) or {**evaluation, 'id': ident})
@@ -929,7 +930,7 @@ def wake_viewer(service, record):
     owner=record['owner']
     tasks=service.setdefault('viewer_tasks',{})
     if owner in tasks:return
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         actor=dbs.get(db,'actors',owner)
         if not actor:return
         if actor['ephemeral']:
@@ -1036,7 +1037,7 @@ def replay_unacked(service, *, restart=False):
     """Requeue delivered-but-unacknowledged deliveries for a new/restarted execution."""
     if not restart and not service.get('ack_replay_pending'):
         # Cheap path: no unacked deliveries means nothing to consider.
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             row = db.execute("SELECT 1 FROM deliveries d JOIN delivery_acks a ON a.delivery=d.id "
                              "WHERE a.ack_required=1 AND a.acked_at IS NULL AND d.status='accepted' LIMIT 1").fetchone()
         if row is None:
@@ -1108,7 +1109,7 @@ async def deliver(service, row):
 
 
 async def _deliver(service, row):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         configured = dbs.get(db, 'subscriptions', row['subscription'])
         if configured is not None and configured.get('sink'):
             event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (row['event'],)).fetchone())
@@ -1121,7 +1122,7 @@ async def _deliver(service, row):
     if configured.get('action')=='spawn':
         if configured.get('standalone'):
             from . import scheduled_ephemera
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
                 sj=dbs.get(db,'scheduled_jobs',configured.get('scheduled_job',''))
             if sj and (sj.get('paused') or not sj.get('enabled',True)):
@@ -1130,7 +1131,7 @@ async def _deliver(service, row):
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='accepted',request=?,error=NULL WHERE id=?",(dbs.canonical({'job':child['id']}),row['id']))
             return
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             identity=dbs.require(db,'identities',row['target'])
             event=dbs.event(db.execute('SELECT * FROM events WHERE id=?',(row['event'],)).fetchone())
         if identity['state'] in EXPLICIT_HOLD_STATES:
@@ -1144,18 +1145,18 @@ async def _deliver(service, row):
             db.execute("UPDATE deliveries SET status='accepted',request=?,error=NULL WHERE id=?",(dbs.canonical({'job':child['id']}),row['id']))
         return
     if configured.get('action') == 'respawn':
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             event = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (row['event'],)).fetchone())
         return await lifecycle.respawn(service, row, event, configured, runtime, spawn, station_binding, execution)
     if row['target'] == '__interactive__':
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             sub = dbs.get(db, 'subscriptions', row['subscription'])
             sub_exec = dbs.get(db, 'ephemera', sub['execution']) if sub and sub.get('execution') else None
         if not sub_exec or sub_exec.get('driver') == 'external':
             with dbs.transaction(service['root']) as db:
                 db.execute("UPDATE deliveries SET status='cancelled',error='external interactive session consumes inbox directly' WHERE id=?", (row['id'],))
             return
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         subscription=dbs.require(db,'subscriptions',row['subscription'])
         standalone_target = (row['target'] in ('__standalone__', '__interactive__') and bool(subscription.get('execution')))
         ephemeral=dbs.require(db,'ephemera',subscription['execution']) if subscription.get('execution') else None
@@ -1202,7 +1203,7 @@ async def _deliver(service, row):
             raise DeliveryHeld('identity is inactive; delivery retained')
         if identity['state'] != 'active':
             raise ValueError('identity admission is still reconciling; delivery retained')
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         target = identity if standalone_target else dbs.require(db,'identities',identity['id'])
         target_location=disclosure.execution_location(db,target,recipient if ephemeral else None)
         target_provider=disclosure.execution_provider(db,target,recipient if ephemeral else None)
@@ -1230,11 +1231,11 @@ async def _deliver(service, row):
                     db.execute("UPDATE deliveries SET status='undeliverable',error=? WHERE id=?",(str(error),row['id']))
                 return
             recipient=revived['id']
-            with contextlib.closing(dbs.connect(service['root'])) as db:ephemeral=dbs.require(db,'ephemera',recipient)
+            with contextlib.closing(dbs.reader(service['root'])) as db:ephemeral=dbs.require(db,'ephemera',recipient)
             observed=revived['runtime_status']
             ephemeral_phase=observed['phase']
         if ephemeral_phase == 'exhausted':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 exhaustion_sub = dbs.get(db, 'subscriptions', 'exhaustion.' + ephemeral.get('origin', recipient))
             if exhaustion_sub and exhaustion_sub.get('enabled', True):
                 raise ValueError('ephemeral is exhausted; waiting for replacement')
@@ -1296,11 +1297,7 @@ async def _deliver(service, row):
             await _hold_injection_for_context(service, row, recipient, held)
             return CONTEXT_GUARD_HELD
     if not prior_request and not subscription.get('condition'):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
-            observations = [
-                item for item in dbs.events(db)
-                if disclosure.readable(db, item, target_location, target_provider)
-            ]
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             if ephemeral:
                 delivered_ids = event_context.delivered_event_ids(
                     db, identity['id'], execution=ephemeral['id'], origin=ephemeral.get('origin')
@@ -1311,6 +1308,12 @@ async def _deliver(service, row):
             else:
                 delivered_ids = event_context.delivered_event_ids(db, identity['id'])
                 event_flags = telegram_replies.event_flags(db, identity['id'])
+
+        def observations(setting):
+            with contextlib.closing(dbs.reader(service['root'])) as db:
+                return event_context.history_events(db, setting, delivered_ids, event['seq'],
+                                                    target_location, target_provider)
+
         folder=projection_folder
         definition=identity['definition'] if not ephemeral else json.loads((folder/'agent.json').read_text())
         if ephemeral:
@@ -1352,7 +1355,7 @@ async def _deliver(service, row):
         if config is None:
             config, _ = await asyncio.to_thread(event_context.configuration, folder, service['config'].get('global_tree'))
         if 'mode' not in request:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 stream = dbs.require(db, 'streams', event['stream'])
             request['mode'] = event_context.delivery_mode(config, stream, subscription)
         status=observed if observed is not None and (not ephemeral or observed['instance'].get('id')==recipient) else await execution_state.snapshot(service,recipient,runtime)
@@ -1414,14 +1417,14 @@ async def revive_ephemeral(service, identity, body):
     if not isinstance(operation,str) or not operation:raise ValueError('revival needs a stable operation ID')
     if text is not None and (not isinstance(text,str) or not text.strip()):raise ValueError('revival text must be nonempty')
     intent={'id':requested,'text':text}
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         original=dbs.require(db,'ephemera',requested)
         if original['parent']!=identity:raise ValueError('ephemeral job belongs to another identity')
         origin=job_lifecycle.job_origin(original)
         ident=execution(service,'ephemeral:'+(original.get('parent_job') or identity)+':revive:'+operation)
     lock=service.setdefault('spawn_locks',{}).setdefault('revive:'+origin,asyncio.Lock())
     async with lock:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, identity, original.get('parent_job'))
             existing=dbs.get(db,'ephemera',ident)
             current=lifecycle.current_job(db,original)
@@ -1432,7 +1435,7 @@ async def revive_ephemeral(service, identity, body):
             if existing.get('revival_request')!=intent:raise ValueError('revival operation reused with different content')
             if existing.get('admission')=='creating':return await _admit_ephemeral(service,ident)
             return execution_state.job_view(existing,await execution_state.snapshot(service,ident,runtime))
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             intents=[row for row in dbs.objects(db,'control_intents') if row['execution']==current['id']]
         latest=max(intents,key=lambda row:row.get('sequence',0),default=None)
         if latest and latest.get('identity')==identity and latest['action'] in ('pause','stop','delete') and latest['state'] in ('pending','applied'):
@@ -2043,7 +2046,7 @@ async def _spawn_backend_catalog(service, body, parent, stations, *, usage_only=
 def read_archived_event(service, folder, body):
     ref = body['id']
     if type(ref) is int:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             row = db.execute('SELECT id FROM events WHERE seq=?', (str(ref),)).fetchone()
         if not row:
             raise ValueError("event is not in this agent's delegated event archive")
@@ -2058,7 +2061,7 @@ def read_archived_event(service, folder, body):
 async def _tool(service, actor, name, body):
     catalog_request=name in ('catalog','provider_tools','version')
     if actor.get('external'):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
         if not catalog_request and ephemeral.get('state') not in ('active', 'running', 'idle', 'queued', 'waiting'):
             raise ValueError('external session is inactive')
@@ -2102,7 +2105,7 @@ async def _tool(service, actor, name, body):
                 'state': ephemeral.get('state'),
             }
         if name == 'list_identities':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 stations_map = {s['id']: s for s in dbs.objects(db, 'stations')}
                 idents = [
                     {'id': item['id'], 'kind': 'persistent', 'state': item.get('state'), 'station': item.get('station')}
@@ -2122,18 +2125,18 @@ async def _tool(service, actor, name, body):
                 ]
             return {'identities': idents, 'ephemera': exts}
         if name in ('list_backends', 'get_provider_usage'):
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
             stations.setdefault(parent['station'], binding)
             return await _spawn_backend_catalog(service, body, parent, stations, usage_only=name == 'get_provider_usage')
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return [s for s in dbs.objects(db, 'streams')
                         if spawning.provider_permitted(loc, prov, spawning.effective_allowed_providers(s))]
         if name == 'list_subscriptions':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return [
                     {key: row[key] for key in ('id', 'stream', 'type', 'equals', 'enabled', 'delivery_mode', 'require_ack', 'action') if key in row}
                     for row in dbs.objects(db, 'subscriptions')
@@ -2204,7 +2207,7 @@ async def _tool(service, actor, name, body):
             after = body.get('after', 0) or 0
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 subs = [row for row in dbs.objects(db, 'subscriptions')
                         if row.get('target') == '__interactive__' and row.get('execution') == sender and row.get('enabled', True)]
                 if not subs:
@@ -2237,23 +2240,23 @@ async def _tool(service, actor, name, body):
             )
             return _tool_views.job(child)
         if name == 'list_ephemera':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return _list_ephemera(db, actor, body, external_sender=sender)
         if name == 'ephemeral_status':
             from . import tool_views as _tool_views
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 job = _resolve_ephemeral(db, body['id'])
                 current = lifecycle.current_job(db, job)
                 if body.get('include_result') is True:
                     if current.get('parent') != '__interactive__' or current.get('parent_job') != sender:
                         raise ValueError('ephemeral job belongs to another identity')
             observed = await execution_state.snapshot(service, current['id'], runtime)
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
             return _tool_views.job(current, observed, requested=job['id'], controls=controls)
         if name == 'read_transcript':
             from . import transcript_cli
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 job = _resolve_ephemeral(db, body['id'])
                 current = lifecycle.current_job(db, job)
                 if current.get('parent') != '__interactive__' or current.get('parent_job') != sender:
@@ -2266,7 +2269,7 @@ async def _tool(service, actor, name, body):
             messages = (data.get('data') or data).get('messages', []) if isinstance(data, dict) else data
             return {'id': jid, **transcript_cli.agent_selection(messages, body)}
         if name == 'control_ephemeral':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 job = _resolve_ephemeral(db, body['id'])
             return await _control_ephemeral_impl(
                 service, job, body['action'], body.get('operation'), '__interactive__',
@@ -2277,7 +2280,7 @@ async def _tool(service, actor, name, body):
                 raise ValueError('recipient is required')
             if not isinstance(body.get('text'), str):
                 raise ValueError('message text must be a string')
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 resolved_to = body['to']
                 target = dbs.get(db, 'identities', resolved_to)
                 target_eph = dbs.get(db, 'ephemera', resolved_to)
@@ -2317,7 +2320,7 @@ async def _tool(service, actor, name, body):
             event = publish(service, body, sender)
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher') if k in event}, 'accepted': True}
         raise ValueError('unsupported tool for external session: ' + str(name))
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         if actor['identity'] == '__interactive__' and actor.get('ephemeral'):
             identity = {
                 'id': '__interactive__', 'state': 'active', 'station': None,
@@ -2334,13 +2337,13 @@ async def _tool(service, actor, name, body):
     if identity['state']=='deleted' or (not catalog_request and identity['state']!='active' and not settling_job and not parent_paused_ephemeral):
         raise ValueError('identity is inactive')
     if not actor['ephemeral'] and identity['instance'] != actor['execution']:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             transition = dbs.get(db, 'context_controls', identity['id']) or {}
         if not (catalog_request and transition.get('state') == 'creating'
                 and transition.get('execution') == actor['execution']):
             raise ValueError('execution has been retired')
     if actor['ephemeral']:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
             is_evaluator = dbs.get(db, 'evaluations', actor['execution']) is not None
             hereditary_held = bool(_active_hereditary_holds(db, ephemeral['parent'], ephemeral.get('parent_job')))
@@ -2355,7 +2358,7 @@ async def _tool(service, actor, name, body):
         if observed['phase'] not in ('idle','queued','running','waiting'):
             raise ValueError('identity execution is not active in runtime')
     sender = actor['execution'] if actor['ephemeral'] else actor['identity']
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         binding = dbs.require(db, 'stations', ephemeral.get('station', identity['station']) if actor['ephemeral'] else identity['station'])
     if not catalog_request:
         binding=dict(observed['instance'].get('station',binding))
@@ -2389,7 +2392,7 @@ async def _tool(service, actor, name, body):
                 status={'ok':False,'provider':key,'error':type(error).__name__}
                 if dbs.get(db,'service_status',status_key)!=status:dbs.put(db,'service_status',status_key,status)
             continue
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             recovered=dbs.get(db,'service_status','tool_provider:'+identity['id']+':'+key)
         if recovered is not None:
             with dbs.transaction(service['root']) as db:
@@ -2409,7 +2412,7 @@ async def _tool(service, actor, name, body):
         if tool_name == 'set_priority' and not bool((service.get('config') or {}).get('allow_agent_priority_control', True)):
             return False
         if tool_name in ('send_message', 'inbox', 'list_identities'):
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 if disclosure.public_contacts(db):
                     return True
         return '*' in granted or tool_name in granted
@@ -2441,7 +2444,7 @@ async def _tool(service, actor, name, body):
         return _create_agent_station(service, actor, identity, body)
     for provider,adapter,catalog in providers:
         if name in {item['name'] for item in catalog}:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 transfer = dbs.get(db, 'imports', identity['id'])
             if transfer and transfer['state'] != 'active':
                 raise ValueError('provider calls are disabled until the staged identity is activated')
@@ -2463,7 +2466,7 @@ async def _tool(service, actor, name, body):
         return {key:record[key] for key in ('id','identity','state','finished_at') if key in record}
     if name == 'read_previous_transcript':
         from . import transcript_cli
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             rows = db.execute(
                 "SELECT rowid, body FROM objects WHERE kind='previous_transcripts' ORDER BY rowid ASC"
             ).fetchall()
@@ -2500,7 +2503,7 @@ async def _tool(service, actor, name, body):
             raise ValueError('persistent schedules require a persistent identity')
         prefix = 'schedule.' + identity['id'] + '.'
         if name == 'schedules':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return [item for item in dbs.objects(db, 'sources') if item['id'].startswith(prefix)]
         supplied = named(body['id'])
         ident = supplied if supplied.startswith(prefix) else prefix + supplied
@@ -2509,10 +2512,9 @@ async def _tool(service, actor, name, body):
                 source = dbs.require(db, 'sources', ident)
                 source['enabled'] = False
                 source['paused'] = (name == 'pause_schedule')
-                for event in dbs.events(db):
-                    if event['publisher'] == 'source:' + ident:
-                        db.execute("UPDATE deliveries SET status='cancelled',error=? WHERE event=? AND status='pending'",
-                                   ('schedule paused' if name == 'pause_schedule' else 'schedule cancelled', event['id']))
+                db.execute("UPDATE deliveries SET status='cancelled',error=? WHERE status='pending' "
+                           "AND EXISTS (SELECT 1 FROM events WHERE events.id=deliveries.event AND publisher=?)",
+                           ('schedule paused' if name == 'pause_schedule' else 'schedule cancelled', 'source:' + ident))
                 dbs.put(db, 'sources', ident, source)
                 if name == 'cancel_schedule':
                     db.execute("DELETE FROM objects WHERE kind='source_status' AND id=?", (ident,))
@@ -2598,7 +2600,7 @@ async def _tool(service, actor, name, body):
             return attachment_routing.stop_rule(db, named(body['id']), identity=identity['id'])
     if name == 'attachment_status':
         from . import attachment_routing
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             return attachment_routing.status(db, identity=identity['id'])
     if name == 'attachment_retry':
         from . import attachment_routing
@@ -2612,7 +2614,7 @@ async def _tool(service, actor, name, body):
         folder = service['root'] / 'ephemera' / ephemeral.get('origin',actor['execution']) if actor['ephemeral'] else event_context.identity_directory(service['root'], identity)
         return read_archived_event(service, folder, body)
     if name == 'list_subscriptions':
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             return [{k:v for k,v in row.items() if k in
                      ('id','stream','enabled','type','equals','delivery_mode','condition','result_stream','result_type','require_ack','action')}
                     for row in dbs.objects(db,'subscriptions')
@@ -2621,14 +2623,14 @@ async def _tool(service, actor, name, body):
                      not row.get('execution') or row.get('execution') == actor['execution'])]
     if name in ('subscribe_events','unsubscribe_events','wait_for_events'):
         if name=='subscribe_events' and body.get('condition'):
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 parent,stations,_=parentage.resolve(db,actor['identity'],actor['execution'] if actor['ephemeral'] else None)
             backends = await runtime(service, 'backends')
             evaluator = spawning.resolve(service['config'], parent, stations, backends,
                 backend=body.get('evaluator_backend'), station_id=body.get('evaluator_station'))
             info = backends[evaluator['backend']]
             provider = spawning.backend_provider(evaluator['backend'], info)
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 for stream in body.get('streams', []):
                     limits = spawning.effective_allowed_providers(dbs.require(db, 'streams', stream))
                     if not spawning.provider_permitted(info['location'], provider, limits):
@@ -2653,7 +2655,7 @@ async def _tool(service, actor, name, body):
             send_body = {'to': 'user', 'text': text}
             if body.get('id'):
                 send_body['id'] = body['id']
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 prior = _replayed_message(db, sender, send_body)
                 resolved_eids = telegram_replies.resolve_event_ids(db, identity['id'], message_ids)
             if prior is not None:
@@ -2683,7 +2685,7 @@ async def _tool(service, actor, name, body):
             raise ValueError('recipient is required')
         if not isinstance(body.get('text'), str):
             raise ValueError('message text must be a string')
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             is_public_contact = body['to'] in disclosure.public_contacts(db)
         if '*' not in granted and 'send_message' not in granted and not is_public_contact:
             raise ValueError('agent tool is not granted for this recipient')
@@ -2691,7 +2693,7 @@ async def _tool(service, actor, name, body):
             from cointos_scheduler import sandbox
             if not sandbox.peer_allowed(binding['sandbox'], body['to']):
                 raise ValueError('recipient is unavailable')
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             prior = _replayed_message(db, sender, body)
             if prior is not None:
                 return {**{key:prior[key] for key in ('id','seq','stream','type','publisher','causation') if key in prior},
@@ -2762,7 +2764,7 @@ async def _tool(service, actor, name, body):
         else:
             print(f'cointos.service: ignoring unusable inbox after={raw_after!r}; using default 0', file=sys.stderr)
             after = 0
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             location=disclosure.execution_location(db,identity,actor['execution'] if actor['ephemeral'] else None)
             if actor['ephemeral']:
                 origin = ephemeral.get('origin', sender)
@@ -2778,7 +2780,7 @@ async def _tool(service, actor, name, body):
             return [event for event in dbs.events(db, 'agent.messages', after)
                     if event['payload'].get('to') in recipients and disclosure.readable(db,event,location)]
     if name == 'list_streams':
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             location = disclosure.execution_location(db, identity, actor['execution'] if actor['ephemeral'] else None)
             provider = disclosure.execution_provider(db, identity, actor['execution'] if actor['ephemeral'] else None)
             return [stream for stream in dbs.objects(db, 'streams')
@@ -2808,7 +2810,7 @@ async def _tool(service, actor, name, body):
         updates = {'priority': float(prio)}
         target_child = None
         if body.get('id'):
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 child = _resolve_ephemeral(db, body['id'], actor=actor)
                 target_child = lifecycle.current_job(db, child)
             if target_child.get('driver') == 'external':
@@ -2840,7 +2842,7 @@ async def _tool(service, actor, name, body):
                     event_context.atomic(config_path, json.dumps(config, indent=2) + '\n')
         return {'ok': True, 'id': target_exec, 'priority': updates['priority']}
     if name == 'list_identities':
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             public_contacts = disclosure.public_contacts(db)
         if '*' not in granted and 'list_identities' not in granted:
             return {'identities': [{'id': p, 'kind': 'peer'} for p in sorted(public_contacts)], 'ephemera': []}
@@ -2848,7 +2850,7 @@ async def _tool(service, actor, name, body):
             from cointos_scheduler import sandbox
             allowed_peers = set(sandbox.validate(binding['sandbox'])['allowed_peers']) | public_contacts
             return {'identities': [{'id': p, 'kind': 'peer'} for p in sorted(allowed_peers)], 'ephemera': []}
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             stations_map = {s['id']: s for s in dbs.objects(db, 'stations')}
             idents = [
                 {'id': item['id'], 'kind': 'persistent', 'state': item.get('state'), 'station': item.get('station')}
@@ -2867,19 +2869,19 @@ async def _tool(service, actor, name, body):
             ]
         return {'identities': idents, 'ephemera': exts}
     if name in ('list_backends', 'get_provider_usage'):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
         return await _spawn_backend_catalog(service, body, parent, stations, usage_only=name == 'get_provider_usage')
     if name == 'list_ephemera':
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             return _list_ephemera(db, actor, body)
     if name=='revive_ephemeral':
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             child = _resolve_ephemeral(db, body['id'], actor=actor)
         from . import tool_views
         return tool_views.job(await revive_ephemeral(service,actor['identity'],{**body, 'id': child['id']}))
     if name in ('ephemeral_status','control_ephemeral'):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             child = _resolve_ephemeral(db, body['id'], actor=actor)
             current=lifecycle.current_job(db,child)
         if name=='control_ephemeral':
@@ -2888,13 +2890,13 @@ async def _tool(service, actor, name, body):
                 hereditary=bool(body.get('hereditary')),
             )
         observed=await execution_state.snapshot(service,current['id'],runtime)
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             controls=[r for r in dbs.objects(db,'control_intents') if r['execution']==current['id']]
         from . import tool_views
         return tool_views.job(current,observed,requested=child['id'],controls=controls)
     if name == 'read_transcript':
         from . import transcript_cli
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             child = _resolve_ephemeral(db, body['id'], actor=actor)
             current = lifecycle.current_job(db, child)
         data = await runtime(service, f"instances/{current['id']}/transcript")
@@ -2922,7 +2924,7 @@ async def _tool(service, actor, name, body):
 async def poll_source(service, source):
     lock = service['source_locks'].setdefault(source['id'], asyncio.Lock())
     async with lock:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             current=dbs.get(db,'sources',source['id'])
             if current is None or not current.get('enabled',True):return
             source=current
@@ -2964,7 +2966,7 @@ async def poll_source(service, source):
 
 
 async def sources_tick(service):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         configured = dbs.objects(db, 'sources')
     await asyncio.gather(*(poll_source(service, source) for source in configured if source.get('enabled', True)))
 
@@ -3058,7 +3060,7 @@ IDENTITY_SCHEDULING_RETRY_SECONDS = 60
 
 async def reconcile_identity_scheduling(service):
     """Push configured identity lottery weights onto live executions once per start."""
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         live = [item for item in dbs.objects(db, 'identities')
                 if item.get('state') not in ('creating', 'deleted') and item.get('admission') != 'creating']
     try:
@@ -3082,7 +3084,7 @@ async def reconcile_identity_scheduling(service):
 
 
 async def reconcile_creating_identities(service):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         creating = [item for item in dbs.objects(db, 'identities') if item.get('state') == 'creating' or item.get('admission')=='creating']
     for record in creating:
         absent = False
@@ -3093,7 +3095,7 @@ async def reconcile_creating_identities(service):
                 if not lifecycle.not_found(error):raise
                 absent = True
             if absent:
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     station = dbs.require(db, 'stations', record['station'])
                 payload = _identity_instance_payload(service, record, station)
                 await runtime(service, 'instances', payload)
@@ -3136,7 +3138,7 @@ async def _rollback_backend_change(service, existing, error, *, stopped=False):
     instance = existing['instance']
     operation = existing['id']
     target_state = existing.get('previous_state', 'active')
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         current_identity = dbs.get(db, 'identities', ident)
     if current_identity and current_identity.get('state') in ('deleted', 'paused', 'stopped'):
         target_state = current_identity['state']
@@ -3164,7 +3166,7 @@ async def _apply_backend_change(service, existing, backends):
     ident = existing['identity']
     instance = existing['instance']
     operation = existing['id']
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         identity = dbs.require(db, 'identities', ident)
         station = dbs.get(db, 'stations', existing['station'])
     if identity.get('state') == 'deleted':
@@ -3252,7 +3254,7 @@ async def _apply_backend_change(service, existing, backends):
 
 
 async def reconcile_backend_changes(service):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         pending = [item for item in dbs.objects(db, 'backend_changes') if item.get('state') == 'applying']
     if not pending:
         return
@@ -3332,7 +3334,7 @@ def job_binding(service, record):
     binding.pop('released_owner_orientation', None)
     if (record['parent'] != '__interactive__' and not binding.get('sandbox')
             and 'knowledgetrees' in binding.get('mcp', {})):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             owner = dbs.require(db, 'identities', record['parent'])
         owner_dir = event_context.identity_directory(service['root'], owner)
         config_path = owner_dir / 'agent.json'
@@ -3347,7 +3349,7 @@ def job_binding(service, record):
             temporary.chmod(0o600)
             temporary.replace(registry)
     if record.get('parent_knowledge', 'none') != 'none' and 'knowledgetrees' in binding.get('mcp', {}):
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             owner = None if record['parent'] == '__interactive__' else dbs.require(db, 'identities', record['parent'])
         parent_tree = parentage.directory(service['root'], record, owner) / '.knowledge'
         environment = binding['mcp']['knowledgetrees']['environment']
@@ -3368,7 +3370,7 @@ def job_binding(service, record):
 
 
 async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         record = dbs.require(db, 'ephemera', ident)
         parent, stations, _ = parentage.resolve(db, record['parent'], record.get('parent_job'))
     if record.get('admission') == 'accepted':
@@ -3388,7 +3390,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         if fail_on_hold:
             raise ValueError('parent is ' + parent['state'] + '; job cancelled before admission')
         return None
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         hereditary_holds = _active_hereditary_holds(db, record['parent'], record.get('parent_job'))
     if (parent['state'] != 'active' and not ((record.get('parent_job') or record.get('revival_request')) and parent['state'] == 'paused')) or hereditary_holds:
         if record.get('instance_created') and not record.get('held'):
@@ -3473,7 +3475,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
         current.pop('history', None)
         dbs.put(db, 'ephemera', ident, current)
         record = current
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         current_parent, _, _ = parentage.resolve(db, record['parent'], record.get('parent_job'))
         hereditary_holds = _active_hereditary_holds(db, record['parent'], record.get('parent_job'))
     if (current_parent['state'] != 'active' and not ((record.get('parent_job') or record.get('revival_request')) and current_parent['state'] == 'paused')) or hereditary_holds:
@@ -3518,7 +3520,7 @@ async def _admit_ephemeral(service, ident, *, fail_on_hold=True):
 
 
 async def reconcile_creating_ephemera(service):
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         creating = [row['id'] for row in db.execute(
             "SELECT id FROM objects WHERE kind='ephemera' AND json_extract(body, '$.admission')='creating'"
         )]
@@ -3604,7 +3606,7 @@ def _active_hereditary_holds(db, identity_id, parent_job=None):
 
 async def _cascade_pause_descendants(service, source_key, operation, actor_identity, *, identity_id=None, job_origin=None):
     """Pause active descendants under a hereditary hold without claiming pre-existing independent holds."""
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         descendants = _descendant_ephemera(db, identity_id=identity_id, job_origin=job_origin)
     affected = []
     for child in descendants:
@@ -3658,7 +3660,7 @@ async def _cascade_pause_descendants(service, source_key, operation, actor_ident
 
 async def _cascade_resume_descendants(service, source_key, operation, actor_identity, *, identity_id=None, job_origin=None):
     """Release only descendants paused by source_key once no other inherited hold remains."""
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         descendants = _descendant_ephemera(db, identity_id=identity_id, job_origin=job_origin)
     resumed = []
     for child in descendants:
@@ -3906,7 +3908,7 @@ async def control_identity(service, ident, action, operation=None, *, hereditary
         _clear_delivery_backoff(service, target=identity['id'], execution=identity['instance'])
         if cleanup and cleanup['sources']:
             _notify_sources(service)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         identity = dbs.require(db, 'identities', ident)
     return {
         **identity, 'desired_state': identity['state'], 'control': operation,
@@ -3924,7 +3926,7 @@ async def _control_ephemeral_impl(service, job, action, operation, actor_identit
         raise ValueError('control_ephemeral action must be pause, resume, stop or delete')
     if hereditary and action != 'pause':
         raise ValueError('hereditary is only supported for pause')
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         current = lifecycle.current_job(db, job)
     if current.get('driver') == 'external':
         raise ValueError('external interactive sessions cannot be controlled via runtime')
@@ -3957,7 +3959,7 @@ async def _control_ephemeral_impl(service, job, action, operation, actor_identit
         _clear_delivery_backoff(service, execution={current['id'], job['id'], *([origin] if origin else [])})
         if service.get('wake') is not None:
             service['wake'].set()
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         current = dbs.get(db, 'ephemera', current['id']) or current
         controls = [r for r in dbs.objects(db, 'control_intents') if r['execution'] == current['id']]
     from . import tool_views as _tool_views
@@ -4026,7 +4028,7 @@ def _clear_owner_delivery_backoff(service, owner):
         return
     target = None
     executions = {owner}
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         actor = dbs.get(db, 'actors', owner)
         if actor and not actor.get('ephemeral'):
             target = actor.get('identity')
@@ -4206,7 +4208,7 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
                     if row.get('error') != 'context pressure; delivery retained':
                         context_held_pairs.add((row.get('target'), row.get('subscription')))
                     continue
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     result=db.execute('SELECT status FROM deliveries WHERE id=?',(row['id'],)).fetchone()
                 if result and result['status']=='uncertain':
                     _record_delivery_failure(
@@ -4251,7 +4253,7 @@ async def _deliver_batch(service, rows, subs, *, respect_backoff=False):
                 error_text = str(error)
                 if held and row.get('status') == 'pending' and row.get('error') == error_text:
                     continue
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     current_row = db.execute('SELECT status, error FROM deliveries WHERE id=?', (row['id'],)).fetchone()
                 if current_row is None or current_row['status'] == 'admitting' or current_row['error'] != error_text:
                     with dbs.transaction(service['root']) as db:
@@ -4317,7 +4319,7 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     service.pop('delivery_retry_at', None)
     if service.get('runtime_synced') is False:
         await sync_runtime_metadata(service)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         has_admitting = db.execute("SELECT 1 FROM deliveries WHERE status='admitting' LIMIT 1").fetchone() is not None
     if has_admitting:
         with dbs.transaction(service['root']) as db:
@@ -4340,14 +4342,14 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     # replacement's new execution is already visible as the recipient.
     replay_unacked(service)
     telegram_replies.check_unhandled(service, publish)
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         pending,subscriptions=_pending_deliveries(db)
     attempted,_,_=await _deliver_batch(service,pending,subscriptions,respect_backoff=respect_backoff)
     ephemera = []
     obs_by_id = {}
     err_ids = set()
     if owners is None or owners:
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             obs_by_id = {row['id']: json.loads(row['body']) for row in db.execute("SELECT id, body FROM objects WHERE kind='job_lifecycle_observations'")}
             err_ids = {row['id'] for row in db.execute("SELECT id FROM objects WHERE kind='job_observation_errors'")}
             if owners is not None:
@@ -4447,12 +4449,12 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     now_mono = time.monotonic()
     if now_mono - service.get('last_prune_at', 0.0) >= 60.0:
         service['last_prune_at'] = now_mono
-        with contextlib.closing(dbs.connect(service['root'])) as db:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
             completed={item['id'] for item in dbs.objects(db,'completed_inputs')}
         await asyncio.to_thread(retention.prune,service,completed)
 
     # Deliver only newly created lifecycle notifications in this wake.
-    with contextlib.closing(dbs.connect(service['root'])) as db:
+    with contextlib.closing(dbs.reader(service['root'])) as db:
         following,subscriptions=_pending_deliveries(db,attempted)
     await _deliver_batch(service,following,subscriptions,respect_backoff=respect_backoff)
 
@@ -4508,7 +4510,7 @@ async def handle(request):
         metadata_events=parts==['events'] and request.method=='GET' and request.query.get('stream')=='system.tools'
         metadata_auth=False
         if (parts[0] == 'tools' and len(parts) == 2) or (metadata_events and not admin):
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 actor = next((actor for actor in dbs.objects(db, 'actors') if hmac.compare_digest(
                     supplied, tool_token(service, actor['execution']))), None)
             if actor is None:
@@ -4552,7 +4554,7 @@ async def handle(request):
             return web.json_response({'id':parts[2],'action':parts[3],'accepted':True})
         if parts in (['dashboard','pause-all'], ['dashboard','resume-all']) and request.method=='POST':
             action = 'pause' if parts[1] == 'pause-all' else 'resume'
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 ids = [item['id'] for item in dbs.objects(db, 'identities') if item.get('state') != 'deleted']
             base_op = str(body.get('id') or dbs.identifier('dash_' + action))
             hereditary = bool(body.get('hereditary')) if action == 'pause' else False
@@ -4613,7 +4615,7 @@ async def handle(request):
             burst = event_context.Burst()
             settings = {}
             def _unread(cursor):
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     eph = dbs.get(db, 'ephemera', ident) or {}
                     loc = eph.get('backend_location', 'hosted')
                     prov = eph.get('provider')
@@ -4668,7 +4670,7 @@ async def handle(request):
                         req_pid = int(req_pid_raw)
                     except ValueError:
                         return web.json_response({'error': 'invalid pid'}, status=400)
-                    with contextlib.closing(dbs.connect(service['root'])) as db:
+                    with contextlib.closing(dbs.reader(service['root'])) as db:
                         eph_row = dbs.get(db, 'ephemera', ident) or {}
                     owner_pid = eph_row.get('pid')
                     if isinstance(owner_pid, int) and owner_pid > 0 and req_pid != owner_pid:
@@ -4676,7 +4678,7 @@ async def handle(request):
                             {'error': f'session {ident} is owned by pid {owner_pid}, not {req_pid}'},
                             status=409,
                         )
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     archive_codex = (dbs.get(db, 'ephemera', ident) or {}).get('client') == 'codex'
                 stream_token = secrets.token_hex(8)
                 owners = service.setdefault('external_inbox_owners', {})
@@ -4701,7 +4703,7 @@ async def handle(request):
                                 job = None
                                 key = event_context.event_display.job_id(ev)
                                 if key and ev.get('publisher') == 'runtime':
-                                    with contextlib.closing(dbs.connect(service['root'])) as db:
+                                    with contextlib.closing(dbs.reader(service['root'])) as db:
                                         job = dbs.get(db, 'ephemera', key)
                                 ev = dict(ev, brief=event_context.brief(
                                     ev, None, job=job, burst=burst, **settings.get(ev['stream'], {})))
@@ -4744,7 +4746,7 @@ async def handle(request):
             await require_runtime(service)
             return web.json_response(bundles.validate(body, service['config'], await runtime(service, 'backends')))
         if parts == ['imports'] and request.method == 'GET':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return web.json_response(dbs.objects(db, 'imports'))
         if parts == ['imports'] and request.method == 'POST':
             return web.json_response(await bundles.apply(service, body, runtime, save_object, identity_create, publish_tx))
@@ -4798,7 +4800,7 @@ async def handle(request):
                     item['id'], item.get('causation'), item['at'], dispatch=False) for item in rows]
             return web.json_response({'events': [{'id': item['id'], 'seq': item['seq']} for item in imported], 'woken': 0})
         if parts == ['publication_conflicts'] and request.method == 'GET':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return web.json_response(dbs.objects(db,'publication_conflicts'))
         if parts == ['events']:
             if request.method == 'POST':
@@ -4810,7 +4812,7 @@ async def handle(request):
                 try:
                     while not service['closing'] and request.transport is not None and not request.transport.is_closing():
                         gen = service.get('event_gen', 0)
-                        with contextlib.closing(dbs.connect(service['root'])) as db:
+                        with contextlib.closing(dbs.reader(service['root'])) as db:
                             max_row = db.execute('SELECT MAX(seq) AS m FROM events').fetchone()
                             high_water = max(after, int(max_row['m']) if max_row and max_row['m'] is not None else after)
                             events = dbs.events(db, request.query.get('stream'), after)
@@ -4828,14 +4830,14 @@ async def handle(request):
                 except (ConnectionError, asyncio.CancelledError):
                     pass
                 return response
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return web.json_response(dbs.events(db, request.query.get('stream'), after))
         if parts == ['tick'] and request.method == 'POST':
             async with service['delivery_lock']:
                 await tick(service)
             return web.json_response({'ok': True})
         if len(parts) == 3 and parts[0] == 'mailboxes' and parts[2] == 'messages':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 dbs.require(db, 'mailboxes', parts[1])
             if request.method == 'POST':
                 actor = {'identity': None, 'execution': 'mailbox:' + parts[1]}
@@ -4846,12 +4848,12 @@ async def handle(request):
                         actor['execution'], body.get('id'), body.get('reply_to'))
                 _notify_event(service, event)
                 return web.json_response(event)
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return web.json_response(dbs.events(db, 'mailbox.' + parts[1], int(request.query.get('after', 0))))
         if parts==['controls'] and request.method=='GET':
-            with contextlib.closing(dbs.connect(service['root'])) as db:return web.json_response(dbs.objects(db,'control_intents'))
+            with contextlib.closing(dbs.reader(service['root'])) as db:return web.json_response(dbs.objects(db,'control_intents'))
         if parts == ['deliveries']:
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return web.json_response([dict(row) for row in db.execute(
                     "SELECT d.*, COALESCE(a.ack_required,0) AS ack_required, a.acked_at, "
                     "a.ack_execution, COALESCE(a.replay,0) AS replay, "
@@ -4859,7 +4861,7 @@ async def handle(request):
                     "ELSE 'acked' END AS ack_status FROM deliveries d "
                     "LEFT JOIN delivery_acks a ON a.delivery=d.id ORDER BY d.rowid")])
         if parts==['identities'] and request.method=='GET':
-            with contextlib.closing(dbs.connect(service['root'])) as db:identities=dbs.objects(db,'identities')
+            with contextlib.closing(dbs.reader(service['root'])) as db:identities=dbs.objects(db,'identities')
             async def _identity_view(identity):
                 try:observed=await execution_state.snapshot(service,identity['instance'],runtime)
                 except Exception as error:observed={'phase':'unknown','error':str(error)}
@@ -4868,7 +4870,7 @@ async def handle(request):
             return web.json_response(list(views))
         if len(parts)==2 and parts[0]=='ephemera' and request.method=='GET':
             target_id=parts[1]
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 job=dbs.get(db,'ephemera',target_id)
                 if job is None:
                     job=next((item for item in dbs.objects(db,'ephemera') if item.get('origin')==target_id),None)
@@ -4877,7 +4879,7 @@ async def handle(request):
                 current=lifecycle.current_job(db,job)
             return web.json_response(current)
         if parts==['ephemera'] and request.method=='GET':
-            with contextlib.closing(dbs.connect(service['root'])) as db:jobs=dbs.objects(db,'ephemera')
+            with contextlib.closing(dbs.reader(service['root'])) as db:jobs=dbs.objects(db,'ephemera')
             async def _job_view(job):
                 if job.get('driver') == 'external':
                     return {**job, 'state': job.get('state', 'active')}
@@ -4902,7 +4904,7 @@ async def handle(request):
                         raise ValueError('station directory must exist')
                     body['directory'] = str(path)
                 if kind in ('sources', 'subscriptions'):
-                    with contextlib.closing(dbs.connect(service['root'])) as db:
+                    with contextlib.closing(dbs.reader(service['root'])) as db:
                         dbs.require(db, 'streams', body['stream'])
                     if kind == 'sources':
                         if body.get('kind') == 'filesystem' and 'path' in body and 'file' not in body:
@@ -4911,7 +4913,7 @@ async def handle(request):
                         elif body.get('kind') == 'timer':
                             sources.timer(body, None, time.time())
                     if kind == 'subscriptions':
-                        with contextlib.closing(dbs.connect(service['root'])) as db:
+                        with contextlib.closing(dbs.reader(service['root'])) as db:
                             if body.get('target') == '__interactive__':
                                 job = dbs.require(db, 'ephemera', named(body['execution']))
                                 if job.get('driver') != 'external' or job.get('state') != 'active':
@@ -4941,7 +4943,7 @@ async def handle(request):
                 if kind == 'sources':
                     _notify_sources(service)
                 return web.json_response(saved)
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 return web.json_response(dbs.objects(db, kind))
         if len(parts) == 3 and parts[0] in ('identities', 'ephemera') and parts[2] == 'backend-policy' and request.method in ('GET', 'PUT'):
             with dbs.transaction(service['root']) as db:
@@ -4953,7 +4955,7 @@ async def handle(request):
                     return web.json_response(backend_access.set_policy(db, policy_id, body['providers']))
                 return web.json_response(dbs.require(db, 'backend_policies', policy_id))
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'context' and request.method == 'GET':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 identity = dbs.require(db, 'identities', parts[1])
             folder = event_context.identity_directory(service['root'], identity)
             path = folder / 'context/window.json'
@@ -4966,7 +4968,7 @@ async def handle(request):
             return web.json_response({'id': identity['id'], 'spawn_stations': granted})
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'local-agent':
             if request.method == 'GET':
-                with contextlib.closing(dbs.connect(service['root'])) as db:
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     identity = dbs.require(db, 'identities', parts[1])
                 return web.json_response({'id': parts[1], 'local_agent_exempt': bool((identity.get('definition') or {}).get('local_agent_exempt', False))})
             if request.method == 'POST':
@@ -4977,7 +4979,7 @@ async def handle(request):
         if len(parts) == 3 and parts[0] == 'identities' and request.method == 'POST':
             return web.json_response(await control_identity(service,parts[1],parts[2],body.get('id'),hereditary=bool(body.get('hereditary'))))
         if len(parts) == 3 and parts[0] == 'ephemera' and parts[2] in ('pause','resume','stop','delete') and request.method == 'POST':
-            with contextlib.closing(dbs.connect(service['root'])) as db:
+            with contextlib.closing(dbs.reader(service['root'])) as db:
                 job = _resolve_ephemeral(db, parts[1])
             return web.json_response(await _control_ephemeral_impl(
                 service, job, parts[2], body.get('id') or body.get('operation'), job['parent'],
@@ -5136,7 +5138,7 @@ def application(root, config, url):
                         os._exit(75)
             try:
                 if not service.get('runtime_synced'):await sync_runtime_metadata(service,start_push=start_push)
-                with contextlib.closing(dbs.connect(root)) as db:
+                with contextlib.closing(dbs.reader(root)) as db:
                     configured=dbs.objects(db,'sources')
                     errored={item['execution'] for item in dbs.objects(db,'job_observation_errors')}
                 for source in configured:
@@ -5169,12 +5171,11 @@ def application(root, config, url):
                 src_gen = service.get('source_gen', 0)
                 use_file_watch = False
                 try:
-                    with contextlib.closing(dbs.connect(root)) as db:
+                    with contextlib.closing(dbs.reader(root)) as db:
                         source = dbs.get(db, 'sources', ident)
                         if source is None:
                             return
-                        cursor = dbs.get(db, 'cursors', ident)
-                    enabled = source.get('enabled', True)
+                        enabled = source.get('enabled', True)
                     kind = source.get('kind')
                     if kind == 'files' and enabled:
                         sig = (source.get('path'), source.get('glob'), source.get('file'),
@@ -5194,8 +5195,9 @@ def application(root, config, url):
                         watched_signature = None
                     if enabled:
                         await poll_source(service, source)
-                        with contextlib.closing(dbs.connect(root)) as db:
-                            cursor = dbs.get(db, 'cursors', ident)
+                        if kind in ('startup', 'timer'):
+                            with contextlib.closing(dbs.reader(root)) as db:
+                                cursor = dbs.get(db, 'cursors', ident)
                     if not enabled:
                         delay = None
                     elif kind == 'startup' and isinstance(cursor, dict) and cursor.get('fired'):
@@ -5275,9 +5277,12 @@ def application(root, config, url):
 
     async def context_pressure_sweep():
         """Give continuously busy non-compacting agents a safe yield point."""
-        with contextlib.closing(dbs.connect(root)) as db:
+        with contextlib.closing(dbs.reader(root)) as db:
             identities = [item for item in dbs.objects(db, 'identities')
                           if item.get('state') == 'active' and item.get('instance')]
+            held = {row[0] for row in db.execute(
+                "SELECT id,json_extract(body,'$.state') FROM objects WHERE kind='context_controls'")
+                    if row[1] in context_control.HELD}
         actions = []
         monitoring_needed = False
         for identity in identities:
@@ -5288,9 +5293,7 @@ def application(root, config, url):
                     event_context.configuration, folder, service['config'].get('global_tree'))
             except Exception:
                 continue
-            with contextlib.closing(dbs.connect(root)) as db:
-                pending = dbs.get(db, 'context_controls', identity['id']) or {}
-            if pending.get('state') not in context_control.HELD and (
+            if identity['id'] not in held and (
                     configured.get('compaction', identity.get('compaction', True))
                     or configured.get('context_reset_threshold') is None):
                 continue
@@ -5346,7 +5349,7 @@ def application(root, config, url):
             try:
                 async with service['delivery_lock']:
                     await tick(service,poll=False,reconcile_runtime=False,owners=None,respect_backoff=True)
-                with contextlib.closing(dbs.connect(root)) as db:
+                with contextlib.closing(dbs.reader(root)) as db:
                     after=(dbs.get(db,'runtime_cursors','push') or {'after':0})['after']
                 async for record in runtime_feed.iter_lifecycle_events(service['config']['scheduler_url'],service['runtime_token'],after=after,sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0),reconnect_delay=service['config'].get('lifecycle_reconnect_seconds',0.25)):
                     wake_viewer(service,record)
@@ -5361,7 +5364,7 @@ def application(root, config, url):
                             if cp_wake is not None:
                                 cp_wake.set()
                         if record.get('kind') in ('request.complete', 'native.turn.complete'):
-                            with contextlib.closing(dbs.connect(root)) as db:
+                            with contextlib.closing(dbs.reader(root)) as db:
                                 actor_identity = (dbs.get(db, 'actors', record['owner']) or {}).get('identity', record['owner'])
                             lock = service.setdefault('context_rollover_locks', {}).setdefault(
                                 actor_identity, asyncio.Lock())

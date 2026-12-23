@@ -75,7 +75,7 @@ async def settle(function, *args, **kwargs):
 
 async def capture(service, ident):
     from .service import pool_name
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         command = store.get(db, 'idle_snapshots', ident)
     if not command or command.get('status') != 'pending':
         return
@@ -88,7 +88,7 @@ async def capture(service, ident):
     async with lock:
         if backend.get('defer_idle_saves') and service.get('pools', {}).get(pool):
             return  # Pending command is retried when the pool drains.
-        with contextlib.closing(store.connect(service['root'])) as db:
+        with contextlib.closing(store.reader(service['root'])) as db:
             current = instance_metadata(db, ident)
             latest = store.get(db, 'idle_snapshots', ident)
             if latest != command or not owns(current, command) or not eligible(db, current):
@@ -134,7 +134,7 @@ def schedule_pending(service):
     tasks = service.setdefault('idle_snapshot_tasks', {})
     now = time.time()
     retry_delay = None
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         pending = [item for item in store.all_records(db, 'idle_snapshots')
                    if item.get('status') == 'pending']
         ready = []
@@ -183,7 +183,7 @@ async def release_idle_resident(service, backend, active_owner, pool):
     """The dispatch pool reclaims a snapshotted idle owner under its native lock."""
     from .service import pool_name
     executing = {job['owner'] for job in service.get('pools', {}).get(pool, {}).values() if not job['future'].done() and not job.get('paused')}
-    with contextlib.closing(store.connect(service['root'])) as db:
+    with contextlib.closing(store.reader(service['root'])) as db:
         choices = []
         for command in store.all_records(db, 'idle_snapshots'):
             current = instance_metadata(db, command['instance'])

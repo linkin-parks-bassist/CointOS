@@ -57,7 +57,7 @@ def candidates(db, cutoff):
 
 
 def scan(root, cutoff):
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         return candidates(db, cutoff)
 
 
@@ -146,7 +146,7 @@ def clean_files(root, pending):
                 shutil.rmtree(folder)
     events = set(pending['events'])
     if events:
-        with contextlib.closing(dbs.connect(root)) as db:
+        with contextlib.closing(dbs.reader(root)) as db:
             directories = [context.identity_directory(root, row) for row in dbs.objects(db,'identities')]
             directories.extend(root / 'ephemera' / row[0] for row in db.execute(
                 "SELECT DISTINCT coalesce(json_extract(body,'$.origin'),id) FROM objects WHERE kind='ephemera'"))
@@ -174,7 +174,7 @@ def managed(groups):
 
 async def drain(service, runtime):
     root = service['root']
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         batches = list(db.execute("SELECT id,body FROM objects WHERE kind='expiry_cleanup'"))
     for key, raw in batches:
         pending = json.loads(raw)
@@ -251,7 +251,7 @@ def retired_sessions(db, cutoff):
 async def prune_retired(service, runtime):
     root = service['root']
     cutoff = time.time() - 14 * 86400
-    with contextlib.closing(dbs.connect(root)) as db:
+    with contextlib.closing(dbs.reader(root)) as db:
         candidates = retired_sessions(db, cutoff)
     if not candidates:
         return 0
