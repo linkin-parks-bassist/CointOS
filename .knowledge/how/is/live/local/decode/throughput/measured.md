@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-17T04:12:40+00:00"
+revised_at: "2026-12-24T22:05:49+00:00"
 checked_at: "2026-12-14T01:34:31+00:00"
 ---
 
@@ -12,7 +12,7 @@ When Qwen4 advertises `prefill_stream`, the HTTP adapter requests streaming. HIP
 
 llama.cpp refuses `logprobs` when tools and streaming combine (`logprobs is not supported with tools + stream`). `model.forward` retries once without `body_defaults` logprobs, caches the rejection per target/model, and leaves client-set logprobs untouched (`080870ee`).
 
-**Halogen Flash Next 0.23.4.** `engine.py` mounts the CointOS bridge `halogen_control.py` as `/halogen/tools/control.py`. It advertises `prefill_stream` and emits `prefill_reading` from positive deltas of `processed − cache` and `time_ms` on frontend `P` events. Only the receipt credits tokens. A live 2,048-token probe yielded five readings in 1.336 seconds. Dashboard gaps reached 420 ms. Native cadence limits the 5 Hz target.
+**Halogen Flash Next 0.23.4.** `engine.py` mounts the CointOS bridge `halogen_control.py` as `/halogen/tools/control.py`. It advertises `prefill_stream` and emits `prefill_reading` from positive deltas of `processed − cache` and `time_ms` on frontend `P` events. Only the receipt credits tokens. A 2,048-token probe yielded five readings in 1.336 seconds with gaps reaching 420 ms. See [[how/to/measure/dashboard/prefill/cadence.md]].
 
 **Delivery.** Authenticated `GET /telemetry/stream` pushes one frame on connect, then immediately on phase changes and every 100 ms during rate updates, with 15 s comment keepalives while idle. Frames carry `tau_seconds`, `now`, explicit `decoding`/`prefilling` booleans, and per-instance accumulators. `/telemetry` exposes `throughput` rates (including `decode_tps` and `prefill_tps`).
 

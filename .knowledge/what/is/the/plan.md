@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-23T22:09:18+00:00"
+revised_at: "2026-12-24T22:05:53+00:00"
 ---
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
 
-Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
+Retest [[how/to/measure/dashboard/prefill/cadence.md]] with matched timings when Halogen provides finer progress.
 
 Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
 
