@@ -200,6 +200,62 @@ class LiveProbesTests(unittest.TestCase):
         self.assertIn('memory.high(x3)', by_name['sidecar.no_active_alerts'].detail)
         self.assertFalse(by_name['controller.identities_healthy'].ok)
 
+    def test_scheduler_db_invariants_and_telemetry_probes(self):
+        from cointos_scheduler import store as sched_store
+        sched_root = sched_store.initialize(Path(self.tmp.name) / 'sched')
+        sched_db = sched_root / 'state.sqlite3'
+        with sched_store.transaction(sched_root) as db:
+            sched_store.put(db, 'instances', 'ok_inst', {'id': 'ok_inst', 'state': 'idle'})
+            sched_store.put(db, 'instances', 'dead_inst', {'id': 'dead_inst', 'state': 'stopped'})
+            sched_store.put(db, 'inference', 'inf_ok', {'id': 'inf_ok', 'instance': 'ok_inst', 'state': 'running'})
+        clean = {r.name: r for r in live_probes.probe_scheduler_db_invariants(sched_db)}
+        self.assertTrue(clean['scheduler_db.no_crash_looping_instances'].ok)
+        self.assertTrue(clean['scheduler_db.no_orphaned_running_inference'].ok)
+
+        with sched_store.transaction(sched_root) as db:
+            sched_store.put(db, 'instances', 'loop_inst', {
+                'id': 'loop_inst', 'state': 'idle', 'worker_recovery': {'blocked': True},
+            })
+            sched_store.put(db, 'inference', 'inf_orphan', {
+                'id': 'inf_orphan', 'instance': 'dead_inst', 'state': 'running',
+            })
+        bad = {r.name: r for r in live_probes.probe_scheduler_db_invariants(sched_db)}
+        self.assertFalse(bad['scheduler_db.no_crash_looping_instances'].ok)
+        self.assertIn('loop_inst', bad['scheduler_db.no_crash_looping_instances'].detail)
+        self.assertFalse(bad['scheduler_db.no_orphaned_running_inference'].ok)
+        self.assertIn('dead_inst', bad['scheduler_db.no_orphaned_running_inference'].detail)
+
+        now = time.time()
+        sched = _StubHTTP({
+            '/health': (200, {'ok': True}),
+            '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/telemetry': (200, {
+                'admission': {'local_agents': {'general_cap': 4, 'exempt_cap': 3, 'active': 1, 'benched': 0, 'overloaded': False}},
+                'memory': {'available': True, 'headroom_bytes': 8 * 1024 ** 3},
+            }),
+            '/backends': (200, {'local': {'location': 'hosted', 'available': True}}),
+        })
+        self.addCleanup(sched.close)
+        ctrl = _StubHTTP({
+            '/health': (200, {'ok': True}),
+            '/dashboard/data': (200, {
+                'now': now, 'identities': [], 'counts': {'sources': {'total': 0, 'healthy': 0, 'unhealthy': 0}},
+                'health': {'last_probe_at': now, 'alerts': []},
+            }),
+        })
+        self.addCleanup(ctrl.close)
+        by_name = {
+            r.name: r
+            for r in live_probes.run_probes({
+                'profile': 'test', 'controller_url': ctrl.url, 'scheduler_url': sched.url,
+                'db_path': self.db_path, 'scheduler_db_path': sched_db,
+            })
+        }
+        self.assertTrue(by_name['scheduler.local_agents'].ok)
+        self.assertTrue(by_name['scheduler.memory_headroom'].ok)
+        self.assertFalse(by_name['scheduler_db.no_crash_looping_instances'].ok)
+        self.assertFalse(by_name['scheduler_db.no_orphaned_running_inference'].ok)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -45,6 +45,7 @@ def load_profile_endpoints(profile: str = 'cointel', config_path: Path | None = 
     )
     scheduler_token = scheduler_token_file.read_text(encoding='utf-8').strip() if scheduler_token_file.is_file() else None
     db_path = state_root / 'events.sqlite3'
+    scheduler_db_path = scheduler_token_file.parent / 'state.sqlite3'
     return {
         'profile': profile,
         'controller_url': controller_url.rstrip('/'),
@@ -52,6 +53,7 @@ def load_profile_endpoints(profile: str = 'cointel', config_path: Path | None = 
         'scheduler_url': scheduler_url,
         'scheduler_token': scheduler_token,
         'db_path': db_path,
+        'scheduler_db_path': scheduler_db_path,
         'default_local_backend': cfg.get('default_local_backend') or 'local',
     }
 
@@ -139,6 +141,59 @@ def probe_db_invariants(db_path: Path, *, max_pending_age_seconds: float = 120.0
             'db.no_stuck_active_deliveries',
             not stuck,
             f'0 stuck active deliveries (>{int(max_pending_age_seconds)}s)' if not stuck else f'stuck={stuck}',
+        ))
+    finally:
+        conn.close()
+    return results
+
+
+def probe_scheduler_db_invariants(db_path: Path) -> list[ProbeResult]:
+    """Check metadata-only scheduler SQLite invariants using indexed queries."""
+    results: list[ProbeResult] = []
+    if not db_path.is_file():
+        return [ProbeResult('scheduler_db.present', False, f'missing scheduler database: {db_path}')]
+
+    conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+    try:
+        # 1. No active instance blocked in worker crash-loop recovery.
+        blocked = [
+            f'{ident}:{state}'
+            for ident, state, is_blocked in conn.execute(
+                "SELECT id, json_extract(body,'$.state'), json_extract(body,'$.worker_recovery.blocked') "
+                "FROM records WHERE kind='instances' AND ("
+                "  COALESCE(json_extract(body,'$.state'),'') NOT IN ('stopped','deleted','complete','exhausted','failed')"
+                "  OR json_extract(body,'$.retire_pending') IS NOT NULL"
+                "  OR (json_extract(body,'$.driver') = 'external' AND json_extract(body,'$.client_pid') IS NOT NULL AND COALESCE(json_extract(body,'$.state'),'') != 'deleted')"
+                "  OR (COALESCE(json_extract(body,'$.state'),'') = 'failed' AND json_extract(body,'$.pid') IS NOT NULL)"
+                ")"
+            )
+            if is_blocked
+        ]
+        results.append(ProbeResult(
+            'scheduler_db.no_crash_looping_instances',
+            not blocked,
+            '0 crash-loop blocked instances' if not blocked else f'blocked={blocked}',
+        ))
+
+        # 2. No running inference records orphaned on missing or terminal instances.
+        orphaned = []
+        for rid, inst_id in conn.execute(
+            "SELECT id, json_extract(body,'$.instance') FROM records "
+            "WHERE kind='inference' AND json_extract(body,'$.state')='running'"
+        ):
+            if not inst_id:
+                orphaned.append((str(rid)[:12], None, None))
+                continue
+            row = conn.execute(
+                "SELECT json_extract(body,'$.state') FROM records WHERE kind='instances' AND id=?",
+                (inst_id,),
+            ).fetchone()
+            if row is None or row[0] in ('stopped', 'deleted', 'complete', 'exhausted'):
+                orphaned.append((str(rid)[:12], inst_id, row[0] if row else None))
+        results.append(ProbeResult(
+            'scheduler_db.no_orphaned_running_inference',
+            not orphaned,
+            '0 orphaned running inference records' if not orphaned else f'orphaned={orphaned}',
         ))
     finally:
         conn.close()
@@ -239,6 +294,26 @@ def run_probes(
         status, telem = _http_json(f'{sched_url}/telemetry', token=sched_tok, timeout=timeout)
         ok = status == 200 and isinstance(telem, dict)
         results.append(ProbeResult('scheduler.telemetry', ok, f'HTTP {status} keys={len(telem) if isinstance(telem, dict) else 0}'))
+        if ok:
+            la = (telem.get('admission') or {}).get('local_agents') if isinstance(telem.get('admission'), dict) else None
+            if isinstance(la, dict) and la:
+                gcap = la.get('general_cap')
+                ecap = la.get('exempt_cap')
+                active = la.get('active', 0)
+                benched = la.get('benched', 0)
+                overloaded = bool(la.get('overloaded'))
+                la_ok = isinstance(gcap, int) and gcap >= 1 and isinstance(ecap, int) and ecap >= 1 and isinstance(active, int) and active >= 0
+                results.append(ProbeResult(
+                    'scheduler.local_agents',
+                    la_ok,
+                    f'active={active} benched={benched} caps={gcap}/{ecap} overloaded={overloaded}',
+                ))
+            mem = telem.get('memory')
+            if isinstance(mem, dict) and 'available' in mem:
+                headroom = mem.get('headroom_bytes')
+                mem_ok = bool(mem.get('available')) and isinstance(headroom, (int, float)) and headroom >= 0
+                gib = f'{headroom / (1024 ** 3):.1f} GiB' if isinstance(headroom, (int, float)) else 'unknown'
+                results.append(ProbeResult('scheduler.memory_headroom', mem_ok, f'headroom={gib}'))
     except Exception as exc:
         results.append(ProbeResult('scheduler.telemetry', False, str(exc)))
 
@@ -278,6 +353,9 @@ def run_probes(
     db_path = endpoints.get('db_path')
     if db_path is not None:
         results.extend(probe_db_invariants(Path(db_path), max_pending_age_seconds=max_pending_age_seconds))
+    scheduler_db_path = endpoints.get('scheduler_db_path')
+    if scheduler_db_path is not None:
+        results.extend(probe_scheduler_db_invariants(Path(scheduler_db_path)))
 
     return results
 
