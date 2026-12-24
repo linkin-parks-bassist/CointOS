@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from dataclasses import dataclass, asdict
 import json
+import math
 from pathlib import Path
 import sqlite3
 import sys
@@ -11,12 +13,89 @@ import time
 import urllib.error
 import urllib.request
 
+import aiohttp
+
 
 @dataclass
 class ProbeResult:
     name: str
     ok: bool
     detail: str
+
+
+class PrefillCadence:
+    """Measure complete dashboard prefill phases, including time to first reading."""
+
+    def __init__(self):
+        self.previous = None
+        self.stamp = 0
+        self.start = None
+        self.phases = self.short = self.samples = 0
+        self.seconds = self.max_gap = 0.0
+
+    def observe(self, frame, arrival):
+        active = frame['prefilling']
+        stamp = max((lane['at'] for lane in frame.get('prefill', {}).values()), default=0)
+        if active and self.previous is False:
+            self.start = self.last = arrival
+            self.count = 0
+            self.gap = 0.0
+        if self.start is not None:
+            # The receipt may first become visible in the phase-exit frame.
+            if stamp > self.stamp and frame.get('prefill_reading', 0) > 0:
+                self.gap = max(self.gap, arrival - self.last)
+                self.last = arrival
+                self.count += 1
+            if not active:
+                duration = arrival - self.start
+                if duration >= 0.5:
+                    self.phases += 1
+                    self.seconds += duration
+                    self.samples += self.count
+                    self.max_gap = max(self.max_gap, self.gap, arrival - self.last)
+                else:
+                    self.short += 1
+                self.start = None
+        self.stamp = max(self.stamp, stamp)
+        self.previous = active
+
+    def report(self):
+        hz = self.samples / self.seconds if self.seconds else None
+        # Allow for floating-point subtraction of monotonic clock values.
+        sustained = (self.seconds <= self.samples * 0.2 + 1e-9 and self.max_gap <= 0.2 + 1e-9)
+        return dict(phases=self.phases, short_phases=self.short, samples=self.samples,
+                    active_seconds=round(self.seconds, 3), hz=round(hz, 2) if hz is not None else None,
+                    max_gap_ms=round(self.max_gap * 1000, 2) if self.phases else None,
+                    sustained_5hz=sustained if self.phases else None)
+
+
+async def measure_prefill(url, seconds, timeout):
+    meter = PrefillCadence()
+    limits = aiohttp.ClientTimeout(total=seconds + timeout, sock_connect=timeout, sock_read=max(timeout, 20))
+    async with aiohttp.ClientSession(timeout=limits) as session:
+        async with session.get(url + '/dashboard/stream') as response:
+            response.raise_for_status()
+            event = b''
+            window = asyncio.timeout(seconds)
+            try:
+                async with window:
+                    async for raw in response.content:
+                        line = raw.strip()
+                        if not line:
+                            event = b''
+                        elif line.startswith(b'event:'):
+                            event = line[6:].strip()
+                            if event == b'offline':
+                                raise ConnectionError('scheduler stream offline')
+                        elif line.startswith(b'data:') and event in (b'', b'message'):
+                            meter.observe(json.loads(line[5:]), time.monotonic())
+                    raise ConnectionError('dashboard stream ended early')
+            except TimeoutError:
+                if not window.expired():
+                    raise
+    if meter.previous is None:
+        raise ConnectionError('no dashboard throughput frames')
+    return meter.report()
 
 
 def _http_json(url: str, *, token: str | None = None, timeout: float = 5.0):
@@ -368,9 +447,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--soak', type=float, default=0.0, help='Optional soak duration in seconds.')
     parser.add_argument('--interval', type=float, default=15.0, help='Soak polling interval in seconds.')
     parser.add_argument('--json', action='store_true', dest='as_json', help='Emit structured JSON output.')
+    parser.add_argument('--prefill-cadence', type=float, metavar='SECONDS',
+                        help='Only measure dashboard prefill during complete phases ≥0.5s. '
+                             'Exit 0 for sustained 5 Hz (gaps ≤200 ms), 1 for a miss, '
+                             'or 2 for insufficient data or stream failure.')
     args = parser.parse_args(argv)
 
     endpoints = load_profile_endpoints(args.profile, args.config)
+    if args.prefill_cadence is not None:
+        if not math.isfinite(args.prefill_cadence) or args.prefill_cadence <= 0 or args.soak:
+            parser.error('--prefill-cadence requires positive finite seconds and excludes --soak')
+        try:
+            report = asyncio.run(measure_prefill(endpoints['controller_url'], args.prefill_cadence, args.timeout))
+        except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError) as exc:
+            print(json.dumps({'error': str(exc) or type(exc).__name__}) if args.as_json else f'ERROR: {exc}')
+            return 2
+        print(json.dumps(report) if args.as_json else ' '.join(f'{k}={v}' for k, v in report.items()))
+        return {True: 0, False: 1, None: 2}[report['sustained_5hz']]
     deadline = time.monotonic() + max(0.0, args.soak)
     passes = 0
     all_ok = True

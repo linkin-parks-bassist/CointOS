@@ -10,6 +10,71 @@ import time
 import unittest
 
 from cointos import live_probes, storage as dbs
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+
+class PrefillCadenceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.meter = live_probes.PrefillCadence()
+
+    def frame(self, arrival, active, stamp):
+        self.meter.observe({'prefilling': active, 'prefill_reading': 1200,
+                            'prefill': {'private-id': {'at': stamp}}}, arrival)
+
+    def test_partial_short_and_idle_intervals_are_excluded(self):
+        self.frame(0, True, 1)
+        self.frame(2, False, 2)
+        self.frame(4, True, 2)
+        self.frame(4.25, False, 3)
+        self.frame(20, True, 3)
+        self.frame(21, True, 4)
+        report = self.meter.report()
+        self.assertIsNone(report['sustained_5hz'])
+        self.assertEqual(report['short_phases'], 1)
+        self.assertEqual(report['samples'], 0)
+
+    def test_fresh_stamps_even_at_equal_rates_and_exit_receipt(self):
+        self.frame(0, False, 1)
+        self.frame(1, True, 1)
+        for i in range(1, 6):
+            self.frame(1 + i / 5, i < 5, i + 1)
+        report = self.meter.report()
+        self.assertTrue(report['sustained_5hz'])
+        self.assertEqual(report['hz'], 5)
+        self.assertNotIn('private-id', str(report))
+
+    def test_burst_cannot_hide_initial_gap_or_repeated_frames(self):
+        self.frame(0, False, 1)
+        self.frame(1, True, 1)
+        self.frame(1.1, True, 1)
+        for i in range(6):
+            self.frame(1.5 + i / 16, True, 2 + i)
+        self.frame(2, False, 7)
+        report = self.meter.report()
+        self.assertEqual(report['hz'], 6)
+        self.assertEqual(report['max_gap_ms'], 500)
+        self.assertFalse(report['sustained_5hz'])
+
+    def test_stalled_phase_includes_the_entire_wait(self):
+        self.frame(0, False, 1)
+        self.frame(1, True, 1)
+        self.frame(3, False, 1)
+        report = self.meter.report()
+        self.assertEqual(report['max_gap_ms'], 2000)
+        self.assertEqual(report['hz'], 0)
+        self.assertFalse(report['sustained_5hz'])
+
+    async def test_named_events_do_not_end_phases_and_offline_invalidates_run(self):
+        async def stream(request):
+            return web.Response(body=b'data: {"prefilling": false}\n\n'
+                                     b'event: host\ndata: {}\n\n: keepalive\n\n'
+                                     b'event: offline\ndata: {}\n\n')
+        app = web.Application()
+        app.router.add_get('/dashboard/stream', stream)
+        async with TestServer(app) as server:
+            with self.assertRaisesRegex(ConnectionError, 'offline'):
+                await live_probes.measure_prefill(str(server.make_url('')).rstrip('/'), 1, 1)
 
 
 class _StubHTTP:
