@@ -1,4 +1,5 @@
 import asyncio
+from http.client import IncompleteRead
 from pathlib import Path
 import tempfile
 import unittest
@@ -37,7 +38,19 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     focus.return_value = ('codex_second', True)
                     for text in ('turn', ' left at the next'):
                         await asyncio.to_thread(output.type, text)
-                    await asyncio.to_thread(output.flush)
+                    # Lose the first acknowledgement after the service commits.
+                    receipts = []
+                    def interrupted(path, body):
+                        event = voice.call(*endpoint, path, body)
+                        receipts.append(event['id'])
+                        if len(receipts) == 1:
+                            raise IncompleteRead(b'{', 12)
+                        return event
+                    with patch.object(output, 'api', side_effect=interrupted):
+                        await asyncio.to_thread(output.flush)
+                    self.assertEqual(len(receipts), 2)
+                    self.assertEqual(receipts[0], receipts[1])
+                    self.assertFalse(output.outbox)
                     await asyncio.to_thread(output.type, 'corner')
                     await asyncio.to_thread(output.flush)
                     async def first_batch():
@@ -175,6 +188,17 @@ class CodexVoice(unittest.IsolatedAsyncioTestCase):
 
 
 class VoiceBatch(unittest.TestCase):
+    def test_truncated_final_ack_stops_after_three_attempts(self):
+        with patch.object(voice.Voice, 'api', return_value=[{'id': 'agent'}]), \
+                patch.object(voice, '_events_endpoint'), patch.object(voice.time, 'sleep'):
+            output = voice.Voice('agent')
+            output.type('last words')
+            with patch.object(output, 'api', side_effect=IncompleteRead(b'')) as api:
+                with self.assertRaises(IncompleteRead):
+                    output.finish()
+                self.assertEqual(api.call_count, 3)
+                self.assertEqual(len(output.outbox), 1)
+
     def test_delivery_outage_preserves_order_id_and_unfinished_text(self):
         with patch.object(voice.Voice, 'api', return_value=[{'id': 'agent'}]), \
                 patch.object(voice, '_events_endpoint'), patch.object(voice.time, 'sleep'):

@@ -1,6 +1,7 @@
 """Dictation output for a single, pinned CointOS subscription."""
 import hashlib
 from collections import deque
+from http.client import HTTPException
 import json
 from pathlib import Path
 import secrets
@@ -219,7 +220,8 @@ class Voice:
             for attempt in range(3):
                 try:
                     self.api('events', self.outbox[0])
-                except (OSError, ValueError) as error:
+                except (OSError, ValueError, HTTPException) as error:
+                    # A truncated reply can follow a commit. Replay the same speech ID.
                     if attempt < 2:
                         time.sleep(.1)
                         continue
