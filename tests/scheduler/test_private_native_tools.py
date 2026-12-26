@@ -75,7 +75,10 @@ class PrivateNativeTools(unittest.TestCase):
                     delta = {'role': 'assistant', 'content': FINAL_CANARY}
                     reason = 'stop'
                 else:
-                    code = 'return await tools.generated.check({})'
+                    code = ('const found = search({namespace:"generated"}); '
+                            'if (!found.items.some(t => t.path === "tools.generated.check")) '
+                            'throw Error("generated.check missing"); '
+                            'return await tools.generated.check({})')
                     delta = {
                         'role': 'assistant',
                         'tool_calls': [{
@@ -201,7 +204,7 @@ class PrivateNativeTools(unittest.TestCase):
                 if m.get('role') in ('system', 'developer')
             )
             self.assertIn('Code Mode tools', system)
-            self.assertIn('generated.check', system)
+            self.assertIn('generated', system)  # Partial catalogs expose the namespace; execute checks discovery.
             self.assertIn('execute', [tool['function']['name'] for tool in bodies[0]['tools']])
 
             tool_results = [m for m in bodies[1]['messages'] if m.get('role') == 'tool']
