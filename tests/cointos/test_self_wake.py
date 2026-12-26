@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import random
 import tempfile
 import time
 import unittest
@@ -10,15 +11,34 @@ from cointos import self_wake, service, storage as dbs
 
 
 def test_load_weighting():
-    p = self_wake.probability
+    def p(*args):
+        return self_wake.probability(*args, 8, None)
     peak = p(2, True, 0, 0, 0, 0, 1800)
-    assert peak == 4 / 60
-    assert p(14, True, 0, 0, 0, 0, 1800) == peak / 8
-    assert p(2, False, 0, 0, 0, 0, 1800) == peak / 4
+    assert peak == 12 / 180
+    assert p(14, True, 0, 0, 0, 0, 1800) == peak / 3
+    assert p(2, False, 0, 0, 0, 0, 1800) == 8 / 180
     assert p(2, True, 50, .5, 1, 1, 1200) == peak / 56
     assert not p(2, True, 100, 0, 0, 0, 1800)
     assert not p(2, True, 0, 1, 0, 0, 1800)
     assert not p(2, True, 0, 0, 0, 0, 600)
+
+
+def test_week_of_draws():
+    for daily in (8, 16):
+        for local in (True, False):
+            rng = random.Random(123)
+            wakes = []
+            for m in range(7 * 1440):
+                if len(wakes) >= daily and wakes[-daily] > m - 1440:
+                    continue
+                hour = m // 60 % 24
+                elapsed = (m - wakes[-1]) * 60 if wakes else None
+                if rng.random() < self_wake.probability(hour, local, 15, .35, 0, 0,
+                                                        elapsed or 1800, daily, elapsed):
+                    wakes.append(m)
+            day = sum(7 <= m // 60 % 24 < 23 for m in wakes)
+            assert 0.85 * daily * 7 <= len(wakes) <= daily * 7
+            assert .4 < day / len(wakes) < .75
 
 
 class SelfWake(unittest.IsolatedAsyncioTestCase):
@@ -122,3 +142,22 @@ class SelfWake(unittest.IsolatedAsyncioTestCase):
         with contextlib.closing(dbs.reader(self.root)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 1)
+
+    async def test_rolling_budget_survives_restart_disable_and_payload_scrub(self):
+        self.identity['definition']['self_wake_per_day'] = 1
+        self.save()
+        await self.poll()
+        start = self_wake.time.time()
+        for enabled in (False, True):
+            service.configure_identity_flag(self.state, 'a', {'self_wake': enabled}, 'self_wake')
+        with dbs.transaction(self.root) as db:
+            db.execute("UPDATE events SET payload='{}'")
+            self.assertEqual(self_wake.usage(db, 'ab', start)[0], 0)
+            self_wake.time.time.return_value = start + 86399
+            self.assertIsNone(self_wake.publish_if_current(db, self.identity, int((start + 86399)//60), service.publish_tx))
+        for delta, count in ((86399, 1), (86400, 2)):
+            self.state.pop('_self_wake_sample')
+            self_wake.time.time.return_value = start + delta
+            await self.poll()
+            with contextlib.closing(dbs.reader(self.root)) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0], count)

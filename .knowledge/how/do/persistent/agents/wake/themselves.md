@@ -1,19 +1,16 @@
 ---
 status: green
-revised_at: "2026-12-26T11:55:20+00:00"
+revised_at: "2026-12-26T12:12:03+00:00"
 ---
 
-Set `"self_wake": true` in a persistent identity creation request or POST `{"self_wake":true}` to `/identities/ID/self-wake` with admin credentials. GET the same path to inspect it. The stored identity definition owns the boolean and the endpoint mirrors it to agent.json. Omission means off. POST false stops sampling that identity and cancels pending wakes with no frozen admission request. In-flight requests retain ordinary recovery semantics. Ephemera do not enter the lottery.
+Set `"self_wake": true, "self_wake_per_day": 16` on persistent identity creation or POST `{"self_wake":true,"self_wake_per_day":16}` to `/identities/ID/self-wake` as admin. GET returns both settings and `self_wake_used_24h`. The identity definition owns configuration and the endpoint mirrors changes to agent.json. Defaults are off and 8. POST requires the boolean and preserves the configured budget when omitted. Budgets are integers from 0 to 1440. False or zero cancels pending wakes without a frozen admission request. In-flight requests retain ordinary recovery semantics. Ephemera do not participate.
 
-The CointOS service background poll calls `self_wake.poll` outside the delivery lock. The pseudorandom draw depends on identity and wall minute so a restart cannot buy another draw. Missed minutes expire. The service discards draws above the theoretical maximum before probing host or scheduler. Disabled identities require no sensors, scheduler requests, events or writes.
+The rolling 24-hour cap counts system publications by identity-minute operation prefix in the existing event ledger. Payload scrubbing, disabling, replacement and restarts preserve usage. Each publication counts once even if delivery retries or is later cancelled. An event exactly 86400 seconds old leaves the window. The publication transaction rechecks usage, configuration, minute, identity binding, staged import, context hold and delivery backlog. Only active scheduler-idle identities qualify. The addressed `system.self_wake` / `self.wake` event uses ordinary subscription, outbox and queue admission, preserving holds and lost-ack recovery.
 
-The per-minute threshold equals the following product:
+The service calls self_wake.poll outside the delivery lock. Each identity and wall minute determine one repeatable draw. Missed minutes expire. Disabled agents need no sensors or scheduler requests. Draws above the theoretical ceiling skip both.
 
-- At 23:00–07:00 host local time use 4/60 for local inference or 1/60 for hosted. Otherwise use 0.5/60.
-- Multiply the spare GPU fraction (DRM busy percentage via telemetry.host) by one minus one-minute system load per logical CPU, flooring each factor at zero. A missing GPU reading or unavailable load average uses half capacity for that factor.
-- Divide by `1 + 4 × queued + 2 × running` from scheduler telemetry generation counts. Skip samples without those counts or a usable atomic execution snapshot.
-- Multiply by a quiet-time factor that rises linearly from zero at ten minutes to one at thirty minutes since instance creation or the latest request completion (creation fallback).
+For positive budgets the target interval I is 1440 minutes divided by the budget. Progress p is minutes since the last wake divided by I, capped at 1.2, or 0.75 without recent history. The base chance per minute is min(1, weight × 2^(8 × (p − 0.5)) / I). Weight is 1 by day and overnight 3 for local or 2 for hosted. Multiply by spare GPU and CPU fractions (DRM busy percentage and one-minute load per logical CPU, floored at zero spare, half spare if missing). Divide by 1 + 4 × queued + 2 × running generations. Missing generation counts or execution snapshot skip the sample. Quiet time since creation or latest turn ramps the multiplier from zero at ten minutes to one at thirty. Actual usage depends on available idle time.
 
-Only scheduler-idle, active identities qualify. The publication transaction rechecks opt-in, binding, staged import, context hold and pending delivery backlog. The service publishes one addressed `system.self_wake` / `self.wake` event with an identity-minute operation ID. The ordinary subscription, outbox and queue admission preserve explicit holds, context control, replacement and lost-ack recovery. The prompt encourages quiet investigation and action within existing authority, including substantial multi-hour jobs through preferred local ephemera. Only genuine problems or notable results warrant notifying the user.
+The prompt asks agents to investigate quietly within their remit and report only genuine problems or noteworthy results. Check host local time before dispatch. Prefer local ephemera overnight (23:00–07:00) to use idle GPU capacity and hosted backends during the day. Run multi-hour local jobs only overnight.
 
-Evidence: cointos/self_wake.py, cointos/service.py, tests/cointos/test_self_wake.py and test_list_backends.py::ListBackendsService::test_self_wake_admin_to_scheduler_queue. Synthetic tests exercise admission and prompt content. Actual agent judgment and live wake frequency depend on workload.
+Evidence: cointos/self_wake.py, cointos/service.py, tests/cointos/test_self_wake.py and test_list_backends.py::ListBackendsService::test_self_wake_admin_to_scheduler_queue.

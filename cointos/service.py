@@ -583,6 +583,7 @@ async def identity_create(service, body):
         compaction = event_context.validate_compaction(body['compaction'])
     if 'self_wake' in body and type(body['self_wake']) is not bool:
         raise ValueError('self_wake must be a boolean')
+    self_wake.budget(body)
     if 'local_agent_exempt' in body and type(body['local_agent_exempt']) is not bool:
         raise ValueError('local_agent_exempt must be a boolean')
     if not compaction and backend_location != 'local':
@@ -721,24 +722,29 @@ async def change_backend(service, ident, body):
 
 
 def configure_identity_flag(service, ident, body, field):
-    if not isinstance(body, dict) or set(body) != {field} or type(body[field]) is not bool:
-        raise ValueError(f'configuration requires only a boolean {field}')
+    allowed = {field}
+    if field == 'self_wake':
+        allowed.add('self_wake_per_day')
+    if not isinstance(body, dict) or set(body) - allowed or type(body.get(field)) is not bool:
+        raise ValueError(f'configuration requires a boolean {field} and only supported fields')
+    if field == 'self_wake':
+        self_wake.budget(body)
     value = body[field]
     with dbs.transaction(service['root']) as db:
         identity = dbs.require(db, 'identities', ident)
         if identity.get('state') == 'deleted':
             raise ValueError('deleted identity cannot be configured')
         definition = dict(identity.get('definition') or {})
-        definition[field] = value
+        definition.update(body)
         identity['definition'] = definition
         dbs.put(db, 'identities', ident, identity)
         config_path = event_context.identity_directory(service['root'], identity) / 'agent.json'
         if config_path.is_file():
             config = json.loads(config_path.read_text())
-            config[field] = value
+            config.update(body)
             event_context.atomic(config_path, json.dumps(config, indent=2) + '\n')
         instance = identity.get('instance')
-        if field == 'self_wake' and not value:
+        if field == 'self_wake' and (not value or not self_wake.budget(definition)):
             db.execute("UPDATE deliveries SET status='cancelled',error='self-wake disabled' "
                        "WHERE target=? AND subscription=? AND status='pending' AND request IS NULL",
                        (ident, 'self-wake.' + ident))
@@ -5049,7 +5055,10 @@ async def handle(request):
                 configure_identity_flag(service, parts[1], body, 'self_wake')
             with contextlib.closing(dbs.reader(service['root'])) as db:
                 identity = dbs.require(db, 'identities', parts[1])
-            return web.json_response({'id': parts[1], 'self_wake': identity['definition'].get('self_wake') is True})
+                used, _ = self_wake.usage(db, parts[1], time.time())
+            return web.json_response({'id': parts[1], 'self_wake': identity['definition'].get('self_wake') is True,
+                                      'self_wake_per_day': self_wake.budget(identity['definition']),
+                                      'self_wake_used_24h': used})
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'local-agent':
             if request.method == 'GET':
                 with contextlib.closing(dbs.reader(service['root'])) as db:

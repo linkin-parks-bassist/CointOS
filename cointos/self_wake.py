@@ -11,14 +11,35 @@ from . import context_control, execution, storage as dbs, telemetry
 STREAM = 'system.self_wake'
 PROMPT = ('Quiet self-check. Notify the user only about a real problem or noteworthy result. '
           'Look around for issues and useful opportunities within your remit. Act quietly, '
-          'including launching worthwhile multi-hour work. Prefer local ephemera to use spare GPU '
-          'capacity and save hosted tokens. If nothing merits action, finish silently.')
+          'checking host local time before dispatch. Prefer local ephemera overnight '
+          '(23:00–07:00) to use idle GPU capacity. During the day prefer hosted backends. '
+          'Run multi-hour local jobs only overnight. If nothing merits action, finish silently.')
 
 
-def probability(hour, local, gpu, load, queued, running, idle):
+def budget(definition):
+    value = definition.get('self_wake_per_day', 8)
+    if type(value) is not int or not 0 <= value <= 1440:
+        raise ValueError('self_wake_per_day must be an integer from 0 to 1440')
+    return value
+
+
+def usage(db, ident, now):
+    # Private history retention can scrub payloads but keeps operation IDs.
+    prefix = f'self-wake:{ident}:'
+    return db.execute('SELECT count(*),max(at) FROM events WHERE stream=? AND publisher=? '
+                      'AND at>? AND substr(operation,1,?)=?',
+                      (STREAM, 'system', now - 86400, len(prefix), prefix)).fetchone()
+
+
+def probability(hour, local, gpu, load, queued, running, idle, daily, elapsed):
     """Per-minute chance; idle is seconds since the most recent turn or creation."""
     night = hour >= 23 or hour < 7
-    rate = (4 if local and night else 1 if night else 0.5) / 60
+    # Ramp up around one nominal interval, rather than spending the day's
+    # allowance in the first quiet hours. Keep pressure effective when overdue.
+    interval = 1440 / daily
+    progress = 0.75 if elapsed is None else min(1.2, elapsed / (60 * interval))
+    weight = (3 if local else 2) if night else 1
+    rate = min(1, weight * 2 ** (8 * (progress - .5)) / interval)
     quiet = max(0, min(1, (idle - 600) / 1200))
     spare = max(0, 1 - load) * max(0, 1 - gpu / 100)
     return rate * quiet * spare / (1 + 4 * queued + 2 * running)
@@ -33,6 +54,12 @@ def publish_if_current(db, identity, slot, publish_tx):
     ident, owner = identity['id'], identity['instance']
     current = dbs.get(db, 'identities', ident)
     if not eligible(current) or current['instance'] != owner or current.get('backend') != identity.get('backend'):
+        return
+    daily = budget(current['definition'])
+    now = time.time()
+    used, last = usage(db, ident, now)
+    if (daily != budget(identity['definition']) or used >= daily or int(now // 60) != slot
+            or (last is not None and int(last // 60) >= slot)):
         return
     if (dbs.get(db, 'imports', ident) or {}).get('state') == 'staged':
         return
@@ -52,7 +79,7 @@ def publish_if_current(db, identity, slot, publish_tx):
                 'target': ident, 'delivery_mode': 'queue',
                 'equals': {'payload.identity': ident, 'publisher': 'system'}})
     return publish_tx(db, STREAM, 'self.wake', {'identity': ident, 'text': PROMPT},
-                      'system', f'self-wake:{ident}:{slot}')
+                      'system', f'self-wake:{ident}:{slot}', at=now)
 
 
 async def _sample(service, path):
@@ -74,10 +101,15 @@ async def poll(service, publish_tx, notify):
             if not eligible(identity):
                 continue
             local = identity.get('backend_location') == 'local'
+            daily = budget(identity['definition'])
+            used, last = usage(db, identity['id'], now)
+            if used >= daily:
+                continue
+            elapsed = None if last is None else now - last
             draw = random.Random(f"{identity['id']}:{slot}").random()
             # Reject above the theoretical ceiling before any sensor or HTTP work.
-            if draw < probability(hour, local, 0, 0, 0, 0, 1800):
-                candidates.append((identity, local, draw))
+            if draw < probability(hour, local, 0, 0, 0, 0, 1800, daily, elapsed):
+                candidates.append((identity, local, draw, daily, elapsed))
     if not candidates:
         return
     try:
@@ -90,9 +122,9 @@ async def poll(service, publish_tx, notify):
     queued, running = generation['queued'], generation['running']
     if queued is None or running is None:
         return
-    for identity, local, draw in candidates:
+    for identity, local, draw, daily, elapsed in candidates:
         try:
-            if draw >= probability(hour, local, gpu, load, queued, running, 1800):
+            if draw >= probability(hour, local, gpu, load, queued, running, 1800, daily, elapsed):
                 continue
             observed = await execution.snapshot(service, identity['instance'], _sample)
             if observed['phase'] != 'idle':
@@ -100,7 +132,7 @@ async def poll(service, publish_tx, notify):
             last = observed['instance'].get('created_at', 0)
             for request in observed['requests']:
                 last = max(last, request.get('completed_at') or request.get('created_at') or 0)
-            if draw >= probability(hour, local, gpu, load, queued, running, now - last):
+            if draw >= probability(hour, local, gpu, load, queued, running, now - last, daily, elapsed):
                 continue
             with dbs.transaction(service['root']) as db:
                 event = publish_if_current(db, identity, slot, publish_tx)

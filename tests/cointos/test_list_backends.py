@@ -235,7 +235,11 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         async with self.http.get(self.url + path, headers=self.headers) as response:
             self.assertFalse((await response.json())['self_wake'])
         await self.post(path, {'self_wake': 1}, status=400)
-        self.assertTrue((await self.post(path, {'self_wake': True}))['self_wake'])
+        for invalid in (-1, 1441, True, 1.5, '8'):
+            await self.post(path, {'self_wake': True, 'self_wake_per_day': invalid}, status=400)
+        result = await self.post(path, {'self_wake': True, 'self_wake_per_day': 16})
+        self.assertTrue(result['self_wake'])
+        self.assertEqual(result['self_wake_per_day'], 16)
         self.runtime_telemetry = {'generation': {'queued': 0, 'running': 0}}
         state.pop('_self_wake_sample', None)
         with patch('cointos.self_wake.random.Random') as rng, \
@@ -266,8 +270,11 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
         requests = list(self.requests[identity['instance']].values())
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0]['mode'], 'queue')
-        for phrase in ('self.wake', 'Notify the user only', 'multi-hour', 'Prefer local ephemera'):
+        for phrase in ('self.wake', 'Notify the user only', 'multi-hour local jobs only overnight',
+                       'Prefer local ephemera overnight', 'day prefer hosted backends'):
             self.assertIn(phrase, requests[0]['text'])
+        async with self.http.get(self.url + path, headers=self.headers) as response:
+            self.assertEqual((await response.json())['self_wake_used_24h'], 1)
         self.assertFalse((await self.post(path, {'self_wake': False}))['self_wake'])
 
     async def test_timer_receipt_sync_and_restart_cannot_change_agent_policy(self):
