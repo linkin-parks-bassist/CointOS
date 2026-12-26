@@ -1,11 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-11T04:49:58+00:00"
+revised_at: "2026-12-26T11:55:45+00:00"
 ---
 
 Persistent agents, managed jobs and interactive OpenCode/Codex sessions must expose create_stream, configure_source, remove_source and list_sources through shared scoped handlers. Stable interactive origins own resources without identity rows. Registration and session_info must surface the native workflow and public knowledge. The toolkit must support combinations of sources, messages, agent emissions and semantic evaluators. Creating a stream is separate from starting a producer; sources must stay within actor filesystem, credential and plugin grants. Configuration, cursors and subscriptions survive service replacement and machine startup until explicitly disabled or removed.
 
 Event sources support an open-ended range of observations without changing cointos-scheduler: filesystem creation/edit/deletion, repeating/calendar timers, specific deadlines, machine startup, Telegram bot messages and trusted plugin polls. Agent messages, lifecycle outcomes and emit_event publications use the same stream/subscription contract. Plugins do not own daemon creation or GPU scheduling.
+
+![[how/do/persistent/agents/wake/themselves.md]]
 
 The durable envelope carries id, seq, stream, type, payload, publisher, at and causation. Preserve meaningful source payloads and attribution rather than reducing all observations to generic instructions. Actor-less Telegram updates do not establish user authority. With allowed_chats, missing or unlisted chats become telegram.unbound_chat rather than normal routed chat messages.
 

@@ -27,7 +27,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import backend_access, bundles, chat, context as event_context, event_priority, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
+from . import backend_access, bundles, chat, context as event_context, event_priority, self_wake, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
 
 
 def _clean_title(value):
@@ -208,6 +208,10 @@ def field(value, path):
 
 
 def matches(subscription, event):
+    if event['stream'] == self_wake.STREAM:
+        if (event['publisher'] != 'system' or subscription.get('execution')
+                or subscription.get('target') != field(event, 'payload.identity')):
+            return False
     return (subscription.get('enabled', True) and subscription['stream'] == event['stream']
             and (not subscription.get('type') or subscription['type'] == event['type'])
             and all(field(event, path) == expected for path, expected in subscription.get('equals', {}).items()))
@@ -577,6 +581,8 @@ async def identity_create(service, body):
         body['compaction'] = compaction
     else:
         compaction = event_context.validate_compaction(body['compaction'])
+    if 'self_wake' in body and type(body['self_wake']) is not bool:
+        raise ValueError('self_wake must be a boolean')
     if 'local_agent_exempt' in body and type(body['local_agent_exempt']) is not bool:
         raise ValueError('local_agent_exempt must be a boolean')
     if not compaction and backend_location != 'local':
@@ -714,27 +720,34 @@ async def change_backend(service, ident, body):
 
 
 
-async def configure_local_agent(service, ident, body):
-    """Assign the configurable local-agent accounting property on a persistent agent."""
-    if not isinstance(body, dict) or set(body) != {'local_agent_exempt'}:
-        raise ValueError('local-agent configuration requires only local_agent_exempt')
-    value = body['local_agent_exempt']
-    if type(value) is not bool:
-        raise ValueError('local_agent_exempt must be a boolean')
+def configure_identity_flag(service, ident, body, field):
+    if not isinstance(body, dict) or set(body) != {field} or type(body[field]) is not bool:
+        raise ValueError(f'configuration requires only a boolean {field}')
+    value = body[field]
     with dbs.transaction(service['root']) as db:
         identity = dbs.require(db, 'identities', ident)
         if identity.get('state') == 'deleted':
             raise ValueError('deleted identity cannot be configured')
         definition = dict(identity.get('definition') or {})
-        definition['local_agent_exempt'] = value
+        definition[field] = value
         identity['definition'] = definition
         dbs.put(db, 'identities', ident, identity)
         config_path = event_context.identity_directory(service['root'], identity) / 'agent.json'
         if config_path.is_file():
             config = json.loads(config_path.read_text())
-            config['local_agent_exempt'] = value
+            config[field] = value
             event_context.atomic(config_path, json.dumps(config, indent=2) + '\n')
         instance = identity.get('instance')
+        if field == 'self_wake' and not value:
+            db.execute("UPDATE deliveries SET status='cancelled',error='self-wake disabled' "
+                       "WHERE target=? AND subscription=? AND status='pending' AND request IS NULL",
+                       (ident, 'self-wake.' + ident))
+    return instance
+
+
+async def configure_local_agent(service, ident, body):
+    instance = configure_identity_flag(service, ident, body, 'local_agent_exempt')
+    value = body['local_agent_exempt']
     if instance:
         try:
             await runtime(service, 'instances/' + instance + '/configuration',
@@ -5031,6 +5044,12 @@ async def handle(request):
                 raw = body.get('stations') if 'stations' in body else body.get('station')
                 granted = _grant_spawn_stations(service, db, identity, raw)
             return web.json_response({'id': identity['id'], 'spawn_stations': granted})
+        if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'self-wake' and request.method in ('GET', 'POST'):
+            if request.method == 'POST':
+                configure_identity_flag(service, parts[1], body, 'self_wake')
+            with contextlib.closing(dbs.reader(service['root'])) as db:
+                identity = dbs.require(db, 'identities', parts[1])
+            return web.json_response({'id': parts[1], 'self_wake': identity['definition'].get('self_wake') is True})
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] == 'local-agent':
             if request.method == 'GET':
                 with contextlib.closing(dbs.reader(service['root'])) as db:
@@ -5223,6 +5242,10 @@ def application(root, config, url):
                         owners=errored if service.get('push_enabled') else None,respect_backoff=True)
             except Exception as error:
                 with dbs.transaction(root) as db:dbs.put(db,'service_status','poller',{'error':str(error),'at':time.time()})
+            try:
+                await self_wake.poll(service, publish_tx, _notify_event)
+            except Exception as error:
+                print(f'self-wake sample skipped: {error}', file=sys.stderr)
             if service.get('push_enabled') and not errored:
                 idle_timeout = _delivery_idle_timeout(service, time.monotonic())
             else:

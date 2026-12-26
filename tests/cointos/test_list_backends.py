@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
 from aiohttp import ClientSession, web
 
 from cointos import context as event_context, knowledge, mcp, service, spawning, storage as dbs, backend_access
@@ -152,7 +153,8 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
                     return web.json_response({'error': 'not found'}, status=404)
                 instance = self.instances[path[1]]
                 return web.json_response({
-                    'instance': instance, 'requests': [], 'revision': len(self.runtime_calls), 'phase': 'idle',
+                    'instance': instance, 'requests': list(self.requests.get(path[1], {}).values()),
+                    'revision': len(self.runtime_calls), 'phase': 'idle',
                 })
             if len(path) == 3 and path[2] in ('requests', 'inputs'):
                 if body is None:
@@ -225,6 +227,48 @@ class ListBackendsService(unittest.IsolatedAsyncioTestCase):
 
     def child_headers(self, job):
         return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], job['id'])}
+
+    @pytest.mark.slow
+    async def test_self_wake_admin_to_scheduler_queue(self):
+        state = self.app['service']
+        path = '/identities/open-agent/self-wake'
+        async with self.http.get(self.url + path, headers=self.headers) as response:
+            self.assertFalse((await response.json())['self_wake'])
+        await self.post(path, {'self_wake': 1}, status=400)
+        self.assertTrue((await self.post(path, {'self_wake': True}))['self_wake'])
+        self.runtime_telemetry = {'generation': {'queued': 0, 'running': 0}}
+        state.pop('_self_wake_sample', None)
+        with patch('cointos.self_wake.random.Random') as rng, \
+                patch('cointos.self_wake.os.getloadavg', return_value=(0, 0, 0)), \
+                patch('cointos.self_wake.telemetry.host', return_value={'gpu_busy_percent': 0}):
+            rng.return_value.random.return_value = 0
+            await service.self_wake.poll(state, service.publish_tx, service._notify_event)
+        # Simulate a committed scheduler admission whose response was lost.
+        api = service.runtime
+        async def lose_ack(state, path, body=None):
+            result = await api(state, path, body)
+            if path.endswith('/inputs'):
+                raise TimeoutError('lost response')
+            return result
+
+        with patch.object(service, 'runtime', lose_ack):
+            await service._drain_deliveries(state, False)
+        with dbs.transaction(state['root']) as db:
+            identity = dbs.require(db, 'identities', 'open-agent')
+            self.assertEqual(db.execute("SELECT status FROM deliveries WHERE subscription='self-wake.open-agent'").fetchone()[0], 'pending')
+        await service._drain_deliveries(state, False)
+        self.assertEqual(len([p for _, p, _ in self.runtime_calls if p[-1] == 'inputs']), 1)
+        with dbs.transaction(state['root']) as db:
+            self.assertTrue(identity['definition']['self_wake'])
+            self.assertEqual([tuple(r) for r in db.execute(
+                "SELECT target,status FROM deliveries WHERE subscription='self-wake.open-agent'")],
+                [('open-agent', 'accepted')])
+        requests = list(self.requests[identity['instance']].values())
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]['mode'], 'queue')
+        for phrase in ('self.wake', 'Notify the user only', 'multi-hour', 'Prefer local ephemera'):
+            self.assertIn(phrase, requests[0]['text'])
+        self.assertFalse((await self.post(path, {'self_wake': False}))['self_wake'])
 
     async def test_timer_receipt_sync_and_restart_cannot_change_agent_policy(self):
         state = self.app['service']

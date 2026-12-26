@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-23T22:09:18+00:00"
+revised_at: "2026-12-26T11:55:45+00:00"
 ---
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
+
+When an operator enables [[how/do/persistent/agents/wake/themselves.md]], compare overnight and busy daytime wake counts against measured load and check whether user reports stay limited to noteworthy findings. Keep other identities off by default.
 
 Measure whether [Halogen](how/is/live/local/decode/throughput/measured.md) can sustain 5 Hz without slowing prefill.
 
