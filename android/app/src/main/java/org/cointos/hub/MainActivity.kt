@@ -1,12 +1,11 @@
 package org.cointos.hub
 
-import android.os.Build
+import androidx.activity.SystemBarStyle
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -18,8 +17,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -27,18 +24,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         setContent {
-            val dark = isSystemInDarkTheme()
-            val colors = if (Build.VERSION.SDK_INT >= 31) {
-                if (dark) dynamicDarkColorScheme(LocalContext.current) else dynamicLightColorScheme(LocalContext.current)
-            } else if (dark) darkColorScheme(primary = Color(0xFF79E8D0), onPrimary = Color(0xFF00382F),
-                primaryContainer = Color(0xFF125048), onPrimaryContainer = Color(0xFFAEF5E6),
-                surface = Color(0xFF0E151A), surfaceContainer = Color(0xFF1C252B), surfaceContainerLow = Color(0xFF151E24))
-            else lightColorScheme(primary = Color(0xFF006B60), onPrimary = Color.White,
-                primaryContainer = Color(0xFFB7F4E8), onPrimaryContainer = Color(0xFF023A32),
-                surface = Color(0xFFF5F9FA), surfaceContainer = Color(0xFFE7EFF1), surfaceContainerLow = Color(0xFFEEF4F6))
-            MaterialTheme(colorScheme = colors) {
+            MaterialTheme(colorScheme = Night, typography = HubType) {
                 Surface(Modifier.fillMaxSize()) {
                     val model: HubModel = viewModel()
                     key(model.hub.server.origin) { Screen(model.hub, model::connect) }
@@ -101,7 +90,8 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
                 else if (wide) Placeholder(Glyph.Chat, "Choose an agent or job")
             }
         }
-        if (agent == null && !WindowInsets.isImeVisible) NavigationBar(windowInsets = WindowInsets(0)) {
+        if (agent == null && !WindowInsets.isImeVisible) NavigationBar(windowInsets = WindowInsets(0),
+            containerColor = colors.surfaceContainerLow, tonalElevation = 0.dp) {
             NavigationBarItem(!dashboard, { dashboard = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Agents") })
             NavigationBarItem(dashboard, { dashboard = true }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
         }

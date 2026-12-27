@@ -18,12 +18,42 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 val colors @Composable get() = MaterialTheme.colorScheme
 val type @Composable get() = MaterialTheme.typography
+
+val Night = darkColorScheme(
+    primary = Color(0xFF69E4C7), onPrimary = Color(0xFF062D2A),
+    primaryContainer = Color(0xFF15423F), onPrimaryContainer = Color(0xFFD3FFF4),
+    secondary = Color(0xFF9BC8FF), onSecondary = Color(0xFF102B45),
+    secondaryContainer = Color(0xFF1B393F), onSecondaryContainer = Color(0xFF96F1DD),
+    tertiary = Color(0xFFF7C65A), onTertiary = Color(0xFF382500),
+    surface = Color(0xFF0B1119), onSurface = Color(0xFFEAF1F8),
+    surfaceContainerLowest = Color(0xFF080D14), surfaceContainerLow = Color(0xFF121C28),
+    surfaceContainer = Color(0xFF192635), surfaceContainerHigh = Color(0xFF203040),
+    surfaceContainerHighest = Color(0xFF29394A), onSurfaceVariant = Color(0xFFACBDCE),
+    outline = Color(0xFF72859A), outlineVariant = Color(0xFF2B3C4C),
+    error = Color(0xFFFFA6AC), errorContainer = Color(0xFF49242F), onErrorContainer = Color(0xFFFFDADB)
+)
+
+private fun face(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, tracking: Float = 0f) =
+    TextStyle(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight,
+        letterSpacing = tracking.sp, fontFeatureSettings = "tnum")
+
+val HubType = Typography(
+    headlineMedium = face(32, 38, FontWeight.SemiBold, -.7f),
+    titleLarge = face(24, 30, FontWeight.SemiBold, -.45f),
+    titleMedium = face(16, 21, FontWeight.SemiBold, -.15f),
+    titleSmall = face(14, 20, FontWeight.SemiBold),
+    bodyLarge = face(16, 23), bodyMedium = face(14, 20), bodySmall = face(13, 18),
+    labelLarge = face(14, 20, FontWeight.Medium), labelMedium = face(12, 17, FontWeight.Medium, .15f),
+    labelSmall = face(11, 16, FontWeight.Medium, .25f)
+)
 
 enum class Glyph(val path: String) {
     Server("M3 3H21V10H3Z M3 14H21V21H3Z M7 6.5h1M7 17.5h1"),
@@ -57,7 +87,7 @@ fun Symbol(glyph: Glyph, label: String? = null, tint: Color = LocalContentColor.
     val path = remember(glyph) { PathParser().parsePathString(glyph.path).toPath() }
     Canvas(Modifier.size(size.dp).semantics { if (label != null) contentDescription = label }) {
         scale(this.size.width / 24, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-            drawPath(path, tint, style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, tint, style = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -98,11 +128,10 @@ fun StatusDot(state: String, role: String = "Status") {
 
 @Composable
 fun Tone.ink(): Color {
-    val dark = isSystemInDarkTheme()
     return when (this) {
-        Tone.Working -> if (dark) Color(0xFF97CDFF) else Color(0xFF125B9E)
-        Tone.Ready -> if (dark) Color(0xFF74E1BD) else Color(0xFF006953)
-        Tone.Waiting -> if (dark) Color(0xFFFFCB82) else Color(0xFF854B00)
+        Tone.Working -> colors.secondary
+        Tone.Ready -> colors.primary
+        Tone.Waiting -> colors.tertiary
         Tone.Trouble -> colors.error
         Tone.Quiet -> colors.onSurfaceVariant
     }
@@ -110,11 +139,14 @@ fun Tone.ink(): Color {
 
 @Composable
 fun Avatar(agent: Agent, diameter: Int = 44) {
-    val hue = Math.floorMod(agent.id.hashCode(), 360).toFloat()
-    val dark = isSystemInDarkTheme()
-    val bg = Color.hsl(hue, .48f, if (dark) .23f else .90f)
-    val fg = Color.hsl(hue, .60f, if (dark) .83f else .25f)
-    Box(Modifier.size(diameter.dp).background(bg, if (agent.parent == null) CircleShape else RoundedCornerShape(14.dp)),
+    val fg = if (agent.parent != null) colors.onSurfaceVariant else when (Math.floorMod(agent.id.hashCode(), 4)) {
+        0 -> colors.primary
+        1 -> colors.secondary
+        2 -> Color(0xFFC5B6FD)
+        else -> Color(0xFFFFB79E)
+    }
+    val bg = Brush.linearGradient(listOf(fg.copy(.22f), fg.copy(.06f)))
+    Box(Modifier.size(diameter.dp).background(bg, if (agent.parent == null) CircleShape else RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center) {
         if (agent.parent != null) Symbol(Glyph.Branch, tint = fg, size = 19)
         else Text(agent.title.trim().take(1).uppercase(), color = fg, style = type.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -125,8 +157,9 @@ fun Avatar(agent: Agent, diameter: Int = 44) {
 fun Placeholder(icon: Glyph, title: String, hint: String = "", action: String? = null, onClick: () -> Unit = {}, diagnose: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(64.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Symbol(icon, tint = colors.onPrimaryContainer, size = 30)
+            Box(Modifier.size(80.dp).background(Brush.radialGradient(listOf(colors.primary.copy(.19f),
+                colors.primary.copy(.03f))), CircleShape).border(1.dp, colors.primary.copy(.17f), CircleShape), contentAlignment = Alignment.Center) {
+                Symbol(icon, tint = colors.primary, size = 32)
             }
             Text(title, style = type.titleLarge, textAlign = TextAlign.Center)
             if (hint.isNotBlank()) Text(hint, style = type.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)

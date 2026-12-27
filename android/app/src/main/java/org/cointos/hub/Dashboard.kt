@@ -17,40 +17,40 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
+import kotlinx.coroutines.channels.Channel as Signal
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import kotlin.math.roundToInt
 
-private val mint = Color(0xFF70E7CE)
-private val iris = Color(0xFFC1B1FF)
-private val muted = Color(0xFFBDCED7)
+private fun displayNow() = SystemClock.elapsedRealtimeNanos() / 1e9
 
 @Composable
 fun Dashboard(hub: Hub, state: LazyListState) {
     var attempt by remember { mutableIntStateOf(0) }
-    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(hub.server.host, Modifier.weight(1f), style = type.titleSmall, fontWeight = FontWeight.Bold)
+                Column(Modifier.weight(1f)) {
+                    Text("Dashboard", style = type.titleLarge)
+                    Text(hub.server.host, style = type.bodySmall, color = colors.onSurfaceVariant)
+                }
                 Sync(hub.loading, "Sync dashboard") { hub.loadRoster(); attempt++ }
             }
         }
         item("telemetry") { key(attempt) { Telemetry(hub, state) } }
         hub.rosterError?.let { item { Notice("Agent status unavailable. $it", hub::loadRoster, hub::diagnose) } }
-        hub.summary?.timers?.takeIf { it.isNotEmpty() }?.let { timers ->
+        hub.summary?.timers?.let { timers ->
             item { Schedules(timers, hub.schedulesOpen) { hub.schedulesOpen = !hub.schedulesOpen } }
         }
         hub.summaryError?.let { item { Notice(it, hub::loadRoster, hub::diagnose) } }
@@ -62,14 +62,29 @@ private fun Telemetry(hub: Hub, state: LazyListState) {
     val owner = LocalLifecycleOwner.current
     var attempt by remember { mutableIntStateOf(0) }
     var failure by remember { mutableStateOf<String?>(null) }
-    var chart by remember { mutableStateOf<Pair<Plot, Boolean>?>(null) }
+    val rates = hub.rates
+    val frame = remember { mutableDoubleStateOf(displayNow()) }
     var gauges by remember { mutableStateOf<Gauges?>(null) }
     LaunchedEffect(owner, attempt) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { state.layoutInfo.visibleItemsInfo.any { it.key == "telemetry" } }.collectLatest { visible ->
                 if (!visible) return@collectLatest
                 failure = null
-                while (isActive) {
+                val kick = Signal<Unit>(Signal.CONFLATED)
+                val animation = launch {
+                    for (event in kick) {
+                        do {
+                            val active = withFrameNanos {
+                                val now = displayNow()
+                                val running = rates.draw(now)
+                                frame.doubleValue = now
+                                running
+                            }
+                        } while (active)
+                    }
+                }
+                try {
+                  while (currentCoroutineContext().isActive) {
                     val start = SystemClock.elapsedRealtime()
                     val result = try {
                         hub.request { hub.server.metrics() }
@@ -77,120 +92,134 @@ private fun Telemetry(hub: Hub, state: LazyListState) {
                         throw e
                     } catch (e: Exception) {
                         failure = if (e is HttpFailure && e.status == 404) "" else e.connectionHint()
+                        rates.offline(displayNow())
+                        kick.trySend(Unit)
+                        gauges = null
+                        // Let the last peak scroll away even if the request failed.
+                        kick.close()
+                        animation.join()
                         break
                     }
                     val now = SystemClock.elapsedRealtime()
-                    val sample = result.sample
-                    if (sample != null) {
-                        hub.rates.advance(sample.at, sample)
-                        hub.lastSampleMs = now
-                        hub.lastSampleAt = sample.at
-                    } else if (hub.lastSampleMs != 0L) {
-                        hub.rates.advance(hub.lastSampleAt + (now - hub.lastSampleMs) / 1000)
-                    }
-                    chart = hub.rates.plot() to (sample != null)
+                    rates.ingest(displayNow(), result.sample)
+                    kick.trySend(Unit)
                     gauges = result.gauges
                     delay((1000 - (now - start)).coerceAtLeast(50))
+                  }
+                } finally {
+                    animation.cancel()
+                    rates.ingest(displayNow(), null)
                 }
             }
         }
     }
     if (failure != null) {
         if (!failure.isNullOrEmpty()) Notice("Live metrics unavailable. $failure", { attempt++ }, hub::diagnose)
-        return
+        if (failure.isNullOrEmpty()) return
     }
     // Read each stream in its own restart scope, outside the list and toolbar.
-    ChartSlot { chart }
-    GaugeSlot { gauges }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ChartSlot(rates, frame)
+        GaugeSlot { gauges }
+    }
 }
 
 @Composable
 private fun GaugeSlot(read: () -> Gauges?) { read()?.let { Hardware(it) } }
 
 @Composable
-private fun ChartSlot(read: () -> Pair<Plot, Boolean>?) {
-    val (plot, available) = read() ?: return LinearProgressIndicator(Modifier.fillMaxWidth())
-    val shift = remember { Animatable(0f) }
-    var previous by remember { mutableLongStateOf(plot.end) }
-    LaunchedEffect(plot.end) {
-        val delta = plot.end - previous
-        previous = plot.end
-        shift.snapTo(if (delta in 1..2) delta.toFloat() else 0f)
-        shift.animateTo(0f, tween(980, easing = LinearEasing))
-    }
-    Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF112E35), Color(0xFF161B30))), RoundedCornerShape(26.dp))
-        .padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val latest = plot.runs.lastOrNull()?.lastOrNull()
-        val idle = available && latest != null && latest.decode < .05 && latest.prefill < .05
-        val status = when {
-            !available -> "Waiting for data"
-            idle -> "Idle"
-            else -> null
+private fun ChartSlot(rates: LiveRates, frame: DoubleState) {
+    val mint = colors.primary
+    val gold = colors.tertiary
+    val muted = colors.onSurfaceVariant
+    val grid = colors.outlineVariant
+    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(20.dp))
+        .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row {
+            Meter("Generating", mint, rates, rates.decode, false, frame)
+            Meter("Reading", gold, rates, rates.prefill, true, frame)
         }
-        RateChart("Generating speed", mint, plot, shift, plot.decodePeak, available, 30.0, status) { it.decode }
-        RateChart("Reading speed", iris, plot, shift, plot.prefillPeak, available, 250.0) { it.prefill }
+        Spacer(Modifier.fillMaxWidth().height(140.dp).graphicsLayer().semantics {
+            contentDescription = "Generating and reading speeds over two minutes, independently scaled"
+        }.clipToBounds().drawWithCache {
+            val decode = Trace(mint)
+            val prefill = Trace(gold)
+            val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            onDrawBehind {
+                val now = frame.doubleValue
+                val w = size.width
+                val h = size.height
+                for (i in 1..3) drawLine(grid.copy(.45f), Offset(w*i/4, 0f), Offset(w*i/4, h), 1.dp.toPx())
+                drawLine(grid, Offset(0f, h - .5.dp.toPx()), Offset(w, h - .5.dp.toPx()), 1.dp.toPx())
+                decode.project(rates.decode, now, w, h)
+                prefill.project(rates.prefill, now, w, h)
+                drawPath(decode.fill, decode.brush)
+                drawPath(prefill.fill, prefill.brush)
+                drawPath(decode.line, mint, style = stroke)
+                drawPath(prefill.line, gold, style = stroke)
+            }
+        })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             listOf("−2 min", "−1 min", "Now").forEach { Text(it, color = muted, style = type.labelSmall) }
         }
     }
 }
 
-private fun rate(value: Double?) = when {
-    value == null -> "—"
-    value >= 100 -> "%,.0f".format(value)
-    else -> "%.1f".format(value)
+private class Trace(ink: Color) {
+    val line = Path()
+    val fill = Path()
+    val brush = Brush.verticalGradient(listOf(ink.copy(.24f), ink.copy(.02f)))
+
+    fun project(channel: Channel, now: Double, w: Float, h: Float) {
+        line.reset()
+        fill.reset()
+        val points = channel.history
+        val gain = h * 70.0 / 76 / channel.ceiling
+        var last = 0f
+        for (i in points.indices) {
+            val p = points[i]
+            val x = (w * (p.at - (now - WINDOW)) / WINDOW).toFloat()
+            val y = (h - gain * p.value).toFloat()
+            if (i == 0 || p.start) {
+                if (i > 0) { fill.lineTo(last, h); fill.close() }
+                line.moveTo(x, y)
+                fill.moveTo(x, h)
+            } else line.lineTo(x, y)
+            fill.lineTo(x, y)
+            last = x
+        }
+        if (points.isNotEmpty()) { fill.lineTo(last, h); fill.close() }
+    }
 }
 
 @Composable
-private fun RateChart(label: String, ink: Color, plot: Plot, shift: Animatable<Float, *>, peakValue: Double,
-                      available: Boolean, floor: Double, status: String? = null, value: (Sample) -> Double) {
-    val peak = peakValue.takeIf { plot.runs.isNotEmpty() }
-    val current = if (available) plot.runs.lastOrNull()?.last()?.let(value) else null
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, color = ink, style = type.labelLarge)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(rate(current), color = Color.White, style = type.headlineMedium, fontWeight = FontWeight.SemiBold)
-            Text("tokens/sec", Modifier.weight(1f), color = muted, style = type.labelMedium)
-            if (status != null) Text(status, color = muted, style = type.labelMedium)
+private fun RowScope.Meter(label: String, ink: Color, rates: LiveRates, channel: Channel,
+                           compact: Boolean, frame: DoubleState) {
+    // Keep the unit and legend anchored when the number gains a digit.
+    val text by remember(channel) { derivedStateOf(structuralEqualityPolicy()) {
+        frame.doubleValue
+        if (!rates.known) "—" else rate(channel.value, compact)
+    } }
+    val caption by remember(channel) { derivedStateOf(structuralEqualityPolicy()) {
+        frame.doubleValue
+        when {
+            channel.peak >= LIVE -> "Peak ${rate(channel.peak, true)}"
+            !rates.known -> "Waiting for data"
+            else -> "Idle"
         }
-        Spacer(Modifier.fillMaxWidth().height(76.dp).padding(horizontal = 4.dp, vertical = 5.dp).semantics {
-            contentDescription = "$label over two minutes, peak ${rate(peak)} tokens per second"
-        }.clipToBounds().drawBehind {
-            val w = size.width
-            val h = size.height
-            for (i in 0..4) drawLine(Color.White.copy(.10f), Offset(w*i/4, 0f), Offset(w*i/4, h), 1.dp.toPx())
-            drawLine(Color.White.copy(.24f), Offset(0f, h), Offset(w, h), 1.dp.toPx())
-        }.graphicsLayer {
-            // Only the layer transform changes between samples, never the paths or text.
-            compositingStrategy = CompositingStrategy.Offscreen
-            translationX = size.width * shift.value / 119f
-        }.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val scale = maxOf(floor, peakValue * 1.15)
-            val line = Path()
-            val fill = Path()
-            val dots = ArrayList<Offset>()
-            val brush = Brush.verticalGradient(listOf(ink.copy(.4f), ink.copy(.02f)))
-            val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            fun x(s: Sample) = w * (119 - (plot.end - s.at)) / 119f
-            for (run in plot.runs) {
-                fill.moveTo(x(run.first()), h)
-                for (s in run) {
-                    val y = h * (1 - value(s) / scale).toFloat()
-                    if (s === run.first()) line.moveTo(x(s), y) else line.lineTo(x(s), y)
-                    fill.lineTo(x(s), y)
-                    if (run.size == 1 || s === plot.runs.last().last()) dots.add(Offset(x(s), y))
-                }
-                fill.lineTo(x(run.last()), h)
-                fill.close()
-            }
-            onDrawBehind {
-                drawPath(fill, brush)
-                drawPath(line, ink, style = stroke)
-                dots.forEach { drawCircle(ink, 3.dp.toPx(), it) }
-            }
-        })
+    } }
+    val live by remember(channel) { derivedStateOf(structuralEqualityPolicy()) { frame.doubleValue; channel.value >= LIVE } }
+    Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.size(8.dp).background(ink, CircleShape))
+            Text(label, style = type.labelLarge)
+        }
+        Text(text, style = type.headlineMedium, color = if (live) ink else colors.onSurfaceVariant,
+            maxLines = 1, modifier = Modifier.heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { 38.sp.toDp() }),
+            autoSize = remember { androidx.compose.foundation.text.TextAutoSize.StepBased(
+                minFontSize = 14.sp, maxFontSize = 32.sp, stepSize = 2.sp) })
+        Text("tokens/sec", style = type.labelMedium, color = colors.onSurfaceVariant)
+        Text(caption, style = type.labelMedium, color = colors.onSurfaceVariant)
     }
 }
 
@@ -198,13 +227,15 @@ private fun gb(bytes: Long) = "%.1f GB".format(bytes / 1e9)
 
 @Composable
 private fun Hardware(g: Gauges) {
-    Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val used = g.used ?: g.resident
+    if (g.busy == null && (used == null || g.total == null || g.total <= 0)) return
+    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(20.dp))
+        .padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         g.busy?.let { busy ->
             val temp = g.temperature?.let { " · ${it.roundToInt()} °C" }.orEmpty()
             Gauge("GPU usage", "${busy.roundToInt()}%$temp", busy.toFloat() / 100f,
                 if ((g.temperature ?: 0.0) >= 90) Tone.Waiting.ink() else Tone.Ready.ink())
         }
-        val used = g.used ?: g.resident
         if (used != null && g.total != null && g.total > 0) {
             val free = (g.total - used).coerceIn(0, g.total)
             Gauge("Free RAM", "${gb(free)} of ${gb(g.total)}", free.toFloat() / g.total, Tone.Working.ink())
@@ -213,36 +244,50 @@ private fun Hardware(g: Gauges) {
 }
 
 @Composable
-private fun Gauge(label: String, detail: String, fraction: Float?, ink: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = type.labelLarge)
-        Text(detail, style = type.bodyMedium)
-    }
-    if (fraction != null) Box(Modifier.fillMaxWidth().height(9.dp).background(colors.outlineVariant, CircleShape)) {
-        Spacer(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(ink, CircleShape))
+private fun Gauge(label: String, detail: String, fraction: Float, ink: Color) {
+    Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = type.labelLarge)
+            Text(detail, style = type.titleSmall, color = ink)
+        }
+        val fill = animateFloatAsState(fraction.coerceIn(0f, 1f), tween(550))
+        val track = colors.outlineVariant
+        val gradient = Brush.horizontalGradient(listOf(ink.copy(.56f), ink))
+        Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+            val r = size.height / 2
+            val start = Offset(r, r)
+            val end = Offset(r + (size.width - 2*r) * fill.value, r)
+            drawLine(track, start, Offset(size.width - r, r), r, StrokeCap.Round)
+            drawLine(gradient, start, end, r, StrokeCap.Round)
+            drawCircle(ink, r, end)
+            drawCircle(track, r * .45f, end)
+        }
     }
 }
 
 @Composable
 private fun Schedules(timers: List<Timer>, open: Boolean, toggle: () -> Unit) {
     val visible = timers.take(if (open) 8 else 1)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp).clip(RoundedCornerShape(14.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
         .background(colors.surfaceContainerLow).clickable(enabled = timers.isNotEmpty(), onClick = toggle)
         .semantics { if (timers.isNotEmpty()) stateDescription = if (open) "Expanded" else "Collapsed" }
-        .animateContentSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        .animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Symbol(Glyph.Clock, "Upcoming schedules in device time", size = 18)
+                Symbol(Glyph.Clock, "Upcoming schedules in device time", colors.primary, 18)
+                Text("Schedules", style = type.titleSmall)
                 if (timers.isNotEmpty()) {
                     Text(if (open && timers.size > 8) "8 / ${timers.size}" else "${timers.size}", Modifier.weight(1f), style = type.labelLarge)
-                    if (open) Text(java.time.ZoneId.systemDefault().id, style = type.labelSmall)
                     Box(Modifier.rotate(if (open) 180f else 0f)) { Symbol(Glyph.Down, if (open) "Hide schedules" else "Show schedules", size = 18) }
                 }
             }
+            if (open && timers.isNotEmpty()) Text(java.time.ZoneId.systemDefault().id, style = type.labelSmall, color = colors.onSurfaceVariant)
+            if (timers.isEmpty()) Text("Nothing scheduled", color = colors.onSurfaceVariant, style = type.bodyMedium)
             visible.forEach { timer ->
+                HorizontalDivider(color = colors.outlineVariant)
                 Column {
                     Text(timer.label.ifBlank { timer.id }, style = type.titleMedium, maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
-                    Text(timer.due?.let { "${day(it)} · ${clock(it)}" } ?: "Time pending", style = type.bodyMedium)
+                    Text(timer.due?.let { "${day(it)} · ${clock(it)}" } ?: "Time pending", style = type.bodyMedium, color = colors.primary)
                     if (open && timer.label.isNotBlank() && timer.id != timer.label) Text(timer.id, style = type.bodySmall)
                 }
             }

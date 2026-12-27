@@ -30,7 +30,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
     fun top() { scope.launch { state.scrollToItem(0) } }
     fun closeSearch() { hub.query = ""; searching = false; focus.clearFocus(); top() }
     BackHandler(searching && hub.selected == null) { closeSearch() }
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (searching) {
             val request = remember { FocusRequester() }
@@ -40,6 +40,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             Action(Glyph.Close, "Close search", action = ::closeSearch)
             LaunchedEffect(Unit) { if (hub.query.isEmpty()) request.requestFocus() }
         } else {
+            Text("Agents", Modifier.weight(1f), style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (hub.query.isBlank() && hub.filter == Filter.All && hub.agents.any { it.first.parent != null }) {
                 val expanded = hub.folded.isEmpty()
                 Action(if (expanded) Glyph.DoubleUp else Glyph.DoubleDown,
@@ -48,7 +49,6 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
                     hub.folded = if (expanded) hub.agents.mapNotNull { it.first.parent }.toSet() else emptySet()
                 }
             }
-            Spacer(Modifier.weight(1f))
             Action(Glyph.Server, "Server", action = settings)
             Action(Glyph.Search, "Search agents and jobs") { searching = true }
             Sync(hub.loading, "Sync agents", hub::loadRoster)
@@ -76,12 +76,13 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             FilterChip(selected, { hub.filter = option; top() }, {
                 Text(option.label + if (option == Filter.All || counts[option] == 0) "" else "  ${counts[option]}")
             }, shape = CircleShape, border = null, colors = FilterChipDefaults.filterChipColors(
-                containerColor = colors.surfaceContainer, selectedContainerColor = colors.primary, selectedLabelColor = colors.onPrimary))
+                containerColor = colors.surfaceContainerLow, labelColor = colors.onSurfaceVariant,
+                selectedContainerColor = colors.primaryContainer, selectedLabelColor = colors.primary))
         }
     }
     val home = filter == Filter.All && hub.query.isBlank()
     Box(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = 32.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp)) {
             if (rows.isEmpty()) item {
                 Box(Modifier.fillParentMaxHeight(.6f)) {
                     if (hub.query.isNotBlank()) Placeholder(Glyph.Search, "No matches", action = "Clear search", onClick = ::closeSearch)
@@ -125,20 +126,28 @@ private fun AgentRow(hub: Hub, row: RowData, tree: Boolean, draft: Boolean, open
     val folded = a.id in hub.folded
     val indent = (row.depth.coerceAtMost(4) * 16).dp
     val job = a.parent != null
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (job) 0.dp else 4.dp)) {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(if (hub.selected?.id == a.id) colors.primaryContainer else colors.surface)
+            .background(when {
+                hub.selected?.id == a.id -> colors.primaryContainer
+                job -> colors.surface
+                else -> colors.surfaceContainerLow
+            })
             .clickable(onClickLabel = "Open conversation", onClick = open)
-            .padding(start = 10.dp + indent, end = 4.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = 12.dp + indent, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Avatar(a, if (job) 36 else 46)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box {
+                Avatar(a, if (job) 32 else 44)
+                Box(Modifier.align(Alignment.BottomEnd).background(colors.surface, CircleShape).padding(2.dp)) {
                     StatusDot(actual)
+                }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (a.archived) Symbol(Glyph.Archive, "Archived", size = 16)
                     if (draft && !hub.uncertain(a.id) && hub.sending[a.id] != true)
                         Symbol(Glyph.Draft, "Draft", Tone.Waiting.ink(), 16)
-                    Text(a.title, style = if (job) type.bodyLarge else type.titleMedium,
+                    Text(a.title, style = if (job) type.bodyMedium else type.titleMedium,
                         fontWeight = if (job) FontWeight.Medium else FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (job && (!tree || row.depth == 0 || row.depth > 4)) {

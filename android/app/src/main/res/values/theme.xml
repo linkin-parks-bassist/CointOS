@@ -1,1 +1,6 @@
-<resources><color name="ink">#102730</color><style name="HubTheme" parent="android:style/Theme.Material.Light.NoActionBar"><item name="android:windowBackground">#F5F9FA</item></style></resources>
+<resources>
+    <color name="ink">#0B1119</color>
+    <style name="HubTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ink</item>
+    </style>
+</resources>

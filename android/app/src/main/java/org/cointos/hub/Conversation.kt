@@ -42,7 +42,7 @@ fun Conversation(hub: Hub, agent: Agent) {
     val scope = rememberCoroutineScope()
     if (details) AgentDetails(hub, agent, phase) { details = false }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back") { hub.select(null) }
             Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Conversation details") { details = true }
                 .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -92,14 +92,15 @@ private fun Timeline(hub: Hub, state: LazyListState) {
         if (!away) newestSeen = messages.first().id
     }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
             itemsIndexed(messages, key = { _, message -> "event:${message.id}" }) { i, message ->
                 val previous = messages.getOrNull(i + 1)
                 val newDay = previous == null || local(previous.at).toLocalDate() != local(message.at).toLocalDate()
                 val grouped = !newDay && previous.from == message.from && previous.to == message.to && message.at - previous.at in 0L..300000L
                 Column {
                     if (newDay) Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(day(message.at), Modifier,
+                        Text(day(message.at), Modifier.background(colors.surfaceContainerLow, CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                             style = type.labelMedium, color = colors.onSurfaceVariant)
                     }
                     Bubble(hub, message, grouped)
@@ -129,10 +130,10 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean) {
         SelectionContainer { Text("${m.from} → ${m.to}\n\nEvent ${m.id}\n\n${local(m.at)}" +
             if (accepted) "\n\nAccepted by CointOS. Delivery is unconfirmed." else "", Modifier.verticalScroll(rememberScrollState())) }
     }, confirmButton = { Action(Glyph.Close, "Close") { show = false } })
-    Box(Modifier.fillMaxWidth().padding(top = if (grouped) 3.dp else 10.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+    Box(Modifier.fillMaxWidth().padding(top = if (grouped) 4.dp else 12.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
             .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
-            .clickable(onClickLabel = "Message details") { show = true }.padding(horizontal = 14.dp, vertical = 9.dp)) {
+            .clickable(onClickLabel = "Message details") { show = true }.padding(horizontal = 16.dp, vertical = 12.dp)) {
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -157,7 +158,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) hub.picks[id] = Pick(uri)
     }
-    Row(Modifier.fillMaxWidth().padding(end = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
         Column(Modifier.weight(1f)) {
@@ -173,7 +174,8 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
             TextField(draft, { hub.drafts[id] = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, readOnly = sending, maxLines = 4,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = true,
                     capitalization = KeyboardCapitalization.Sentences), singleLine = false,
-                shape = RoundedCornerShape(26.dp), colors = fieldColors())
+                placeholder = { Text("Message", color = colors.onSurfaceVariant) },
+                shape = RoundedCornerShape(24.dp), colors = fieldColors())
         }
         FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && (draft.isNotBlank() || pick != null)) {
             when {

@@ -8,11 +8,117 @@ data class Sample(val at: Long, val decode: Double, val prefill: Double) {
     }
 }
 
-// Each timestamp owns a slot. Replacing a bucket recomputes only its contiguous tail.
+const val WINDOW = 120.0
+const val LIVE = .05
+private const val STEP = 1.0 / 30
+private const val SMOOTH = 1.2
+
+fun rate(value: Double, compact: Boolean): String {
+    val factor = if (compact && value >= 100) 1 else 10
+    val units = kotlin.math.floor(value * factor + .5).toLong()
+    return if (factor == 1) "$units" else "${units / 10}.${units % 10}"
+}
+
+// Display time is monotonic seconds. The phone projection already gates readings by
+// phase; its integer server timestamp is neither a frame clock nor a lane timestamp.
+class LiveRates {
+    val decode = Channel(30.0)
+    val prefill = Channel(250.0)
+    var known = false
+        private set
+
+    fun ingest(now: Double, sample: Sample?) {
+        decode.input(now, sample?.decode)
+        prefill.input(now, sample?.prefill)
+        known = sample != null
+    }
+
+    // The web stream's offline event stops both phases without erasing the
+    // last known meter. An empty response is different: it marks missing data.
+    fun offline(now: Double) {
+        if (known) {
+            decode.input(now, 0.0)
+            prefill.input(now, 0.0)
+        }
+    }
+
+    fun draw(now: Double): Boolean {
+        val d = decode.draw(now)
+        val p = prefill.draw(now)
+        return d || p
+    }
+}
+
+class Channel(private val floor: Double) {
+    data class Point(val at: Double, val value: Double, val start: Boolean = false)
+    private val points = ArrayDeque<Point>()
+    val history: List<Point> get() = points
+    private var reading: Double? = null
+    private var cursor: Double? = null
+    private var drawn: Double? = null
+    private var lastLive = Double.NEGATIVE_INFINITY
+    var value = 0.0
+        private set
+    var peak = 0.0
+        private set
+    var scale = floor
+        private set
+    val ceiling get() = maxOf(peak, scale)
+
+    fun input(now: Double, next: Double?) {
+        advance(now)
+        if (next != null && reading == null) {
+            if (points.isEmpty()) points.add(Point(now - WINDOW, 0.0, true))
+            else points.add(Point(now, value, true))
+        }
+        reading = next
+    }
+
+    // As in dashboard.py, finish the old interval before accepting a change.
+    // An absent phone sample decays the meter but leaves a hole in the trace.
+    private fun advance(now: Double) {
+        val start = cursor ?: now
+        if (now < start) return
+        cursor = now
+        val left = now - WINDOW
+        if (now > start) {
+            val x = reading ?: 0.0
+            val initial = value
+            fun sample(t: Double) = x + (initial - x) * exp(-(t - start) / SMOOTH)
+            if (reading != null) {
+                var t = maxOf(left, start + STEP)
+                while (t < now - .000001) {
+                    points.add(Point(t, sample(t)))
+                    t += STEP
+                }
+            }
+            value = sample(now)
+            if (value >= LIVE) lastLive = now
+            if (reading != null) points.add(Point(now, value))
+        }
+        while (points.size > 1 && points[1].at <= left) points.removeFirst()
+    }
+
+    fun draw(now: Double): Boolean {
+        advance(now)
+        peak = 0.0
+        for (i in points.indices) {
+            val p = points[i]
+            if (p.at >= now - WINDOW) peak = maxOf(peak, p.value)
+        }
+        val dt = maxOf(0.0, now - (drawn ?: now))
+        drawn = now
+        scale += (maxOf(floor, peak * 1.15) - scale) * (1 - exp(-dt / .7))
+        return (reading ?: 0.0) > 0 || value >= LIVE || now - lastLive <= WINDOW + 1
+    }
+}
+
+// Discrete bucket API for historical series only. Never feed its filtered
+// samples into LiveRates: that would smooth the scheduler input twice.
 class Rates {
     private val raw = arrayOfNulls<Sample>(120)
     private val filtered = arrayOfNulls<Sample>(120)
-    private val decay = exp(-1.0 / 1.2)
+    private val decay = exp(-1.0 / SMOOTH)
     var end = 0L
         private set
     private fun slot(at: Long) = (at % 120).toInt()
