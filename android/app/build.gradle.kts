@@ -6,6 +6,13 @@ plugins {
 android {
     namespace = "org.cointos.hub"
     compileSdk = 36
+    // Public debug key for cross-machine updates. Never use for release builds.
+    signingConfigs.getByName("debug") {
+        storeFile = rootProject.file("debug.keystore")
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+    }
     defaultConfig {
         applicationId = "org.cointos.hub"
         minSdk = 26

@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-27T10:32:01+00:00"
+revised_at: "2026-12-27T11:54:44+00:00"
 ---
 
-[[what/is/the/cointos/desktop/hub/design.md]] defines the Android-first target. The native Kotlin/Compose preview in `android/` uses Android 8+ and the Gradle wrapper. From that directory run `ANDROID_HOME=$HOME/Android/Sdk ./gradlew assembleDebug testDebugUnitTest` with SDK 36 and JDK 25 on halomit. Install `app/build/outputs/apk/debug/app-debug.apk` with `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk` on an authorized USB device. Connect Tailscale as the configured owner.
+[[what/is/the/cointos/desktop/hub/design.md]] defines the Android-first target. The native Kotlin/Compose preview in `android/` uses Android 8+ and the Gradle wrapper. From that directory run `ANDROID_HOME=$HOME/Android/Sdk ./gradlew assembleDebug testDebugUnitTest` with SDK 36 and JDK 25 on halomit. Debug builds use the public `android/debug.keystore` across machines. Never use this key for releases. If the installed app has a different signer, uninstall it once first (this clears app data). Install `app/build/outputs/apk/debug/app-debug.apk` with `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk` on an authorized USB device. Connect Tailscale as the configured owner.
 
 The phone reads the tree and latest 100 messages, sends with stable retry IDs and refreshes replies manually. It keeps drafts in memory. The optional chat/overview projection supplies actual and desired phases plus up to eight upcoming timers in the UI. Older hosts show an unavailable notice and retain chat. The GTK4 prototype runs separately with `/usr/bin/python3 -m cointos.hub` against loopback.
 
