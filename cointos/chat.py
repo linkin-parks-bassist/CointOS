@@ -82,6 +82,22 @@ def page():
                                  "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
 
 
+def hub_app(root, action):
+    folder = Path(root) / 'hub-app'
+    apk = folder / 'app-debug.apk'
+    try:
+        manifest = json.loads((folder / 'version.json').read_text())
+        if apk.stat().st_size != manifest['size']:
+            raise web.HTTPNotFound()
+    except (FileNotFoundError, json.JSONDecodeError, KeyError):
+        raise web.HTTPNotFound()
+    if action == 'version':
+        return web.json_response(manifest, headers=HEADERS)
+    return web.FileResponse(apk, headers={
+        **HEADERS, 'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': 'attachment; filename="app-debug.apk"'})
+
+
 def agents(root):
     with contextlib.closing(dbs.reader(root)) as db:
         rows = db.execute("""SELECT kind, id, json_extract(body,'$.name') AS name,

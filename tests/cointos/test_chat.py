@@ -1,6 +1,10 @@
 """Exercise operator chat with the synthetic scheduler and real HTTP tool routes."""
 import asyncio
+import hashlib
 import json
+from pathlib import Path
+import shutil
+import subprocess
 import unittest
 import tempfile
 from unittest.mock import patch
@@ -25,7 +29,8 @@ class Chat(unittest.IsolatedAsyncioTestCase):
     child_headers = fixtures.NestedEphemera.child_headers
 
     async def test_operator_boundaries(self):
-        for suffix in ('', '/agents', '/overview', '/metrics', '/messages?to=planner', '/stream?to=planner'):
+        for suffix in ('', '/agents', '/overview', '/metrics', '/messages?to=planner', '/stream?to=planner',
+                       '/app/version', '/app/download'):
             async with self.http.get(self.url + '/dashboard/chat' + suffix) as response:
                 self.assertEqual(response.status, 401)
         self.app['service']['config']['dashboard_local_controls'] = True
@@ -40,6 +45,45 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             chat.restrict(SimpleNamespace(remote='192.0.2.1', host='localhost', method='GET'))
         with self.assertRaises(web.HTTPForbidden):
             chat.restrict(SimpleNamespace(remote='127.0.0.1', host='other.invalid', method='GET'))
+
+    def publish(self, data, code=17):
+        root = self.app['service']['root']
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            apk = build / 'android/app/build/outputs/apk/debug/app-debug.apk'
+            apk.parent.mkdir(parents=True)
+            apk.write_bytes(data)
+            script = build / 'scripts/publish-hub-apk.sh'
+            script.parent.mkdir()
+            shutil.copy(Path(__file__).resolve().parents[2] / 'scripts' / script.name, script)
+            subprocess.run([script, root, str(code), f'1.{code}'], check=True, capture_output=True)
+
+    @pytest.mark.slow  # Runs the actual shell publisher twice.
+    async def test_hub_app(self):
+        state = self.app['service']
+        state['config']['dashboard_local_controls'] = True
+        url = self.url + '/dashboard/chat/app/'
+        for path in ('version', 'download'):
+            async with self.http.get(url + path) as response:
+                self.assertEqual(response.status, 404)
+        data = bytes(range(256)) * 16384 + b'end'
+        self.publish(data)
+        async with self.http.get(url + 'version') as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            self.assertEqual(await response.json(), dict(versionCode=17, versionName='1.17', size=len(data),
+                                                         sha256=hashlib.sha256(data).hexdigest()))
+        async with self.http.get(url + 'download?path=../version.json') as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.content_type, 'application/vnd.android.package-archive')
+            self.assertEqual(response.content_length, len(data))
+            self.assertEqual(await response.read(), data)
+        for path in ('version.json', 'app-debug.apk', 'download/..%2Fversion.json', 'version/extra'):
+            async with self.http.get(url + path) as response:
+                self.assertEqual(response.status, 404)
+        self.publish(b'new', 18)
+        async with self.http.get(url + 'version') as response:
+            self.assertEqual((await response.json())['versionCode'], 18)
 
     async def test_chart_projection(self):
         state = self.app['service']
@@ -97,13 +141,21 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             await web.UnixSite(runner, sock).start()
             async with ClientSession('http://localhost', connector=UnixConnector(path=sock)) as client:
                 self.assertEqual((await client.get(path, headers=headers)).status, 403)
+                folder = state['root'] / 'hub-app'
+                folder.mkdir()
+                (folder / 'app-debug.apk').write_bytes(b'apk')
+                (folder / 'version.json').write_text('{"size":3}')
+                updates = ('/app/version', '/app/download')
+                for suffix in updates:
+                    self.assertEqual((await client.get(path + suffix, headers=headers)).status, 403)
                 with patch.object(chat, 'tailscaled_peer', return_value=True):
                     for route in ('/', '/dashboard', '/dashboard/data', '/dashboard/metrics', '/health', '/identities'):
                         self.assertEqual((await client.get(route, headers=headers)).status, 404)
                     for change in ({'Tailscale-User-Login': 'other@example.org'}, {'X-Forwarded-Proto': 'http'},
                                    {'X-Forwarded-Host': 'wrong'}, {'Tailscale-Funnel-Request': '?1'}):
-                        self.assertEqual((await client.get(path, headers=headers | change)).status, 403)
-                    for suffix in ('', '/agents', *('/' + name for name in chat.ASSETS)):
+                        for suffix in ('', *updates):
+                            self.assertEqual((await client.get(path + suffix, headers=headers | change)).status, 403)
+                    for suffix in ('', '/agents', *updates, *('/' + name for name in chat.ASSETS)):
                         self.assertEqual((await client.get(path + suffix, headers=headers)).status, 200)
                     route = path + '/metrics'
                     with patch.object(service.dashboard, 'chat_metrics', return_value={'samples': []}) as metrics:

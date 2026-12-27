@@ -4535,6 +4535,8 @@ async def _chat(request, service, parts, body):
             return chat.page()
         if len(parts) == 3 and parts[2] in chat.ASSETS:
             return chat.asset(parts[2])
+        if parts[2:] in (['app', 'version'], ['app', 'download']):
+            return await asyncio.to_thread(chat.hub_app, service['root'], parts[3])
         if parts[2:] == ['stream']:
             address = named(request.query['to']) if 'to' in request.query else None
             return await chat.stream(request, service, _router(service), address)
