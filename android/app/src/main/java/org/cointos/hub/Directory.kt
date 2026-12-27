@@ -56,10 +56,10 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
     }
     if (hub.rosterTime == null) {
         if (hub.loading) LoadingRows() else Placeholder(Glyph.Alert, "Can’t reach ${hub.server.host}",
-            hub.rosterError.orEmpty(), "Retry", hub::refreshRoster)
+            hub.rosterError.orEmpty(), "Retry", hub::refreshRoster, hub::diagnose)
         return
     }
-    hub.rosterError?.let { Notice("Showing the last snapshot. $it", hub::refreshRoster) }
+    hub.rosterError?.let { Notice("Showing the last snapshot. $it", hub::refreshRoster, hub::diagnose) }
     val drafts by remember { derivedStateOf { hub.drafts.filterValues { it.isNotBlank() }.keys } }
     val counts = remember(hub.agents, drafts) {
         val agents = hub.agents.map { it.first }
@@ -89,7 +89,8 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Symbol(Glyph.Clock, tint = colors.onSurfaceVariant, size = 16)
                     Text(if (hub.loadingSummary) "Checking schedules…" else "Schedules unavailable. ${hub.summaryError.orEmpty()}",
-                        style = type.bodySmall, color = colors.onSurfaceVariant)
+                        Modifier.weight(1f), style = type.bodySmall, color = colors.onSurfaceVariant)
+                    if (!hub.loadingSummary) TextButton(hub::diagnose) { Text("Diagnose") }
                 }
             }
             item("heading") {

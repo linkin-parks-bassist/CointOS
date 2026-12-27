@@ -39,7 +39,7 @@ fun Dashboard(hub: Hub, state: LazyListState) {
             while (isActive) {
                 val start = SystemClock.elapsedRealtime()
                 val result = try {
-                    withContext(Dispatchers.IO) { hub.server.metrics() }
+                    hub.request("metrics") { hub.server.metrics() }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -71,7 +71,7 @@ fun Dashboard(hub: Hub, state: LazyListState) {
             }
         }
         if (failure != null) item {
-            Notice("Live metrics unavailable. ${failure.orEmpty()}") { attempt++ }
+            Notice("Live metrics unavailable. ${failure.orEmpty()}", { attempt++ }, hub::diagnose)
         }
         item {
             val data = frame
@@ -82,7 +82,7 @@ fun Dashboard(hub: Hub, state: LazyListState) {
             }
         }
         if (failure == null && frame != null) item { Hardware(frame?.gauges) }
-        hub.rosterError?.let { item { Notice("Agent status unavailable. $it", hub::refreshRoster) } }
+        hub.rosterError?.let { item { Notice("Agent status unavailable. $it", hub::refreshRoster, hub::diagnose) } }
         item { Fleet(hub) }
     }
 }

@@ -51,12 +51,12 @@ fun Conversation(hub: Hub, agent: Agent) {
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = .6f))
         agent.warning(phase)?.let { Notice(it) }
         val error = hub.threadError
-        if (error != null && hub.threadTime != null) Notice("Messages may be stale. $error", hub::readThread)
+        if (error != null && hub.threadTime != null) Notice("Messages may be stale. $error", hub::readThread, hub::diagnose)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 hub.messages.isNotEmpty() -> Timeline(hub, timeline)
                 hub.reading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread)
+                error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
                 else -> Placeholder(Glyph.Chat, "Start a conversation", "Send a message below. Tap refresh to check for replies.")
             }
         }
@@ -142,7 +142,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
     var receipt by remember { mutableStateOf(false) }
-    hub.sendErrors[id]?.let { Notice(it) }
+    hub.sendErrors[id]?.let { Notice(it, diagnose = hub::diagnose) }
     if (hub.uncertain(id)) Notice(if (retry) "Acceptance unknown. Retry unchanged to avoid duplicates."
         else "Previous acceptance unknown. Sending edited text starts a new message.")
     hub.receipts[id]?.let { event ->

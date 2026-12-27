@@ -9,20 +9,33 @@ import kotlinx.coroutines.*
 
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
-    var hub by mutableStateOf(Hub(Server.parse(prefs.getString("server", null).orEmpty())
-        ?: checkNotNull(Server.parse(DEFAULT_SERVER)), viewModelScope))
+    var hub by mutableStateOf(Hub((Server.parse(prefs.getString("server", null).orEmpty())
+        ?: checkNotNull(Server.parse(DEFAULT_SERVER))).withIp(prefs.getBoolean("byIp", false)), viewModelScope))
         private set
 
     fun connect(server: Server) {
-        if (server.origin == hub.server.origin) return
-        prefs.edit().putString("server", server.origin).apply()
+        prefs.edit().putString("server", server.origin).putBoolean("byIp", server.byIp).apply()
+        if (server.origin == hub.server.origin) {
+            hub.changeRoute(server)
+            return
+        }
         hub.close()
         hub = Hub(server, viewModelScope)
     }
 }
 
 // Requests, drafts and retry IDs belong to one server, even when agent names overlap.
-class Hub(val server: Server, parent: CoroutineScope) {
+class Hub(initial: Server, parent: CoroutineScope) {
+    var server by mutableStateOf(initial)
+        private set
+
+    fun changeRoute(target: Server) {
+        if (target.byIp == server.byIp) return
+        server = target
+        dismissDiagnosis()
+        refreshRoster()
+        if (selected != null) readThread()
+    }
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     fun close() = scope.cancel()
     var agents by mutableStateOf<List<Pair<Agent, Int>>>(emptyList())
@@ -52,6 +65,36 @@ class Hub(val server: Server, parent: CoroutineScope) {
     private var reader: Job? = null
     private var projection: Job? = null
 
+    private val failures = FailureTracker()
+    private var test: Job? = null
+    internal var diagnosis by mutableStateOf<Diagnosis?>(null)
+        private set
+
+    fun dismissDiagnosis() {
+        test?.cancel()
+        diagnosis = null
+    }
+
+    fun diagnose() = testConnection(server, afterFailure = true)
+
+    fun testConnection(target: Server, afterFailure: Boolean = false) {
+        test?.cancel()
+        test = scope.launch {
+            diagnose(Diagnosis(target, afterFailure)) { diagnosis = it }
+        }
+    }
+
+    internal suspend fun <T> request(route: String, block: () -> T): T {
+        try {
+            return withContext(Dispatchers.IO) { block() }.also { failures.success(route) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (failures.failed(route) && diagnosis == null) diagnose()
+            throw e
+        }
+    }
+
     init { refreshRoster() }
 
     fun select(agent: Agent?) {
@@ -69,7 +112,8 @@ class Hub(val server: Server, parent: CoroutineScope) {
         projection?.cancel()
         projection = scope.launch {
             loadingSummary = true
-            val result = withContext(Dispatchers.IO) { runCatching { server.overview() } }
+            val result = runCatching { request("overview") { server.overview() } }
+            ensureActive()
             summary = result.getOrNull()
             summaryError = result.exceptionOrNull()?.connectionHint()
             loadingSummary = false
@@ -78,7 +122,7 @@ class Hub(val server: Server, parent: CoroutineScope) {
             loading = true
             rosterError = null
             try {
-                agents = withContext(Dispatchers.IO) { branches(server.roster()) }
+                agents = request("agents") { branches(server.roster()) }
                 index = agents.associate { it.first.id to it.first }
                 selected?.let { selected = index[it.id] ?: it }
                 rosterTime = System.currentTimeMillis()
@@ -99,7 +143,7 @@ class Hub(val server: Server, parent: CoroutineScope) {
             reading = true
             threadError = null
             try {
-                messages = withContext(Dispatchers.IO) { server.history(target.id) }
+                messages = request("history") { server.history(target.id) }
                 threadTime = System.currentTimeMillis()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -124,7 +168,7 @@ class Hub(val server: Server, parent: CoroutineScope) {
         sendErrors.remove(to)
         scope.launch {
             try {
-                val event = withContext(Dispatchers.IO) { server.publish(body) }
+                val event = request("publish") { server.publish(body) }
                 pending.remove(to)
                 drafts.remove(to)
                 receipts[to] = event

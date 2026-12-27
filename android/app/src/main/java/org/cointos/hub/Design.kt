@@ -85,7 +85,7 @@ fun Avatar(agent: Agent, diameter: Int = 44) {
 }
 
 @Composable
-fun Placeholder(icon: Glyph, title: String, hint: String, action: String? = null, onClick: () -> Unit = {}) {
+fun Placeholder(icon: Glyph, title: String, hint: String, action: String? = null, onClick: () -> Unit = {}, diagnose: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(64.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
@@ -94,18 +94,22 @@ fun Placeholder(icon: Glyph, title: String, hint: String, action: String? = null
             Text(title, style = type.titleLarge, textAlign = TextAlign.Center)
             Text(hint, style = type.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
             if (action != null) FilledTonalButton(onClick) { Text(action) }
+            if (diagnose != null) TextButton(diagnose) { Text("Diagnose") }
         }
     }
 }
 
 @Composable
-fun Notice(text: String, retry: (() -> Unit)? = null) {
+fun Notice(text: String, retry: (() -> Unit)? = null, diagnose: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().background(if (retry != null) colors.errorContainer else colors.surfaceContainer)
         .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Symbol(Glyph.Alert, tint = if (retry != null) colors.onErrorContainer else Tone.Waiting.ink(), size = 18)
         Text(text, Modifier.weight(1f), style = type.bodySmall, color = if (retry != null) colors.onErrorContainer else colors.onSurface)
-        if (retry != null) TextButton(retry) { Text("Retry", color = colors.onErrorContainer) }
+        Column {
+            if (retry != null) TextButton(retry) { Text("Retry", color = colors.onErrorContainer) }
+            if (diagnose != null) TextButton(diagnose) { Text("Diagnose") }
+        }
     }
 }
 

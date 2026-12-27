@@ -6,7 +6,13 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.net.URL
 import java.net.URLEncoder
-import javax.net.ssl.HttpsURLConnection
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import javax.net.ssl.SSLException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,7 +32,27 @@ fun Throwable.connectionHint(): String = when (this) {
     else -> "Check the server URL and Tailscale connection."
 }
 
-class Server private constructor(val origin: String, val host: String) {
+const val HALOMIT_IP = "100.93.247.50"
+
+// Only override address selection. The URL, SNI, Host and certificate identity remain the DNS name.
+internal val halomitDns = object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        require("https://$hostname".equals(DEFAULT_SERVER, ignoreCase = true))
+        return listOf(InetAddress.getByName(HALOMIT_IP))
+    }
+}
+
+private fun client(dns: Dns) = OkHttpClient.Builder().dns(dns)
+    .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+    .followRedirects(false).retryOnConnectionFailure(false).build()
+
+private val normalClient by lazy { client(Dns.SYSTEM) }
+private val ipClient by lazy { client(halomitDns) }
+
+class Server private constructor(val origin: String, val host: String, val byIp: Boolean = false) {
+    val supportsIp get() = origin.equals(DEFAULT_SERVER, ignoreCase = true)
+    fun withIp(enabled: Boolean) = Server(origin, host, enabled && supportsIp)
+
     companion object {
         fun parse(input: String): Server? {
             val uri = runCatching { URI(input.trim()) }.getOrNull() ?: return null
@@ -43,27 +69,12 @@ class Server private constructor(val origin: String, val host: String) {
 }
 
 private fun Server.request(route: String, body: JSONObject? = null): String {
-    val connection = endpoint(route).openConnection() as HttpsURLConnection
-    try {
-        with(connection) {
-            connectTimeout = 8000
-            readTimeout = 15000
-            instanceFollowRedirects = false
-            useCaches = false
-            setRequestProperty("Origin", origin)
-            if (body != null) {
-                requestMethod = "POST"
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                val bytes = body.toString().toByteArray()
-                setFixedLengthStreamingMode(bytes.size)
-                outputStream.use { it.write(bytes) }
-            }
-            if (responseCode != 200) throw HttpFailure(responseCode)
-            return inputStream.bufferedReader().use { it.readText() }
-        }
-    } finally {
-        connection.disconnect()
+    val request = Request.Builder().url(endpoint(route)).header("Origin", origin)
+    if (body != null) request.post(body.toString().toRequestBody("application/json".toMediaType()))
+    val client = if (byIp) ipClient else normalClient
+    client.newCall(request.build()).execute().use { response ->
+        if (response.code != 200) throw HttpFailure(response.code)
+        return response.body!!.string()
     }
 }
 

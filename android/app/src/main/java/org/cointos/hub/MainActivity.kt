@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,9 +50,35 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Screen(hub: Hub, connect: (Server) -> Unit) {
     var settings by rememberSaveable { mutableStateOf(false) }
-    if (settings) ServerDialog(hub.server, { settings = false }) {
+    if (settings) ServerDialog(hub.server, { hub.testConnection(it) }, { settings = false }) {
         settings = false
         connect(it)
+    }
+    hub.diagnosis?.let { result ->
+        AlertDialog(onDismissRequest = hub::dismissDiagnosis, title = { Text("Connection test") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(result.server.origin)
+                Check.entries.forEach { step ->
+                    Text("${result.status(step)} · ${result.label(step)}",
+                        color = if (step == result.step && result.failure != null) colors.error else colors.onSurface)
+                }
+                if (result.dnsFailed && result.step > Check.TCP) {
+                    Text("DNS may be blocked by AdGuard or Android Private DNS. Tailscale can reach $HALOMIT_IP.", style = type.titleSmall)
+                    if (result.offerIp) {
+                        Text("This bypasses DNS but still verifies the certificate for ${result.server.host}.")
+                        if (result.server.origin != hub.server.origin) Text("Changing servers clears drafts and pending retries.")
+                        Button({
+                            hub.dismissDiagnosis()
+                            settings = false
+                            connect(result.server.withIp(true))
+                        }) { Text("Connect anyway by IP") }
+                    }
+                }
+                result.verdict?.let { Text(it, style = type.titleSmall) }
+            }
+        }, confirmButton = { TextButton(hub::dismissDiagnosis) { Text("Close") } }, dismissButton = {
+            if (result.verdict != null) TextButton({ hub.testConnection(result.server, result.afterFailure) }) { Text("Test again") }
+        })
     }
     val agent = hub.selected
     val outline = rememberLazyListState()
@@ -81,11 +109,12 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
 }
 
 @Composable
-private fun ServerDialog(server: Server, dismiss: () -> Unit, save: (Server) -> Unit) {
+private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> Unit, save: (Server) -> Unit) {
     var input by rememberSaveable { mutableStateOf(server.origin) }
-    val parsed = Server.parse(input)
+    var byIp by rememberSaveable { mutableStateOf(server.byIp) }
+    val parsed = Server.parse(input)?.withIp(byIp)
     AlertDialog(onDismissRequest = dismiss, title = { Text("Server") }, text = {
-        Column {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             OutlinedTextField(input, { input = it }, label = { Text("Base URL") },
                 singleLine = true, isError = parsed == null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -95,7 +124,14 @@ private fun ServerDialog(server: Server, dismiss: () -> Unit, save: (Server) -> 
                         "Tailscale Serve requires the certificate hostname. Its IP will fail TLS."
                     else -> "Use the hostname on the HTTPS certificate."
                 }) })
-            TextButton({ input = DEFAULT_SERVER }) { Text("Restore default") }
+            if (parsed?.supportsIp == true && server.byIp) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Connect anyway by IP ($HALOMIT_IP)", Modifier.weight(1f))
+                    Switch(byIp, { byIp = it })
+                }
+            }
+            TextButton({ parsed?.let(test) }, enabled = parsed != null) { Text("Test connection") }
+            TextButton({ input = DEFAULT_SERVER; byIp = false }) { Text("Restore default") }
             if (parsed != null && parsed.origin != server.origin)
                 Text("Changing servers clears drafts and pending retries.", style = type.bodySmall)
         }
