@@ -1,11 +1,30 @@
 package org.cointos.hub
 
+import android.app.Application
+import android.content.Context
 import androidx.compose.runtime.*
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 
-class Hub : ViewModel() {
+class HubModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
+    var hub by mutableStateOf(Hub(Server.parse(prefs.getString("server", null).orEmpty())
+        ?: checkNotNull(Server.parse(DEFAULT_SERVER)), viewModelScope))
+        private set
+
+    fun connect(server: Server) {
+        if (server.origin == hub.server.origin) return
+        prefs.edit().putString("server", server.origin).apply()
+        hub.close()
+        hub = Hub(server, viewModelScope)
+    }
+}
+
+// Requests, drafts and retry IDs belong to one server, even when agent names overlap.
+class Hub(val server: Server, parent: CoroutineScope) {
+    private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
+    fun close() = scope.cancel()
     var agents by mutableStateOf<List<Pair<Agent, Int>>>(emptyList())
     var index by mutableStateOf<Map<String, Agent>>(emptyMap())
     var summary by mutableStateOf<Overview?>(null)
@@ -13,8 +32,10 @@ class Hub : ViewModel() {
     var messages by mutableStateOf<List<Message>>(emptyList())
     var rosterTime by mutableStateOf<Long?>(null)
     var threadTime by mutableStateOf<Long?>(null)
-    var rosterFailed by mutableStateOf(false)
-    var threadFailed by mutableStateOf(false)
+    var rosterError by mutableStateOf<String?>(null)
+    var threadError by mutableStateOf<String?>(null)
+    var summaryError by mutableStateOf<String?>(null)
+    val sendErrors = mutableStateMapOf<String, String>()
     var loading by mutableStateOf(false)
     var loadingSummary by mutableStateOf(false)
     var reading by mutableStateOf(false)
@@ -39,30 +60,32 @@ class Hub : ViewModel() {
         selected = agent
         messages = emptyList()
         threadTime = null
-        threadFailed = false
+        threadError = null
         if (agent != null) readThread() else refreshRoster()
     }
 
     fun refreshRoster() {
         if (loading) return
         projection?.cancel()
-        projection = viewModelScope.launch {
+        projection = scope.launch {
             loadingSummary = true
-            summary = withContext(Dispatchers.IO) { runCatching { overview() }.getOrNull() }
+            val result = withContext(Dispatchers.IO) { runCatching { server.overview() } }
+            summary = result.getOrNull()
+            summaryError = result.exceptionOrNull()?.connectionHint()
             loadingSummary = false
         }
-        viewModelScope.launch {
+        scope.launch {
             loading = true
-            rosterFailed = false
+            rosterError = null
             try {
-                agents = withContext(Dispatchers.IO) { branches(roster()) }
+                agents = withContext(Dispatchers.IO) { branches(server.roster()) }
                 index = agents.associate { it.first.id to it.first }
                 selected?.let { selected = index[it.id] ?: it }
                 rosterTime = System.currentTimeMillis()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                rosterFailed = true
+            } catch (e: Exception) {
+                rosterError = e.connectionHint()
             } finally {
                 loading = false
             }
@@ -72,16 +95,16 @@ class Hub : ViewModel() {
     fun readThread() {
         val target = selected ?: return
         reader?.cancel()
-        reader = viewModelScope.launch {
+        reader = scope.launch {
             reading = true
-            threadFailed = false
+            threadError = null
             try {
-                messages = withContext(Dispatchers.IO) { history(target.id) }
+                messages = withContext(Dispatchers.IO) { server.history(target.id) }
                 threadTime = System.currentTimeMillis()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                threadFailed = true
+            } catch (e: Exception) {
+                threadError = e.connectionHint()
             } finally {
                 if (isActive) reading = false
             }
@@ -98,16 +121,18 @@ class Hub : ViewModel() {
         pending[to] = body
         sending[to] = true
         receipts.remove(to)
-        viewModelScope.launch {
+        sendErrors.remove(to)
+        scope.launch {
             try {
-                val event = withContext(Dispatchers.IO) { publish(body) }
+                val event = withContext(Dispatchers.IO) { server.publish(body) }
                 pending.remove(to)
                 drafts.remove(to)
                 receipts[to] = event
                 if (selected?.id == to) readThread()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                sendErrors[to] = e.connectionHint()
                 // Keep the operation and draft together until an acknowledgement arrives.
             } finally {
                 sending.remove(to)

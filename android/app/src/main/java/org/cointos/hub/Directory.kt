@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ColumnScope.Directory(hub: Hub, state: LazyListState) {
+fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) {
     var searching by rememberSaveable { mutableStateOf(hub.query.isNotEmpty()) }
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -49,16 +49,17 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState) {
                 Text(hub.rosterTime?.let { "Updated ${clock(it)}" } ?: if (hub.loading) "Connecting…" else "Offline",
                     style = type.labelMedium, color = colors.onSurfaceVariant)
             }
+            TextButton(settings) { Text("Server") }
             IconButton({ searching = true }) { Symbol(Glyph.Search, "Search agents and jobs") }
             Refresh(hub.loading, "Refresh agents and schedules", hub::refreshRoster)
         }
     }
     if (hub.rosterTime == null) {
-        if (hub.loading) LoadingRows() else Placeholder(Glyph.Alert, "Can’t reach halomit",
-            "Check that Tailscale is connected with the owner account, then try again.", "Retry", hub::refreshRoster)
+        if (hub.loading) LoadingRows() else Placeholder(Glyph.Alert, "Can’t reach ${hub.server.host}",
+            hub.rosterError.orEmpty(), "Retry", hub::refreshRoster)
         return
     }
-    if (hub.rosterFailed) Notice("Showing the last snapshot. Check Tailscale and account access.", hub::refreshRoster)
+    hub.rosterError?.let { Notice("Showing the last snapshot. $it", hub::refreshRoster) }
     val drafts by remember { derivedStateOf { hub.drafts.filterValues { it.isNotBlank() }.keys } }
     val counts = remember(hub.agents, drafts) {
         val agents = hub.agents.map { it.first }
@@ -87,7 +88,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState) {
                 else Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Symbol(Glyph.Clock, tint = colors.onSurfaceVariant, size = 16)
-                    Text(if (hub.loadingSummary) "Checking schedules…" else "Schedules and execution phases unavailable",
+                    Text(if (hub.loadingSummary) "Checking schedules…" else "Schedules unavailable. ${hub.summaryError.orEmpty()}",
                         style = type.bodySmall, color = colors.onSurfaceVariant)
                 }
             }

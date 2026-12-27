@@ -30,20 +30,20 @@ private val muted = Color(0xFFBDCED7)
 fun Dashboard(hub: Hub, state: LazyListState) {
     val owner = LocalLifecycleOwner.current
     var attempt by remember { mutableIntStateOf(0) }
-    var failed by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
     var frame by remember { mutableStateOf<Metrics?>(null) }
     LaunchedEffect(owner, attempt) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            failed = false
+            failure = null
             frame = null
             while (isActive) {
                 val start = SystemClock.elapsedRealtime()
                 val result = try {
-                    withContext(Dispatchers.IO) { metrics() }
+                    withContext(Dispatchers.IO) { hub.server.metrics() }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    failed = true
+                } catch (e: Exception) {
+                    failure = e.connectionHint()
                     break
                 }
                 frame = result
@@ -65,24 +65,24 @@ fun Dashboard(hub: Hub, state: LazyListState) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Dashboard", style = type.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("halomit · Local inference", style = type.bodyMedium, color = colors.onSurfaceVariant)
+                    Text("${hub.server.host} · Local inference", style = type.bodyMedium, color = colors.onSurfaceVariant)
                 }
                 Refresh(hub.loading, "Refresh dashboard") { hub.refreshRoster(); attempt++ }
             }
         }
-        if (failed) item {
-            Notice("Live metrics unavailable. Check host support and Tailscale.") { attempt++ }
+        if (failure != null) item {
+            Notice("Live metrics unavailable. ${failure.orEmpty()}") { attempt++ }
         }
         item {
             val data = frame
             when {
-                failed -> Unit
+                failure != null -> Unit
                 data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 else -> RatePanel(hub.rates, data.sample != null)
             }
         }
-        if (!failed && frame != null) item { Hardware(frame?.gauges) }
-        if (hub.rosterFailed) item { Notice("Agent status unavailable. Check Tailscale.", hub::refreshRoster) }
+        if (failure == null && frame != null) item { Hardware(frame?.gauges) }
+        hub.rosterError?.let { item { Notice("Agent status unavailable. $it", hub::refreshRoster) } }
         item { Fleet(hub) }
     }
 }

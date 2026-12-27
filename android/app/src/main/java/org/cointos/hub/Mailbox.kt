@@ -1,22 +1,56 @@
 package org.cointos.hub
 
 import java.io.IOException
+import java.net.URI
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.net.URL
 import java.net.URLEncoder
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val ORIGIN = "https://halomit.tail4e6fb2.ts.net"
-private fun request(route: String, body: JSONObject? = null): String {
-    val connection = URL("$ORIGIN/dashboard/chat/$route").openConnection() as HttpsURLConnection
+const val DEFAULT_SERVER = "https://halomit.tail4e6fb2.ts.net"
+const val TLS_HINT = "TLS connection failed. Use the HTTPS hostname on the server certificate, not its Tailscale IP."
+
+class HttpFailure(val status: Int) : IOException("HTTP $status")
+
+fun Throwable.connectionHint(): String = when (this) {
+    is HttpFailure -> if (status == 403)
+        "Access denied (403). Check whether Tailscale is signed in with a different account and verify the server hostname."
+        else "Server returned HTTP $status."
+    is SSLException -> TLS_HINT
+    is UnknownHostException -> "DNS lookup failed. Check the server hostname and Tailscale MagicDNS."
+    is SocketTimeoutException -> "Connection timed out. Check that Tailscale and the server are online."
+    else -> "Check the server URL and Tailscale connection."
+}
+
+class Server private constructor(val origin: String, val host: String) {
+    companion object {
+        fun parse(input: String): Server? {
+            val uri = runCatching { URI(input.trim()) }.getOrNull() ?: return null
+            val host = uri.host ?: return null
+            if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
+                uri.rawPath !in listOf("", "/") || uri.rawQuery != null || uri.rawFragment != null ||
+                uri.port !in -1..65535 || uri.port == 0 || uri.rawAuthority.endsWith(':')) return null
+            val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
+            return Server("https://$host$port", host)
+        }
+    }
+
+    fun endpoint(route: String) = URL("$origin/dashboard/chat/$route")
+}
+
+private fun Server.request(route: String, body: JSONObject? = null): String {
+    val connection = endpoint(route).openConnection() as HttpsURLConnection
     try {
         with(connection) {
             connectTimeout = 8000
             readTimeout = 15000
             instanceFollowRedirects = false
             useCaches = false
-            setRequestProperty("Origin", ORIGIN)
+            setRequestProperty("Origin", origin)
             if (body != null) {
                 requestMethod = "POST"
                 doOutput = true
@@ -25,7 +59,7 @@ private fun request(route: String, body: JSONObject? = null): String {
                 setFixedLengthStreamingMode(bytes.size)
                 outputStream.use { it.write(bytes) }
             }
-            if (responseCode != 200) throw IOException("HTTP $responseCode")
+            if (responseCode != 200) throw HttpFailure(responseCode)
             return inputStream.bufferedReader().use { it.readText() }
         }
     } finally {
@@ -36,12 +70,12 @@ private fun request(route: String, body: JSONObject? = null): String {
 private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 private fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)
 
-fun roster() = JSONArray(request("agents")).rows().map {
+fun Server.roster() = JSONArray(request("agents")).rows().map {
     Agent(it.getString("id"), it.optional("parent"), it.optional("title").orEmpty().ifBlank { it.getString("name") },
         it.optional("state") ?: "unknown", it.getBoolean("archived"))
 }
 
-fun overview(): Overview {
+fun Server.overview(): Overview {
     val data = JSONObject(request("overview"))
     val phases = data.getJSONArray("identities").rows().associate {
         it.getString("id") to Phase(it.optional("actual_phase"), it.optional("desired_phase"))
@@ -53,18 +87,18 @@ fun overview(): Overview {
     return Overview(phases, timers.sortedBy { it.due ?: Long.MAX_VALUE })
 }
 
-fun history(to: String) = JSONArray(request("messages?to=" + URLEncoder.encode(to, "UTF-8"))).rows().map {
+fun Server.history(to: String) = JSONArray(request("messages?to=" + URLEncoder.encode(to, "UTF-8"))).rows().map {
     Message(it.getString("id"), it.getString("publisher"), it.getString("recipient"),
         it.getString("text"), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"))
 }
 
-fun publish(body: Submission): String {
+fun Server.publish(body: Submission): String {
     val result = JSONObject(request("messages", JSONObject().put("id", body.id).put("to", body.to).put("text", body.text)))
     check(result.getBoolean("accepted"))
     return result.getString("id")
 }
 
-fun metrics(): Metrics = parseMetrics(request("metrics"))
+fun Server.metrics(): Metrics = parseMetrics(request("metrics"))
 
 fun parseMetrics(raw: String): Metrics {
     val data = JSONObject(raw)
