@@ -1,0 +1,56 @@
+package org.cointos.hub
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+
+class DirectoryTest {
+    private fun agent(id: String, owner: String? = null, archived: Boolean = false) =
+        Agent(id, owner, "Name $id", "active", archived)
+    private val root = agent("main")
+    private val child = agent("job", "main")
+    private val leaf = agent("nested", "job")
+    private val old = agent("archive", "main", true)
+    private val detached = agent("live", "archive")
+    private val tree = branches(listOf(leaf, old, child, root, detached))
+    private fun rows(filter: Filter = Filter.All, q: String = "", folded: Set<String> = emptySet()) =
+        visibleRows(tree, filter, q, folded, setOf("archive", "job"))
+
+    @Test fun archivedParentDoesNotSwallowActiveChild() {
+        assertEquals(listOf("main" to 0, "live" to 0, "job" to 1, "nested" to 2), rows().map { it.agent.id to it.depth })
+        assertEquals(1, rows().first().children)
+        assertEquals(listOf(root, detached), rows(folded = setOf("main")).map { it.agent })
+        assertEquals(listOf(root, detached, child), rows(folded = setOf("job")).map { it.agent })
+    }
+
+    @Test fun filtersAndSearchReachHiddenDescendants() {
+        assertEquals(listOf(old), rows(Filter.Archived).map { it.agent })
+        assertEquals(listOf(old, child), rows(Filter.Drafts).map { it.agent })
+        assertEquals(listOf(detached, child, leaf), rows(Filter.Jobs).map { it.agent })
+        assertEquals(leaf, rows(q = " NAME Nes ", folded = setOf("main")).single().agent)
+        assertEquals(old, rows(q = "ARCHIVE").single().agent)
+    }
+
+    @Test fun breadcrumbsAreRootFirstAndCycleSafe() {
+        val index = tree.associate { it.first.id to it.first }
+        assertEquals(listOf("main", "job"), leaf.ancestors(index))
+        assertEquals(listOf("job"), leaf.ancestors(emptyMap()))
+        assertEquals(listOf("job"), leaf.ancestors(mapOf("job" to child.copy(parent = leaf.id))))
+    }
+
+    @Test fun actualAndDesiredHoldBothWarnWithoutTreatingIdleAsAHold() {
+        assertNull(root.warning(Phase("idle", "running")))
+        assertNotNull(root.warning(Phase("paused", "running")))
+        assertNotNull(root.warning(Phase("running", "paused")))
+        assertTrue(old.warning(null)!!.contains("successor"))
+        assertEquals(Tone.Trouble, tone("offline"))
+        assertEquals(Tone.Quiet, tone(null))
+    }
+
+    @Test fun dayLabelsCrossYearInDeviceTime() {
+        val today = LocalDate.of(2027, 1, 1)
+        val midnight = today.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        assertEquals("Yesterday", day(midnight - 1, today))
+        assertEquals("Today", day(midnight, today))
+    }
+}

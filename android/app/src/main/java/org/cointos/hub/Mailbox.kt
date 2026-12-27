@@ -44,7 +44,7 @@ fun roster() = JSONArray(request("agents")).rows().map {
 fun overview(): Overview {
     val data = JSONObject(request("overview"))
     val phases = data.getJSONArray("identities").rows().associate {
-        it.getString("id") to "${it.optional("actual_phase") ?: "?"} / ${it.optional("desired_phase") ?: "?"}"
+        it.getString("id") to Phase(it.optional("actual_phase"), it.optional("desired_phase"))
     }
     val timers = data.getJSONArray("schedules").rows().map {
         Timer(it.getString("id"), it.getString("label"),
@@ -62,4 +62,21 @@ fun publish(body: Submission): String {
     val result = JSONObject(request("messages", JSONObject().put("id", body.id).put("to", body.to).put("text", body.text)))
     check(result.getBoolean("accepted"))
     return result.getString("id")
+}
+
+fun metrics(): Metrics = parseMetrics(request("metrics"))
+
+fun parseMetrics(raw: String): Metrics {
+    val data = JSONObject(raw)
+    require(data.getInt("window_seconds") == 120 && data.getInt("bucket_seconds") == 1)
+    val sample = data.getJSONArray("samples").rows().singleOrNull()?.let {
+        Sample(it.getLong("at"), it.getDouble("decode_tps"), it.getDouble("prefill_tps"))
+    }
+    val gauges = data.optJSONObject("gauges")?.let { g ->
+        fun number(key: String) = g.optDouble(key).takeIf { it.isFinite() }
+        fun bytes(key: String) = if (g.isNull(key)) null else g.getLong(key)
+        Gauges(number("gpu_busy_percent"), number("gpu_temp_c"), number("gpu_power_w"), number("gpu_clock_mhz"),
+            bytes("ram_resident_bytes"), bytes("ram_used_bytes"), bytes("ram_total_bytes"), bytes("admission_headroom_bytes"))
+    }
+    return Metrics(sample, gauges)
 }
