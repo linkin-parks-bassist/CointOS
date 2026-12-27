@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-16T00:19:51+00:00"
+revised_at: "2026-12-27T10:23:54+00:00"
 ---
 
 David wants to replace Telegram as his everyday client with a native-feeling phone and desktop app. Telegram stays usable in parallel throughout rollout.
@@ -23,4 +23,4 @@ Use an opaque logical address, stable client operation ID, sender derived from c
 
 1. Extract the common interface. Add paging and durable resume beyond the visible window. Test replacement, expiry, concurrent devices and offline retries. Keep transcript streaming separately permissioned.
 2. Pair a device locally using an expiring single-use QR challenge and explicit host confirmation. Pin the host key and bind a revocable chat-only credential. Restrict ingress to approved Tailscale peers. Require HTTPS and reviewed end-to-end encryption from device to trusted host agent gateway before remote rollout. Use an audited authenticated protocol such as Noise IK with device keys in OS secure storage, fresh session keys and replay protection. The host sees plaintext for agent delivery. Test revocation, key rotation and a hostile relay. Never forward dashboard administration or expose public listeners.
-3. Share responsive UI across desktop and Android. Choose an Android wrapper for keystore and notification integration. Keep message contents out of push notifications and offline caches. Reuse dashboard graphs and system health, with scheduled events grouped by next run, owner and last outcome.
+3. Share conversation contracts and interaction patterns across the native GTK4 [[what/is/the/cointos/desktop/hub/design.md]] and responsive phone UI. Choose an Android wrapper for keystore and notification integration. Keep message contents out of push notifications and offline caches. Reuse dashboard graphs and system health, with scheduled events grouped by next run, owner and last outcome.
