@@ -2989,6 +2989,10 @@ async def poll_source(service, source):
             return None
         try:
             observations, following = await asyncio.to_thread(sources.poll, source, cursor, time.time())
+            from . import sudo_auth
+            if source['id'] == sudo_auth.SOURCE and observations:
+                approvals = service.setdefault('sudo_approvals', sudo_auth.Approvals())
+                observations = await approvals.callbacks(source, observations)
             now = time.time()
             needs_status_write = (
                 not isinstance(prev_status, dict)
@@ -4618,6 +4622,9 @@ async def handle(request):
             raise web.HTTPUnauthorized()
         if dashboard_auth and request.method!='GET' and request.headers.get('Origin')!=request.scheme+'://'+request.host:
             raise web.HTTPForbidden(text='dashboard origin mismatch')
+        if request.path in ('/sudo/request', '/dashboard/authenticate'):
+            from . import sudo_auth
+            return await sudo_auth.handle(service, request, body, admin)
         if parts[:2] == ['dashboard', 'chat']:
             chat.restrict(request)
             return await _chat(request, service, parts, body)
@@ -5538,6 +5545,9 @@ def application(root, config, url):
         dbs.close_watcher(service)
         service['owner_lock'].close()
     async def shutdown(app):
+        if approvals := service.get('sudo_approvals'):
+            for key in list(approvals.pending):
+                approvals.decide(key, False)
         await close_service(service)
     app.on_startup.append(startup)
     app.on_shutdown.append(shutdown)

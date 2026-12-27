@@ -934,6 +934,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       <span id="ro-pill" class="ro" hidden>Read-only</span>
       <span id="global-controls" class="ctl" hidden>
         <a class="btn sm" href="/dashboard/chat">Chat</a>
+        <button id="btn-auth" type="button" class="btn sm">Authenticate</button>
         <button id="btn-msg-open" type="button" class="btn sm">Message</button>
         <button id="btn-spawn-open" type="button" class="btn sm">Spawn job</button>
         <details id="more-menu" class="menu">
@@ -1027,6 +1028,11 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     </section>
   </div>
 </main>
+
+<dialog id="dlg-auth">
+  <div class="dlg-head"><h3>Approve root commands</h3><button type="button" class="btn sm quiet" data-close="dlg-auth">Close</button></div>
+  <div class="dlg-body" id="auth-requests"></div>
+</dialog>
 
 <dialog id="dlg-agent">
   <div class="dlg-head"><h3 id="agent-title" class="t">Agent</h3><button type="button" class="btn sm quiet" data-close="dlg-agent">Close</button></div>
@@ -2108,6 +2114,45 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   document.addEventListener('click', (ev) => { if (moreMenu.open && !moreMenu.contains(ev.target)) moreMenu.open = false; });
   $('btn-msg-open').addEventListener('click', () => openMessageModal());
   $('btn-spawn-open').addEventListener('click', () => openSpawnModal());
+  $('btn-auth').addEventListener('click', async () => {
+    const box = $('auth-requests');
+    box.textContent = 'Checking pending requests…';
+    $('dlg-auth').showModal();
+    try {
+      const res = await fetch('/dashboard/authenticate', {cache:'no-store'});
+      if (!res.ok) throw Error();
+      const requests = await res.json();
+      box.textContent = requests.length ? 'Check the command against Telegram. Enter only the eight-digit code.' :
+        'No pending requests. To set up sudo, run cointos-sudo --enroll once in a trusted terminal on the host (SSH works).';
+      for (const req of requests) {
+        const form = el('form','field');
+        const command = el('pre','',req.command);
+        command.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere';
+        const code = el('input');
+        code.inputMode = 'numeric'; code.pattern = '[0-9]{8}'; code.required = true;
+        code.placeholder = 'Telegram code'; code.autocomplete = 'one-time-code';
+        const approve = el('button','btn primary','Authenticate');
+        const deny = el('button','btn','Deny');
+        const status = el('span');
+        form.append(command,code,deny,approve,status);
+        form.onsubmit = async ev => {
+          ev.preventDefault();
+          if (!ev.submitter) return;
+          approve.disabled = deny.disabled = true;
+          try {
+            const answer = await fetch('/dashboard/authenticate', {method:'POST',
+              headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({id:req.id,code:code.value,approve:ev.submitter===approve})});
+            if (!answer.ok) throw Error();
+            status.textContent = (await answer.json()).result;
+            code.value = '';
+            if (status.textContent === 'Incorrect code') approve.disabled = deny.disabled = false;
+          } catch { status.textContent = 'Could not confirm. Reopen Authenticate to check.'; }
+        };
+        box.append(form);
+      }
+    } catch { box.textContent = 'Could not load pending requests.'; }
+  });
   $('btn-pause-all').addEventListener('click', () => { moreMenu.open = false; sendBulk('pause-all', 'Pause all agents'); });
   $('btn-resume-all').addEventListener('click', () => { moreMenu.open = false; sendBulk('resume-all', 'Resume all agents'); });
   $('btn-discover').addEventListener('click', async () => {

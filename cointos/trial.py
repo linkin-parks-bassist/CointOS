@@ -1,6 +1,5 @@
 """View and control installed agent profiles through public APIs and user services."""
 import argparse
-import getpass
 import json
 import os
 from pathlib import Path
@@ -48,7 +47,7 @@ def _service_units(profile, targets):
 
 
 def _systemctl_user(args_list):
-    """Run systemctl --user, falling back to sudo -A --machine=<user>@.host when bus is unavailable."""
+    """Use the host user manager when the worker cannot connect directly."""
     env = dict(os.environ)
     uid = os.getuid()
     env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{uid}')
@@ -60,13 +59,9 @@ def _systemctl_user(args_list):
         return
     stderr = (res.stderr or '').strip()
     if 'Failed to connect to bus' in stderr or 'No data available' in stderr or 'Transport endpoint' in stderr:
-        askpass = HOME / '.local/bin/sudo-askpass'
-        if askpass.is_file():
-            env['SUDO_ASKPASS'] = str(askpass)
-            user = getpass.getuser()
-            cmd = ['sudo', '-A', 'systemctl', f'--machine={user}@.host', '--user', *args_list]
-            subprocess.run(cmd, env=env, check=True)
-            return
+        subprocess.run(['/usr/bin/systemd-run', '--user', '--pipe', '--wait', '--collect', '--quiet',
+                        '--', '/usr/bin/systemctl', '--user', *args_list], env=env, check=True)
+        return
     raise RuntimeError(stderr or f'systemctl --user {" ".join(args_list)} failed (rc={res.returncode})')
 
 

@@ -1,31 +1,40 @@
-"""The desktop sudo request preserves argv and never consumes password output."""
+"""The host sudo request preserves argv and never consumes password output."""
+from pathlib import Path
 import sys
 
 import pytest
 
 from cointos import sudo
+from cointos import trial
+
+
+def test_confined_service_control_uses_host_user_manager(monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return type('Result', (), {'returncode': 1, 'stderr': 'Failed to connect to bus'})()
+
+    monkeypatch.setattr(trial.subprocess, 'run', run)
+    trial._systemctl_user(['status', 'test.service'])
+    assert calls[1][0] == '/usr/bin/systemd-run'
+    assert calls[1][-4:] == ['/usr/bin/systemctl', '--user', 'status', 'test.service']
 
 
 def test_literal_command_and_host_environment(tmp_path):
-    helper = tmp_path / '.local/bin/sudo-askpass'
-    helper.parent.mkdir(parents=True)
-    helper.write_text('#!/bin/sh\nexit 1\n')
-    helper.chmod(0o700)
+    helper = Path(sudo.__file__).with_name('sudo_host.py').resolve()
     arguments = ['sh', '-c', 'printf "%s" "$1"', 'sh', '$(touch unwanted); space']
-    argv = sudo.command(arguments, home=tmp_path, cwd='/tmp/a b')
+    argv = sudo.command(arguments, cwd='/tmp/a b')
     assert argv == [
         '/usr/bin/systemd-run', '--user', '--pipe', '--wait', '--collect', '--quiet',
         '--service-type=exec', '--working-directory=/tmp/a b',
-        f'--setenv=SUDO_ASKPASS={helper}',
-        '--', '/usr/bin/sudo', '--askpass', '--', *arguments,
+        '--', '/usr/bin/python3', '-I', str(helper), *arguments,
     ]
 
 
-def test_missing_helper_and_empty_command(tmp_path):
+def test_empty_command():
     with pytest.raises(ValueError, match='usage:'):
-        sudo.command([], home=tmp_path)
-    with pytest.raises(ValueError, match='not executable'):
-        sudo.command(['true'], home=tmp_path)
+        sudo.command([])
 
 
 def test_exit_status_and_inherited_io(monkeypatch):
