@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-27T10:23:54+00:00"
+revised_at: "2026-12-27T10:32:18+00:00"
 ---
 
 **For TTS, pronounce CointOS “Coin toss.”**
@@ -17,7 +17,7 @@ CointOS is the persistent agent environment: identities, stations, messaging, ev
 
 `cointos_scheduler/` implements commanded execution, independent OpenCode daemons, retained native sessions and capability-aware local/hosted inference scheduling. `client.py` owns the public HTTP client; `local_client.py` and `private_session.py` integrate independently running native clients; `service.py` owns commands and scheduling, `worker.py` owns native sessions, `context.py` owns context-v1 projection, `control_socket.py` owns native safe steps and namespaced KV snapshots, `native_http.py` transports those over HTTP, `engine.py` and `halogen_control.py` own the independent Halogen service, `inference_control.py` owns scheduler controls and telemetry, and `store.py` owns durable receipts.
 
-The native operator client lives in `cointos/hub.py`. See [[what/is/the/cointos/desktop/hub/design.md]] for navigation and [[what/is/the/desktop/hub/implementation/plan.md]] for launch and scope.
+Android hub: `android/`. GTK4 prototype: `cointos/hub.py`. See [[what/is/the/cointos/desktop/hub/design.md]] and [[what/is/the/desktop/hub/implementation/plan.md]].
 
 `cointos/` implements persistent identities, one-job recursively spawning ephemera, stations, durable messaging and pluggable event streams. `backend_access.py` owns each agent's sole backend grant; [[how/does/the/agent/backend/policy/authority/work.md]] specifies its contract. `service.py` owns identity, subscription, outbox, evaluation and caller-bound tools; `sources.py` owns filesystem, clock, startup, Telegram and module polling; `self_wake.py` supplies the optional activity-weighted persistent self-wake source ([[how/do/persistent/agents/wake/themselves.md]]); `event_resources.py` owns agent-created durable streams and producers; `context.py` owns agent folders and selected event windows; `knowledge.py` loads personal startup guidance and scoped KT tools; `execution.py` reconciles desired control intents against the scheduler's sole execution authority; `parentage.py`, `spawning.py` and `job_lifecycle.py` own child creation and lifecycle streams; `context_control.py` owns context pressure, holds, refresh and continuation; `lifecycle.py` routes exhaustion and death observations; `bundles.py` and `handoff.py` own portable import and ownership transfer; `transports.py` and `telegram.py` own external delivery and provider integration. `interactive_mcp.py` shares session registration and MCP transport between OpenCode and Codex; `how/do/codex/sessions/integrate/with/cointos.md` owns Codex integration; `how/do/agents/create/event/streams.md` covers native sources for managed and interactive agents.
 

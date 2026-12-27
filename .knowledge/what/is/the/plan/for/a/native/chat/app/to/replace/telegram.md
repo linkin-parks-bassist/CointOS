@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-27T10:23:54+00:00"
+revised_at: "2026-12-27T10:32:18+00:00"
 ---
 
 David wants to replace Telegram as his everyday client with a native-feeling phone and desktop app. Telegram stays usable in parallel throughout rollout.
@@ -15,7 +15,7 @@ Use an opaque logical address, stable client operation ID, sender derived from c
 
 ## Chat preview
 
-`/dashboard/chat` requires dashboard authorization over loopback. The optional `chat_preview` Unix socket accepts only tailscaled with the configured HTTPS host and exact login. Both require same-origin writes. The installable app caches only icons. Under that route, `GET agents` returns persistent roots and non-deleted jobs with titles, parent links and stable origins. The UI collapses inactive jobs. `GET messages?to=ID&after=SEQ` combines the latest 100 addressed messages across replacements with bound Telegram updates matched by reply-tracker event ID. Transcripts stay separate. `GET stream[?to=ID]` pushes the roster and selected window via SSE, resetting on reconnect. Heartbeats never query storage. Enter sends, Shift+Enter adds a newline and drafts retain retry IDs in memory.
+`/dashboard/chat` requires dashboard authorization over loopback. The optional `chat_preview` Unix socket accepts only tailscaled with the configured HTTPS host and exact login. Both require same-origin writes. The browser preview caches only icons. Android uses the same HTTPS routes. Under that route, `GET agents` returns persistent roots and non-deleted jobs with titles, parent links and stable origins. The UI collapses inactive jobs. `GET messages?to=ID&after=SEQ` combines the latest 100 addressed messages across replacements with bound Telegram updates matched by reply-tracker event ID. Transcripts stay separate. `GET stream[?to=ID]` pushes the roster and selected window via SSE, resetting on reconnect. Heartbeats never query storage. Enter sends, Shift+Enter adds a newline and drafts retain retry IDs in memory.
 
 `POST /dashboard/chat/messages` accepts `{id,to,text}` and returns the accepted event ID. The service publishes to `agent.messages` as `mailbox:dashboard-chat`. The delivery brief tells agents to answer via `send_message` to that mailbox. Existing grants and sandbox rules still apply. `tests/cointos/test_chat.py` covers authorization, nested routing, replies and replay across replacement.
 
@@ -23,4 +23,4 @@ Use an opaque logical address, stable client operation ID, sender derived from c
 
 1. Extract the common interface. Add paging and durable resume beyond the visible window. Test replacement, expiry, concurrent devices and offline retries. Keep transcript streaming separately permissioned.
 2. Pair a device locally using an expiring single-use QR challenge and explicit host confirmation. Pin the host key and bind a revocable chat-only credential. Restrict ingress to approved Tailscale peers. Require HTTPS and reviewed end-to-end encryption from device to trusted host agent gateway before remote rollout. Use an audited authenticated protocol such as Noise IK with device keys in OS secure storage, fresh session keys and replay protection. The host sees plaintext for agent delivery. Test revocation, key rotation and a hostile relay. Never forward dashboard administration or expose public listeners.
-3. Share conversation contracts and interaction patterns across the native GTK4 [[what/is/the/cointos/desktop/hub/design.md]] and responsive phone UI. Choose an Android wrapper for keystore and notification integration. Keep message contents out of push notifications and offline caches. Reuse dashboard graphs and system health, with scheduled events grouped by next run, owner and last outcome.
+3. Extend the native Kotlin/Compose [[what/is/the/cointos/desktop/hub/design.md]] with Android Keystore, graphs, schedule outcomes and content-free notifications. Keep message contents out of offline caches.

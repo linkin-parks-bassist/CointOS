@@ -1,17 +1,15 @@
 ---
 status: green
-revised_at: "2026-12-27T10:23:28+00:00"
+revised_at: "2026-12-27T10:32:01+00:00"
 ---
 
-[[what/is/the/cointos/desktop/hub/design.md]] defines the target. [[how/does/the/desktop/hub/map/cointos/features.md]] tracks service coverage.
+[[what/is/the/cointos/desktop/hub/design.md]] defines the Android-first target. The native Kotlin/Compose preview in `android/` uses Android 8+ and the Gradle wrapper. From that directory run `ANDROID_HOME=$HOME/Android/Sdk ./gradlew assembleDebug testDebugUnitTest` with SDK 36 and JDK 25 on halomit. Install `app/build/outputs/apk/debug/app-debug.apk` with `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk` on an authorized USB device. Connect Tailscale as the configured owner.
 
-**Phase 1 baseline.** From the repository run `/usr/bin/python3 -m cointos.hub` with system PyGObject and GTK4. The optional client uses the standard library and fixed http://127.0.0.1:4222 dashboard routes. It shows GPU busy, actual/desired identity phases, backends and eight upcoming entries with known times. The indented agent/job list opens a message window with a single-line composer. Enter sends. Refresh updates replies manually. Drafts and uncertain retry IDs live only until exit. The scaffold requires local dashboard controls for chat. It creates no database and needs no daemon change. Run `.venv/bin/python -m pytest -q tests/cointos/test_hub.py` for projection and retry checks.
+The phone reads the tree and latest 100 messages, sends with stable retry IDs and refreshes replies manually. It keeps drafts in memory. The optional chat/overview projection supplies actual and desired phases plus up to eight upcoming timers in the UI. Older hosts show an unavailable notice and retain chat. The GTK4 prototype runs separately with `/usr/bin/python3 -m cointos.hub` against loopback.
 
-## Remaining work in order
+## Remaining work
 
-2. **Live conversation.** Implement [[how/does/the/desktop/hub/chat/work.md]] SSE and multiline editing first. Use a cancellable reader for the selected address and dispatch UI updates on GTK's main context. Exercise delayed replies, lost acknowledgements, removal, replacement, reconnect, held jobs and rapid switching with synthetic traffic. Verify zero idle snapshot polling and no duplicate sends.
-3. **Dashboard parity.** Add the activity graph, inspector, actions and profile login. Coalesce pushed state/activity events with one fresh snapshot in flight and defer hidden updates. Test degraded scheduler data, read-only mode, confirmations, contradictory observations and reconnect across service restart. Compare each panel and command with the web client.
-4. **Knowledge and automation.** Connect authorized KT reads, breadcrumbs and search. Add station, backend, event, delivery and schedule editors through separately authorized service access. Validate a timer → job → chat → receipt journey, denied roots and cross-provider boundaries. Keep scheduler execution authority behind CointOS.
-5. **Release.** Add desktop entry and optional packaging, refine assistive labels and shortcuts, verify keyboard-only operation, high contrast, large text, narrow layouts and low idle CPU. Keep web clients available. Coordinate shared history and remote pairing with the phone plan.
-
-Use existing service storage. Any new SQLite creation path requires David's prior approval covering purpose, writes and retention.
+1. At an authorized deployment, activate the read-only projection and check the installed app on David’s phone. Verify Tailscale access, denied users, nested jobs, schedule times, archived targets, reply routing, rotation and lost acknowledgements. Compare with the local dashboard.
+2. Implement foreground SSE per [[how/does/the/desktop/hub/chat/work.md]] with cancellation, reconnect, removal, unread position and replacement tests. Extend the shared conversation interface for paging, offline retry and multi-device resume.
+3. Add activity and health graphs, schedule ownership and outcomes through narrowly scoped projections. Exercise large fonts, TalkBack and tablet layouts.
+4. Follow [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] for pairing, Keystore, revocation, encryption and content-free Android notifications before wider rollout. Keep administration local and retain Telegram. New SQLite creation paths require David’s prior approval.

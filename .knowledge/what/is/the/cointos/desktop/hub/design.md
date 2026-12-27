@@ -1,21 +1,18 @@
 ---
 status: green
-revised_at: "2026-12-27T10:22:39+00:00"
+revised_at: "2026-12-27T10:32:00+00:00"
 ---
 
-The native GTK4 hub puts a conversation beside the evidence needed to act on it. David can follow a failed timer to its job, ask the job what happened, then inspect the controlling schedule without losing the draft. Use the existing CointOS service for data and actions. Keep the web dashboard, Telegram and phone preview independently usable.
+Native Android is the primary CointOS hub. Build it in Kotlin with Jetpack Compose. David should be able to trace a failed timer to a nested job, ask what happened and return to the schedule without losing his draft. The GTK4 prototype remains optional. Keep Telegram, the browser preview and the local dashboard usable in parallel.
 
-## Navigation by question
+## Phone navigation
 
-At 1280 × 800 use a 264 px resizable outline, a flexible reading pane and an optional 320 px inspector. The header holds Back/Forward, clickable breadcrumbs, search and connection age. Below 1000 px overlay the inspector; below 740 px show one pane with a Back button. Preserve selection, scroll anchor and drafts by profile + stable address.
+Overview shows upcoming schedules in device time and an agent tree with persistent identities, recursive jobs and folded archived work. Separate observed execution from desired state and distinguish a missing schedule feed from an empty one. Aim to show the next run, owner, recurrence and last result for each schedule. Add activity graphs and health with links to the relevant work.
 
-- **Where am I?** opens Overview. Put a two-minute decode graph and resource strip above Working now. Below it show Agents alongside Upcoming, with Activity and Runtime totals in a fold. Selecting work reveals its agent, parent chain and triggering event. Enter opens chat and Ctrl+Enter opens details from a row.
-- **Who is working?** expands identities → jobs → nested jobs, with inactive branches folded. Each address opens Conversation, Activity, Knowledge and Settings. Show the actual execution next to the desired state, then offer Console, Spawn and a control menu. Inspector tabs show station, grants, backend, children and receipts.
-- **What happened?** groups streams, sources and deliveries. **When?** groups timers and scheduled jobs. **How?** leads to stations, models, routing and administration. Selecting a cross-link focuses the same object from any route.
-- **Knowledge** mirrors authorized roots and actual question paths. Start at `where/am/i.md`. Show revision and verification state, inline provenance, and links to spec and plan. Operational branches above are virtual views, never writes into a personal tree. Ctrl+K searches accessible titles and IDs; full-text lookup stays within the chosen root.
+Tap a row to open a conversation. Show the stable address, parent chain, holds and successor warnings. Pin a multiline composer above the IME and preserve drafts by address. Back restores the outline and scroll position. On wide screens allow a list beside the thread. Support system colors, large text, accessible controls and status labels independent of color.
 
-## Visual contract
+## Trust and delivery
 
-Use system light/dark colors, a single selection accent and 8 px spacing steps. Give headings 22 px, body 15 px and metadata 13 px at default scale. Keep tables stable with ellipsis and full accessible labels; let messages wrap to 72 characters. Use tabular figures and monospace IDs. Reserve red for faults, pair color with labels, maintain 4.5:1 text contrast and visible keyboard focus, and respect reduced motion. Show a reconnecting banner over stale data and explain empty or unavailable sections.
+Follow [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] and [[how/does/the/desktop/hub/chat/work.md]]. CointOS owns routing, order, replay and permission checks. Distinguish acceptance from delivery and a reply. Keep message contents out of logs, persistent caches and notifications. The owner-only Tailscale HTTPS preview provides chat and a minimal read-only overview. Dashboard control, consoles, knowledge and administration stay behind their own authority. General remote access needs device pairing and reviewed application encryption.
 
-See [[how/does/the/desktop/hub/map/cointos/features.md]] and [[what/is/the/desktop/hub/implementation/plan.md]].
+See [[how/does/the/desktop/hub/map/cointos/features.md]] for service coverage and [[what/is/the/desktop/hub/implementation/plan.md]] for build and rollout.

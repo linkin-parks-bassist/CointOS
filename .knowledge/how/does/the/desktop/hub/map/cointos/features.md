@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-27T10:22:57+00:00"
+revised_at: "2026-12-27T10:32:18+00:00"
 ---
 
-Target coverage for [[what/is/the/cointos/desktop/hub/design.md]]. Routes below come from `cointos/service.py` (handle and _chat), dashboard.py and chat.py. The live loopback page exposes Working now, Agents, Upcoming, Activity, Runtime totals and action dialogs. Only the first slice in [[what/is/the/desktop/hub/implementation/plan.md]] ships in the scaffold.
+Target coverage for [[what/is/the/cointos/desktop/hub/design.md]]. Routes below come from `cointos/service.py` (handle and _chat), dashboard.py and chat.py. The live loopback page exposes Working now, Agents, Upcoming, Activity, Runtime totals and action dialogs. The Android preview uses /dashboard/chat/{agents,messages,overview}. The read-only overview selects identity id/actual_phase/desired_phase and enabled unfinished schedule id/label/next_due. The following dashboard and administration routes remain separate from phone access. See [[what/is/the/desktop/hub/implementation/plan.md]].
 
 ## Local dashboard session
 

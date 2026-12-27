@@ -24,7 +24,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
     child_headers = fixtures.NestedEphemera.child_headers
 
     async def test_operator_boundaries(self):
-        for suffix in ('', '/agents', '/messages?to=planner', '/stream?to=planner'):
+        for suffix in ('', '/agents', '/overview', '/messages?to=planner', '/stream?to=planner'):
             async with self.http.get(self.url + '/dashboard/chat' + suffix) as response:
                 self.assertEqual(response.status, 401)
         self.app['service']['config']['dashboard_local_controls'] = True
@@ -67,6 +67,17 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((await client.get(path, headers=headers | change)).status, 403)
                     for suffix in ('', '/agents', *('/' + name for name in chat.ASSETS)):
                         self.assertEqual((await client.get(path + suffix, headers=headers)).status, 200)
+                    timer = dict(id='daily', label='Daily', next_due=123)
+                    agent = dict(id='planner', actual_phase='idle', desired_phase='running')
+                    view = dict(can_control=True, identities=[dict(agent, station_grants=['private'])],
+                                schedules=[dict(timer, enabled=True, finished=False, extra='private'),
+                                           dict(timer, enabled=False), dict(timer, enabled=True, finished=True)])
+                    with patch.object(service.dashboard, 'snapshot', return_value=view):
+                        response = await client.get(path + '/overview', headers=headers)
+                        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                        self.assertEqual(await response.json(), {'identities': [agent], 'schedules': [timer]})
+                        denied = await client.get(path + '/overview', headers=headers | {'Tailscale-User-Login': 'other'})
+                        self.assertEqual(denied.status, 403)
                     with self.subTest('preview stream'):
                         route = path + '/stream?to=planner'
                         self.assertEqual((await client.get(route, headers=headers | {

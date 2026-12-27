@@ -4534,6 +4534,16 @@ async def _chat(request, service, parts, body):
             return await chat.stream(request, service, _router(service), address)
         if parts[2:] == ['agents']:
             return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
+        if parts[2:] == ['overview']:
+            # The tailnet preview needs timing and execution labels only. Never
+            # return the dashboard object, control grants or station metadata.
+            view = await dashboard.snapshot(service, runtime)
+            return web.json_response({
+                'identities': [{key: row.get(key) for key in ('id', 'actual_phase', 'desired_phase')}
+                               for row in view['identities']],
+                'schedules': [{key: row.get(key) for key in ('id', 'label', 'next_due')}
+                              for row in view['schedules'] if row['enabled'] and not row['finished']],
+            }, headers=chat.HEADERS)
         if parts[2:] == ['messages']:
             messages = await asyncio.to_thread(chat.history, service['root'], named(request.query['to']),
                                                int(request.query.get('after', 0)))

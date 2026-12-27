@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-27T10:23:48+00:00"
+revised_at: "2026-12-27T10:32:18+00:00"
 ---
 
-Implement live conversation and reconnect handling next in [[what/is/the/desktop/hub/implementation/plan.md]].
+Verify Android on-device per [[what/is/the/desktop/hub/implementation/plan.md]].
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
 
