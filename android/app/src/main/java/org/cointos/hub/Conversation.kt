@@ -34,6 +34,8 @@ fun fieldColors() = TextFieldDefaults.colors(
 
 @Composable
 fun Conversation(hub: Hub, agent: Agent) {
+    var full by remember { mutableStateOf(false) }
+    var syncId by remember { mutableIntStateOf(0) }
     var details by remember { mutableStateOf(false) }
     val resolver = LocalContext.current.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
@@ -58,7 +60,15 @@ fun Conversation(hub: Hub, agent: Agent) {
                 }
                 Hint("Agent details") { Symbol(Glyph.Info, "Agent details", colors.onSurfaceVariant, 18) }
             }
-            Sync(hub.reading, "Sync messages and status") { hub.readThread(); hub.loadRoster() }
+            TextButton({ full = !full }) { Text(if (full) "Chat" else "Transcript") }
+            Sync(hub.reading, "Sync messages and status") {
+                if (full) syncId++ else hub.readThread()
+                hub.loadRoster()
+            }
+        }
+        if (full) {
+            Transcript(hub, agent.id, syncId)
+            return@Column
         }
         hub.sendErrors[agent.id]?.let { Notice(it, diagnose = hub::diagnose) }
         if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Acceptance unknown. Retry unchanged to avoid duplicates."
@@ -77,6 +87,69 @@ fun Conversation(hub: Hub, agent: Agent) {
         Composer(hub, agent.id) {
             hub.send(agent.id, resolver)
             scope.launch { timeline.scrollToItem(0) }
+        }
+    }
+}
+
+@Composable
+private fun Transcript(hub: Hub, address: String, syncId: Int) {
+    var rows by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var before by remember { mutableIntStateOf(0) }
+    var cursor by remember(syncId) { mutableStateOf<Int?>(null) }
+    var execution by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val list = rememberLazyListState()
+    LaunchedEffect(syncId, cursor, attempt) {
+        loading = true
+        error = null
+        try {
+            val page = hub.request {
+                val route = "transcript?to=" + java.net.URLEncoder.encode(address, "UTF-8") +
+                    (cursor?.let { "&before=$it" } ?: "")
+                org.json.JSONObject(hub.server.request(route))
+            }
+            if (cursor != null && page.getString("execution") != execution) {
+                cursor = null
+                return@LaunchedEffect
+            }
+            execution = page.getString("execution")
+            before = page.getInt("before")
+            val data = page.getJSONArray("rows")
+            val batch = buildList {
+                for (i in 0 until data.length()) {
+                    val row = data.getJSONObject(i)
+                    val text = row.getString("text")
+                    add(row.getString("label") to text.take(3000))
+                    text.drop(3000).chunked(3000).forEach { add("" to it) }
+                }
+            }
+            rows = batch + if (cursor == null) emptyList() else rows
+            if (cursor == null) list.scrollToItem(0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.connectionHint()
+        } finally {
+            if (isActive) loading = false
+        }
+    }
+    error?.let { Notice(it, { attempt++ }) }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (!loading && error == null && rows.isEmpty()) Text("No retained turns")
+    LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(16.dp)) {
+        items(rows.asReversed()) { (label, text) ->
+            Column {
+                if (label.isNotEmpty()) Text(label, Modifier.padding(top = 12.dp),
+                    color = if (label == "error") colors.error else colors.primary, style = type.labelLarge)
+                if (text.isNotEmpty()) SelectionContainer {
+                    Text(text, style = type.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                }
+            }
+        }
+        if (before > 0) item {
+            TextButton({ cursor = before }, enabled = !loading) { Text("Load earlier turns") }
         }
     }
 }

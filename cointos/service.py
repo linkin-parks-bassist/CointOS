@@ -4528,6 +4528,8 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
 
 
 async def _chat(request, service, parts, body, *, paired=False):
+    if paired and request.method == 'GET' and parts[2:] == ['transcript']:
+        return await chat.transcript(service, runtime, named(request.query['to']), request.query.get('before'))
     if paired and parts[2:] == ['authenticate']:
         from . import sudo_auth
         approvals = service.setdefault('sudo_approvals', sudo_auth.Approvals())

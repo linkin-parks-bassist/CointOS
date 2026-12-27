@@ -134,6 +134,42 @@ def target(db, address):
 ATTACHMENTS = '/dashboard/chat/attachments/'
 
 
+async def transcript(service, runtime, address, before=None):
+    """Page backwards through one retained execution; never export reasoning text."""
+    from . import transcript_cli
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        agent = target(db, address)
+        if agent.get('driver') == 'external':
+            raise web.HTTPNotFound()
+        execution = agent.get('instance') or agent['id']
+    try:
+        snapshot = await runtime(service, f'instances/{execution}/transcript')
+    except ValueError as error:
+        if str(error).startswith('HTTP 404'):
+            raise web.HTTPNotFound() from None
+        raise web.HTTPServiceUnavailable() from None
+    data = (snapshot.get('data') or snapshot) if isinstance(snapshot, dict) else snapshot
+    messages = transcript_cli._unwrap_messages(data)
+    end = len(messages) if before is None else min(len(messages), max(0, int(before)))
+    start = max(0, end - 30)
+    rows = []
+    for i in range(start, end):
+        message = transcript_cli._normalize_message(messages[i], i)
+        rows.append({'label': message['role'], 'text': message['created'] or ''})
+        for part in message['parts']:
+            kind = part['type']
+            if kind in ('reasoning', 'thinking'):
+                rows.append({'label': 'Thinking', 'text': ''})
+            elif kind == 'tool':
+                rows.append({'label': f"{part['name']} · {part['status']}", 'text': part['title'] or ''})
+                for field in ('input', 'output', 'error'):
+                    if part[field] is not None:
+                        rows.append({'label': field, 'text': transcript_cli._stringify(part[field])})
+            elif kind in ('text', 'file'):
+                rows.append({'label': kind, 'text': part.get('text', part.get('filename'))})
+    return web.json_response({'execution': execution, 'before': start, 'rows': rows}, headers=HEADERS)
+
+
 async def upload(request, root):
     name = request.query.get('name', '')
     if (not name or name in ('.', '..') or len(name.encode()) > 255
