@@ -4590,6 +4590,9 @@ async def handle(request):
     try:
         upload = request.method == 'POST' and request.path.rstrip('/') == '/dashboard/chat/attachments'
         if chat.preview(request, service.get('config', {})):
+            if request.path == '/dashboard/chat/paired':
+                from . import hub_channel
+                return await hub_channel.handle(request, service, _chat)
             body = await request.json() if request.can_read_body and not upload else {}
             return await _chat(request, service, request.path.strip('/').split('/'), body)
         if request.path=='/dashboard/login' and request.method=='GET':

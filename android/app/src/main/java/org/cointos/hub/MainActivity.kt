@@ -40,9 +40,10 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Screen(hub: Hub, connect: (Server) -> Unit) {
-    var settings by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(!hub.server.paired()) }
     if (settings) ServerDialog(hub.server, { hub.testConnection(it) }, { settings = false }) {
         settings = false
+        if (it.origin == hub.server.origin && it.byIp == hub.server.byIp) hub.loadRoster()
         connect(it)
     }
     hub.diagnosis?.let { result ->
@@ -104,6 +105,9 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
     var input by rememberSaveable { mutableStateOf(server.origin) }
     var byIp by rememberSaveable { mutableStateOf(server.byIp) }
     val parsed = Server.parse(input)?.withIp(byIp)
+    var secret by remember(input) { mutableStateOf("") }
+    var failed by remember(input) { mutableStateOf(false) }
+    val paired = remember(input) { parsed?.paired() == true }
     AlertDialog(onDismissRequest = dismiss, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             TextField(input, { input = it }, label = { Text("Server URL") }, colors = fieldColors(),
@@ -121,12 +125,25 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
                     Switch(byIp, { byIp = it }, Modifier.semantics { contentDescription = "Connect by IP ($HALOMIT_IP)" })
                 }
             }
-            TextButton({ parsed?.let(test) }, enabled = parsed != null) { Text("Diagnose") }
+            Text(if (paired) "Paired · enter a new key to replace" else "Pair from a trusted terminal on the host")
+            Text("In the CointOS folder run .venv/bin/python -m cointos.hub_channel pair",
+                style = type.bodySmall)
+            TextField(secret, { secret = it; failed = false }, singleLine = true, isError = failed,
+                label = { Text("Pairing key") }, colors = fieldColors(),
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            if (failed) Text("Couldn’t import the key. Check all 43 characters.", color = colors.error)
+            TextButton({ parsed?.let(test) }, enabled = paired) { Text("Diagnose") }
             TextButton({ input = DEFAULT_SERVER; byIp = false }) { Text("Restore default") }
             if (parsed != null && parsed.origin != server.origin)
                 Text("Changing servers clears drafts and pending retries.", style = type.bodySmall)
         }
     }, confirmButton = {
-        TextButton({ parsed?.let(save) }, enabled = parsed != null) { Text("Save") }
+        TextButton({
+            parsed?.let {
+                if (secret.isNotEmpty() && runCatching { it.enroll(secret) }.isFailure) failed = true
+                else save(it)
+            }
+        }, enabled = parsed != null && (paired || secret.isNotEmpty())) { Text("Save") }
     }, dismissButton = { Action(Glyph.Close, "Cancel", action = dismiss) })
 }

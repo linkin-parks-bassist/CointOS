@@ -7,7 +7,7 @@ name = "cointos"
 version = "2.0.0"
 description = "CointOS persistent agent environment, identities, stations, messaging and event streams, with the standalone CointOS Scheduler for local and hosted inference"
 requires-python = ">=3.11"
-dependencies = ["aiohttp>=3.10,<4"]
+dependencies = ["aiohttp>=3.10,<4", "cryptography>=43"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-xdist>=3"]

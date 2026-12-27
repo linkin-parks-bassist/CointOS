@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-27T12:16:39+00:00"
+revised_at: "2026-12-27T23:35:53+00:00"
 ---
 
 Native Android is the primary CointOS hub. Build it in Kotlin with Jetpack Compose. David should be able to trace a failed timer to a nested job, ask what happened and return to the schedule without losing his draft. The GTK4 prototype remains optional. Keep Telegram, the browser preview and the local dashboard usable in parallel.
@@ -15,6 +15,6 @@ Use Material 3 icons, layout and typography in place of redundant visible instru
 
 ## Trust and delivery
 
-Follow [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] and [[how/does/the/desktop/hub/chat/work.md]]. CointOS owns routing, order, replay and permission checks. Distinguish acceptance from delivery and a reply. Keep message contents out of logs, persistent caches and notifications. The owner-only Tailscale HTTPS preview provides chat and a minimal read-only overview. Dashboard control, consoles, knowledge and administration stay behind their own authority. General remote access needs device pairing and reviewed application encryption.
+Follow [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] and [[how/does/the/desktop/hub/chat/work.md]]. CointOS owns routing, order, replay and permission checks. Distinguish acceptance from delivery and a reply. Keep message contents out of logs, persistent caches and notifications. The owner-only Tailscale HTTPS preview provides chat and a minimal read-only overview. Dashboard control, consoles, knowledge and administration stay behind their own authority. Android adds paired root approvals and transcript views through an encrypted channel. [[how/to/pair/the/android/hub.md]] covers trust and rollout limits.
 
 See [[how/does/the/desktop/hub/map/cointos/features.md]] for service coverage and [[what/is/the/desktop/hub/implementation/plan.md]] for build and rollout.

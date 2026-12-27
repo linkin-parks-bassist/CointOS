@@ -10,7 +10,6 @@ import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import okhttp3.Dns
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import javax.net.ssl.SSLException
@@ -23,6 +22,7 @@ const val TLS_HINT = "TLS connection failed. Use the HTTPS hostname on the serve
 class HttpFailure(val status: Int) : IOException("HTTP $status")
 
 fun Throwable.connectionHint(): String = when (this) {
+    is PairingRequired -> "Pair this server in Settings with the key from the host terminal."
     is HttpFailure -> if (status == 403)
         "Access denied (403). Check whether Tailscale is signed in with a different account and verify the server hostname."
         else if (status == 404) "Unavailable on this server." else "Server returned HTTP $status."
@@ -80,17 +80,12 @@ class Server private constructor(val origin: String, val host: String, val byIp:
 
 internal fun <T> Server.exchange(route: String, body: okhttp3.RequestBody? = null,
                                 read: (okhttp3.ResponseBody) -> T): T {
-    val request = Request.Builder().url(endpoint(route)).header("Origin", origin)
-    if (body != null) request.post(body)
     val client = when {
         byIp -> ipClient
         supportsIp -> automaticClient
         else -> normalClient
     }
-    client.newCall(request.build()).execute().use { response ->
-        if (response.code != 200) throw HttpFailure(response.code)
-        return read(response.body!!)
-    }
+    return pairedExchange(client, route, body, read)
 }
 
 internal fun Server.request(route: String, body: JSONObject? = null) =
