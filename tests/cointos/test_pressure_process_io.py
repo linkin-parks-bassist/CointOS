@@ -210,7 +210,9 @@ class PressureProcessIO(unittest.TestCase):
         policy = (Path(__file__).resolve().parents[2] / 'templates/coordinator.md').read_text()
         for rule in (
             'smallest relevant directory',
-            'Do not run broad recursive content searches',
+            'Do not run broad recursive shell traversals or content searches',
+            'such as find, du, grep -r or rg',
+            'metadata-only traversal of a big tree still floods page cache and kernel slab',
             'Filtering with head does not bound traversal',
             'An incomplete search requires a narrower path',
         ):
