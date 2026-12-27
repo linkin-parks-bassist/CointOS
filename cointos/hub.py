@@ -2,8 +2,10 @@
 from collections import defaultdict
 from datetime import datetime
 import json
-from threading import Thread
-from urllib.parse import urlencode
+from http.client import HTTPConnection, HTTPException
+import socket
+from threading import Event, Lock, Thread
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
@@ -22,6 +24,93 @@ def request(path, body=None):
                   headers={"Origin": ORIGIN, "Content-Type": "application/json"})
     with build_opener(ProxyHandler({}), LocalOnly()).open(req, timeout=8) as response:
         return json.load(response)
+
+
+def frames(response):
+    event, data = "message", []
+    for raw in response:
+        line = raw.decode().rstrip("\r\n")
+        if not line:
+            if data and event in ("message", "removed"):
+                yield event, json.loads("\n".join(data))
+            event, data = "message", []
+        elif line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data.append(line[5:])
+
+
+class ChatStream:
+    """One selected subscription. Only its reader retries; dispatch runs on GTK."""
+    def __init__(self, dispatch, receive):
+        self.dispatch, self.receive = dispatch, receive
+        self.lock = Lock()
+        self.cancel = self.sock = None
+
+    def select(self, address):
+        with self.lock:
+            if self.cancel:
+                self.cancel.set()
+            if self.sock:
+                try:
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self.sock = None
+            self.cancel = Event() if address else None
+        if address:
+            Thread(target=self.read, args=(address, self.cancel), daemon=True).start()
+
+    def read(self, address, cancel):
+        def deliver(kind, update=None):
+            if not cancel.is_set():
+                self.receive(kind, update)
+
+        delay = 1
+        while not cancel.is_set():
+            conn = HTTPConnection(urlsplit(ORIGIN).netloc, timeout=8)
+            try:
+                conn.connect()
+                with self.lock:
+                    if cancel.is_set():
+                        return
+                    self.sock = conn.sock
+                    self.sock.settimeout(40)  # dashboard heartbeats every 15 seconds
+                conn.request("GET", "/dashboard/chat/stream?" + urlencode({"to": address}),
+                             headers={"Accept": "text/event-stream", "Origin": ORIGIN})
+                with conn.getresponse() as response:
+                    if response.status == 404:
+                        self.dispatch(deliver, "removed")
+                        return
+                    if 400 <= response.status < 500 and response.status not in (408, 429):
+                        self.dispatch(deliver, "unavailable")
+                        return
+                    if response.status != 200 or response.headers.get_content_type() != "text/event-stream":
+                        raise ValueError("Expected chat stream")
+                    for kind, update in frames(response):
+                        if cancel.is_set():
+                            return
+                        self.dispatch(deliver, kind, update)
+                        if kind == "removed":
+                            return
+                        delay = 1
+            except (HTTPException, OSError, ValueError):
+                pass
+            finally:
+                with self.lock:
+                    if self.cancel is cancel:
+                        self.sock = None
+                conn.close()
+            self.dispatch(deliver, "reconnecting")
+            if cancel.wait(delay):
+                return
+            delay = min(delay * 2, 16)
+
+
+def merge(messages, update):
+    rows = {} if update["reset"] else {m["id"]: m for m in messages}
+    rows.update((m["id"], m) for m in update["messages"])
+    return sorted(rows.values(), key=lambda m: m["seq"])[-100:]
 
 
 def branches(agents):
@@ -70,10 +159,11 @@ def submission(target, text, previous):
     return {"to": target, "text": text, "id": uuid4().hex}
 
 
-def main():
+def window_type():
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import GLib, Gtk, Pango
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk, Pango
 
     class Hub(Gtk.ApplicationWindow):
         def __init__(self, app):
@@ -82,9 +172,11 @@ def main():
             self.drafts = {}
             self.pending = {}
             self.agents = {}
+            self.stream = ChatStream(GLib.idle_add, self.receive)
+            self.connect("close-request", self.close_stream)
             self.busy = False
             header = Gtk.HeaderBar()
-            refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh snapshot and messages")
+            refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh snapshot and reconnect")
             refresh.connect("clicked", lambda *_: self.refresh())
             header.pack_end(refresh)
             self.set_titlebar(header)
@@ -101,13 +193,38 @@ def main():
                                      wrap_mode=Pango.WrapMode.WORD_CHAR)
             self.scroll = Gtk.ScrolledWindow(child=self.content, vexpand=True)
             page.append(self.scroll)
+            self.follow = False
+            adj = self.scroll.get_vadjustment()
+            adj.connect("changed", lambda *_: self.scroll_to_end() if self.follow else None)
+            adj.connect("value-changed", self.scrolled)
+            self.more = Gtk.Button(visible=False)
+            self.more.connect("clicked", self.scroll_to_end)
+            page.append(self.more)
+            self.live = Gtk.Label(xalign=0, wrap=True)
+            page.append(self.live)
             self.status = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"])
             page.append(self.status)
-            self.entry = Gtk.Entry(placeholder_text="Message this address · Enter to send")
-            self.entry.connect("activate", self.send)
-            self.entry.set_visible(False)
-            page.append(self.entry)
+            self.entry = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
+            self.buffer = self.entry.get_buffer()
+            keys = Gtk.EventControllerKey()
+            keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            keys.connect("key-pressed", self.key_pressed)
+            self.entry.add_controller(keys)
+            self.composer = Gtk.ScrolledWindow(child=self.entry, min_content_height=72,
+                                               max_content_height=160, propagate_natural_height=True,
+                                               visible=False)
+            page.append(self.composer)
             self.refresh()
+
+        def close_stream(self, *_):
+            self.stream.select(None)
+            self.target = None
+
+        def key_pressed(self, controller, key, code, state):
+            if key not in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) or state & Gdk.ModifierType.SHIFT_MASK:
+                return False
+            self.send()
+            return True
 
         def run_request(self, work, done, failure):
             if self.busy:
@@ -144,17 +261,20 @@ def main():
 
             def render(result):
                 self.summary, roster = result
-                while child := self.nav.get_first_child():
-                    self.nav.remove(child)
-                self.link("Where am I?  ·  Overview", None, 0)
-                self.agents = {a["id"]: a for a in roster or []}
-                for agent, depth in branches(roster or []):
-                    self.link(agent["title"] or agent["name"], agent["id"], depth + 1)
+                self.roster(roster or [])
                 self.select(self.target if self.target in self.agents else None)
                 if roster is None:
                     self.status.set_text("Overview only · chat unavailable. Check local dashboard access.")
 
             self.run_request(load, render, "Refresh failed · any previous snapshot is stale")
+
+        def roster(self, agents):
+            while child := self.nav.get_first_child():
+                self.nav.remove(child)
+            self.link("Where am I?  ·  Overview", None, 0)
+            self.agents = {a["id"]: a for a in agents}
+            for agent, depth in branches(agents):
+                self.link(agent["title"] or agent["name"], agent["id"], depth + 1)
 
         def link(self, title, target, depth):
             label = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END,
@@ -163,43 +283,89 @@ def main():
             button.connect("clicked", lambda *_: self.select(target))
             self.nav.append(button)
 
-        def select(self, target, receipt=""):
+        def text(self):
+            return self.buffer.get_text(*self.buffer.get_bounds(), True)
+
+        def select(self, target):
             if self.target:
-                self.drafts[self.target] = self.entry.get_text()
+                self.drafts[self.target] = self.text()
             self.target = target
-            self.entry.set_visible(bool(target))
-            self.entry.set_text(self.drafts.get(target, ""))
+            self.stream.select(target)
+            self.composer.set_visible(bool(target))
+            self.buffer.set_text(self.drafts.get(target, ""))
+            self.messages = []
+            self.unread = 0
+            self.more.hide()
+            self.live.set_text("")
             self.content.set_text("")
+            self.follow = bool(target)
+            self.scroll.get_vadjustment().set_value(0)
             if target is None:
                 self.heading.set_text("Where am I?")
                 self.content.set_text(self.summary)
                 self.status.set_text("Snapshot · refresh for changes. Select an agent or job to chat.")
                 return
-            self.heading.set_text(f"{target}  ·  {self.agents[target]['state']}")
+            self.show_agent()
+            self.live.set_text("Connecting…")
+            self.status.set_text("Enter sends · Shift+Enter adds a line.")
+            self.entry.grab_focus()
 
-            def render(text):
-                self.content.set_text(text)
-                self.status.set_text(receipt + "Latest 100 · refresh for replies.")
-                self.entry.grab_focus()
-                GLib.idle_add(self.scroll_to_end)
+        def show_agent(self):
+            agent = self.agents[self.target]
+            title = agent.get("title") or agent["name"]
+            warning = " · Archived: sending may create a successor." if agent.get("archived") else ""
+            self.heading.set_text(f"{title} · {self.target} · {agent['state']}{warning}")
 
-            self.run_request(lambda: conversation(request("chat/messages?" + urlencode({"to": target}))),
-                             render, receipt + "History unavailable")
+        def receive(self, kind, update):
+            if kind in ("removed", "unavailable"):
+                if kind == "removed":
+                    self.agents.pop(self.target, None)
+                    self.roster(list(self.agents.values()))
+                self.select(None)
+                self.live.set_text("Address removed." if kind == "removed" else "Chat unavailable · check access.")
+                return
+            if kind == "reconnecting":
+                self.live.set_text("Reconnecting… · messages may be stale.")
+                return
+            if "agents" in update:
+                self.roster(update["agents"])
+                self.show_agent()
+            messages = merge(self.messages, update)
+            self.live.set_text("Live · latest 100 only; older messages may be missing."
+                               if len(messages) == 100 else "Live")
+            if update["reset"] or messages != self.messages:
+                if not self.follow:
+                    previous = {m["id"] for m in self.messages}
+                    self.unread += sum(m["id"] not in previous for m in messages)
+                    if self.unread:
+                        self.more.set_label(f"{self.unread} new · jump to latest")
+                        self.more.show()
+                self.messages = messages
+                self.content.set_text(conversation(messages))
 
-        def scroll_to_end(self):
+        def scrolled(self, adj):
+            self.follow = adj.get_upper() - adj.get_page_size() - adj.get_value() < 32
+            if self.follow:
+                self.unread = 0
+                self.more.hide()
+
+        def scroll_to_end(self, *_):
             adjustment = self.scroll.get_vadjustment()
             adjustment.set_value(adjustment.get_upper())
+            self.scrolled(adjustment)
 
-        def send(self, entry):
-            target, text = self.target, entry.get_text()
+        def send(self):
+            target, text = self.target, self.text()
             if not target or not text.strip() or self.busy:
                 return
             body = self.pending[target] = submission(target, text, self.pending.get(target))
 
             def accepted(event):
                 del self.pending[target]
-                entry.set_text("")
-                self.select(target, f"Accepted {event} · delivery unconfirmed. ")
+                self.drafts.pop(target, None)
+                if self.target == target:
+                    self.buffer.set_text("")
+                    self.status.set_text(f"Accepted {event} · delivery unconfirmed.")
 
             def publish():
                 result = request("chat/messages", body)
@@ -209,6 +375,12 @@ def main():
 
             self.run_request(publish, accepted, "Acceptance unknown · Enter retries unchanged; edits send anew")
 
+    return Hub
+
+
+def main():
+    Hub = window_type()
+    from gi.repository import Gtk
     app = Gtk.Application(application_id="org.cointos.Hub")
     app.connect("activate", lambda app: (app.get_active_window() or Hub(app)).present())
     app.run()
