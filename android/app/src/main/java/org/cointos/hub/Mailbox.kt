@@ -93,7 +93,7 @@ internal fun <T> Server.exchange(route: String, body: okhttp3.RequestBody? = nul
     }
 }
 
-private fun Server.request(route: String, body: JSONObject? = null) =
+internal fun Server.request(route: String, body: JSONObject? = null) =
     exchange(route, body?.toString()?.toRequestBody("application/json".toMediaType())) { it.string() }
 
 private fun JSONArray.rows() = List(length()) { getJSONObject(it) }

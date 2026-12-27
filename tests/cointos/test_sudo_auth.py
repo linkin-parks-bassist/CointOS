@@ -57,7 +57,7 @@ def test_phone_and_dashboard(tmp_path):
                 auth = {'Cookie': 'agent_dashboard=test', 'Origin': str(client.make_url('/')).rstrip('/')}
                 assert (await client.get(dashboard)).status == 401
                 assert (await client.post('/sudo/request', headers=auth, json=BODY)).status == 401
-                for channel in ('telegram', 'dashboard'):
+                for channel in ('telegram', 'dashboard', 'android'):
                     waiter = asyncio.ensure_future(client.post('/sudo/request', json=BODY,
                                                                headers={'Authorization': 'Bearer generated'}))
                     method, msg = await asyncio.wait_for(sent.get(), 2)
@@ -75,6 +75,15 @@ def test_phone_and_dashboard(tmp_path):
                     assert not waiter.done()
                     if channel == 'telegram':
                         await update(buttons[0]['callback_data'])
+                    elif channel == 'android':
+                        from types import SimpleNamespace
+                        route = ['dashboard', 'chat', 'authenticate']
+                        with pytest.raises(web.HTTPNotFound):
+                            await service._chat(SimpleNamespace(method='GET'), state, route, {})
+                        listing = await service._chat(SimpleNamespace(method='GET'), state, route, {}, paired=True)
+                        assert json.loads(listing.text)[0]['id'] == decision['id']
+                        reply = await service._chat(SimpleNamespace(method='POST'), state, route, decision, paired=True)
+                        assert json.loads(reply.text)['result'] == 'Denied'
                     else:
                         reply = await client.post(dashboard, headers=auth, json=decision)
                         assert (await reply.json())['result'] == 'Denied'

@@ -77,6 +77,7 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
         if (agent != null) hub.select(null) else dashboard = false
     }
     Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
+        ApprovalLine(hub)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= 840.dp
             if (dashboard && agent == null) Dashboard(hub, dashboardState) else Row(Modifier.fillMaxSize()) {
