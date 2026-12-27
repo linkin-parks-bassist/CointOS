@@ -18,7 +18,18 @@ class DashboardTests(unittest.TestCase):
             {'id': 'single', 'at': 1700050000},
         ], {})
         self.assertEqual([row['label'] for row in rows],
-                         ['Daily at 02:30 Sydney time', 'Every 15 minutes', 'One-time'])
+                         ['Daily at 2:30am Sydney time', 'Every 15 minutes', 'One-time'])
+
+    def test_human_schedule_projection(self):
+        for expression, expected in [
+                ('47 11 * * 1-5', 'Weekdays at 11:47am'), ('0 18 * * wed', 'Wednesdays at 6:00pm'),
+                ('0 9,15 * * *', 'Daily at 9:00am and 3:00pm'), ('0 9 */2 * *', 'On odd dates at 9:00am'),
+                ('*/15 * * * *', 'Daily, every 15 minutes'), ('0 0 1 * mon', 'On day 1 of the month or Mondays at 12:00am')]:
+            row, = dashboard._schedule_views([dict(id='schedule.coin.test', cron=expression,
+                public_purpose='Check for updates', message='secret')], {})
+            self.assertEqual(row['label'], expected + ' UTC')
+            self.assertEqual((row['purpose'], row['owner']), ('Check for updates', 'Coin'))
+            self.assertNotIn('secret', str(row))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -454,7 +465,8 @@ class DashboardTests(unittest.TestCase):
             'kind': 'timer',
             'enabled': True,
             'cron': '0 9 * * 1-5',
-            'label': '0 9 * * 1-5 (UTC)',
+            'label': 'Weekdays at 9:00am UTC',
+            'purpose': 'Morning', 'owner': 'Alpha', 'owner_id': 'alpha',
             'timezone': 'UTC',
             'next_due': 1700050000.0,
             'finished': False,

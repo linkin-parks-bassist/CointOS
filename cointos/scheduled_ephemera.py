@@ -55,7 +55,7 @@ def create_or_update(service, body, backends):
             'stream': stream_id,
             'message': brief,
             'enabled': bool(body.get('enabled', True)) and not bool(body.get('paused', False)),
-            **{k: body[k] for k in ('at', 'daily', 'cron', 'every_seconds', 'timezone', 'missed') if k in body},
+            **{k: body[k] for k in ('at', 'daily', 'cron', 'every_seconds', 'timezone', 'missed', 'public_purpose') if k in body},
         }
         sources.timer(source_spec, None, time.time())
 

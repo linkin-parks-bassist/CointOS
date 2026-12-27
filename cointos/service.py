@@ -4568,12 +4568,14 @@ async def _chat(request, service, parts, body, *, paired=False):
             view = await dashboard.snapshot(service, runtime)
             rows = view['identities']
             fields = ('id', 'actual_phase', 'desired_phase')
+            schedule_fields = ('id', 'label', 'next_due', 'purpose', 'owner')
             if paired:
                 rows = [*rows, *view.get('children', {}).get('items', [])]
-                fields += ('last_active',)
+                fields += ('last_active', 'locality')
+                schedule_fields += ('owner_id',)
             return web.json_response({
                 'identities': [{key: row.get(key) for key in fields} for row in rows],
-                'schedules': [{key: row.get(key) for key in ('id', 'label', 'next_due')}
+                'schedules': [{key: row[key] for key in schedule_fields if key in row}
                               for row in view['schedules'] if row['enabled'] and not row['finished']],
             }, headers=chat.HEADERS)
         if parts[2:] == ['messages']:

@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
-from . import external_sessions, lifecycle, storage as dbs
+from . import external_sessions, hub_labels, lifecycle, storage as dbs
 
 MAILBOX = 'dashboard-chat'
 ADDRESS = 'mailbox:' + MAILBOX
@@ -107,6 +107,7 @@ def agents(root):
             json_extract(body,'$.successor') AS successor FROM objects
             WHERE kind IN ('identities','ephemera') ORDER BY kind DESC, id""").fetchall()
     origins = {row['id']: row['origin'] or row['id'] for row in rows}
+    labels = hub_labels.labels(root, 'agents')
     result = []
     for row in rows:
         if row['state'] == 'deleted' or row['successor']:
@@ -116,7 +117,7 @@ def agents(root):
         if row['driver'] == 'external' and state == 'active' and not external_sessions.is_alive(dict(row)):
             state = 'offline'
         archived = row['kind'] == 'ephemera' and state not in (None, 'active', 'running', 'queued', 'creating')
-        result.append({'title': row['title'], 'archived': archived,
+        result.append({'title': labels.get(origins[row['id']], row['title']), 'archived': archived,
                        'id': origins[row['id']], 'name': row['name'] or origins[row['id']],
                        'parent': parent, 'state': state})
     return result

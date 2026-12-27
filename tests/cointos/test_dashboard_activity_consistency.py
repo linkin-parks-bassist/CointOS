@@ -41,7 +41,7 @@ function check(label, phase, activity, live, visible=true) {
   assert.equal(work.length, visible ? 1 : 0);
   if (visible) {
     assert.equal(work[0].state.label, label);
-    assert.equal(result.textContent, 'coin ' + label.toLowerCase());
+    assert.equal(result.textContent, 'Coin ' + label.toLowerCase());
   }
 }
 ['Working','Waiting for the model','Thinking','Working','Writing','Working',
@@ -66,7 +66,7 @@ data.children.items = [{id:'one',actual_phase:'running'}, {id:'two',actual_phase
  {id:'three',actual_phase:'queued'}, {id:'four',actual_phase:'waiting'},
  {id:'five',actual_phase:'active',activity:tool}, {id:'six',actual_phase:'unknown'}];
 renderSummary(data);
-assert.equal(result.textContent, '1 agent state unknown · 2 jobs running · 1 job queued · 1 job waiting · 1 session running · 1 job state unknown');
+assert.equal(result.textContent, '1 agent state unknown · 2 temporary agents running · 1 temporary agent queued · 1 temporary agent waiting · 1 session running · 1 temporary agent state unknown');
 assert.equal(workingNow(data).length,5);
 """])
     subprocess.run(['node', '-e', script], check=True)

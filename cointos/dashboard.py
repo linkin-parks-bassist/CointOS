@@ -12,7 +12,7 @@ import time
 import aiohttp
 from aiohttp import web
 
-from . import storage as dbs, telemetry
+from . import storage as dbs, telemetry, hub_labels
 
 _TERMINAL_CONTROLS = {'applied', 'completed', 'done', 'cancelled', 'refused'}
 _TERMINAL_JOB_PHASES = {'complete', 'failed', 'deleted', 'cancelled', 'stopped'}
@@ -99,9 +99,12 @@ def _schedule_label(source):
     if zone == 'Australia/Sydney':
         zone = 'Sydney time'
     if isinstance(source.get('daily'), str):
-        return f"Daily at {source['daily']} {zone}"
+        match = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', source['daily'])
+        if not match:
+            return 'Schedule needs correction'
+        return f"Daily at {hub_labels.clock(*map(int, match.groups()))} {zone}"
     if isinstance(source.get('cron'), str):
-        return f"{source['cron']} ({zone})"
+        return f"{hub_labels.recurrence(source['cron'])} {zone}"
     interval = source.get('every_seconds')
     if type(interval) in (int, float) and interval > 0 and math.isfinite(interval):
         for scale, unit in ((86400, 'day'), (3600, 'hour'), (60, 'minute')):
@@ -112,7 +115,7 @@ def _schedule_label(source):
     return 'One-time' if 'at' in source else 'Timer'
 
 
-def _schedule_views(sources, cursors):
+def _schedule_views(sources, cursors, overrides=None):
     schedules = []
     for source in sources:
         if source.get('kind') != 'timer' and not any(key in source for key in ('cron', 'daily', 'every_seconds', 'at')):
@@ -121,6 +124,7 @@ def _schedule_views(sources, cursors):
         due = cursor.get('next', source.get('next_due')) if isinstance(cursor, dict) else None
         finished = isinstance(cursor, dict) and cursor.get('finished') is True
         schedules.append({
+            **hub_labels.schedule_info(source, overrides or {}),
             'id': source['id'], 'kind': source.get('kind', 'timer'),
             'enabled': source.get('enabled', True),
             'label': _schedule_label(source),
@@ -413,7 +417,11 @@ async def _build_snapshot(service, runtime):
             'counts': {'pending_deliveries': pending_by_target[ident],
                        'pending_controls': pending_by_identity[ident], 'children': len(own_children)},
         })
-    schedules = _schedule_views(sources, cursors)
+    schedules = _schedule_views(sources, cursors, hub_labels.labels(service['root'], 'schedules'))
+    names = hub_labels.labels(service['root'], 'agents')
+    for agent in views + children:
+        if agent['id'] in names:
+            agent['name'] = names[agent['id']]
     backends_list = sorted(backends.keys()) if isinstance(backends, dict) else []
     return {
         'generated_at': time.time(), 'identities': views, 'telemetry':machine,
@@ -961,7 +969,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         <a class="btn sm" href="/dashboard/chat">Chat</a>
         <button id="btn-auth" type="button" class="btn sm">Authenticate</button>
         <button id="btn-msg-open" type="button" class="btn sm">Message</button>
-        <button id="btn-spawn-open" type="button" class="btn sm">Spawn job</button>
+        <button id="btn-spawn-open" type="button" class="btn sm">Start agent</button>
         <details id="more-menu" class="menu">
           <summary class="btn sm quiet" aria-label="More actions">More ▾</summary>
           <div class="menu-pop">
@@ -1096,15 +1104,15 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 
 <dialog id="dlg-spawn">
   <form id="form-spawn">
-    <div class="dlg-head"><h3>Spawn a job</h3><button type="button" class="btn sm quiet" data-close="dlg-spawn">Close</button></div>
+    <div class="dlg-head"><h3>Start an agent</h3><button type="button" class="btn sm quiet" data-close="dlg-spawn">Close</button></div>
     <div class="dlg-body">
       <div class="field"><label for="spawn-id">Parent agent</label><select id="spawn-id" required></select></div>
       <div class="field"><label for="spawn-backend">Model</label><select id="spawn-backend"></select></div>
-      <div class="field"><label for="spawn-text">Task</label><textarea id="spawn-text" placeholder="One-shot task for the job" required></textarea></div>
+      <div class="field"><label for="spawn-text">Task</label><textarea id="spawn-text" placeholder="What should this agent do?" required></textarea></div>
     </div>
     <div class="dlg-foot">
       <button type="button" class="btn" data-close="dlg-spawn">Cancel</button>
-      <button type="submit" class="btn primary">Spawn</button>
+      <button type="submit" class="btn primary">Start agent</button>
     </div>
   </form>
 </dialog>
@@ -1284,7 +1292,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return '';
   }
   function humanType(type) {
-    const s = String(type || 'unknown').replace(/^execution[.]/, '').replace(/^ephemeral[.]/, 'job ').replace(/[._]+/g, ' ');
+    const s = String(type || 'unknown').replace(/^execution[.]/, '').replace(/^ephemeral[.]/, 'agent ').replace(/[._]+/g, ' ');
     return s.charAt(0).toUpperCase() + s.slice(1);
   }
   function backendParts(b) {
@@ -1560,9 +1568,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return cell(stateEl(st), st.detail || fallback || '');
   }
   function isSession(c) { return c.actual_phase === 'active'; }
+  function displayName(name) {
+    return String(name || 'Agent').replace(/^event_[a-f0-9]+$/, 'Agent').replace(/^[a-z]/, c => c.toUpperCase());
+  }
   function nameIndex(data) {
     const idx = {};
-    for (const a of data.identities || []) idx[a.id] = a.name || a.id;
+    for (const a of data.identities || []) idx[a.id] = displayName(a.name || a.id);
+    for (const c of data.children?.items || []) idx[c.id] = displayName(c.name || c.title);
     return idx;
   }
   function parentLabel(c, names) {
@@ -1570,10 +1582,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (c.parent === '__standalone__') return 'standalone';
     return names[c.parent] || c.parent || 'none';
   }
-  function jobTitle(c) { return c.title || c.name || 'Untitled job'; }
+  function jobTitle(c) { return displayName(c.title || c.name || 'Temporary agent'); }
   function subjects(data) {
     const map = {};
-    for (const a of data.identities || []) map[a.instance] = { name: a.name || a.id, kind: 'agent', locality: a.locality, ref: a };
+    for (const a of data.identities || []) map[a.instance] = { name: displayName(a.name || a.id), kind: 'agent', locality: a.locality, ref: a };
     for (const c of (data.children && data.children.items) || []) map[c.id] = { name: jobTitle(c), kind: 'job', locality: c.locality, ref: c };
     return map;
   }
@@ -1591,7 +1603,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const ids = data.identities || [];
     const work = workingNow(data);
     const busy = work.filter((w) => w.kind === 'agent');
-    if (busy.length) parts.push(busy.map((w) => (w.ref.name || w.ref.id) + ' ' + w.state.label.toLowerCase()).join(', '));
+    if (busy.length) parts.push(busy.map((w) => displayName(w.ref.name || w.ref.id) + ' ' + w.state.label.toLowerCase()).join(', '));
     const unknown = (s) => stateOf(data, s, s.instance || s.id).label === 'Unknown';
     const missing = ids.filter(unknown).length;
     if (missing) parts.push(plural(missing, 'agent') + ' state unknown');
@@ -1604,10 +1616,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       for (const w of work.filter((w) => w.kind === kind))
         groups.set(w.state.group, (groups.get(w.state.group) || 0) + 1);
       for (const group of ['running', 'queued', 'waiting', 'retrying'])
-        if (groups.has(group)) parts.push(plural(groups.get(group), kind) + ' ' + group);
+        if (groups.has(group)) parts.push(plural(groups.get(group), kind === 'job' ? 'temporary agent' : kind) + ' ' + group);
     }
     const missingJobs = ((data.children && data.children.items) || []).filter(unknown).length;
-    if (missingJobs) parts.push(plural(missingJobs, 'job') + ' state unknown');
+    if (missingJobs) parts.push(plural(missingJobs, 'temporary agent') + ' state unknown');
     $('summary').textContent = parts.join(' · ');
   }
 
@@ -1698,7 +1710,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (!ids.length) rows.push(wideRow(cols, 'No persistent agents registered.', 'empty'));
     for (const a of ids) {
       const st = stateOf(data, a, a.instance);
-      const nameBtn = t('button', 'agent-name', a.name || a.id, 'Show details');
+      const nameBtn = t('button', 'agent-name', displayName(a.name || a.id), 'Show details');
       nameBtn.type = 'button';
       nameBtn.addEventListener('click', () => openDetails(a.id));
       const nameCell = cell(nameBtn, isNum(a.last_active) ? ago(a.last_active, 'l2', 'active ') : 'no recent activity');
@@ -1741,7 +1753,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function fillDetails() {
     const a = ((lastData && lastData.identities) || []).find((x) => x.id === detailsId);
     if (!a) { $('agent-title').textContent = 'Agent'; swap($('agent-body'), [t('div', 'kv muted', 'This agent is no longer registered.')]); return; }
-    $('agent-title').textContent = a.name || a.id;
+    $('agent-title').textContent = displayName(a.name || a.id);
     const grants = a.station_grants || {};
     const ic = a.input_counts || {};
     const kv = (k, v) => {
@@ -1799,23 +1811,22 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
   function triggerText(tr, names) {
     if (!tr || !tr.type) return '';
-    const who = (id) => names[id] || shortId(id);
+    const who = (id) => names[id] || (id === 'mailbox:dashboard-chat' ? 'you' : 'another agent');
     if (tr.type === 'message.sent') return 'message from ' + who(tr.from);
     if (tr.type === 'telegram.message') return 'Telegram message';
-    if (tr.type === 'timer.due') return 'timer ' + (tr.stream || '');
-    if (tr.type.indexOf('ephemeral.') === 0) return (tr.job ? who(tr.job) : 'a job') + ' ' + tr.type.slice(10).replace(/[._]+/g, ' ');
+    if (tr.type === 'timer.due') return 'scheduled task';
+    if (tr.type.indexOf('ephemeral.') === 0) return (tr.job ? who(tr.job) : 'an agent') + ' ' + tr.type.slice(10).replace(/[._]+/g, ' ');
     return humanType(tr.type).toLowerCase();
   }
   let nowTicker = 0;
   function renderNow(data) {
     const work = workingNow(data);
     const names = nameIndex(data);
-    for (const c of (data.children && data.children.items) || []) names[c.id] = c.name || jobTitle(c);
     const cols = [{ h: 'Who', w: '210px' }, { h: 'Working on' }, { h: 'Doing now', w: '270px' }, { h: 'Model', w: '190px' }];
     if (canControl) cols.push({ h: '', w: '96px', r: true });
     const rows = work.map((w) => {
       const r = w.ref, a = w.a;
-      const kind = w.kind === 'agent' ? 'agent' : w.kind === 'session' ? 'interactive session' : 'job for ' + parentLabel(r, names);
+      const kind = w.kind === 'agent' ? 'agent' : w.kind === 'session' ? 'interactive session' : 'agent for ' + parentLabel(r, names);
       const trig = triggerText(r.trigger, names);
       const task = w.kind === 'agent' ? (trig ? trig.charAt(0).toUpperCase() + trig.slice(1) : '—') : jobTitle(r);
       const taskSub = t('div', 'l2', '');
@@ -1829,11 +1840,11 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       } else {
         doSub = a && !w.live && r.actual_phase !== 'waiting' && isNum(a.since) ? ago(a.since, 'l2', 'for ', '') : t('div', 'l2', '');
       }
-      const cells = [cell(t('div', 'l1 who', w.kind === 'agent' ? (r.name || r.id) : (r.name || shortId(r.id))), kind), cell(task, taskSub),
+      const cells = [cell(t('div', 'l1 who', names[r.id] || 'Agent'), kind), cell(task, taskSub),
         cell(stateEl(w.state), doSub), modelCell(r.backend, r.locality)];
       if (canControl) {
         cells.push(w.kind === 'agent' ? btn('Console', 'sm', () => openViewer({ identity: r.id }), 'Open the native console in a terminal')
-          : w.kind === 'job' ? btn('View', 'sm', () => openViewer({ job: r.id }), 'Open this job in a terminal') : el('span'));
+          : w.kind === 'job' ? btn('View', 'sm', () => openViewer({ job: r.id }), 'Open this agent in a terminal') : el('span'));
       }
       return row(cols, cells, 'live');
     });
@@ -1850,11 +1861,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const pending = all.filter((s) => s.enabled && !s.finished).sort((a, b) => (isNum(a.next_due) ? a.next_due : Infinity) - (isNum(b.next_due) ? b.next_due : Infinity));
     const rows = pending.map((s) => {
       const r = el('div', 'row');
-      const id = (s.id || '').replace(/^schedule[.]/, '');
-      const dot = id.indexOf('.');
       const main = el('div', 'row-main');
-      main.append(t('div', 'l1', dot > 0 ? id.slice(dot + 1) : id, s.id || ''));
-      main.append(t('div', 'l2', [dot > 0 ? id.slice(0, dot) : '', s.label].filter(Boolean).join(' · ')));
+      main.append(t('div', 'l1', s.purpose || 'Scheduled reminder', s.purpose));
+      main.append(t('div', 'l2', [s.owner, s.label].filter(Boolean).join(' · ')));
       const end = t('div', 'row-end', isNum(s.next_due) ? '' : 'unscheduled', isNum(s.next_due) ? fmtStamp(s.next_due) : '');
       if (isNum(s.next_due)) end.dataset.due = String(s.next_due);
       r.append(main, end);
@@ -1878,8 +1887,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const left = el('div', 'ev ' + markerTone(g.type));
       const txt = el('div', 'row-main');
       txt.append(t('div', 'l1', humanType(g.type) + (g.n > 1 ? ' ×' + g.n : '')));
-      const who = g.subject && subj[g.subject] ? subj[g.subject].name : g.subject ? (names[g.subject] || shortId(g.subject)) : '';
-      const pub = g.publisher && !['runtime', 'system'].includes(g.publisher) ? (names[g.publisher] || g.publisher) : '';
+      const who = subj[g.subject]?.name || names[g.subject] || '';
+      const pub = names[g.publisher] || (g.publisher === 'mailbox:dashboard-chat' ? 'You' : '');
       txt.append(t('div', 'l2', [who, pub && pub !== who ? pub : ''].filter(Boolean).join(' · ')));
       left.append(el('span', 'dot'), txt);
       const end = ago(g.at, 'row-end times');
@@ -1950,7 +1959,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const prev = targetId || sel.value;
       sel.replaceChildren();
       for (const item of ids) {
-        const opt = el('option', '', item.name || item.id);
+        const opt = el('option', '', displayName(item.name || item.id));
         opt.value = item.id;
         sel.append(opt);
       }
@@ -1997,7 +2006,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         body: JSON.stringify(payload)
       });
       if (!res.ok) { showToast('Could not open the console (' + res.status + ')', true); return; }
-      showToast('Opened console for ' + (payload.identity || shortId(payload.job)));
+      showToast('Opened console for ' + (nameIndex(lastData)[payload.identity || payload.job] || 'the agent'));
     } catch (err) {
       showToast('Console error: ' + err.message, true);
     }
@@ -2235,9 +2244,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identity, backend, text, id: crypto.randomUUID() })
       });
-      if (!res.ok) { showToast('Spawn failed (' + res.status + ')', true); return; }
-      $('dlg-spawn').close(); showToast('Spawned a job for ' + identity); await refresh();
-    } catch (err) { showToast('Spawn error: ' + err.message, true); }
+      if (!res.ok) { showToast('Could not start the agent. Check your access and retry.', true); return; }
+      $('dlg-spawn').close(); showToast('Started an agent for ' + displayName(identity)); await refresh();
+    } catch (err) { showToast('Could not confirm that the agent started. Check the agent list.', true); }
   });
 
   /* Throughput, activity wakes and upper-state changes all arrive pushed over the stream;
