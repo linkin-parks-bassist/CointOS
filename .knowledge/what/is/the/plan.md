@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-26T11:55:45+00:00"
+revised_at: "2026-12-27T00:40:11+00:00"
 ---
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
@@ -21,7 +21,7 @@ During the next requested official OpenCode update, qualify oversized provider e
 
 Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
 
-Verify automatic Codex thread binding after MCP reconnection, preserving active sessions and protected workers.
+Verify automatic Codex thread binding after MCP reconnection (pending: no live rebind observed today; the bind point emits no log, so qualification needs a fresh Codex session).
 
 Make kt cheaper in `~/Projects/knowledgetrees` (it costs about 0.3–0.4 s CPU per call against real trees, mostly repeated root resolution). Memoise within a command and let `kt-mcp` call an already-loaded kt instead of spawning one per tool call.
 
