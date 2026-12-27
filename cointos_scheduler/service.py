@@ -966,6 +966,24 @@ def _notify_local_agents(service):
         wake.set()
 
 
+def _native_progress_counts(state):
+    """Snapshot native generated/prefill counters; adapters mutate state in place."""
+    if not isinstance(state, dict):
+        return 0, 0, 0
+    generated = state.get('generated')
+    if isinstance(generated, list):
+        generated_count = len(generated)
+    elif type(generated) is int:
+        generated_count = generated
+    else:
+        generated_count = 0
+    prefill = state.get('prefill_tokens')
+    position = state.get('prefill_position')
+    return (max(0, generated_count),
+            prefill if type(prefill) is int else 0,
+            position if type(position) is int else 0)
+
+
 def _local_backend_location(service, instance):
     backend = (service.get('config', {}).get('backends') or {}).get(instance.get('backend'))
     if backend is not None:
@@ -1575,7 +1593,7 @@ async def dispatch_pool(service, name):
                     obs['timing'].setdefault('dispatch', time.time() - job.get('queued_at', time.time()))
                     trace = control_socket.step_observation.set(obs)
                     sink = throughput.bind(service.get('throughput'), job['owner'])
-                    before_native = job.get('native')
+                    before_generated, before_prefill, before_position = _native_progress_counts(job.get('native'))
                     step_started = time.monotonic()
                     blocked_first = False
                     try:
@@ -1595,17 +1613,9 @@ async def dispatch_pool(service, name):
                         control_socket.step_observation.reset(trace)
                         throughput.unbind(sink)
                     if job['backend'].get('location') == 'local' and not blocked_first and not result.get('blocked'):
-                        before = before_native if isinstance(before_native, dict) else {}
-                        after = result.get('state') if isinstance(result.get('state'), dict) else {}
-                        def _count(state, key):
-                            value = state.get(key)
-                            return len(value) if isinstance(value, list) else int(value) if type(value) is int else 0
-                        generated_delta = max(0, _count(after, 'generated') - _count(before, 'generated'))
-                        prefill_before = before.get('prefill_tokens') if type(before.get('prefill_tokens')) is int else 0
-                        prefill_after = after.get('prefill_tokens') if type(after.get('prefill_tokens')) is int else 0
-                        position_before = before.get('prefill_position') if type(before.get('prefill_position')) is int else 0
-                        position_after = after.get('prefill_position') if type(after.get('prefill_position')) is int else 0
-                        prefill_delta = max(0, prefill_after - prefill_before) or max(0, position_after - position_before)
+                        after_generated, after_prefill, after_position = _native_progress_counts(result.get('state'))
+                        generated_delta = max(0, after_generated - before_generated)
+                        prefill_delta = max(0, after_prefill - before_prefill) or max(0, after_position - before_position)
                         window_seconds = float(service['config'].get(
                             'local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS))
                         samples = service.setdefault('local_agents_samples', [])

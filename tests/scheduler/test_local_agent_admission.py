@@ -327,6 +327,67 @@ class DispatchPoolAgentAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(step_order, ['high', 'low'])
         self.assertEqual(svc['admission_pools']['local-gpu'].status()['active'], 0)
 
+    async def test_dispatch_records_decode_after_adapter_mutates_state_in_place(self):
+        tmp = tempfile.TemporaryDirectory(prefix='local-progress-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / 'state'
+        work = Path(tmp.name) / 'work'
+        work.mkdir()
+        config = {
+            'poll_seconds': 0.002,
+            'slice_seconds': 0.004,
+            'max_concurrent_local': 1,
+            'max_local_agents': 1,
+            'max_local_exempt_agents': 1,
+            'local_agent_min_active_seconds': 0.0,
+            'local_agent_overload_hold_seconds': 0.0,
+            'backends': {
+                'local': {
+                    'mode': 'step', 'location': 'local',
+                    'adapter': 'cointos_scheduler.control_socket',
+                    'url': 'http://127.0.0.1:1', 'namespace': 'testns',
+                    'pool': 'local-gpu', 'model': 'fixture-local',
+                    'context': 1024, 'output': 128, 'snapshots': False,
+                }
+            },
+        }
+        app = service.application(root, config, 'http://placeholder')
+        runner, url = await start(app)
+        self.addAsyncCleanup(runner.cleanup)
+        svc = app['service']
+        svc['url'] = url
+        http = ClientSession()
+        self.addAsyncCleanup(http.close)
+        headers = {'Authorization': 'Bearer ' + service.instance_token(svc, 'agent')}
+        service.create(svc, {
+            'id': 'agent', 'backend': 'local', 'priority': 10,
+            'lifetime': 'persistent',
+            'station': {'directory': str(work), 'tools': []},
+        })
+
+        async def fake_step(backend, owner, body, state, emit):
+            # The native adapter mutates the same state dict in place, like
+            # control_socket.step does across prefill and decode steps.
+            if state is None:
+                state = {'prompt': [1], 'generated': [], 'prefill_tokens': 4096,
+                         'prefill_position': 4096}
+                return {'state': state, 'done': False, 'chunks': [],
+                        'native_metrics': {'prefill_tokens': 4096}}
+            state['generated'].extend([2] * 128)
+            return {'state': state, 'done': True, 'chunks': [],
+                    'native_metrics': {'tokens': [2] * 128}}
+
+        with mock.patch.object(service, 'ensure_worker'), \
+             mock.patch.object(service.model, 'step', side_effect=fake_step), \
+             mock.patch.object(service.control_socket, 'release'):
+            async with http.post(url + '/v1/chat/completions', headers=headers,
+                                 json={'stream': True, 'messages': [{'role': 'user', 'content': 'go'}]}) as response:
+                self.assertEqual(response.status, 200)
+                await response.text()
+        samples = svc['local_agents_samples']
+        self.assertTrue(any(item.get('generated', 0) >= 128 for item in samples), samples)
+        self.assertTrue(any(item.get('prefill', 0) >= 4096 for item in samples), samples)
+
     async def test_local_agents_loop_clears_wake_and_does_not_busy_spin(self):
         tmp = tempfile.TemporaryDirectory(prefix='local-agents-wake-')
         self.addCleanup(tmp.cleanup)
