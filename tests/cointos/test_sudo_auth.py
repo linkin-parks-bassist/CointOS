@@ -80,7 +80,7 @@ def test_phone_and_dashboard(tmp_path):
                         route = ['dashboard', 'chat', 'authenticate']
                         with pytest.raises(web.HTTPNotFound):
                             await service._chat(SimpleNamespace(method='GET'), state, route, {})
-                        listing = await service._chat(SimpleNamespace(method='GET'), state, route, {}, paired=True)
+                        listing = await service._chat(SimpleNamespace(method='GET', query={}), state, route, {}, paired=True)
                         assert json.loads(listing.text)[0]['id'] == decision['id']
                         reply = await service._chat(SimpleNamespace(method='POST'), state, route, decision, paired=True)
                         assert json.loads(reply.text)['result'] == 'Denied'
@@ -93,6 +93,8 @@ def test_phone_and_dashboard(tmp_path):
                     assert edit['message_id'] == 83 and edit['reply_markup']['inline_keyboard'] == []
                     assert channel in edit['text'].lower() and 'UTC' in edit['text']
                     assert edit['text'].startswith('Approved by' if channel == 'telegram' else 'Denied by')
+                    status = await (await client.get(dashboard + '?receipts=1', headers=auth)).json()
+                    assert not status['pending'] and status['receipts'][decision['id']] == edit['text'].splitlines()[0]
                     if channel == 'telegram':
                         assert calls['answerCallbackQuery']['text'] == 'Approved'
                     replay = await client.post(dashboard, headers=auth, json=decision)

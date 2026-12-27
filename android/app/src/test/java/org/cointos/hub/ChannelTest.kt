@@ -18,6 +18,6 @@ class ChannelTest {
     }
 
     @Test fun approvalShowsServerReview() {
-        assertEquals(Review("abc", "why"), reviews("""[{"id":"abc","text":"why"}]""").single())
+        assertEquals(Review("abc", "why"), reviews(org.json.JSONArray("""[{"id":"abc","text":"why"}]""")).single())
     }
 }

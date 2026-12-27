@@ -4533,7 +4533,7 @@ async def _chat(request, service, parts, body, *, paired=False):
     if paired and parts[2:] == ['authenticate']:
         from . import sudo_auth
         approvals = service.setdefault('sudo_approvals', sudo_auth.Approvals())
-        return sudo_auth.decision(approvals, request.method, body, 'owner (Android Hub)')
+        return sudo_auth.decision(approvals, request, body, 'owner (Android Hub)')
     if parts[2:3] == ['attachments']:
         if request.method == 'POST' and len(parts) == 3:
             return await chat.upload(request, service['root'])

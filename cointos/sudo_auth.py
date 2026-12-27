@@ -63,6 +63,8 @@ def review(body):
 class Approvals:
     def __init__(self):
         self.pending = {}
+        # Display receipts only: never consult these to authorize execution.
+        self.receipts = {}
 
     def decide(self, key, approve, *, actor='Controller'):
         req = self.pending.get(key)
@@ -70,6 +72,9 @@ class Approvals:
             return 'Expired or already answered'
         status = 'Approved' if approve else 'Denied'
         req.receipt = f'{status} by {actor} · {time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())}'
+        self.receipts[key] = req.receipt
+        if len(self.receipts) > 32:
+            self.receipts.pop(next(iter(self.receipts)))
         req.result.set_result(approve)
         return status
 
@@ -145,12 +150,15 @@ async def handle(service, request, body, admin):
     from .dashboard_session import COOKIE
     if not admin and service.get('dashboard_sessions', {}).get(request.cookies.get(COOKIE), 0) <= time.time():
         raise web.HTTPUnauthorized()
-    return decision(approvals, request.method, body, 'controller admin' if admin else 'owner (dashboard)')
+    return decision(approvals, request, body, 'controller admin' if admin else 'owner (dashboard)')
 
 
-def decision(approvals, method, body, actor):
+def decision(approvals, request, body, actor):
+    method = request.method
     headers = {'Cache-Control': 'no-store'}
     if method == 'GET':
+        if request.query.get('receipts') == '1':
+            return web.json_response({'pending': approvals.listing(), 'receipts': approvals.receipts}, headers=headers)
         return web.json_response(approvals.listing(), headers=headers)
     if method != 'POST':
         raise web.HTTPMethodNotAllowed(method, ['GET', 'POST'])

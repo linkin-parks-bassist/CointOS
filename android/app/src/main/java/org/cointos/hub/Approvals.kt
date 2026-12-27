@@ -17,8 +17,7 @@ import org.json.JSONObject
 
 internal data class Review(val id: String, val text: String)
 
-internal fun reviews(json: String): List<Review> {
-    val rows = JSONArray(json)
+internal fun reviews(rows: JSONArray): List<Review> {
     return List(rows.length()) {
         val row = rows.getJSONObject(it)
         Review(row.getString("id"), row.getString("text"))
@@ -38,14 +37,25 @@ internal fun ApprovalLine(hub: Hub) {
     LaunchedEffect(owner, server) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
-                val result = runCatching { hub.request { reviews(server.request("authenticate")) } }
+                val previous = pending
+                val result = runCatching {
+                    hub.request {
+                        val data = JSONObject(server.request("authenticate?receipts=1"))
+                        reviews(data.getJSONArray("pending")) to data.getJSONObject("receipts")
+                    }
+                }
                 ensureActive()
-                if (!busy) {
+                if (!busy && previous == pending) {
                     offline = result.isFailure
-                    pending = result.getOrDefault(emptyList())
+                    pending = result.getOrNull()?.first.orEmpty()
+                    val receipts = result.getOrNull()?.second
+                    val answered = previous.mapNotNull { review ->
+                        receipts?.optString(review.id)?.takeIf { it.isNotBlank() }
+                    }
+                    if (answered.isNotEmpty()) notice = answered.joinToString("\n")
                     if (selected != null && selected !in pending) {
                         selected = null
-                        notice = if (offline) "Couldn’t check status" else "Request answered or expired"
+                        if (answered.isEmpty()) notice = if (offline) "Couldn’t check status" else "Request expired"
                     }
                 }
                 delay(3000)

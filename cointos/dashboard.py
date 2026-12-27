@@ -2118,16 +2118,19 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   async function refreshApprovals() {
     const box = $('auth-requests');
     try {
-      const res = await fetch('/dashboard/authenticate', {cache:'no-store'});
+      const res = await fetch('/dashboard/authenticate?receipts=1', {cache:'no-store'});
       if (res.status === 401) {
         lastReview = null;
         box.textContent = 'Open a signed-in dashboard with cointos-dashboard --profile cointel.';
         return;
       }
       if (!res.ok) throw Error();
-      const requests = await res.json();
+      const {pending:requests, receipts} = await res.json();
       const ids = requests.map(r => r.id).join(',');
       if (lastReview === ids) return;
+      for (const id of (lastReview || '').split(',')) {
+        if (receipts[id]) showToast(receipts[id], false);
+      }
       lastReview = ids;
       box.textContent = requests.length ? '' :
         'No pending requests. To set up sudo, run cointos-sudo --enroll once in a trusted terminal on the host (SSH works).';
@@ -2148,7 +2151,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
               headers:{'Content-Type':'application/json'},
               body:JSON.stringify({id:req.id,approve:ev.submitter===approve})});
             if (!answer.ok) throw Error();
-            showToast((await answer.json()).result, false);
+            status.textContent = (await answer.json()).result;
+            refreshApprovals();
           } catch { status.textContent = 'Could not confirm. Reopen Authenticate to check.'; }
         };
         box.append(form);
