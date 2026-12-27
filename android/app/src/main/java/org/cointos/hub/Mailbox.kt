@@ -140,15 +140,28 @@ internal fun readChatEvents(source: okio.BufferedSource, emit: (ChatFrame) -> Un
     }
 }
 
-internal fun Server.liveChat(to: String) = callbackFlow {
+internal fun Server.liveChat(to: String) =
+    liveFeed("stream?to=" + URLEncoder.encode(to, "UTF-8"), ::readChatEvents)
+
+internal fun Server.liveRates() = liveFeed<Sample>("rates") { source, emit ->
+    while (true) {
+        val line = source.readUtf8LineStrict()
+        if (line.startsWith("data: ")) {
+            val row = JSONObject(line.substring(6))
+            emit(Sample(row.getLong("at"), row.getDouble("decode_tps"), row.getDouble("prefill_tps")))
+        }
+    }
+}
+
+private fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T) -> Unit) -> Unit) = callbackFlow<T> {
     val call = AtomicReference<okhttp3.Call>()
     val worker = launch(Dispatchers.IO) {
         try {
-            pairedExchange(http, "stream?to=" + URLEncoder.encode(to, "UTF-8"), null, started = {
+            pairedExchange(http, route, null, started = {
                 call.set(it)
                 ensureActive()
             }) { response ->
-                readChatEvents(response.source()) { update ->
+                parse(response.source()) { update ->
                     if (trySend(update).isFailure) throw IOException("Chat stream interrupted")
                 }
             }
@@ -168,7 +181,7 @@ fun Server.publish(body: Submission): String {
     return result.getString("id")
 }
 
-fun Server.metrics(): Metrics = parseMetrics(request("metrics"))
+fun Server.gauges(): Gauges? = parseMetrics(request("gauges")).gauges
 
 fun parseMetrics(raw: String): Metrics {
     val data = JSONObject(raw)

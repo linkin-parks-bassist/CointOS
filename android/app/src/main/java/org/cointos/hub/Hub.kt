@@ -57,6 +57,8 @@ class Hub(initial: Server, parent: CoroutineScope) {
     var folded by mutableStateOf(emptySet<String>())
     var schedulesOpen by mutableStateOf(false)
     val rates = LiveRates()
+    val rateFrame = mutableDoubleStateOf(0.0)
+    var connectedRates by mutableStateOf(false)
     val drafts = mutableStateMapOf<String, String>()
     val receipts = mutableStateMapOf<String, String>()
     val sending = mutableStateMapOf<String, Boolean>()

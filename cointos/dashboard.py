@@ -503,45 +503,70 @@ def _throughput_view(raw):
     return out
 
 
-async def _chart_samples(service):
-    """Read only the initial meter frame. The rates API lacks the graph phase flags."""
+def _chart_sample(raw):
+    if not isinstance(raw, dict) or not all(
+            isinstance(raw.get(key), bool) for key in ('decoding', 'prefilling')):
+        return None
+    view = _throughput_view(raw)
+    if view['now'] is None or not view['tau_seconds']:
+        return None
+    sample = {'at': int(view['now'])}
+    for channel, phase in (('decode', 'decoding'), ('prefill', 'prefilling')):
+        key = channel + '_tps'
+        rate = view.get(channel + '_reading', view[key])
+        if telemetry.number(rate) is None:
+            return None
+        sample[key] = rate if view[phase] else 0.0
+    return sample
+
+
+async def chart_frames(service):
+    """Relay phase transitions and rate changes without per-instance metadata."""
     url = service['config']['scheduler_url'].rstrip('/') + '/telemetry/stream'
     headers = {'Authorization': 'Bearer ' + service['runtime_token']}
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1)) as session:
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=3, sock_read=25)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers=headers, allow_redirects=False) as upstream:
                 if upstream.status != 200:
-                    return []
+                    return
                 named_event = False
                 async for line in upstream.content:
-                    if not line.strip():
+                    if service.get('closing'):
+                        return
+                    if line.startswith(b':'):
+                        yield b': keepalive\n\n'
+                    elif not line.strip():
                         named_event = False
                     elif line.startswith(b'event:'):
                         named_event = True
                     elif not named_event and line.startswith(b'data:'):
-                        raw = json.loads(line[5:])
-                        if not isinstance(raw, dict) or not all(
-                                isinstance(raw.get(key), bool) for key in ('decoding', 'prefilling')):
-                            return []
-                        view = _throughput_view(raw)
-                        if view['now'] is None or not view['tau_seconds']:
-                            return []
-                        sample = {'at': int(view['now'])}
-                        for channel, phase in (('decode', 'decoding'), ('prefill', 'prefilling')):
-                            key = channel + '_tps'
-                            rate = view.get(channel + '_reading', view[key])
-                            if telemetry.number(rate) is None:
-                                return []
-                            sample[key] = rate if view[phase] else 0.0
-                        return [sample]
+                        sample = _chart_sample(json.loads(line[5:]))
+                        if sample is None:
+                            return
+                        yield b'data: ' + json.dumps(sample).encode() + b'\n\n'
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OverflowError):
+        pass
+
+
+async def _chart_samples(service):
+    """One-shot overview clients only need the initial reading."""
+    try:
+        async with asyncio.timeout(1), contextlib.aclosing(chart_frames(service)) as frames:
+            async for frame in frames:
+                if frame.startswith(b'data: '):
+                    return [json.loads(frame[6:])]
+    except TimeoutError:
         pass
     return []
 
 
-async def chat_metrics(service):
+async def chat_metrics(service, *, with_rates=True):
     """Expose aggregate chart inputs and numeric gauges only, never scheduler metadata."""
-    samples, snapshot = await asyncio.gather(_chart_samples(service), telemetry.snapshot(service))
+    if with_rates:
+        samples, snapshot = await asyncio.gather(_chart_samples(service), telemetry.snapshot(service))
+    else:
+        samples, snapshot = [], await telemetry.snapshot(service)
     host, memory = snapshot['host'], snapshot['memory']
     gauges = {key: telemetry.number(host.get(key)) for key in (
         'gpu_busy_percent', 'gpu_temp_c', 'gpu_power_w', 'gpu_clock_mhz',

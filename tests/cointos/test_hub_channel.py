@@ -12,6 +12,34 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cointos import chat, hub_channel as channel, service, storage
 
 
+def test_rates_push_phase_changes_and_strip_instance_data():
+    async def run():
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.path)
+            response = web.StreamResponse()
+            await response.prepare(request)
+            for phase in ('decoding', 'prefilling', 'idle'):
+                event = dict(now=100, tau_seconds=3, decoding=phase == 'decoding',
+                             prefilling=phase == 'prefilling', decode_reading=24, prefill_reading=320,
+                             instances={'secret': {'at': 100, 'tokens': 500}})
+                await response.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
+            return response
+
+        app = web.Application()
+        app.router.add_get('/telemetry/stream', upstream)
+        async with TestServer(app) as scheduler:
+            state = dict(config={'scheduler_url': str(scheduler.make_url('/'))}, runtime_token='test')
+            from types import SimpleNamespace
+            stream = await service._chat(SimpleNamespace(method='GET'), state, ['dashboard', 'chat', 'rates'],
+                                         {}, paired=True)
+            rows = [json.loads(frame[6:]) async for frame in stream]
+            assert rows == [dict(at=100, decode_tps=d, prefill_tps=p) for d, p in ((24, 0), (0, 320), (0, 0))]
+            assert calls == ['/telemetry/stream']
+    asyncio.run(run())
+
+
 def test_paired_sse_push_resume_and_revocation(tmp_path):
     state = dict(root=storage.initialize(tmp_path), config={})
     with storage.transaction(tmp_path) as db:

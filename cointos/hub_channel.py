@@ -22,7 +22,7 @@ from .chat import HEADERS
 
 BLOCK = 65536
 KEY = 'hub-device.key'
-ROUTES = {'agents', 'messages', 'overview', 'metrics', 'authenticate', 'transcript', 'stream',
+ROUTES = {'agents', 'messages', 'overview', 'metrics', 'rates', 'gauges', 'authenticate', 'transcript', 'stream',
           'attachments', 'app/version', 'app/download'}
 
 
@@ -176,7 +176,13 @@ async def handle(request, service, handler):
     except (InvalidTag, FileNotFoundError, asyncio.IncompleteReadError, ValueError):
         raise web.HTTPForbidden() from None
     if inspect.isasyncgen(result):
-        return await stream_reply(request, service, key, cipher, b'reply' + binding, result)
+        tasks = service.setdefault('stream_tasks', set())
+        task = asyncio.current_task()
+        tasks.add(task)
+        try:
+            return await stream_reply(request, service, key, cipher, b'reply' + binding, result)
+        finally:
+            tasks.discard(task)
     return await respond(request, cipher, b'reply' + binding, result)
 
 

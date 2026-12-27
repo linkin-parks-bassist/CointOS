@@ -4528,6 +4528,10 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
 
 
 async def _chat(request, service, parts, body, *, paired=False):
+    if paired and request.method == 'GET' and parts[2:] == ['gauges']:
+        return web.json_response(await dashboard.chat_metrics(service, with_rates=False), headers=chat.HEADERS)
+    if paired and request.method == 'GET' and parts[2:] == ['rates']:
+        return dashboard.chart_frames(service)
     if paired and request.method == 'GET' and parts[2:] == ['transcript']:
         return await chat.transcript(service, runtime, named(request.query['to']), request.query.get('before'))
     if paired and parts[2:] == ['authenticate']:

@@ -50,7 +50,8 @@ class LiveRates {
 }
 
 class Channel(private val floor: Double) {
-    data class Point(val at: Double, val value: Double, val start: Boolean = false)
+    data class Point(val at: Double, val value: Double, val start: Boolean = false,
+                     val transition: Boolean = false)
     private val points = ArrayDeque<Point>()
     val history: List<Point> get() = points
     private var reading: Double? = null
@@ -67,6 +68,9 @@ class Channel(private val floor: Double) {
 
     fun input(now: Double, next: Double?) {
         advance(now)
+        if (next != reading && points.lastOrNull()?.at == now) {
+            points.addLast(points.removeLast().copy(transition = true))
+        }
         if (next != null && reading == null) {
             if (points.isEmpty()) points.add(Point(now - WINDOW, 0.0, true))
             else points.add(Point(now, value, true))
@@ -110,6 +114,23 @@ class Channel(private val floor: Double) {
         drawn = now
         scale += (maxOf(floor, peak * 1.15) - scale) * (1 - exp(-dt / .7))
         return (reading ?: 0.0) > 0 || value >= LIVE || now - lastLive <= WINDOW + 1
+    }
+}
+
+// Keep every EMA point in history. For rendering, retain the first original
+// vertex per absolute 50ms interval, every target transition and the exact
+// live tip. Between transitions an exponential is monotone. Anchoring to
+// monotonic time (never viewport pixels) locks older vertices as they scroll.
+internal inline fun Channel.project(now: Double, width: Float, height: Float,
+                                    vertex: (Float, Float, Boolean) -> Unit) {
+    val points = history
+    val gain = height * 70.0 / 76 / ceiling
+    val pixels = width / WINDOW
+    for (i in points.indices) {
+        val p = points[i]
+        if (i > 0 && i < points.lastIndex && !p.start && !p.transition && !points[i + 1].start &&
+            (p.at * 20).toLong() == (points[i - 1].at * 20).toLong()) continue
+        vertex(((p.at - (now - WINDOW)) * pixels).toFloat(), (height - gain * p.value).toFloat(), i == 0 || p.start)
     }
 }
 

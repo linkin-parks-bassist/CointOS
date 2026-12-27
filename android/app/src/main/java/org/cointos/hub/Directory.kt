@@ -80,6 +80,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
     UpdateLine(hub)
     hub.rosterError?.let { Notice(it, hub::loadRoster, hub::diagnose) }
     LazyColumn(Modifier.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(bottom = 32.dp)) {
+        if (!searching && hub.filter == Filter.All) item("telemetry") { HomeRates(hub) }
         if (hub.rosterTime == null && hub.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (rows.isEmpty() && hub.rosterTime != null) item {
             Box(Modifier.fillParentMaxHeight(.45f)) {
@@ -87,7 +88,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
                 else Placeholder(Glyph.Chat, if (hub.filter == Filter.Drafts) "No drafts" else "No agents yet")
             }
         }
-        items(rows, key = { it.agent.id }) { row ->
+        items(rows, key = { "agent:${it.agent.id}" }) { row ->
             AgentRow(hub, row, row.agent.id in drafts, Modifier.animateItem()) {
                 focus.clearFocus()
                 hub.select(row.agent)

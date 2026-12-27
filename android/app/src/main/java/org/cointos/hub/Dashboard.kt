@@ -21,7 +21,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.draw.clipToBounds
-import kotlinx.coroutines.channels.Channel as Signal
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -62,64 +61,38 @@ private fun Telemetry(hub: Hub, state: LazyListState) {
     val owner = LocalLifecycleOwner.current
     var attempt by remember { mutableIntStateOf(0) }
     var failure by remember { mutableStateOf<String?>(null) }
-    val rates = hub.rates
-    val frame = remember { mutableDoubleStateOf(displayNow()) }
     var gauges by remember { mutableStateOf<Gauges?>(null) }
     LaunchedEffect(owner, attempt) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { state.layoutInfo.visibleItemsInfo.any { it.key == "telemetry" } }.collectLatest { visible ->
                 if (!visible) return@collectLatest
                 failure = null
-                val kick = Signal<Unit>(Signal.CONFLATED)
-                val animation = launch {
-                    for (event in kick) {
-                        do {
-                            val active = withFrameNanos {
-                                val now = displayNow()
-                                val running = rates.draw(now)
-                                frame.doubleValue = now
-                                running
-                            }
-                        } while (active)
-                    }
-                }
-                try {
-                  while (currentCoroutineContext().isActive) {
+                while (currentCoroutineContext().isActive) {
                     val start = SystemClock.elapsedRealtime()
                     val result = try {
-                        hub.request { hub.server.metrics() }
+                        hub.request { hub.server.gauges() }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         failure = if (e is HttpFailure && e.status == 404) "" else e.connectionHint()
-                        rates.offline(displayNow())
-                        kick.trySend(Unit)
                         gauges = null
-                        // Let the last peak scroll away even if the request failed.
-                        kick.close()
-                        animation.join()
-                        break
+                        delay(3000)
+                        continue
                     }
                     val now = SystemClock.elapsedRealtime()
-                    rates.ingest(displayNow(), result.sample)
-                    kick.trySend(Unit)
-                    gauges = result.gauges
+                    failure = null
+                    gauges = result
                     delay((1000 - (now - start)).coerceAtLeast(50))
-                  }
-                } finally {
-                    animation.cancel()
-                    rates.ingest(displayNow(), null)
                 }
             }
         }
     }
     if (failure != null) {
         if (!failure.isNullOrEmpty()) Notice("Live metrics unavailable. $failure", { attempt++ }, hub::diagnose)
-        if (failure.isNullOrEmpty()) return
     }
     // Read each stream in its own restart scope, outside the list and toolbar.
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ChartSlot(rates, frame)
+        ChartSlot(hub.rates, hub.rateFrame)
         GaugeSlot { gauges }
     }
 }
@@ -128,18 +101,111 @@ private fun Telemetry(hub: Hub, state: LazyListState) {
 private fun GaugeSlot(read: () -> Gauges?) { read()?.let { Hardware(it) } }
 
 @Composable
+internal fun RateFeed(hub: Hub) {
+    val owner = LocalLifecycleOwner.current
+    val server = hub.server
+    val rates = hub.rates
+    val frame = hub.rateFrame
+    LaunchedEffect(owner, server) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Only the graphics layer observes this clock. Use vsync time (not
+            // callback arrival time) in the same elapsed clock as rate input.
+            val offset = SystemClock.elapsedRealtimeNanos() - System.nanoTime()
+            val animation = launch {
+                while (isActive) withFrameNanos { stamp ->
+                    val now = maxOf(frame.doubleValue, (stamp + offset) / 1e9)
+                    rates.draw(now)
+                    frame.doubleValue = now
+                }
+            }
+            try {
+                var backoff = 500L
+                while (isActive) {
+                    try {
+                        server.liveRates().collect {
+                            rates.ingest(displayNow(), it)
+                            hub.connectedRates = true
+                            backoff = 500L
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        rates.offline(displayNow())
+                        hub.connectedRates = false
+                        delay(backoff)
+                        backoff = (backoff * 2).coerceAtMost(5000)
+                    }
+                }
+            } finally {
+                animation.cancel()
+                rates.offline(displayNow())
+                hub.connectedRates = false
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HomeRates(hub: Hub) {
+    val connected = hub.connectedRates
+    val rates = hub.rates
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
+        .background(colors.surfaceContainerLow, RoundedCornerShape(22.dp))
+        .padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            HomeMeter("Generating", colors.primary, rates.decode, connected)
+            HomeMeter("Reading", colors.secondary, rates.prefill, connected)
+        }
+        Spacer(Modifier.height(10.dp))
+        Plot(rates, hub.rateFrame, colors.primary, colors.secondary, Modifier.height(88.dp))
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("2 min ago", style = type.labelSmall, color = colors.onSurfaceVariant)
+            Text(if (connected) "Now" else "Connecting…", style = type.labelSmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun RowScope.HomeMeter(label: String, ink: Color, channel: Channel, connected: Boolean) {
+    var value by remember { mutableStateOf("—") }
+    // Pace text independently so the list does not remeasure at display rate.
+    LaunchedEffect(channel, connected) {
+        if (!connected) value = "—"
+        else while (isActive) {
+            value = rate(channel.value, true)
+            delay(250)
+        }
+    }
+    Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+        Text(label, color = ink, style = type.labelMedium, maxLines = 1)
+        Text("$value tokens/s", style = type.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
 private fun ChartSlot(rates: LiveRates, frame: DoubleState) {
     val mint = colors.primary
     val gold = colors.tertiary
     val muted = colors.onSurfaceVariant
-    val grid = colors.outlineVariant
     Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(20.dp))
         .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row {
             Meter("Generating", mint, rates, rates.decode, false, frame)
             Meter("Reading", gold, rates, rates.prefill, true, frame)
         }
-        Spacer(Modifier.fillMaxWidth().height(140.dp).graphicsLayer().semantics {
+        Plot(rates, frame, mint, gold, Modifier.height(140.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("−2 min", "−1 min", "Now").forEach { Text(it, color = muted, style = type.labelSmall) }
+        }
+    }
+}
+
+@Composable
+private fun Plot(rates: LiveRates, frame: DoubleState, mint: Color, gold: Color, modifier: Modifier) {
+    val grid = colors.outlineVariant
+    Spacer(modifier.fillMaxWidth().graphicsLayer().semantics {
             contentDescription = "Generating and reading speeds over two minutes, independently scaled"
         }.clipToBounds().drawWithCache {
             val decode = Trace(mint)
@@ -159,10 +225,6 @@ private fun ChartSlot(rates: LiveRates, frame: DoubleState) {
                 drawPath(prefill.line, gold, style = stroke)
             }
         })
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            listOf("−2 min", "−1 min", "Now").forEach { Text(it, color = muted, style = type.labelSmall) }
-        }
-    }
 }
 
 private class Trace(ink: Color) {
@@ -173,22 +235,19 @@ private class Trace(ink: Color) {
     fun project(channel: Channel, now: Double, w: Float, h: Float) {
         line.reset()
         fill.reset()
-        val points = channel.history
-        val gain = h * 70.0 / 76 / channel.ceiling
         var last = 0f
-        for (i in points.indices) {
-            val p = points[i]
-            val x = (w * (p.at - (now - WINDOW)) / WINDOW).toFloat()
-            val y = (h - gain * p.value).toFloat()
-            if (i == 0 || p.start) {
-                if (i > 0) { fill.lineTo(last, h); fill.close() }
+        var started = false
+        channel.project(now, w, h) { x, y, start ->
+            if (start) {
+                if (started) { fill.lineTo(last, h); fill.close() }
+                started = true
                 line.moveTo(x, y)
                 fill.moveTo(x, h)
             } else line.lineTo(x, y)
             fill.lineTo(x, y)
             last = x
         }
-        if (points.isNotEmpty()) { fill.lineTo(last, h); fill.close() }
+        if (started) { fill.lineTo(last, h); fill.close() }
     }
 }
 
@@ -215,9 +274,9 @@ private fun RowScope.Meter(label: String, ink: Color, rates: LiveRates, channel:
             Text(label, style = type.labelLarge)
         }
         Text(text, style = type.headlineMedium, color = if (live) ink else colors.onSurfaceVariant,
-            maxLines = 1, modifier = Modifier.heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { 38.sp.toDp() }),
+            maxLines = 1, modifier = Modifier.heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { 30.sp.toDp() }),
             autoSize = remember { androidx.compose.foundation.text.TextAutoSize.StepBased(
-                minFontSize = 14.sp, maxFontSize = 32.sp, stepSize = 2.sp) })
+                minFontSize = 14.sp, maxFontSize = 24.sp, stepSize = 2.sp) })
         Text("tokens/sec", style = type.labelMedium, color = colors.onSurfaceVariant)
         Text(caption, style = type.labelMedium, color = colors.onSurfaceVariant)
     }

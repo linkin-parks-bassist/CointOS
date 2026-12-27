@@ -101,7 +101,9 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
         it.body!!.source().readByteArray(32)
     }
     val envelope = Envelope(key, challenge, route, payload)
-    client.newCall(base.post(envelope).build()).also(started).execute().use { response ->
+    val transport = if (route == "rates") client.newBuilder()
+        .readTimeout(27, java.util.concurrent.TimeUnit.SECONDS).build() else client
+    transport.newCall(base.post(envelope).build()).also(started).execute().use { response ->
         if (response.code == 403) throw PairingRequired()
         if (response.code != 200) throw HttpFailure(response.code)
         return decryptResponse(response.body!!.source(), key, envelope.binding, read)

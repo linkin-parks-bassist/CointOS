@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Screen(hub: Hub, connect: (Server) -> Unit) {
+    RateFeed(hub)
     var settings by rememberSaveable { mutableStateOf(!hub.server.paired()) }
     if (settings) ServerDialog(hub.server, { hub.testConnection(it) }, { settings = false }) {
         settings = false
