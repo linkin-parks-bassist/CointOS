@@ -4562,9 +4562,13 @@ async def _chat(request, service, parts, body, *, paired=False):
             # The tailnet preview needs timing and execution labels only. Never
             # return the dashboard object, control grants or station metadata.
             view = await dashboard.snapshot(service, runtime)
+            rows = view['identities']
+            fields = ('id', 'actual_phase', 'desired_phase')
+            if paired:
+                rows = [*rows, *view.get('children', {}).get('items', [])]
+                fields += ('last_active',)
             return web.json_response({
-                'identities': [{key: row.get(key) for key in ('id', 'actual_phase', 'desired_phase')}
-                               for row in view['identities']],
+                'identities': [{key: row.get(key) for key in fields} for row in rows],
                 'schedules': [{key: row.get(key) for key in ('id', 'label', 'next_due')}
                               for row in view['schedules'] if row['enabled'] and not row['finished']],
             }, headers=chat.HEADERS)

@@ -89,7 +89,7 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
                 }
                 if (wide) VerticalDivider()
                 if (agent != null) key(agent.id) { Conversation(hub, agent) }
-                else if (wide) Placeholder(Glyph.Chat, "Choose an agent or job")
+                else if (wide) Placeholder(Glyph.Chat, "Choose an agent")
             }
         }
         if (agent == null && !WindowInsets.isImeVisible) NavigationBar(windowInsets = WindowInsets(0),

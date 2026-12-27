@@ -58,15 +58,14 @@ fun Conversation(hub: Hub, agent: Agent) {
                 .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Avatar(agent, 40)
                 Column(Modifier.weight(1f)) {
-                    Text(agent.title, style = type.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(agent.displayName, style = type.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusDot(state)
-                        val subtitle = listOfNotNull(phaseCaption(state), agent.id.takeUnless { it == agent.title })
+                        val subtitle = listOfNotNull(phaseCaption(state))
                         if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "), color = colors.onSurfaceVariant,
                             style = type.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Hint("Agent details") { Symbol(Glyph.Info, "Agent details", colors.onSurfaceVariant, 18) }
             }
             TextButton({ full = !full }) { Text(if (full) "Chat" else "Transcript") }
             Sync(hub.reading, "Sync messages and status") {
@@ -129,7 +128,12 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
                 for (i in 0 until data.length()) {
                     val row = data.getJSONObject(i)
                     val text = row.getString("text")
-                    add(row.getString("label") to text.take(3000))
+                    val label = row.getString("label")
+                    add(when (label) {
+                        "assistant" -> hub.index[address]?.displayName ?: address.displayName()
+                        "user", "system", "text", "input", "output", "error" -> label.displayName()
+                        else -> hub.index[label]?.displayName ?: label
+                    } to text.take(3000))
                     text.drop(3000).chunked(3000).forEach { add("" to it) }
                 }
             }
@@ -150,7 +154,7 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
         items(rows.asReversed()) { (label, text) ->
             Column {
                 if (label.isNotEmpty()) Text(label, Modifier.padding(top = 12.dp),
-                    color = if (label == "error") colors.error else colors.primary, style = type.labelLarge)
+                    color = if (label == "Error") colors.error else colors.primary, style = type.labelLarge)
                 if (text.isNotEmpty()) SelectionContainer {
                     Text(text, style = type.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                 }
@@ -208,13 +212,13 @@ private fun Timeline(hub: Hub, state: LazyListState) {
 @Composable
 private fun Bubble(hub: Hub, m: Message, grouped: Boolean) {
     var show by remember { mutableStateOf(false) }
-    fun name(id: String) = if (id in setOf("mailbox:dashboard-chat", "user", "dashboard")) "You" else hub.index[id]?.title ?: id
+    fun name(id: String) = if (id in setOf("mailbox:dashboard-chat", "user", "dashboard")) "You" else hub.index[id]?.displayName ?: id.displayName()
     val mine = m.mine
     val shape = RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp)
     val fg = if (mine) colors.onPrimaryContainer else colors.onSurface
     val accepted = mine && hub.receipts.values.contains(m.id)
     if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("Message details") }, text = {
-        SelectionContainer { Text("${m.from} → ${m.to}\n\nEvent ${m.id}\n\n${local(m.at)}" +
+        SelectionContainer { Text("${name(m.from)} → ${name(m.to)}\n\nEvent ${m.id}\n\n${local(m.at)}" +
             if (accepted) "\n\nAccepted by CointOS. Delivery is unconfirmed." else "", Modifier.verticalScroll(rememberScrollState())) }
     }, confirmButton = { Action(Glyph.Close, "Close") { show = false } })
     Box(Modifier.fillMaxWidth().padding(top = if (grouped) 4.dp else 12.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
@@ -276,15 +280,15 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Unit) {
+internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Avatar(agent, 40)
                 Column(Modifier.weight(1f)) {
-                    SelectionContainer { Text(agent.title, style = type.titleMedium) }
-                    if (agent.id != agent.title) SelectionContainer { Text(agent.id, style = type.bodyMedium, color = colors.primary) }
+                    SelectionContainer { Text(agent.displayName, style = type.titleMedium) }
+                    SelectionContainer { Text("ID: ${agent.id}", style = type.bodyMedium, color = colors.primary) }
                 }
                 StatusDot(agent.state, "State")
                 phaseCaption(agent.state)?.let { Text(it, Modifier.widthIn(max = 90.dp), style = type.labelLarge) }
@@ -309,8 +313,7 @@ private fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Uni
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Symbol(Glyph.Branch, "Parent chain")
                         Column(Modifier.weight(1f)) {
-                            Text(parent?.title ?: id, style = type.titleSmall)
-                            if (parent != null && id != parent.title) Text(id, style = type.bodySmall)
+                            Text(parent?.displayName ?: id.displayName(), style = type.titleSmall)
                         }
                         if (parent != null) Symbol(Glyph.Chevron, "Open parent")
                     }

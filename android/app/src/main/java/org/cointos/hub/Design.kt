@@ -46,16 +46,18 @@ private fun face(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, t
         letterSpacing = tracking.sp, fontFeatureSettings = "tnum")
 
 val HubType = Typography(
-    headlineMedium = face(32, 38, FontWeight.SemiBold, -.7f),
-    titleLarge = face(24, 30, FontWeight.SemiBold, -.45f),
-    titleMedium = face(16, 21, FontWeight.SemiBold, -.15f),
+    headlineMedium = face(24, 30, FontWeight.SemiBold, -.45f),
+    headlineSmall = face(19, 25, FontWeight.Medium),
+    titleLarge = face(20, 26, FontWeight.SemiBold, -.35f),
+    titleMedium = face(15, 20, FontWeight.SemiBold, -.1f),
     titleSmall = face(14, 20, FontWeight.SemiBold),
-    bodyLarge = face(16, 23), bodyMedium = face(14, 20), bodySmall = face(13, 18),
+    bodyLarge = face(14, 20), bodyMedium = face(13, 19), bodySmall = face(12, 17),
     labelLarge = face(14, 20, FontWeight.Medium), labelMedium = face(12, 17, FontWeight.Medium, .15f),
     labelSmall = face(11, 16, FontWeight.Medium, .25f)
 )
 
 enum class Glyph(val path: String) {
+    More("M5 12h.7 M11.65 12h.7 M18.3 12h.7"),
     Server("M3 3H21V10H3Z M3 14H21V21H3Z M7 6.5h1M7 17.5h1"),
     DoubleDown("M6 6l6 6 6-6M6 13l6 6 6-6"),
     DoubleUp("M6 11l6-6 6 6M6 18l6-6 6 6"),
@@ -139,12 +141,7 @@ fun Tone.ink(): Color {
 
 @Composable
 fun Avatar(agent: Agent, diameter: Int = 44) {
-    val fg = if (agent.parent != null) colors.onSurfaceVariant else when (Math.floorMod(agent.id.hashCode(), 4)) {
-        0 -> colors.primary
-        1 -> colors.secondary
-        2 -> Color(0xFFC5B6FD)
-        else -> Color(0xFFFFB79E)
-    }
+    val fg = if (agent.parent != null) colors.onSurfaceVariant else colors.secondary
     val bg = Brush.linearGradient(listOf(fg.copy(.22f), fg.copy(.06f)))
     Box(Modifier.size(diameter.dp).background(bg, if (agent.parent == null) CircleShape else RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center) {

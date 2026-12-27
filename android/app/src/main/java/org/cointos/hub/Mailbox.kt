@@ -106,7 +106,8 @@ fun Server.roster() = JSONArray(request("agents")).rows().map {
 fun Server.overview(): Overview {
     val data = JSONObject(request("overview"))
     val phases = data.getJSONArray("identities").rows().associate {
-        it.getString("id") to Phase(it.optional("actual_phase"), it.optional("desired_phase"))
+        it.getString("id") to Phase(it.optional("actual_phase"), it.optional("desired_phase"),
+            if (it.isNull("last_active")) null else (it.getDouble("last_active") * 1000).toLong())
     }
     val timers = data.getJSONArray("schedules").rows().map {
         Timer(it.getString("id"), it.getString("label"),

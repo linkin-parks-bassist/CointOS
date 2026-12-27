@@ -3,6 +3,8 @@ package org.cointos.hub
 import java.util.UUID
 
 data class Agent(val id: String, val parent: String?, val title: String, val state: String, val archived: Boolean)
+fun String.displayName() = replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+val Agent.displayName get() = title.displayName()
 data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean, val files: List<ChatFile> = emptyList())
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
@@ -29,7 +31,7 @@ fun branches(agents: List<Agent>): List<Pair<Agent, Int>> = buildList {
     }
 }
 
-data class Phase(val actual: String?, val desired: String?)
+data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null)
 enum class Tone { Working, Ready, Waiting, Trouble, Quiet }
 
 fun phaseName(state: String) = state.replace('_', ' ').replaceFirstChar { it.uppercase() }
@@ -46,7 +48,7 @@ fun tone(state: String?) = when (state?.lowercase()) {
 }
 
 fun Agent.warning(phase: Phase?): String? = buildList {
-    if (archived) add("Archived job. Sending may create a successor.")
+    if (archived) add("This agent has finished. Sending may create a successor.")
     if (listOf(state, phase?.actual, phase?.desired).any { it in setOf("paused", "held", "hold", "stopped") })
         add("On hold · Sending won’t resume this agent.")
 }.joinToString(" ").ifEmpty { null }
@@ -60,7 +62,7 @@ fun Agent.ancestors(index: Map<String, Agent>): List<String> = buildList {
     }
 }.asReversed()
 
-enum class Filter(val label: String) { All("All"), Jobs("Jobs"), Drafts("Drafts"), Archived("Archived") }
+enum class Filter { All, Drafts }
 data class RowData(val agent: Agent, val depth: Int, val children: Int)
 
 // Matching results are flat, so a folded or archived ancestor cannot hide a hit.
@@ -69,9 +71,7 @@ fun visibleRows(tree: List<Pair<Agent, Int>>, filter: Filter, query: String, fol
     if (filter != Filter.All || term.isNotEmpty()) return tree.mapNotNull { (a, _) ->
         val matches = when (filter) {
             Filter.All -> true
-            Filter.Jobs -> a.parent != null && !a.archived
             Filter.Drafts -> a.id in drafts
-            Filter.Archived -> a.archived
         }
         if (matches && (a.title.contains(term, true) || a.id.contains(term, true))) RowData(a, 0, 0) else null
     }

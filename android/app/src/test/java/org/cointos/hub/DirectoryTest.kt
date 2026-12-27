@@ -42,11 +42,20 @@ class DirectoryTest {
     }
 
     @Test fun filtersAndSearchReachHiddenDescendants() {
-        assertEquals(listOf(old), rows(Filter.Archived).map { it.agent })
         assertEquals(listOf(old, child), rows(Filter.Drafts).map { it.agent })
-        assertEquals(listOf(detached, child, leaf), rows(Filter.Jobs).map { it.agent })
         assertEquals(leaf, rows(q = " NAME Nes ", folded = setOf("main")).single().agent)
         assertEquals(old, rows(q = "ARCHIVE").single().agent)
+    }
+
+    @Test fun presentationPreservesIdentityAndFontScale() {
+        val a = root.copy(id = "krausfe", title = "krausfe")
+        assertEquals("Krausfe", a.displayName)
+        assertEquals("krausfe", a.id)
+        assertEquals("Cointelamateur", "cointelamateur".displayName())
+        assertEquals("OpenAI", "OpenAI".displayName())
+        assertTrue(HubType.bodyLarge.fontSize.isSp)
+        assertEquals(14f, HubType.bodyLarge.fontSize.value)
+        assertEquals(20f, HubType.titleLarge.fontSize.value)
     }
 
     @Test fun breadcrumbsAreRootFirstAndCycleSafe() {
