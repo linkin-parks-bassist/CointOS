@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp import web, ClientSession, UnixConnector
+from aiohttp.test_utils import TestServer
 
 from cointos import chat, context, service, storage
 from tests.cointos import test_nested_ephemera as fixtures
@@ -24,7 +25,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
     child_headers = fixtures.NestedEphemera.child_headers
 
     async def test_operator_boundaries(self):
-        for suffix in ('', '/agents', '/overview', '/messages?to=planner', '/stream?to=planner'):
+        for suffix in ('', '/agents', '/overview', '/metrics', '/messages?to=planner', '/stream?to=planner'):
             async with self.http.get(self.url + '/dashboard/chat' + suffix) as response:
                 self.assertEqual(response.status, 401)
         self.app['service']['config']['dashboard_local_controls'] = True
@@ -39,6 +40,43 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             chat.restrict(SimpleNamespace(remote='192.0.2.1', host='localhost', method='GET'))
         with self.assertRaises(web.HTTPForbidden):
             chat.restrict(SimpleNamespace(remote='127.0.0.1', host='other.invalid', method='GET'))
+
+    async def test_chart_projection(self):
+        state = self.app['service']
+        frame = dict(now=123.99, tau_seconds=3, decoding=True, prefilling=False,
+                     decode_reading=42.25, prefill_reading=88,
+                     instances={'private': {'at': 123.99, 'tokens': 60}},
+                     prefill={'private': {'at': 123.99, 'tokens': 120}})
+
+        async def stream(request):
+            self.assertEqual(request.headers['Authorization'], 'Bearer ' + state['runtime_token'])
+            return web.Response(text='event: activity\ndata: {}\n\ndata: ' + json.dumps(frame) + '\n\n',
+                                content_type='text/event-stream')
+
+        upstream = web.Application()
+        upstream.router.add_get('/telemetry/stream', stream)
+        server = TestServer(upstream)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        path = '/dashboard/chat/metrics'
+        gauges = dict(gpu_busy_percent=21.0, gpu_temp_c=None, gpu_power_w=10.5, gpu_clock_mhz=None,
+                      ram_used_bytes=2**33, ram_resident_bytes=2**34, ram_total_bytes=2**36,
+                      admission_headroom_bytes=-512)
+        snapshot = dict(host=dict(gauges, extra='private', gpu_temp_c='invalid'),
+                        memory=dict(available=True, headroom_bytes=-512, models=['private']))
+        with patch.dict(state['config'], scheduler_url=str(server.make_url('/'))), \
+                patch.object(service.dashboard.telemetry, 'snapshot', return_value=snapshot):
+            self.assertEqual(await self.get(path), dict(window_seconds=120, bucket_seconds=1,
+                samples=[dict(at=123, decode_tps=42.25, prefill_tps=0)], gauges=gauges))
+            frame.update(decoding=False, prefilling=True)
+            del frame['prefill_reading']
+            self.assertEqual((await self.get(path))['samples'], [dict(at=123, decode_tps=0, prefill_tps=40)])
+            frame.clear()
+            self.assertEqual((await self.get(path))['samples'], [])
+            await server.close()
+            snapshot.update(host={}, memory={'available': False})
+            self.assertEqual(await self.get(path), dict(window_seconds=120, bucket_seconds=1,
+                                                         samples=[], gauges=dict.fromkeys(gauges)))
 
     async def test_preview_is_chat_only(self):
         state = self.app['service']
@@ -60,13 +98,24 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             async with ClientSession('http://localhost', connector=UnixConnector(path=sock)) as client:
                 self.assertEqual((await client.get(path, headers=headers)).status, 403)
                 with patch.object(chat, 'tailscaled_peer', return_value=True):
-                    for route in ('/', '/dashboard', '/dashboard/data', '/health', '/identities'):
+                    for route in ('/', '/dashboard', '/dashboard/data', '/dashboard/metrics', '/health', '/identities'):
                         self.assertEqual((await client.get(route, headers=headers)).status, 404)
                     for change in ({'Tailscale-User-Login': 'other@example.org'}, {'X-Forwarded-Proto': 'http'},
                                    {'X-Forwarded-Host': 'wrong'}, {'Tailscale-Funnel-Request': '?1'}):
                         self.assertEqual((await client.get(path, headers=headers | change)).status, 403)
                     for suffix in ('', '/agents', *('/' + name for name in chat.ASSETS)):
                         self.assertEqual((await client.get(path + suffix, headers=headers)).status, 200)
+                    route = path + '/metrics'
+                    with patch.object(service.dashboard, 'chat_metrics', return_value={'samples': []}) as metrics:
+                        response = await client.get(route, headers=headers)
+                        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                        self.assertEqual(await response.json(), {'samples': []})
+                        self.assertEqual((await client.get(route, headers=headers | {
+                            'Tailscale-User-Login': 'other'})).status, 403)
+                        for origin, status in [('https://wrong', 403), ('https://host.example', 404)]:
+                            result = await client.post(route, headers=headers | {'Origin': origin})
+                            self.assertEqual(result.status, status)
+                        metrics.assert_awaited_once()
                     timer = dict(id='daily', label='Daily', next_due=123)
                     agent = dict(id='planner', actual_phase='idle', desired_phase='running')
                     view = dict(can_control=True, identities=[dict(agent, station_grants=['private'])],

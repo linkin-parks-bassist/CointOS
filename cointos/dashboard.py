@@ -503,6 +503,56 @@ def _throughput_view(raw):
     return out
 
 
+async def _chart_samples(service):
+    """Read only the initial meter frame. The rates API lacks the graph phase flags."""
+    url = service['config']['scheduler_url'].rstrip('/') + '/telemetry/stream'
+    headers = {'Authorization': 'Bearer ' + service['runtime_token']}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1)) as session:
+            async with session.get(url, headers=headers, allow_redirects=False) as upstream:
+                if upstream.status != 200:
+                    return []
+                named_event = False
+                async for line in upstream.content:
+                    if not line.strip():
+                        named_event = False
+                    elif line.startswith(b'event:'):
+                        named_event = True
+                    elif not named_event and line.startswith(b'data:'):
+                        raw = json.loads(line[5:])
+                        if not isinstance(raw, dict) or not all(
+                                isinstance(raw.get(key), bool) for key in ('decoding', 'prefilling')):
+                            return []
+                        view = _throughput_view(raw)
+                        if view['now'] is None or not view['tau_seconds']:
+                            return []
+                        sample = {'at': int(view['now'])}
+                        for channel, phase in (('decode', 'decoding'), ('prefill', 'prefilling')):
+                            key = channel + '_tps'
+                            rate = view.get(channel + '_reading', view[key])
+                            if telemetry.number(rate) is None:
+                                return []
+                            sample[key] = rate if view[phase] else 0.0
+                        return [sample]
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OverflowError):
+        pass
+    return []
+
+
+async def chat_metrics(service):
+    """Expose aggregate chart inputs and numeric gauges only, never scheduler metadata."""
+    samples, snapshot = await asyncio.gather(_chart_samples(service), telemetry.snapshot(service))
+    host, memory = snapshot['host'], snapshot['memory']
+    gauges = {key: telemetry.number(host.get(key)) for key in (
+        'gpu_busy_percent', 'gpu_temp_c', 'gpu_power_w', 'gpu_clock_mhz',
+        'ram_used_bytes', 'ram_resident_bytes', 'ram_total_bytes')}
+    if (gauges['gpu_busy_percent'] or 0) > 100:
+        gauges['gpu_busy_percent'] = None
+    headroom = memory.get('headroom_bytes') if memory.get('available') else None
+    gauges['admission_headroom_bytes'] = int(headroom) if headroom is not None else None
+    return {'window_seconds': 120, 'bucket_seconds': 1, 'samples': samples, 'gauges': gauges}
+
+
 async def metrics(service, runtime):
     """Lightweight numeric-only throughput and host telemetry for localhost tools and agents."""
     try:

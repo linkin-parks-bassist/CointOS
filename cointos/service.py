@@ -4534,6 +4534,8 @@ async def _chat(request, service, parts, body):
             return await chat.stream(request, service, _router(service), address)
         if parts[2:] == ['agents']:
             return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
+        if parts[2:] == ['metrics']:
+            return web.json_response(await dashboard.chat_metrics(service), headers=chat.HEADERS)
         if parts[2:] == ['overview']:
             # The tailnet preview needs timing and execution labels only. Never
             # return the dashboard object, control grants or station metadata.
