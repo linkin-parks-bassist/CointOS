@@ -249,37 +249,45 @@ def history(root, address, after):
         return [project_message(root, row) for row in reversed(rows)]
 
 
-async def stream(request, service, router, address):
+async def frames(service, router, address, *, include_roster=True):
     """Subscribe before reading so commits during a snapshot also wake us.
 
     Reconnection starts with the complete visible window. Heartbeats only
     check the transport; they never trigger a database read.
     """
-    response = web.StreamResponse(headers={**HEADERS, 'Content-Type': 'text/event-stream'})
     previous, cursor = None, 0
     with router.subscribe(wildcard=True) as changed:
+        while not service.get('closing'):
+            changed.clear()
+            roster = await asyncio.to_thread(agents, service['root'])
+            if address and not any(a['id'] == address for a in roster):
+                if previous is None:
+                    raise web.HTTPNotFound()
+                yield b'event: removed\ndata: {}\n\n'
+                break
+            messages = await asyncio.to_thread(history, service['root'], address, cursor) if address else []
+            if previous is None or (include_roster and roster != previous) or messages:
+                update = {'messages': messages, 'reset': previous is None}
+                if include_roster and roster != previous:
+                    update['agents'] = roster
+                if messages:
+                    cursor = messages[-1]['seq']
+                yield ('data: ' + json.dumps(update) + '\n\n').encode()
+                previous = roster
+            while not service.get('closing') and not await router.wait(changed, timeout=8):
+                yield b': keepalive\n\n'
+
+
+async def stream(request, service, router, address):
+    response = web.StreamResponse(headers={**HEADERS, 'Content-Type': 'text/event-stream'})
+    async with contextlib.aclosing(frames(service, router, address)) as updates:
         try:
-            while not service.get('closing') and request.transport is not None:
-                changed.clear()
-                roster = await asyncio.to_thread(agents, service['root'])
-                if address and not any(a['id'] == address for a in roster):
-                    if not response.prepared:
-                        raise web.HTTPNotFound()
-                    await response.write(b'event: removed\ndata: {}\n\n')
+            async for frame in updates:
+                if request.transport is None:
                     break
-                messages = await asyncio.to_thread(history, service['root'], address, cursor) if address else []
                 if not response.prepared:
                     await response.prepare(request)
-                if roster != previous or messages:
-                    update = {'messages': messages, 'reset': previous is None}
-                    if roster != previous:
-                        update['agents'] = roster
-                    if messages:
-                        cursor = messages[-1]['seq']
-                    await response.write(('data: ' + json.dumps(update) + '\n\n').encode())
-                    previous = roster
-                while not await router.wait(changed, timeout=15):
-                    await response.write(b': keepalive\n\n')
+                await response.write(frame)
         except ConnectionError:
             pass
     return response

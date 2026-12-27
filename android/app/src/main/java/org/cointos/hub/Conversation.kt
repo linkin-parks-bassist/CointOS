@@ -22,6 +22,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 
 @Composable
 fun fieldColors() = TextFieldDefaults.colors(
@@ -34,6 +37,11 @@ fun fieldColors() = TextFieldDefaults.colors(
 
 @Composable
 fun Conversation(hub: Hub, agent: Agent) {
+    val owner = LocalLifecycleOwner.current
+    val server = hub.server
+    LaunchedEffect(owner, server, agent.id, hub.chatSync) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { hub.follow(agent.id, server) }
+    }
     var full by remember { mutableStateOf(false) }
     var syncId by remember { mutableIntStateOf(0) }
     var details by remember { mutableStateOf(false) }
@@ -160,6 +168,12 @@ private fun Timeline(hub: Hub, state: LazyListState) {
     val scope = rememberCoroutineScope()
     val away by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 160 } }
     var newestSeen by remember { mutableStateOf(messages.first().id) }
+    val first = messages.first().id
+    // LazyColumn anchors stable keys when rows arrive. Keep the live edge pinned
+    // only if we were already there before the new layout pass.
+    LaunchedEffect(first) {
+        if (!away) state.scrollToItem(0)
+    }
     val unseen = if (away) messages.indexOfFirst { it.id == newestSeen } else 0
     LaunchedEffect(away, messages.first().id) {
         if (!away) newestSeen = messages.first().id

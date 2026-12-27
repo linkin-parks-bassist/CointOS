@@ -34,7 +34,6 @@ class Hub(initial: Server, parent: CoroutineScope) {
         server = target
         dismissDiagnosis()
         loadRoster()
-        if (selected != null) readThread()
     }
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     fun close() = scope.cancel()
@@ -62,7 +61,8 @@ class Hub(initial: Server, parent: CoroutineScope) {
     val receipts = mutableStateMapOf<String, String>()
     val sending = mutableStateMapOf<String, Boolean>()
     private val pending = mutableStateMapOf<String, Submission>()
-    private var reader: Job? = null
+    var chatSync by mutableIntStateOf(0)
+        private set
     private var projection: Job? = null
 
     val picks = mutableStateMapOf<String, Pick>()
@@ -90,12 +90,11 @@ class Hub(initial: Server, parent: CoroutineScope) {
 
     fun select(agent: Agent?) {
         if (agent?.id == selected?.id) return
-        reader?.cancel()
         selected = agent
         messages = emptyList()
         threadTime = null
         threadError = null
-        if (agent != null) readThread() else loadRoster()
+        if (agent == null) loadRoster()
     }
 
     fun loadRoster() {
@@ -127,21 +126,36 @@ class Hub(initial: Server, parent: CoroutineScope) {
         }
     }
 
-    fun readThread() {
-        val target = selected ?: return
-        reader?.cancel()
-        reader = scope.launch {
-            reading = true
-            threadError = null
+    fun readThread() { chatSync++ }
+
+    suspend fun follow(target: String, endpoint: Server) {
+        var retry = 500L
+        while (currentCoroutineContext().isActive && selected?.id == target && server === endpoint) {
+            reading = messages.isEmpty()
             try {
-                messages = request { server.history(target.id) }
-                threadTime = System.currentTimeMillis()
+                endpoint.liveChat(target).collect { update ->
+                    currentCoroutineContext().ensureActive()
+                    if (selected?.id != target || server !== endpoint) return@collect
+                    messages = update.merge(messages)
+                    threadTime = System.currentTimeMillis()
+                    threadError = null
+                    reading = false
+                    retry = 500L
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                threadError = e.connectionHint()
-            } finally {
-                if (isActive) reading = false
+                currentCoroutineContext().ensureActive()
+                if (selected?.id != target || server !== endpoint) return
+                reading = false
+                if (e is HttpFailure && e.status == 404) {
+                    messages = emptyList()
+                    threadError = "This conversation is no longer available."
+                    return
+                }
+                threadError = "Reconnecting… ${e.connectionHint()}"
+                delay(retry)
+                retry = (retry * 2).coerceAtMost(5000L)
             }
         }
     }
@@ -170,7 +184,6 @@ class Hub(initial: Server, parent: CoroutineScope) {
                 drafts.remove(to)
                 picks.remove(to)
                 receipts[to] = event
-                if (selected?.id == to) readThread()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {

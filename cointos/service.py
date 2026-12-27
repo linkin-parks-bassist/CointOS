@@ -4549,6 +4549,10 @@ async def _chat(request, service, parts, body, *, paired=False):
             return await asyncio.to_thread(chat.hub_app, service['root'], parts[3])
         if parts[2:] == ['stream']:
             address = named(request.query['to']) if 'to' in request.query else None
+            if paired:
+                if not address:
+                    raise web.HTTPBadRequest()
+                return chat.frames(service, _router(service), address, include_roster=False)
             return await chat.stream(request, service, _router(service), address)
         if parts[2:] == ['agents']:
             return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)

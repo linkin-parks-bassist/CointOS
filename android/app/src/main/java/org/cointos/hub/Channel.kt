@@ -92,19 +92,25 @@ private class Envelope(val key: SecretKey, val challenge: ByteArray, val route: 
 }
 
 internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payload: RequestBody?,
+                                      started: (Call) -> Unit = {},
                                       read: (ResponseBody) -> T): T {
     val key = store().getKey(alias, null) as? SecretKey ?: throw PairingRequired()
     val base = Request.Builder().url(endpoint("paired")).header("Origin", origin)
-    val challenge = client.newCall(base.build()).execute().use {
+    val challenge = client.newCall(base.build()).also(started).execute().use {
         if (it.code != 200) throw HttpFailure(it.code)
         it.body!!.source().readByteArray(32)
     }
     val envelope = Envelope(key, challenge, route, payload)
-    client.newCall(base.post(envelope).build()).execute().use { response ->
+    client.newCall(base.post(envelope).build()).also(started).execute().use { response ->
         if (response.code == 403) throw PairingRequired()
         if (response.code != 200) throw HttpFailure(response.code)
-        val stream = response.body!!.source()
-        val aad = "reply".toByteArray() + envelope.binding
+        return decryptResponse(response.body!!.source(), key, envelope.binding, read)
+    }
+}
+
+internal fun <T> decryptResponse(stream: BufferedSource, key: SecretKey, binding: ByteArray,
+                                read: (ResponseBody) -> T): T {
+        val aad = "reply".toByteArray() + binding
         val status = ByteBuffer.wrap(stream.openFrame(key, aad, 0)).int
         if (status != 200) throw HttpFailure(status)
         val records = object : Source {
@@ -127,5 +133,4 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
             }
         }
         return read(records.buffer().asResponseBody(binary))
-    }
 }

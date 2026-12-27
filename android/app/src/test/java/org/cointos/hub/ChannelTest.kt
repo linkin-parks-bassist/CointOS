@@ -20,4 +20,30 @@ class ChannelTest {
     @Test fun approvalShowsServerReview() {
         assertEquals(Review("abc", "why"), reviews(org.json.JSONArray("""[{"id":"abc","text":"why"}]""")).single())
     }
+
+    @Test fun encryptedSseCrossesRecordsAndResumeReplacesWindow() {
+        val key = SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+        val binding = ByteArray(44)
+        val aad = "reply".toByteArray() + binding
+        val wire = Buffer()
+        wire.seal(key, aad, 0, byteArrayOf(0, 0, 0, 200.toByte()))
+        fun event(id: String, reset: Boolean) =
+            """data: {"reset":$reset,"messages":[{"id":"$id","publisher":"reader","recipient":"user","text":"Hi 🌙","at":1,"mine":false}]}""" + "\n\n"
+        val frames = event("old", true) + ": keepalive\n\n" + event("live", false) + event("live", false) + event("away", true)
+        var i = 1
+        frames.toByteArray().asList().chunked(31).forEach { wire.seal(key, aad, i++, it.toByteArray()) }
+        wire.seal(key, aad, i, byteArrayOf())
+        var window = emptyList<Message>()
+        val seen = mutableListOf<List<String>>()
+        assertThrows(java.io.EOFException::class.java) {
+            decryptResponse(wire, key, binding) {
+                readChatEvents(it.source()) { frame ->
+                    window = frame.merge(window)
+                    seen.add(window.map { row -> row.id })
+                }
+            }
+        }
+        assertEquals(listOf(listOf("old"), listOf("old", "live"), listOf("old", "live"), listOf("away")), seen)
+        assertEquals("Hi 🌙", window.single().text)
+    }
 }

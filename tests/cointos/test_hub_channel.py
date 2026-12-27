@@ -9,7 +9,71 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from cointos import chat, hub_channel as channel, service
+from cointos import chat, hub_channel as channel, service, storage
+
+
+def test_paired_sse_push_resume_and_revocation(tmp_path):
+    state = dict(root=storage.initialize(tmp_path), config={})
+    with storage.transaction(tmp_path) as db:
+        storage.put(db, 'streams', 'agent.messages', {'id': 'agent.messages'})
+        storage.put(db, 'identities', 'reader', dict(id='reader', state='active'))
+    key = channel.enroll(tmp_path)
+    cipher = AESGCM(base64.urlsafe_b64decode(key + '='))
+    app = web.Application()
+    app['service'] = state
+    app.router.add_route('*', '/{path:.*}', service.handle)
+    path = '/dashboard/chat/paired'
+
+    async def connect(client):
+        challenge = await (await client.get(path)).read()
+        header = b'{"method":"GET","route":"stream?to=reader"}'
+        first = channel.seal(cipher, b'header' + challenge, 0, header)
+        binding = challenge + first[4:16]
+        payload = challenge + first + channel.seal(cipher, b'body' + binding, 1, b'')
+        response = await client.post(path, data=payload)
+        assert response.status == 200
+        aad = b'reply' + binding
+        _, status = await channel.read_record(response.content, cipher, aad, 0)
+        assert struct.unpack('>I', status) == (200,)
+        index = 1
+
+        async def frame():
+            nonlocal index
+            data = bytearray()
+            async with asyncio.timeout(1.5):
+                while not data.endswith(b'\n\n'):
+                    _, chunk = await channel.read_record(response.content, cipher, aad, index)
+                    index += 1
+                    if not chunk:
+                        return None
+                    data.extend(chunk)
+            return json.loads(data.removeprefix(b'data: '))
+        return response, frame
+
+    def publish(text):
+        service.publish(state, dict(stream='agent.messages', type='message.sent',
+                                    payload=dict(to='user', text=text)), 'reader')
+
+    async def run():
+        async with TestClient(TestServer(app)) as client:
+            with patch.object(chat, 'preview', return_value=True):
+                live, frame = await connect(client)
+                assert await frame() == {'reset': True, 'messages': []}
+                publish('live')
+                update = await frame()
+                assert not update['reset'] and update['messages'][0]['text'] == 'live'
+                live.close()
+                publish('away')
+                resumed, frame = await connect(client)
+                update = await frame()
+                assert update['reset'] and [m['text'] for m in update['messages']] == ['live', 'away']
+                publish('after')
+                assert [m['text'] for m in (await frame())['messages']] == ['after']
+                (tmp_path / channel.KEY).unlink()
+                publish('revoked')
+                assert await frame() is None
+                resumed.close()
+    asyncio.run(run())
 
 
 def test_android_enrollment_and_transfer(tmp_path):

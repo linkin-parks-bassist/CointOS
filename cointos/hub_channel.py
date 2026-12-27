@@ -2,6 +2,8 @@
 import argparse
 import asyncio
 import base64
+import contextlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -20,7 +22,7 @@ from .chat import HEADERS
 
 BLOCK = 65536
 KEY = 'hub-device.key'
-ROUTES = {'agents', 'messages', 'overview', 'metrics', 'authenticate', 'transcript',
+ROUTES = {'agents', 'messages', 'overview', 'metrics', 'authenticate', 'transcript', 'stream',
           'attachments', 'app/version', 'app/download'}
 
 
@@ -98,6 +100,32 @@ async def dispatch(service, handler, header, content):
     return await handler(inner, service, ['dashboard', 'chat', *route.split('/')], body, paired=True)
 
 
+async def stream_reply(request, service, key, cipher, aad, frames):
+    """Encrypt the same SSE frames as browser chat; recheck revocation before each push."""
+    response = web.StreamResponse(headers={**HEADERS, 'Content-Type': 'application/octet-stream'})
+    index = 1
+    async with contextlib.aclosing(frames):
+        try:
+            async for frame in frames:
+                if request.transport is None or (service['root'] / KEY).read_bytes() != key:
+                    break
+                if not response.prepared:
+                    await response.prepare(request)
+                    await response.write(seal(cipher, aad, 0, struct.pack('>I', 200)))
+                for offset in range(0, len(frame), BLOCK):
+                    await response.write(seal(cipher, aad, index, frame[offset:offset + BLOCK]))
+                    index += 1
+        except web.HTTPNotFound:
+            return await respond(request, cipher, aad, web.Response(status=404))
+        except (ConnectionError, FileNotFoundError):
+            pass
+    if not response.prepared:
+        raise web.HTTPForbidden()
+    if request.transport is not None:
+        await response.write(seal(cipher, aad, index, b''))
+    return response
+
+
 async def respond(request, cipher, aad, result):
     response = web.StreamResponse(headers=HEADERS)
     await response.prepare(request)
@@ -133,7 +161,8 @@ async def handle(request, service, handler):
         challenge = await stream.readexactly(32)
         if challenges.pop(challenge, 0) <= time.monotonic():
             raise web.HTTPForbidden()
-        cipher = AESGCM((service['root'] / KEY).read_bytes())
+        key = (service['root'] / KEY).read_bytes()
+        cipher = AESGCM(key)
         nonce, raw = await read_record(stream, cipher, b'header' + challenge, 0)
         binding = challenge + nonce
         header = json.loads(raw)
@@ -146,6 +175,8 @@ async def handle(request, service, handler):
             result = web.Response(status=400)
     except (InvalidTag, FileNotFoundError, asyncio.IncompleteReadError, ValueError):
         raise web.HTTPForbidden() from None
+    if inspect.isasyncgen(result):
+        return await stream_reply(request, service, key, cipher, b'reply' + binding, result)
     return await respond(request, cipher, b'reply' + binding, result)
 
 

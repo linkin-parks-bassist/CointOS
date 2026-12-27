@@ -15,6 +15,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import javax.net.ssl.SSLException
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import java.util.concurrent.atomic.AtomicReference
 
 const val DEFAULT_SERVER = "https://halomit.tail4e6fb2.ts.net"
 const val TLS_HINT = "TLS connection failed. Use the HTTPS hostname on the server certificate, not its Tailscale IP."
@@ -78,15 +82,15 @@ class Server private constructor(val origin: String, val host: String, val byIp:
     fun endpoint(route: String) = URL("$origin/dashboard/chat/$route")
 }
 
-internal fun <T> Server.exchange(route: String, body: okhttp3.RequestBody? = null,
-                                read: (okhttp3.ResponseBody) -> T): T {
-    val client = when {
+private val Server.http get() = when {
         byIp -> ipClient
         supportsIp -> automaticClient
         else -> normalClient
     }
-    return pairedExchange(client, route, body, read)
-}
+
+internal fun <T> Server.exchange(route: String, body: okhttp3.RequestBody? = null,
+                                read: (okhttp3.ResponseBody) -> T): T =
+    pairedExchange(http, route, body, read = read)
 
 internal fun Server.request(route: String, body: JSONObject? = null) =
     exchange(route, body?.toString()?.toRequestBody("application/json".toMediaType())) { it.string() }
@@ -111,10 +115,50 @@ fun Server.overview(): Overview {
     return Overview(phases, timers.sortedBy { it.due ?: Long.MAX_VALUE })
 }
 
-fun Server.history(to: String) = JSONArray(request("messages?to=" + URLEncoder.encode(to, "UTF-8"))).rows().map {
+internal data class ChatFrame(val reset: Boolean, val messages: List<Message>)
+
+internal fun ChatFrame.merge(current: List<Message>) =
+    (if (reset) messages else (current + messages).distinctBy { it.id }).takeLast(100)
+
+private fun JSONArray.messages() = rows().map {
     val files = it.optJSONArray("attachments")?.rows()?.map(::decodeFile).orEmpty()
     Message(it.getString("id"), it.getString("publisher"), it.getString("recipient"),
         decodeText(it.getString("text"), files), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"), files)
+}
+
+internal fun readChatEvents(source: okio.BufferedSource, emit: (ChatFrame) -> Unit) {
+    while (true) {
+        val line = source.readUtf8LineStrict()
+        when {
+            line == "event: removed" -> throw HttpFailure(404)
+            line.startsWith("data: ") -> {
+                val event = JSONObject(line.substring(6))
+                emit(ChatFrame(event.getBoolean("reset"), event.getJSONArray("messages").messages()))
+            }
+        }
+    }
+}
+
+internal fun Server.liveChat(to: String) = callbackFlow {
+    val call = AtomicReference<okhttp3.Call>()
+    val worker = launch(Dispatchers.IO) {
+        try {
+            pairedExchange(http, "stream?to=" + URLEncoder.encode(to, "UTF-8"), null, started = {
+                call.set(it)
+                ensureActive()
+            }) { response ->
+                readChatEvents(response.source()) { update ->
+                    if (trySend(update).isFailure) throw IOException("Chat stream interrupted")
+                }
+            }
+        } catch (e: Exception) {
+            close(e)
+        }
+    }
+    awaitClose {
+        worker.cancel()
+        call.get()?.cancel()
+    }
 }
 
 fun Server.publish(body: Submission): String {
