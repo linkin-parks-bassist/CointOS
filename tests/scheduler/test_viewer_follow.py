@@ -32,6 +32,11 @@ class ViewerFollow(unittest.TestCase):
                                                                       'grouping':'none','verbosity':'high'},
                                   'tabs':{'mode':'off'}})
                 self.assertEqual(env['XDG_CONFIG_HOME'],'/generated/normal-desktop')
+                for key, name in [('XDG_STATE_HOME','viewer-state'), ('XDG_DATA_HOME','viewer-data'),
+                                  ('XDG_CACHE_HOME','viewer-cache')]:
+                    self.assertEqual(env[key],str(directory/name))
+                    self.assertTrue((directory/name).is_dir())
+                    self.assertEqual((directory/name).stat().st_mode & 0o777,0o700)
                 self.assertEqual(env['OPENCODE_PASSWORD'],'generated')
             self.assertEqual(inline['session']['thinking'],'hide')
 
