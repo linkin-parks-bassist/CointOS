@@ -58,6 +58,14 @@ class DirectoryTest {
         assertEquals(20f, HubType.titleLarge.fontSize.value)
     }
 
+    @Test fun calendarOnlyShowsSelectedOwnersNextRuns() {
+        val later = Timer("two", "Daily", 2L, "Check updates", "main")
+        val first = later.copy(id = "one", due = 1L)
+        val overview = Overview(emptyMap(), listOf(later, later.copy(ownerId = "elsewhere"), first))
+        assertEquals(listOf(first, later), overview.calendar("main"))
+        assertTrue(overview.calendar("missing").isEmpty())
+    }
+
     @Test fun breadcrumbsAreRootFirstAndCycleSafe() {
         val index = tree.associate { it.first.id to it.first }
         assertEquals(listOf("main", "job"), leaf.ancestors(index))
@@ -69,7 +77,7 @@ class DirectoryTest {
         assertNull(root.warning(Phase("idle", "running")))
         assertNotNull(root.warning(Phase("paused", "running")))
         assertNotNull(root.warning(Phase("running", "paused")))
-        assertTrue(old.warning(null)!!.contains("successor"))
+        assertTrue(old.warning(null)!!.contains("new agent"))
         assertEquals(Tone.Trouble, tone("offline"))
         assertEquals(Tone.Quiet, tone(null))
     }

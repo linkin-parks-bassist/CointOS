@@ -1,0 +1,220 @@
+package org.cointos.hub
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.*
+
+private enum class Section { Overview, Chat, Calendar }
+
+@Composable
+internal fun AgentPage(hub: Hub, agent: Agent) {
+    val owner = LocalLifecycleOwner.current
+    val server = hub.server
+    val prefs = LocalContext.current.getSharedPreferences("hub", Context.MODE_PRIVATE)
+    val key = "${server.origin}/${agent.id}/"
+    var chatFirst by remember { mutableStateOf(prefs.getBoolean(key + "chat", false)) }
+    var times by remember { mutableStateOf(prefs.getBoolean(key + "times", true)) }
+    var section by rememberSaveable { mutableStateOf(if (chatFirst) Section.Chat else Section.Overview) }
+    var full by rememberSaveable { mutableStateOf(false) }
+    var sync by remember { mutableIntStateOf(0) }
+    var options by remember { mutableStateOf(false) }
+    val phase = hub.summary?.phases?.get(agent.id)
+    val actual = phase?.actual ?: agent.state
+    LaunchedEffect(owner, server, agent.id, hub.chatSync) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { hub.follow(agent.id, server) }
+    }
+    LaunchedEffect(owner, agent.id) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                hub.loadSummary()
+                delay(10000)
+            }
+        }
+    }
+    fun back() {
+        when {
+            full -> full = false
+            section == Section.Calendar -> section = Section.Overview
+            else -> hub.select(null)
+        }
+    }
+    BackHandler { back() }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Action(Glyph.Back, "Back", action = ::back)
+            Avatar(agent, 38)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(agent.displayName, style = type.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusDot(actual)
+                    Text(phaseName(actual), style = type.labelMedium, color = colors.onSurfaceVariant)
+                }
+            }
+            if (section == Section.Chat) {
+                TextButton({ full = !full }) { Text(if (full) "Messages" else "Transcript") }
+            }
+            Box {
+                Action(Glyph.More, "Agent options") { options = true }
+                DropdownMenu(options, { options = false }) {
+                    DropdownMenuItem({ Text("Sync now") }, {
+                        options = false
+                        sync++
+                        hub.readThread()
+                        hub.loadRoster()
+                    })
+                    DropdownMenuItem({ Text(if (times) "Hide message times" else "Show message times") }, {
+                        times = !times
+                        prefs.edit().putBoolean(key + "times", times).apply()
+                        options = false
+                    })
+                    DropdownMenuItem({ Text(if (chatFirst) "Open overview first" else "Open chat first") }, {
+                        chatFirst = !chatFirst
+                        prefs.edit().putBoolean(key + "chat", chatFirst).apply()
+                        options = false
+                    })
+                }
+            }
+        }
+        PrimaryTabRow(section.ordinal, containerColor = colors.surface, divider = {}) {
+            Section.entries.forEach { tab ->
+                Tab(section == tab, { full = false; section = tab }, text = {
+                    Text(tab.name, style = type.labelLarge, maxLines = 1)
+                }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
+            }
+        }
+        Crossfade(section, Modifier.weight(1f), animationSpec = tween(160), label = "Agent section") { page ->
+            when (page) {
+                Section.Chat -> Conversation(hub, agent, full, sync, times)
+                Section.Calendar -> Calendar(hub, agent)
+                Section.Overview -> OverviewPage(hub, agent, phase) { section = it }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, open: (Section) -> Unit) {
+    val parent = hub.index[agent.parent]
+    val children = remember(hub.agents, agent.id) {
+        hub.agents.map { it.first }.filter { it.parent == agent.id && !it.archived }
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(
+                colors.primaryContainer.copy(alpha = .55f), colors.surfaceContainerLow)), RoundedCornerShape(24.dp))
+                .padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(when {
+                    agent.archived -> "Finished agent"
+                    parent != null -> "Working with ${parent.displayName}"
+                    agent.parent != null -> "Temporary agent"
+                    else -> "Ongoing agent"
+                }, style = type.labelMedium, color = colors.primary)
+                Text(agent.purpose ?: agent.displayName, style = type.titleLarge)
+                phase?.lastActive?.let {
+                    Text("Last active ${day(it).lowercase()} at ${clock(it)}", style = type.bodyMedium,
+                        color = colors.onSurfaceVariant)
+                }
+                phase?.desired?.takeIf { it in setOf("paused", "stopped") && it != phase.actual }?.let {
+                    Text("Requested: ${phaseName(it)}", style = type.bodyMedium)
+                }
+                when (phase?.locality) {
+                    "local" -> Text("Runs on your computer", style = type.bodyMedium)
+                    "hosted" -> Text("Uses a hosted model", style = type.bodyMedium)
+                }
+            }
+        }
+        agent.warning(phase)?.let { item { Notice(it) } }
+        hub.summaryError?.let { item { Notice(it, hub::loadSummary) } }
+        item {
+            val last = hub.messages.lastOrNull()
+            val draft = hub.drafts[agent.id]
+            val preview = when {
+                !draft.isNullOrBlank() -> "Draft · $draft"
+                last == null -> if (hub.reading) "Loading messages…" else "Open conversation"
+                else -> (if (last.mine) "You · " else "") + last.text.ifBlank { "Attachment" }
+            }
+            Destination(Glyph.Chat, "Chat", preview) { open(Section.Chat) }
+        }
+        item {
+            val count = hub.summary?.calendar(agent.id)?.size
+            Destination(Glyph.Clock, "Calendar", when (count) {
+                null -> "Check upcoming activity"
+                0 -> "Nothing scheduled"
+                1 -> "One scheduled task"
+                else -> "$count scheduled tasks"
+            }) { open(Section.Calendar) }
+        }
+        if (parent != null || children.isNotEmpty()) {
+            item { Text("Related agents", style = type.titleMedium, modifier = Modifier.padding(top = 6.dp)) }
+            items(listOfNotNull(parent) + children) { related ->
+                Destination(Glyph.Branch, related.displayName, related.purpose ?: phaseName(related.state)) {
+                    hub.select(related)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Destination(icon: Glyph, heading: String, detail: String, action: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainerLow)
+        .clickable(onClick = action).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Symbol(icon, tint = colors.secondary)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(heading, style = type.titleMedium)
+            Text(detail, style = type.bodyMedium, color = colors.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Symbol(Glyph.Chevron, tint = colors.outline, size = 18)
+    }
+}
+
+@Composable
+private fun Calendar(hub: Hub, agent: Agent) {
+    val timers = hub.summary?.calendar(agent.id)
+    when {
+        timers == null -> Placeholder(Glyph.Clock, "Calendar unavailable",
+            hub.summaryError ?: "Waiting for your computer", "Try again", hub::loadSummary)
+        timers.isEmpty() -> Placeholder(Glyph.Clock, "Nothing scheduled", "No upcoming tasks for ${agent.displayName}.")
+        else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { Text("Next runs in your time zone", style = type.bodyMedium, color = colors.onSurfaceVariant) }
+            timers.groupBy { it.due?.let(::local)?.toLocalDate() }.forEach { (_, group) ->
+                item {
+                    Text(group.first().due?.let { day(it) } ?: "Time not set",
+                        Modifier.padding(top = 8.dp), style = type.titleSmall, color = colors.primary)
+                }
+                items(group, key = { it.id }) { timer ->
+                    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(18.dp))
+                        .padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(timer.purpose, style = type.titleMedium)
+                        timer.due?.let { Text(clock(it), style = type.titleSmall, color = colors.secondary) }
+                        Text(timer.label, style = type.bodyMedium, color = colors.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}

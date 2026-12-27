@@ -2,15 +2,21 @@ package org.cointos.hub
 
 import java.util.UUID
 
-data class Agent(val id: String, val parent: String?, val title: String, val state: String, val archived: Boolean)
-fun String.displayName() = replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+data class Agent(val id: String, val parent: String?, val title: String, val state: String, val archived: Boolean,
+                 val purpose: String? = null)
+fun String.displayName(): String {
+    if (startsWith("event_") || startsWith("evt_") || startsWith("ses_")) return "Agent"
+    return replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+}
 val Agent.displayName get() = title.displayName()
 data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean, val files: List<ChatFile> = emptyList())
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
 
-data class Timer(val id: String, val label: String, val due: Long?)
+data class Timer(val id: String, val label: String, val due: Long?, val purpose: String, val ownerId: String?)
+data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null, val locality: String? = null)
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
+fun Overview.calendar(agent: String) = timers.filter { it.ownerId == agent }.sortedBy { it.due ?: Long.MAX_VALUE }
 data class Submission(val to: String, val text: String, val id: String = UUID.randomUUID().toString())
 
 fun submission(to: String, text: String, pending: Submission?): Submission =
@@ -31,7 +37,6 @@ fun branches(agents: List<Agent>): List<Pair<Agent, Int>> = buildList {
     }
 }
 
-data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null)
 enum class Tone { Working, Ready, Waiting, Trouble, Quiet }
 
 fun phaseName(state: String) = state.replace('_', ' ').replaceFirstChar { it.uppercase() }
@@ -48,7 +53,7 @@ fun tone(state: String?) = when (state?.lowercase()) {
 }
 
 fun Agent.warning(phase: Phase?): String? = buildList {
-    if (archived) add("This agent has finished. Sending may create a successor.")
+    if (archived) add("This agent has finished. Sending a message may start a new agent.")
     if (listOf(state, phase?.actual, phase?.desired).any { it in setOf("paused", "held", "hold", "stopped") })
         add("On hold · Sending won’t resume this agent.")
 }.joinToString(" ").ifEmpty { null }
@@ -73,7 +78,8 @@ fun visibleRows(tree: List<Pair<Agent, Int>>, filter: Filter, query: String, fol
             Filter.All -> true
             Filter.Drafts -> a.id in drafts
         }
-        if (matches && (a.title.contains(term, true) || a.id.contains(term, true))) RowData(a, 0, 0) else null
+        if (matches && (a.title.contains(term, true) || a.id.contains(term, true) ||
+                a.purpose?.contains(term, true) == true)) RowData(a, 0, 0) else null
     }
     val children = tree.map { it.first }.filterNot { it.archived }.groupingBy { it.parent }.eachCount()
     val visible = mutableMapOf<String, Int>()

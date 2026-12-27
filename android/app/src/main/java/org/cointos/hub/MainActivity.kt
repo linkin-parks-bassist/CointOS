@@ -89,7 +89,7 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
                     }
                 }
                 if (wide) VerticalDivider()
-                if (agent != null) key(agent.id) { Conversation(hub, agent) }
+                if (agent != null) key(agent.id) { AgentPage(hub, agent) }
                 else if (wide) Placeholder(Glyph.Chat, "Choose an agent")
             }
         }

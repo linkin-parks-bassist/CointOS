@@ -109,13 +109,16 @@ private fun AgentRow(hub: Hub, row: RowData, draft: Boolean, modifier: Modifier,
     if (details) AgentDetails(hub, agent, phase) { details = false }
     Box(modifier) {
         Row(Modifier.fillMaxWidth().background(background)
-            .combinedClickable(onClickLabel = "Open conversation", onLongClickLabel = "Agent options",
+            .combinedClickable(onClickLabel = "Open agent", onLongClickLabel = "Agent options",
                 onLongClick = { menu = true }, onClick = open)
             .padding(start = 20.dp + (row.depth.coerceAtMost(4) * 14).dp, end = 20.dp, top = 13.dp, bottom = 13.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Avatar(agent, if (row.depth == 0) 40 else 32)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(agent.displayName, style = type.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                agent.purpose?.takeUnless { it.equals(agent.title, true) }?.let {
+                    Text(it, style = type.bodyMedium, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     StatusDot(actual)
                     val status = buildList {
@@ -123,7 +126,7 @@ private fun AgentRow(hub: Hub, row: RowData, draft: Boolean, modifier: Modifier,
                         phase?.desired?.takeIf { it != actual }?.let { add("Target: ${phaseName(it)}") }
                         if (folded && row.children > 0) add("+${row.children}")
                         if (draft) add(when {
-                            hub.uncertain(agent.id) -> "Acceptance unknown"
+                            hub.uncertain(agent.id) -> "Send unconfirmed"
                             hub.sending[agent.id] == true -> "Sending"
                             else -> "Draft"
                         })

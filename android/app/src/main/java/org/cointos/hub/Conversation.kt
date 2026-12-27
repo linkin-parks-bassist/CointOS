@@ -22,9 +22,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.*
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 
 @Composable
 fun fieldColors() = TextFieldDefaults.colors(
@@ -36,56 +33,25 @@ fun fieldColors() = TextFieldDefaults.colors(
 )
 
 @Composable
-fun Conversation(hub: Hub, agent: Agent) {
-    val owner = LocalLifecycleOwner.current
-    val server = hub.server
-    LaunchedEffect(owner, server, agent.id, hub.chatSync) {
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { hub.follow(agent.id, server) }
-    }
-    var full by remember { mutableStateOf(false) }
-    var syncId by remember { mutableIntStateOf(0) }
-    var details by remember { mutableStateOf(false) }
+fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps: Boolean) {
     val resolver = LocalContext.current.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
-    val state = phase?.actual ?: agent.state
     val timeline = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    if (details) AgentDetails(hub, agent, phase) { details = false }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Action(Glyph.Back, "Back") { hub.select(null) }
-            Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Conversation details") { details = true }
-                .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Avatar(agent, 40)
-                Column(Modifier.weight(1f)) {
-                    Text(agent.displayName, style = type.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatusDot(state)
-                        val subtitle = listOfNotNull(phaseCaption(state))
-                        if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "), color = colors.onSurfaceVariant,
-                            style = type.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            TextButton({ full = !full }) { Text(if (full) "Chat" else "Transcript") }
-            Sync(hub.reading, "Sync messages and status") {
-                if (full) syncId++ else hub.readThread()
-                hub.loadRoster()
-            }
-        }
         if (full) {
             Transcript(hub, agent.id, syncId)
             return@Column
         }
         hub.sendErrors[agent.id]?.let { Notice(it, diagnose = hub::diagnose) }
-        if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Acceptance unknown. Retry unchanged to avoid duplicates."
-            else "Acceptance unknown. Edits start a new message.")
+        if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Send unconfirmed. Retry without editing to avoid duplicates."
+            else "Send unconfirmed. Editing sends a new message.")
         agent.warning(phase)?.let { Notice(it) }
         val error = hub.threadError
         if (error != null && hub.threadTime != null) Notice("Messages may be stale. $error", hub::readThread, hub::diagnose)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                hub.messages.isNotEmpty() -> Timeline(hub, timeline)
+                hub.messages.isNotEmpty() -> Timeline(hub, timeline, timestamps)
                 hub.reading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
                 else -> Placeholder(Glyph.Chat, "No messages")
@@ -167,7 +133,7 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
 }
 
 @Composable
-private fun Timeline(hub: Hub, state: LazyListState) {
+private fun Timeline(hub: Hub, state: LazyListState, timestamps: Boolean) {
     val messages = hub.messages.asReversed()
     val scope = rememberCoroutineScope()
     val away by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 160 } }
@@ -194,7 +160,7 @@ private fun Timeline(hub: Hub, state: LazyListState) {
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                             style = type.labelMedium, color = colors.onSurfaceVariant)
                     }
-                    Bubble(hub, message, grouped)
+                    Bubble(hub, message, grouped, timestamps)
                 }
             }
         }
@@ -210,7 +176,7 @@ private fun Timeline(hub: Hub, state: LazyListState) {
 }
 
 @Composable
-private fun Bubble(hub: Hub, m: Message, grouped: Boolean) {
+private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) {
     var show by remember { mutableStateOf(false) }
     fun name(id: String) = if (id in setOf("mailbox:dashboard-chat", "user", "dashboard")) "You" else hub.index[id]?.displayName ?: id.displayName()
     val mine = m.mine
@@ -218,8 +184,8 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean) {
     val fg = if (mine) colors.onPrimaryContainer else colors.onSurface
     val accepted = mine && hub.receipts.values.contains(m.id)
     if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("Message details") }, text = {
-        SelectionContainer { Text("${name(m.from)} → ${name(m.to)}\n\nEvent ${m.id}\n\n${local(m.at)}" +
-            if (accepted) "\n\nAccepted by CointOS. Delivery is unconfirmed." else "", Modifier.verticalScroll(rememberScrollState())) }
+        SelectionContainer { Text("${name(m.from)} → ${name(m.to)}\n\n${day(m.at)} at ${clock(m.at)}" +
+            if (accepted) "\n\nCointOS received this message. Delivery is unconfirmed." else "", Modifier.verticalScroll(rememberScrollState())) }
     }, confirmButton = { Action(Glyph.Close, "Close") { show = false } })
     Box(Modifier.fillMaxWidth().padding(top = if (grouped) 4.dp else 12.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
@@ -232,7 +198,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean) {
             m.files.forEach { FileLink(hub.server, it) }
             Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(clock(m.at), style = type.labelSmall, color = fg.copy(alpha = .78f))
+                if (timestamps) Text(clock(m.at), style = type.labelSmall, color = fg.copy(alpha = .78f))
                 if (accepted) Symbol(Glyph.Check, "Accepted by CointOS, delivery unconfirmed", fg, 15)
             }
         }
@@ -288,20 +254,16 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
                 Avatar(agent, 40)
                 Column(Modifier.weight(1f)) {
                     SelectionContainer { Text(agent.displayName, style = type.titleMedium) }
-                    SelectionContainer { Text("ID: ${agent.id}", style = type.bodyMedium, color = colors.primary) }
                 }
                 StatusDot(agent.state, "State")
                 phaseCaption(agent.state)?.let { Text(it, Modifier.widthIn(max = 90.dp), style = type.labelLarge) }
             }
             if (phase != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Hint("Observed") { Symbol(Glyph.Eye, "Observed", size = 18) }
-                    StatusDot(phase.actual ?: "Unknown", "Observed")
-                    phaseCaption(phase.actual ?: "Unknown")?.let { Text(it, Modifier.weight(1f, fill = false)) }
-                    Hint("Desired") { Symbol(Glyph.Target, "Desired", size = 18) }
-                    val desired = phase.desired ?: "Unknown"
-                    if (phaseCaption(desired) == null) StatusDot(desired, "Desired")
-                    else Text(phaseName(desired), Modifier.weight(1f, fill = false))
+                    Text("Now: ${phaseName(phase.actual ?: "unknown")}", style = type.bodyMedium)
+                    phase.desired?.takeIf { it != phase.actual }?.let {
+                        Text("Requested: ${phaseName(it)}", style = type.bodyMedium)
+                    }
                 }
             }
             agent.warning(phase)?.let { Notice(it) }

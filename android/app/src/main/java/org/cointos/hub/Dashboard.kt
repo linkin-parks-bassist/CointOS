@@ -1,9 +1,6 @@
 package org.cointos.hub
 
 import android.os.SystemClock
-import androidx.compose.animation.animateContentSize
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -49,9 +46,6 @@ fun Dashboard(hub: Hub, state: LazyListState) {
         }
         item("telemetry") { key(attempt) { Telemetry(hub, state) } }
         hub.rosterError?.let { item { Notice("Agent status unavailable. $it", hub::loadRoster, hub::diagnose) } }
-        hub.summary?.timers?.let { timers ->
-            item { Schedules(timers, hub.schedulesOpen) { hub.schedulesOpen = !hub.schedulesOpen } }
-        }
         hub.summaryError?.let { item { Notice(it, hub::loadRoster, hub::diagnose) } }
     }
 }
@@ -320,36 +314,6 @@ private fun Gauge(label: String, detail: String, fraction: Float, ink: Color) {
             drawLine(gradient, start, end, r, StrokeCap.Round)
             drawCircle(ink, r, end)
             drawCircle(track, r * .45f, end)
-        }
-    }
-}
-
-@Composable
-private fun Schedules(timers: List<Timer>, open: Boolean, toggle: () -> Unit) {
-    val visible = timers.take(if (open) 8 else 1)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-        .background(colors.surfaceContainerLow).clickable(enabled = timers.isNotEmpty(), onClick = toggle)
-        .semantics { if (timers.isNotEmpty()) stateDescription = if (open) "Expanded" else "Collapsed" }
-        .animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Symbol(Glyph.Clock, "Upcoming schedules in device time", colors.primary, 18)
-                Text("Schedules", style = type.titleSmall)
-                if (timers.isNotEmpty()) {
-                    Text(if (open && timers.size > 8) "8 / ${timers.size}" else "${timers.size}", Modifier.weight(1f), style = type.labelLarge)
-                    Box(Modifier.rotate(if (open) 180f else 0f)) { Symbol(Glyph.Down, if (open) "Hide schedules" else "Show schedules", size = 18) }
-                }
-            }
-            if (open && timers.isNotEmpty()) Text(java.time.ZoneId.systemDefault().id, style = type.labelSmall, color = colors.onSurfaceVariant)
-            if (timers.isEmpty()) Text("Nothing scheduled", color = colors.onSurfaceVariant, style = type.bodyMedium)
-            visible.forEach { timer ->
-                HorizontalDivider(color = colors.outlineVariant)
-                Column {
-                    Text(timer.label.ifBlank { timer.id }, style = type.titleMedium, maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
-                    Text(timer.due?.let { "${day(it)} · ${clock(it)}" } ?: "Time pending", style = type.bodyMedium, color = colors.primary)
-                    if (open && timer.label.isNotBlank() && timer.id != timer.label) Text(timer.id, style = type.bodySmall)
-                }
-            }
         }
     }
 }

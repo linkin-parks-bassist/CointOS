@@ -99,19 +99,20 @@ private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 private fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)
 
 fun Server.roster() = JSONArray(request("agents")).rows().map {
-    Agent(it.getString("id"), it.optional("parent"), it.optional("title").orEmpty().ifBlank { it.getString("name") },
-        it.optional("state") ?: "unknown", it.getBoolean("archived"))
+    Agent(it.getString("id"), it.optional("parent"), it.getString("name"),
+        it.optional("state") ?: "unknown", it.getBoolean("archived"), it.optional("title"))
 }
 
 fun Server.overview(): Overview {
     val data = JSONObject(request("overview"))
     val phases = data.getJSONArray("identities").rows().associate {
         it.getString("id") to Phase(it.optional("actual_phase"), it.optional("desired_phase"),
-            if (it.isNull("last_active")) null else (it.getDouble("last_active") * 1000).toLong())
+            if (it.isNull("last_active")) null else (it.getDouble("last_active") * 1000).toLong(), it.optional("locality"))
     }
     val timers = data.getJSONArray("schedules").rows().map {
         Timer(it.getString("id"), it.getString("label"),
-            if (it.isNull("next_due")) null else (it.getDouble("next_due") * 1000).toLong())
+            if (it.isNull("next_due")) null else (it.getDouble("next_due") * 1000).toLong(),
+            it.optional("purpose") ?: "Scheduled reminder", it.optional("owner_id"))
     }
     return Overview(phases, timers.sortedBy { it.due ?: Long.MAX_VALUE })
 }

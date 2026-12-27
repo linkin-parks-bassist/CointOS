@@ -55,7 +55,6 @@ class Hub(initial: Server, parent: CoroutineScope) {
     var query by mutableStateOf("")
     var filter by mutableStateOf(Filter.All)
     var folded by mutableStateOf(emptySet<String>())
-    var schedulesOpen by mutableStateOf(false)
     val rates = LiveRates()
     val rateFrame = mutableDoubleStateOf(0.0)
     var connectedRates by mutableStateOf(false)
@@ -99,9 +98,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
         if (agent == null) loadRoster()
     }
 
-    fun loadRoster() {
-        if (loading) return
-        rosterRequest++
+    fun loadSummary() {
         projection?.cancel()
         projection = scope.launch {
             val result = runCatching { request { server.overview() } }
@@ -110,6 +107,12 @@ class Hub(initial: Server, parent: CoroutineScope) {
             val error = result.exceptionOrNull()
             summaryError = error?.takeUnless { it is HttpFailure && it.status == 404 }?.connectionHint()
         }
+    }
+
+    fun loadRoster() {
+        if (loading) return
+        rosterRequest++
+        loadSummary()
         scope.launch {
             loading = true
             rosterError = null
