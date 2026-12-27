@@ -9,6 +9,16 @@ import org.json.JSONException
 
 class DiagnosticsTest {
     private val server = Server.parse(DEFAULT_SERVER)!!
+
+    @Test fun checkLabelsUseTheOriginAboveAndPreserveTheActualRoute() {
+        val test = Diagnosis(server, false)
+        assertEquals("DNS", test.label(Check.DNS))
+        assertEquals("TCP · 443", test.label(Check.TCP))
+        assertEquals("TCP · $HALOMIT_IP:443", test.copy(dnsFailed = true).label(Check.TCP))
+        assertEquals("GET /dashboard/chat/agents", test.label(Check.AGENTS))
+        assertTrue(HttpFailure(404).connectionHint().contains("HTTP 404"))
+    }
+
     private fun simulate(target: Server = server, blocked: Boolean = false, stop: Check? = null,
                          error: Exception = SocketTimeoutException()): Diagnosis = runBlocking {
         val seen = mutableListOf<Check>()

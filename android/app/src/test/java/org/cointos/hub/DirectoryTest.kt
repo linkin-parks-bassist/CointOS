@@ -16,6 +16,24 @@ class DirectoryTest {
     private fun rows(filter: Filter = Filter.All, q: String = "", folded: Set<String> = emptySet()) =
         visibleRows(tree, filter, q, folded, setOf("archive", "job"))
 
+    @Test fun activeHasASpokenNameButNoCaption() {
+        assertEquals("Active", phaseName("active"))
+        assertNull(phaseCaption("active"))
+        assertNull(phaseCaption("Active"))
+        assertEquals("Completed", phaseCaption("completed"))
+        assertEquals("On hold", phaseCaption("on_hold"))
+    }
+
+    @Test fun bubbleDirectionOnlyReplacesTheRouteForDirectMessages() {
+        val sent = Message("1", "mailbox:dashboard-chat", root.id, "Hello", 1, true)
+        val reply = Message("2", root.id, "user", "Hi", 2, false)
+        assertTrue(sent.directWith(root.id))
+        assertTrue(reply.directWith(root.id))
+        assertFalse(sent.directWith(child.id))
+        assertFalse(reply.copy(to = child.id).directWith(root.id))
+        assertFalse(reply.copy(from = child.id).directWith(root.id))
+    }
+
     @Test fun archivedParentDoesNotSwallowActiveChild() {
         assertEquals(listOf("main" to 0, "live" to 0, "job" to 1, "nested" to 2), rows().map { it.agent.id to it.depth })
         assertEquals(1, rows().first().children)

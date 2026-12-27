@@ -25,8 +25,8 @@ internal data class Diagnosis(val server: Server, val afterFailure: Boolean, val
     }
 
     fun label(check: Check) = when (check) {
-        Check.DNS -> "DNS · ${server.host}"
-        Check.TCP -> if (useIp) "TCP · $HALOMIT_IP:$port" else "TCP · port $port"
+        Check.DNS -> "DNS"
+        Check.TCP -> if (useIp) "TCP · $HALOMIT_IP:$port" else "TCP · $port"
         Check.TLS -> "TLS · certificate and hostname"
         Check.AGENTS -> "GET /dashboard/chat/agents"
     }

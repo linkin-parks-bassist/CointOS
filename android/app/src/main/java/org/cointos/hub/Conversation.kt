@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,16 +36,20 @@ fun Conversation(hub: Hub, agent: Agent) {
     if (details) AgentDetails(hub, agent, phase) { details = false }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ hub.select(null) }) { Symbol(Glyph.Back, "Back to agents") }
+            Action(Glyph.Back, "Back") { hub.select(null) }
             Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Conversation details") { details = true }
                 .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Avatar(agent, 40)
                 Column(Modifier.weight(1f)) {
                     Text(agent.title, style = type.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${state.replaceFirstChar { it.uppercase() }} · ${agent.id}", color = tone(state).ink(), style = type.labelMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusDot(state)
+                        val subtitle = listOfNotNull(phaseCaption(state), agent.id.takeUnless { it == agent.title })
+                        if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "), color = colors.onSurfaceVariant,
+                            style = type.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                Symbol(Glyph.Info, "Agent details", colors.onSurfaceVariant, 18)
+                Hint("Agent details") { Symbol(Glyph.Info, "Agent details", colors.onSurfaceVariant, 18) }
             }
             Refresh(hub.reading, "Refresh messages and status") { hub.readThread(); hub.refreshRoster() }
         }
@@ -57,7 +62,7 @@ fun Conversation(hub: Hub, agent: Agent) {
                 hub.messages.isNotEmpty() -> Timeline(hub, timeline)
                 hub.reading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
-                else -> Placeholder(Glyph.Chat, "Start a conversation", "Send a message below. Tap refresh to check for replies.")
+                else -> Placeholder(Glyph.Chat, "No messages")
             }
         }
         Composer(hub, agent.id) {
@@ -81,7 +86,7 @@ private fun Timeline(hub: Hub, state: LazyListState) {
         LazyColumn(Modifier.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
             item("foot") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    Text("${hub.threadTime?.let { "Updated ${clock(it)} · " }.orEmpty()}Refresh for replies", style = type.labelSmall, color = colors.onSurfaceVariant)
+                    hub.threadTime?.let { Snapshot(it) }
                 }
             }
             itemsIndexed(messages, key = { _, message -> "event:${message.id}" }) { i, message ->
@@ -97,15 +102,15 @@ private fun Timeline(hub: Hub, state: LazyListState) {
                 }
             }
             if (messages.size >= 100) item("limit") {
-                Text("Latest 100 messages · Earlier history isn’t loaded", Modifier.padding(12.dp), style = type.bodySmall, color = colors.onSurfaceVariant)
+                Text("Latest 100 messages", Modifier.padding(12.dp), style = type.bodySmall, color = colors.onSurfaceVariant)
             }
         }
         if (away) {
             val jump = { scope.launch { state.animateScrollToItem(0) }; Unit }
             val position = Modifier.align(Alignment.BottomEnd).padding(12.dp)
             if (unseen != 0) ExtendedFloatingActionButton(
-                text = { Text(if (unseen > 0) "$unseen new" else "New messages") },
-                icon = { Symbol(Glyph.Latest) }, onClick = jump, modifier = position)
+                text = { Text(if (unseen > 0) "$unseen" else "•") },
+                icon = { Symbol(Glyph.Latest, "Jump to new messages") }, onClick = jump, modifier = position)
             else SmallFloatingActionButton(jump, position, shape = CircleShape) { Symbol(Glyph.Latest, "Jump to latest") }
         }
     }
@@ -120,18 +125,22 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean) {
     val fg = if (mine) colors.onPrimaryContainer else colors.onSurface
     val accepted = mine && hub.receipts.values.contains(m.id)
     if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("Message details") }, text = {
-        SelectionContainer { Text("From\n${m.from}\n\nTo\n${m.to}\n\nEvent\n${m.id}\n\n${local(m.at)}" +
+        SelectionContainer { Text("${m.from} → ${m.to}\n\nEvent ${m.id}\n\n${local(m.at)}" +
             if (accepted) "\n\nAccepted by CointOS. Delivery is unconfirmed." else "", Modifier.verticalScroll(rememberScrollState())) }
-    }, confirmButton = { TextButton({ show = false }) { Text("Done") } })
+    }, confirmButton = { Action(Glyph.Close, "Close") { show = false } })
     Box(Modifier.fillMaxWidth().padding(top = if (grouped) 3.dp else 10.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
             .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
             .clickable(onClickLabel = "Message details") { show = true }.padding(horizontal = 14.dp, vertical = 9.dp)) {
-            if (!grouped) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
+            val route = "${name(m.from)} to ${name(m.to)}"
+            if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             SelectionContainer { Text(m.text, style = type.bodyLarge, color = fg) }
-            Text((if (accepted) "Accepted · " else "") + clock(m.at), Modifier.align(Alignment.End).padding(top = 3.dp),
-                style = type.labelSmall, color = fg.copy(alpha = .78f))
+            Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(clock(m.at), style = type.labelSmall, color = fg.copy(alpha = .78f))
+                if (accepted) Symbol(Glyph.Check, "Accepted by CointOS, delivery unconfirmed", fg, 15)
+            }
         }
     }
 }
@@ -147,19 +156,19 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
         else "Previous acceptance unknown. Sending edited text starts a new message.")
     hub.receipts[id]?.let { event ->
         if (receipt) AlertDialog({ receipt = false }, title = { Text("Accepted by CointOS") }, text = {
-            SelectionContainer { Text("Event $event\n\nThe server accepted this message. Delivery and a reply are still unconfirmed.") }
-        }, confirmButton = { TextButton({ receipt = false }) { Text("Done") } })
+            SelectionContainer { Text("Event $event\n\nDelivery and a reply are still unconfirmed.") }
+        }, confirmButton = { Action(Glyph.Close, "Close") { receipt = false } })
         Row(Modifier.fillMaxWidth().clickable { receipt = true }.padding(horizontal = 18.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Symbol(Glyph.Check, tint = Tone.Ready.ink(), size = 16)
-            Text("Accepted · Delivery unconfirmed", Modifier.weight(1f), style = type.labelMedium, color = colors.onSurfaceVariant)
+            Symbol(Glyph.Check, "Accepted by CointOS", tint = Tone.Ready.ink(), size = 16)
+            Text("Delivery unconfirmed", Modifier.weight(1f), style = type.labelMedium, color = colors.onSurfaceVariant)
             Symbol(Glyph.Info, "View event receipt", tint = colors.onSurfaceVariant, size = 16)
         }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextField(draft, { hub.drafts[id] = it }, Modifier.weight(1f), readOnly = sending, maxLines = 4,
-            placeholder = { Text("Message") }, shape = RoundedCornerShape(26.dp), colors = fieldColors())
+        TextField(draft, { hub.drafts[id] = it }, Modifier.weight(1f).semantics { contentDescription = "Message" }, readOnly = sending, maxLines = 4,
+            shape = RoundedCornerShape(26.dp), colors = fieldColors())
         FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && draft.isNotBlank()) {
             when {
                 sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -176,23 +185,38 @@ private fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Uni
     ModalBottomSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Avatar(agent, 56)
-            Text(agent.title, style = type.headlineSmall)
-            SelectionContainer { Text(agent.id, style = type.bodyMedium, color = colors.primary) }
-            Text("State: ${agent.state}" + if (phase != null) "\nObserved: ${phase.actual ?: "Unknown"}\nDesired: ${phase.desired ?: "Unknown"}" else "")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Avatar(agent, 56)
+                Column(Modifier.weight(1f)) {
+                    SelectionContainer { Text(agent.title, style = type.headlineSmall) }
+                    if (agent.id != agent.title) SelectionContainer { Text(agent.id, style = type.bodyMedium, color = colors.primary) }
+                }
+                StatusDot(agent.state, "State")
+                phaseCaption(agent.state)?.let { Text(it, Modifier.widthIn(max = 90.dp), style = type.labelLarge) }
+            }
+            if (phase != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Hint("Observed") { Symbol(Glyph.Eye, "Observed", size = 18) }
+                    StatusDot(phase.actual ?: "Unknown", "Observed")
+                    phaseCaption(phase.actual ?: "Unknown")?.let { Text(it, Modifier.weight(1f, fill = false)) }
+                    Hint("Desired") { Symbol(Glyph.Target, "Desired", size = 18) }
+                    val desired = phase.desired ?: "Unknown"
+                    if (phaseCaption(desired) == null) StatusDot(desired, "Desired")
+                    else Text(phaseName(desired), Modifier.weight(1f, fill = false))
+                }
+            }
             agent.warning(phase)?.let { Notice(it) }
             val parents = agent.ancestors(hub.index)
             if (parents.isNotEmpty()) {
                 HorizontalDivider()
-                Text("Parent chain", style = type.titleMedium)
                 parents.forEach { id ->
                     val parent = hub.index[id]
                     Row(Modifier.fillMaxWidth().clickable(enabled = parent != null) { close(); hub.select(parent) }.padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Symbol(Glyph.Branch)
+                        Symbol(Glyph.Branch, "Parent chain")
                         Column(Modifier.weight(1f)) {
                             Text(parent?.title ?: id, style = type.titleSmall)
-                            if (parent != null) Text(id, style = type.bodySmall)
+                            if (parent != null && id != parent.title) Text(id, style = type.bodySmall)
                         }
                         if (parent != null) Symbol(Glyph.Chevron, "Open parent")
                     }

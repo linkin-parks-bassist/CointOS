@@ -15,7 +15,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,8 +61,18 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(result.server.origin)
                 Check.entries.forEach { step ->
-                    Text("${result.status(step)} · ${result.label(step)}",
-                        color = if (step == result.step && result.failure != null) colors.error else colors.onSurface)
+                    val status = result.status(step)
+                    Row(Modifier.semantics(mergeDescendants = true) { stateDescription = status },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        when (status) {
+                            "Pass" -> Symbol(Glyph.Check, tint = Tone.Ready.ink())
+                            "Fail" -> Symbol(Glyph.Alert, tint = colors.error)
+                            "Waiting" -> Symbol(Glyph.Clock, tint = colors.onSurfaceVariant)
+                            "Skipped" -> Symbol(Glyph.Skip, tint = colors.onSurfaceVariant)
+                            else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        }
+                        Text(result.label(step), color = if (status == "Fail") colors.error else colors.onSurface)
+                    }
                 }
                 if (result.dnsFailed && result.step > Check.TCP) {
                     Text("DNS may be blocked by AdGuard or Android Private DNS. Tailscale can reach $HALOMIT_IP.", style = type.titleSmall)
@@ -76,8 +88,8 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
                 }
                 result.verdict?.let { Text(it, style = type.titleSmall) }
             }
-        }, confirmButton = { TextButton(hub::dismissDiagnosis) { Text("Close") } }, dismissButton = {
-            if (result.verdict != null) TextButton({ hub.testConnection(result.server, result.afterFailure) }) { Text("Test again") }
+        }, confirmButton = { Action(Glyph.Close, "Close", action = hub::dismissDiagnosis) }, dismissButton = {
+            if (result.verdict != null) Action(Glyph.Refresh, "Test again") { hub.testConnection(result.server, result.afterFailure) }
         })
     }
     val agent = hub.selected
@@ -98,7 +110,7 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
                 }
                 if (wide) VerticalDivider()
                 if (agent != null) key(agent.id) { Conversation(hub, agent) }
-                else if (wide) Placeholder(Glyph.Chat, "Your conversations", "Choose an agent or job to see its messages.")
+                else if (wide) Placeholder(Glyph.Chat, "Choose an agent or job")
             }
         }
         if (agent == null && !WindowInsets.isImeVisible) NavigationBar(windowInsets = WindowInsets(0)) {
@@ -113,9 +125,9 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
     var input by rememberSaveable { mutableStateOf(server.origin) }
     var byIp by rememberSaveable { mutableStateOf(server.byIp) }
     val parsed = Server.parse(input)?.withIp(byIp)
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Server") }, text = {
+    AlertDialog(onDismissRequest = dismiss, title = { Symbol(Glyph.Server, "Server", size = 28) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            OutlinedTextField(input, { input = it }, label = { Text("Base URL") },
+            OutlinedTextField(input, { input = it }, label = { Text("Server URL") },
                 singleLine = true, isError = parsed == null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 supportingText = { Text(when {
@@ -125,9 +137,9 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
                     else -> "Use the hostname on the HTTPS certificate."
                 }) })
             if (parsed?.supportsIp == true && server.byIp) {
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("Connect anyway by IP ($HALOMIT_IP)", Modifier.weight(1f))
-                    Switch(byIp, { byIp = it })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Route via $HALOMIT_IP", Modifier.weight(1f))
+                    Switch(byIp, { byIp = it }, Modifier.semantics { contentDescription = "Connect by IP ($HALOMIT_IP)" })
                 }
             }
             TextButton({ parsed?.let(test) }, enabled = parsed != null) { Text("Test connection") }
@@ -137,5 +149,5 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
         }
     }, confirmButton = {
         TextButton({ parsed?.let(save) }, enabled = parsed != null) { Text("Save") }
-    }, dismissButton = { TextButton(dismiss) { Text("Cancel") } })
+    }, dismissButton = { Action(Glyph.Close, "Cancel", action = dismiss) })
 }

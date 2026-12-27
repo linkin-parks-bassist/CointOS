@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -24,6 +26,13 @@ val colors @Composable get() = MaterialTheme.colorScheme
 val type @Composable get() = MaterialTheme.typography
 
 enum class Glyph(val path: String) {
+    Server("M3 3H21V10H3Z M3 14H21V21H3Z M7 6.5h1M7 17.5h1"),
+    DoubleDown("M6 6l6 6 6-6M6 13l6 6 6-6"),
+    DoubleUp("M6 11l6-6 6 6M6 18l6-6 6 6"),
+    Eye("M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1 -6 0a3 3 0 1 1 6 0"),
+    Target("M20 12a8 8 0 1 1 -16 0a8 8 0 1 1 16 0M15 12a3 3 0 1 1 -6 0a3 3 0 1 1 6 0"),
+    Archive("M3 4H21V8H3ZM5 8V20H19V8M10 12H14"),
+    Draft("M4 16L16 4L20 8L8 20H4ZM13 7L17 11"),
     Graph("M3 4v16h18 M6 14l5-6 4 4 6-8"),
     Refresh("M20 4v6h-6 M20 10a8.3 8.3 0 1 0 -1 6"),
     Search("M17 10a7 7 0 1 1 -14 0a7 7 0 1 1 14 0 M15 15l6 6"),
@@ -36,6 +45,7 @@ enum class Glyph(val path: String) {
     Chat("M7 4H17Q21 4 21 8V14Q21 18 17 18H10L4 21V8Q4 4 7 4M9 10H16M9 13H13"),
     Send("M12 20V4M5 11l7-7 7 7"),
     Latest("M12 4v16M5 13l7 7 7-7"),
+    Skip("M5 12H19"),
     Check("M4 13l5 5L20 6"),
     Alert("M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0M12 7v6M12 16v.1"),
     Info("M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0M12 11v6M12 7v.1")
@@ -51,11 +61,47 @@ fun Symbol(glyph: Glyph, label: String? = null, tint: Color = LocalContentColor.
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Refresh(busy: Boolean, label: String, action: () -> Unit) {
-    IconButton(action, enabled = !busy) {
-        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else Symbol(Glyph.Refresh, label)
+fun Hint(label: String, content: @Composable () -> Unit) {
+    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState(), content = content)
+}
+
+@Composable
+fun Action(icon: Glyph, label: String, busy: Boolean = false, state: String? = null, action: () -> Unit) {
+    Hint(label) {
+        IconButton(action, Modifier.semantics {
+            contentDescription = label
+            if (busy) stateDescription = "Loading" else if (state != null) stateDescription = state
+        }, enabled = !busy) {
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Symbol(icon)
+        }
+    }
+}
+
+@Composable
+fun Refresh(busy: Boolean, label: String, action: () -> Unit) = Action(Glyph.Refresh, label, busy, action = action)
+
+@Composable
+fun Snapshot(ms: Long) {
+    val time = clock(ms)
+    Row(Modifier.clearAndSetSemantics { contentDescription = "Updated $time" },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Symbol(Glyph.Refresh, tint = colors.onSurfaceVariant, size = 13)
+        Text(time, style = type.labelMedium, color = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun StatusDot(state: String, role: String = "Status") {
+    val description = phaseName(state)
+    Hint("$role: $description") {
+        Spacer(Modifier.size(10.dp).background(tone(state).ink(), CircleShape).semantics {
+            contentDescription = role
+            stateDescription = description
+        })
     }
 }
 
@@ -85,14 +131,14 @@ fun Avatar(agent: Agent, diameter: Int = 44) {
 }
 
 @Composable
-fun Placeholder(icon: Glyph, title: String, hint: String, action: String? = null, onClick: () -> Unit = {}, diagnose: (() -> Unit)? = null) {
+fun Placeholder(icon: Glyph, title: String, hint: String = "", action: String? = null, onClick: () -> Unit = {}, diagnose: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(64.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
                 Symbol(icon, tint = colors.onPrimaryContainer, size = 30)
             }
             Text(title, style = type.titleLarge, textAlign = TextAlign.Center)
-            Text(hint, style = type.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+            if (hint.isNotBlank()) Text(hint, style = type.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
             if (action != null) FilledTonalButton(onClick) { Text(action) }
             if (diagnose != null) TextButton(diagnose) { Text("Diagnose") }
         }

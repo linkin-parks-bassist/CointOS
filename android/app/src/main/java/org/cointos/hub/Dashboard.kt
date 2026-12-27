@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -64,8 +65,7 @@ fun Dashboard(hub: Hub, state: LazyListState) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Dashboard", style = type.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("${hub.server.host} · Local inference", style = type.bodyMedium, color = colors.onSurfaceVariant)
+                    Text(hub.server.host, style = type.titleLarge, fontWeight = FontWeight.Bold)
                 }
                 Refresh(hub.loading, "Refresh dashboard") { hub.refreshRoster(); attempt++ }
             }
@@ -93,14 +93,16 @@ private fun RatePanel(rates: Rates, available: Boolean) {
     Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF112E35), Color(0xFF161B30))), RoundedCornerShape(26.dp))
         .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Throughput", Modifier.weight(1f), color = Color.White, style = type.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.size(7.dp).background(if (available) mint else muted, CircleShape))
-            Text(if (available) "Live" else "No sample", color = if (available) mint else muted, style = type.labelMedium)
+            Text("Local inference", Modifier.weight(1f), color = Color.White, style = type.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (available) Hint("Live") {
+                Spacer(Modifier.size(10.dp).background(mint, CircleShape).semantics { contentDescription = "Metrics"; stateDescription = "Live" })
+            }
+            else Text("No sample", color = muted, style = type.labelMedium)
         }
         RateChart("Decode", mint, points, rates.end, available, 30.0) { it.decode }
         RateChart("Prefill", iris, points, rates.end, available, 250.0) { it.prefill }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            listOf("2 min ago", "1 min", "Now").forEach { Text(it, color = muted, style = type.labelSmall) }
+            listOf("−2 min", "−1 min", "Now").forEach { Text(it, color = muted, style = type.labelSmall) }
         }
     }
 }
@@ -157,8 +159,7 @@ private fun gib(bytes: Long?) = bytes?.let { "%.1f GiB".format(it / 1073741824.0
 private fun Hardware(g: Gauges?) {
     Column(Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(24.dp)).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Hardware", style = type.titleMedium, fontWeight = FontWeight.Bold)
-        Gauge("GPU", g?.busy?.let { "${it.roundToInt()}% busy" } ?: "Unavailable", g?.busy?.toFloat()?.div(100f),
+        Gauge("GPU", g?.busy?.let { "${it.roundToInt()}%" } ?: "Unavailable", g?.busy?.toFloat()?.div(100f),
             if ((g?.temperature ?: 0.0) >= 90) Tone.Waiting.ink() else Tone.Ready.ink())
         val sensors = listOfNotNull(g?.temperature?.let { "${it.roundToInt()} °C" }, g?.power?.let { "${it.roundToInt()} W" },
             g?.clockMHz?.let { "${it.roundToInt()} MHz" })
@@ -204,15 +205,18 @@ private fun Fleet(hub: Hub) {
     if (groups.isEmpty()) return
     Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(24.dp)).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Agents & jobs", style = type.titleMedium, fontWeight = FontWeight.Bold)
-        Text("Snapshot ${hub.rosterTime?.let(::clock).orEmpty()} · Tap a name to chat", style = type.labelMedium, color = colors.onSurfaceVariant)
+        hub.rosterTime?.let { Snapshot(it) }
         Row(Modifier.fillMaxWidth().height(12.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             groups.forEach { (phase, people) ->
                 Spacer(Modifier.weight(people.size.toFloat()).fillMaxHeight().background(tone(phase).ink(), CircleShape))
             }
         }
         groups.forEach { (phase, people) ->
-            Text("${phase.replaceFirstChar { it.uppercase() }} · ${people.size}", color = tone(phase).ink(), style = type.labelLarge)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusDot(phase)
+                phaseCaption(phase)?.let { Text(it, style = type.labelLarge) }
+                Text("${people.size}", style = type.labelLarge)
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(people, key = { it.id }) { person -> AssistChip({ hub.select(person) }, { Text(person.title, Modifier.widthIn(max = 210.dp), maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, leadingIcon = { Avatar(person, 24) }) }

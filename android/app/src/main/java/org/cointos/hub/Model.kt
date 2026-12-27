@@ -4,6 +4,9 @@ import java.util.UUID
 
 data class Agent(val id: String, val parent: String?, val title: String, val state: String, val archived: Boolean)
 data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean)
+fun Message.directWith(agent: String?) = if (mine) to == agent
+    else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
+
 data class Timer(val id: String, val label: String, val due: Long?)
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
 data class Submission(val to: String, val text: String, val id: String = UUID.randomUUID().toString())
@@ -28,6 +31,11 @@ fun branches(agents: List<Agent>): List<Pair<Agent, Int>> = buildList {
 
 data class Phase(val actual: String?, val desired: String?)
 enum class Tone { Working, Ready, Waiting, Trouble, Quiet }
+
+fun phaseName(state: String) = state.replace('_', ' ').replaceFirstChar { it.uppercase() }
+
+// Ready, completed and active share an ink, so keep specific non-default phases legible.
+fun phaseCaption(state: String) = phaseName(state).takeUnless { it.equals("active", ignoreCase = true) }
 
 fun tone(state: String?) = when (state?.lowercase()) {
     "running", "executing", "generating" -> Tone.Working
