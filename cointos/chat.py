@@ -2,10 +2,12 @@
 import asyncio
 import contextlib
 import json
+import re
 import socket
 import struct
+import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
@@ -113,6 +115,64 @@ def target(db, address):
     return agent
 
 
+ATTACHMENTS = '/dashboard/chat/attachments/'
+
+
+async def upload(request, root):
+    name = request.query.get('name', '')
+    if (not name or name in ('.', '..') or len(name.encode()) > 255
+            or re.search(r'[/\\\x00-\x1f\x7f-\x9f]', name)):
+        raise web.HTTPBadRequest(text='Invalid file name')
+    folder = Path(root) / 'chat-attachments'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    key = uuid.uuid4().hex
+    data = folder / key
+    meta = folder / (key + '.json')
+    try:
+        size = 0
+        with data.open('xb') as out:
+            async for chunk in request.content.iter_chunked(256 * 1024):
+                await asyncio.to_thread(out.write, chunk)
+                size += len(chunk)
+        info = {'name': name, 'size': size, 'mime': request.content_type, 'url': ATTACHMENTS + key}
+        await asyncio.to_thread(meta.write_text, json.dumps(info))
+    except BaseException:
+        data.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
+        raise
+    return web.json_response(info, headers=HEADERS)
+
+
+def attachment(root, key):
+    if not re.fullmatch('[0-9a-f]{32}', key):
+        return None
+    try:
+        return json.loads((Path(root) / 'chat-attachments' / (key + '.json')).read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def download(root, key):
+    info = attachment(root, key)
+    if not info:
+        raise web.HTTPNotFound()
+    return web.FileResponse(Path(root) / 'chat-attachments' / key, headers={
+        **HEADERS, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': "attachment; filename*=UTF-8''" + quote(info['name'], safe='')})
+
+
+def project_message(root, row):
+    # Agents can reply with the upload URL on its own line via ordinary send_message.
+    message = dict(row, mine=row['publisher'] in (ADDRESS, 'dashboard'),
+                   to_chat=row['recipient'] in (ADDRESS, 'user'))
+    if ATTACHMENTS in row['text']:
+        urls = re.findall('^' + ATTACHMENTS + '([0-9a-f]{32})$', row['text'], re.MULTILINE)
+        files = [info for key in dict.fromkeys(urls) if (info := attachment(root, key))]
+        if files:
+            message['attachments'] = files
+    return message
+
+
 def history(root, address, after):
     with contextlib.closing(dbs.reader(root)) as db:
         agent = target(db, address)
@@ -134,8 +194,7 @@ def history(root, address, after):
                 AND json_extract(t.body,'$.event_id')=e.id
             WHERE e.seq>? AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
             ORDER BY seq DESC LIMIT 100""", (after, STREAM, *aliases, *aliases, ADDRESS, origin, origin, after)).fetchall()
-        return [dict(row, mine=row['publisher'] in (ADDRESS, 'dashboard'),
-                     to_chat=row['recipient'] in (ADDRESS, 'user')) for row in reversed(rows)]
+        return [project_message(root, row) for row in reversed(rows)]
 
 
 async def stream(request, service, router, address):

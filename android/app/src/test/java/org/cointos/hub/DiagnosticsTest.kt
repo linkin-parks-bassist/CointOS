@@ -11,18 +11,18 @@ class DiagnosticsTest {
     private val server = Server.parse(DEFAULT_SERVER)!!
 
     @Test fun checkLabelsUseTheOriginAboveAndPreserveTheActualRoute() {
-        val test = Diagnosis(server, false)
+        val test = Diagnosis(server)
         assertEquals("DNS", test.label(Check.DNS))
         assertEquals("TCP · 443", test.label(Check.TCP))
         assertEquals("TCP · $HALOMIT_IP:443", test.copy(dnsFailed = true).label(Check.TCP))
         assertEquals("GET /dashboard/chat/agents", test.label(Check.AGENTS))
-        assertTrue(HttpFailure(404).connectionHint().contains("HTTP 404"))
+        assertFalse(HttpFailure(404).connectionHint().contains("404"))
     }
 
     private fun simulate(target: Server = server, blocked: Boolean = false, stop: Check? = null,
                          error: Exception = SocketTimeoutException()): Diagnosis = runBlocking {
         val seen = mutableListOf<Check>()
-        var result = Diagnosis(target, true)
+        var result = Diagnosis(target)
         runChecks(result, { result = it }) {
             seen.add(it.step)
             if (blocked && it.step == Check.DNS) throw UnknownHostException()
@@ -32,17 +32,17 @@ class DiagnosticsTest {
         result
     }
 
-    @Test fun onlyOfferVerifiedFallback() {
+    @Test fun verifiedFallback() {
         val result = simulate(blocked = true)
-        assertTrue(result.offerIp)
+        assertTrue(result.useIp)
         assertEquals("Fail", result.status(Check.DNS))
         assertEquals("Pass", result.status(Check.AGENTS))
-        assertTrue(result.verdict!!.contains("Private DNS"))
-        assertFalse(simulate().offerIp)
-        assertFalse(simulate(server.withIp(true), blocked = true).offerIp)
+        assertTrue(result.verdict!!.contains(HALOMIT_IP))
+        assertFalse(simulate().useIp)
+        assertTrue(simulate(server.withIp(true), blocked = true).useIp)
         for (step in Check.entries.drop(1)) {
             val failed = simulate(blocked = true, stop = step)
-            assertFalse(failed.offerIp)
+            assertFalse(failed.passed)
             assertEquals("Fail", failed.status(step))
             if (step < Check.AGENTS) assertEquals("Skipped", failed.status(Check.AGENTS))
         }
@@ -66,19 +66,19 @@ class DiagnosticsTest {
             SocketTimeoutException() to "timed out", JSONException("bad") to "invalid")) {
             val result = simulate(blocked = true, stop = Check.AGENTS, error = error)
             assertTrue(result.verdict!!.contains(text))
-            assertFalse(result.offerIp)
+            assertFalse(result.passed)
         }
     }
 
-    @Test fun autoRunOnceUntilRecovery() {
-        val tracker = FailureTracker()
-        assertFalse(tracker.failed("overview"))
-        assertTrue(tracker.failed("agents"))
-        assertFalse(tracker.failed("agents"))
-        tracker.success("agents")
-        tracker.success("overview")
-        assertFalse(tracker.failed("history"))
-        tracker.success("metrics")
-        assertTrue(tracker.failed("history"))
+    @Test fun automaticFallbackOnlyForDefaultHostWhenDnsFails() {
+        val blocked = AutomaticDns(object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> = throw UnknownHostException()
+        })
+        assertEquals(HALOMIT_IP, blocked.lookup(server.host).single().hostAddress)
+        assertTrue(runCatching { blocked.lookup("other.example") }.exceptionOrNull() is UnknownHostException)
+        val ok = AutomaticDns(object : okhttp3.Dns {
+            override fun lookup(hostname: String) = listOf(java.net.InetAddress.getLoopbackAddress())
+        })
+        assertTrue(ok.lookup(server.host).single().isLoopbackAddress)
     }
 }

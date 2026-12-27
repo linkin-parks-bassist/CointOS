@@ -12,16 +12,14 @@ import org.json.JSONException
 
 internal enum class Check { DNS, TCP, TLS, AGENTS }
 
-internal data class Diagnosis(val server: Server, val afterFailure: Boolean, val step: Check = Check.DNS,
+internal data class Diagnosis(val server: Server, val step: Check = Check.DNS,
                               val failure: String? = null, val passed: Boolean = false, val dnsFailed: Boolean = false) {
     val port = server.endpoint("agents").let { if (it.port == -1) it.defaultPort else it.port }
     val useIp get() = server.byIp || (dnsFailed && server.supportsIp)
-    val offerIp get() = passed && useIp && !server.byIp
     val verdict get() = failure ?: when {
         !passed -> null
-        dnsFailed -> "HTTPS works via $HALOMIT_IP. To restore DNS, set Android Private DNS to Automatic and enable MagicDNS for your tailnet."
-        afterFailure -> "The server returned the agent list. Retry the failed action. If it still fails, report a possible app or endpoint bug."
-        else -> "Connection works. The server returned the agent list. You can save this URL."
+        dnsFailed -> "Connected via $HALOMIT_IP."
+        else -> "Connected."
     }
 
     fun label(check: Check) = when (check) {
@@ -47,7 +45,7 @@ internal data class Diagnosis(val server: Server, val afterFailure: Boolean, val
         Check.AGENTS -> when (e) {
             is HttpFailure -> if (e.status == 403)
                 "Tailscale account not allowed (403). Verify the account and server URL. If both are correct, check that Tailscale Serve forwards the hostname and login."
-                else "The server returned HTTP ${e.status}. Check the server URL and the CointOS chat service."
+                else e.connectionHint()
             is JSONException -> "The server replied with an invalid agent list. Check the URL and app/server versions."
             is SocketTimeoutException -> "The agent list timed out. Check the CointOS service and retry."
             else -> "Couldn’t load the agent list after TLS passed. Check the network and CointOS service, then retry."
@@ -114,15 +112,4 @@ internal suspend fun runChecks(start: Diagnosis, update: (Diagnosis) -> Unit, pr
         }
     }
     update(current.copy(passed = true))
-}
-
-// A successful metrics poll must not erase repeated failures on another route.
-internal class FailureTracker {
-    private val failures = mutableMapOf<String, Int>()
-    fun success(route: String) { failures.remove(route) }
-    fun failed(route: String): Boolean {
-        val before = failures.values.sum()
-        failures[route] = (failures[route] ?: 0) + 1
-        return before == 1
-    }
 }

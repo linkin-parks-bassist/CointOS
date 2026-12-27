@@ -33,7 +33,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
         if (target.byIp == server.byIp) return
         server = target
         dismissDiagnosis()
-        refreshRoster()
+        loadRoster()
         if (selected != null) readThread()
     }
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
@@ -50,13 +50,13 @@ class Hub(initial: Server, parent: CoroutineScope) {
     var summaryError by mutableStateOf<String?>(null)
     val sendErrors = mutableStateMapOf<String, String>()
     var loading by mutableStateOf(false)
-    var loadingSummary by mutableStateOf(false)
     var reading by mutableStateOf(false)
     var query by mutableStateOf("")
     var filter by mutableStateOf(Filter.All)
     var folded by mutableStateOf(emptySet<String>())
     var schedulesOpen by mutableStateOf(false)
-    var rates by mutableStateOf(Rates())
+    val rates = Rates()
+    var lastSampleAt = 0L
     var lastSampleMs = 0L
     val drafts = mutableStateMapOf<String, String>()
     val receipts = mutableStateMapOf<String, String>()
@@ -65,7 +65,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
     private var reader: Job? = null
     private var projection: Job? = null
 
-    private val failures = FailureTracker()
+    val picks = mutableStateMapOf<String, Pick>()
     private var test: Job? = null
     internal var diagnosis by mutableStateOf<Diagnosis?>(null)
         private set
@@ -75,27 +75,18 @@ class Hub(initial: Server, parent: CoroutineScope) {
         diagnosis = null
     }
 
-    fun diagnose() = testConnection(server, afterFailure = true)
+    fun diagnose() = testConnection(server)
 
-    fun testConnection(target: Server, afterFailure: Boolean = false) {
+    fun testConnection(target: Server) {
         test?.cancel()
         test = scope.launch {
-            diagnose(Diagnosis(target, afterFailure)) { diagnosis = it }
+            diagnose(Diagnosis(target)) { diagnosis = it }
         }
     }
 
-    internal suspend fun <T> request(route: String, block: () -> T): T {
-        try {
-            return withContext(Dispatchers.IO) { block() }.also { failures.success(route) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (failures.failed(route) && diagnosis == null) diagnose()
-            throw e
-        }
-    }
+    internal suspend fun <T> request(block: () -> T) = withContext(Dispatchers.IO) { block() }
 
-    init { refreshRoster() }
+    init { loadRoster() }
 
     fun select(agent: Agent?) {
         if (agent?.id == selected?.id) return
@@ -104,25 +95,24 @@ class Hub(initial: Server, parent: CoroutineScope) {
         messages = emptyList()
         threadTime = null
         threadError = null
-        if (agent != null) readThread() else refreshRoster()
+        if (agent != null) readThread() else loadRoster()
     }
 
-    fun refreshRoster() {
+    fun loadRoster() {
         if (loading) return
         projection?.cancel()
         projection = scope.launch {
-            loadingSummary = true
-            val result = runCatching { request("overview") { server.overview() } }
+            val result = runCatching { request { server.overview() } }
             ensureActive()
             summary = result.getOrNull()
-            summaryError = result.exceptionOrNull()?.connectionHint()
-            loadingSummary = false
+            val error = result.exceptionOrNull()
+            summaryError = error?.takeUnless { it is HttpFailure && it.status == 404 }?.connectionHint()
         }
         scope.launch {
             loading = true
             rosterError = null
             try {
-                agents = request("agents") { branches(server.roster()) }
+                agents = request { branches(server.roster()) }
                 index = agents.associate { it.first.id to it.first }
                 selected?.let { selected = index[it.id] ?: it }
                 rosterTime = System.currentTimeMillis()
@@ -143,7 +133,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
             reading = true
             threadError = null
             try {
-                messages = request("history") { server.history(target.id) }
+                messages = request { server.history(target.id) }
                 threadTime = System.currentTimeMillis()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -155,22 +145,29 @@ class Hub(initial: Server, parent: CoroutineScope) {
         }
     }
 
-    fun retrying(to: String) = pending[to]?.text == drafts[to] && pending.containsKey(to)
+    fun retrying(to: String) = pending[to]?.text == encodeText(drafts[to].orEmpty(), picks[to]?.uploaded) && (to !in picks || picks[to]?.uploaded != null)
     fun uncertain(to: String) = pending.containsKey(to) && sending[to] != true
 
-    fun send(to: String) {
+    fun send(to: String, resolver: android.content.ContentResolver) {
         val text = drafts[to].orEmpty()
-        if (text.isBlank() || sending[to] == true) return
-        val body = submission(to, text, pending[to])
-        pending[to] = body
+        val pick = picks[to]
+        if ((text.isBlank() && pick == null) || sending[to] == true) return
         sending[to] = true
         receipts.remove(to)
         sendErrors.remove(to)
         scope.launch {
             try {
-                val event = request("publish") { server.publish(body) }
+                val file = pick?.let {
+                    it.uploaded ?: request { server.upload(resolver, it.uri) }.also { file ->
+                        picks[to] = it.copy(uploaded = file)
+                    }
+                }
+                val body = submission(to, encodeText(text, file), pending[to])
+                pending[to] = body
+                val event = request { server.publish(body) }
                 pending.remove(to)
                 drafts.remove(to)
+                picks.remove(to)
                 receipts[to] = event
                 if (selected?.id == to) readThread()
             } catch (cancelled: CancellationException) {

@@ -6,7 +6,7 @@ import org.junit.Test
 class ServerTest {
     @Test fun distinctConnectionErrors() {
         assertTrue(HttpFailure(403).connectionHint().contains("different account"))
-        assertTrue(HttpFailure(404).connectionHint().contains("HTTP 404"))
+        assertFalse(HttpFailure(404).connectionHint().contains("404"))
         assertTrue(java.net.UnknownHostException().connectionHint().contains("DNS"))
         assertTrue(java.net.SocketTimeoutException().connectionHint().contains("timed out"))
         assertTrue(javax.net.ssl.SSLHandshakeException("failed").connectionHint().contains("certificate"))

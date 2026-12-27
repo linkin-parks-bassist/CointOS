@@ -74,22 +74,10 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
                         Text(result.label(step), color = if (status == "Fail") colors.error else colors.onSurface)
                     }
                 }
-                if (result.dnsFailed && result.step > Check.TCP) {
-                    Text("DNS may be blocked by AdGuard or Android Private DNS. Tailscale can reach $HALOMIT_IP.", style = type.titleSmall)
-                    if (result.offerIp) {
-                        Text("This bypasses DNS but still verifies the certificate for ${result.server.host}.")
-                        if (result.server.origin != hub.server.origin) Text("Changing servers clears drafts and pending retries.")
-                        Button({
-                            hub.dismissDiagnosis()
-                            settings = false
-                            connect(result.server.withIp(true))
-                        }) { Text("Connect anyway by IP") }
-                    }
-                }
                 result.verdict?.let { Text(it, style = type.titleSmall) }
             }
         }, confirmButton = { Action(Glyph.Close, "Close", action = hub::dismissDiagnosis) }, dismissButton = {
-            if (result.verdict != null) Action(Glyph.Refresh, "Test again") { hub.testConnection(result.server, result.afterFailure) }
+            if (result.verdict != null) Action(Glyph.Sync, "Test again") { hub.testConnection(result.server) }
         })
     }
     val agent = hub.selected
@@ -125,24 +113,24 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
     var input by rememberSaveable { mutableStateOf(server.origin) }
     var byIp by rememberSaveable { mutableStateOf(server.byIp) }
     val parsed = Server.parse(input)?.withIp(byIp)
-    AlertDialog(onDismissRequest = dismiss, title = { Symbol(Glyph.Server, "Server", size = 28) }, text = {
+    AlertDialog(onDismissRequest = dismiss, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            OutlinedTextField(input, { input = it }, label = { Text("Server URL") },
+            TextField(input, { input = it }, label = { Text("Server URL") }, colors = fieldColors(),
                 singleLine = true, isError = parsed == null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                supportingText = { Text(when {
-                    parsed == null -> "Enter https://hostname or https://hostname:port without a path."
+                supportingText = when {
+                    parsed == null -> ({ Text("Enter https://hostname or https://hostname:port without a path.") })
                     parsed.host.all { it.isDigit() || it == '.' } || ':' in parsed.host ->
-                        "Tailscale Serve requires the certificate hostname. Its IP will fail TLS."
-                    else -> "Use the hostname on the HTTPS certificate."
-                }) })
-            if (parsed?.supportsIp == true && server.byIp) {
+                        ({ Text("Tailscale Serve requires the certificate hostname. Its IP will fail TLS.") })
+                    else -> null
+                })
+            if (parsed?.supportsIp == true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Route via $HALOMIT_IP", Modifier.weight(1f))
+                    Text("Always use $HALOMIT_IP", Modifier.weight(1f))
                     Switch(byIp, { byIp = it }, Modifier.semantics { contentDescription = "Connect by IP ($HALOMIT_IP)" })
                 }
             }
-            TextButton({ parsed?.let(test) }, enabled = parsed != null) { Text("Test connection") }
+            TextButton({ parsed?.let(test) }, enabled = parsed != null) { Text("Diagnose") }
             TextButton({ input = DEFAULT_SERVER; byIp = false }) { Text("Restore default") }
             if (parsed != null && parsed.origin != server.origin)
                 Text("Changing servers clears drafts and pending retries.", style = type.bodySmall)

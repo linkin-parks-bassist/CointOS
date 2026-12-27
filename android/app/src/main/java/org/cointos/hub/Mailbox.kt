@@ -25,7 +25,7 @@ class HttpFailure(val status: Int) : IOException("HTTP $status")
 fun Throwable.connectionHint(): String = when (this) {
     is HttpFailure -> if (status == 403)
         "Access denied (403). Check whether Tailscale is signed in with a different account and verify the server hostname."
-        else "Server returned HTTP $status."
+        else if (status == 404) "Unavailable on this server." else "Server returned HTTP $status."
     is SSLException -> TLS_HINT
     is UnknownHostException -> "DNS lookup failed. Check the server hostname and Tailscale MagicDNS."
     is SocketTimeoutException -> "Connection timed out. Check that Tailscale and the server are online."
@@ -46,6 +46,16 @@ private fun client(dns: Dns) = OkHttpClient.Builder().dns(dns)
     .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
     .followRedirects(false).retryOnConnectionFailure(false).build()
 
+internal class AutomaticDns(private val resolver: Dns) : Dns {
+    override fun lookup(hostname: String): List<InetAddress> = try {
+        resolver.lookup(hostname)
+    } catch (e: UnknownHostException) {
+        if (!"https://$hostname".equals(DEFAULT_SERVER, true)) throw e
+        halomitDns.lookup(hostname)
+    }
+}
+
+private val automaticClient by lazy { client(AutomaticDns(Dns.SYSTEM)) }
 private val normalClient by lazy { client(Dns.SYSTEM) }
 private val ipClient by lazy { client(halomitDns) }
 
@@ -68,15 +78,23 @@ class Server private constructor(val origin: String, val host: String, val byIp:
     fun endpoint(route: String) = URL("$origin/dashboard/chat/$route")
 }
 
-private fun Server.request(route: String, body: JSONObject? = null): String {
+internal fun <T> Server.exchange(route: String, body: okhttp3.RequestBody? = null,
+                                read: (okhttp3.ResponseBody) -> T): T {
     val request = Request.Builder().url(endpoint(route)).header("Origin", origin)
-    if (body != null) request.post(body.toString().toRequestBody("application/json".toMediaType()))
-    val client = if (byIp) ipClient else normalClient
+    if (body != null) request.post(body)
+    val client = when {
+        byIp -> ipClient
+        supportsIp -> automaticClient
+        else -> normalClient
+    }
     client.newCall(request.build()).execute().use { response ->
         if (response.code != 200) throw HttpFailure(response.code)
-        return response.body!!.string()
+        return read(response.body!!)
     }
 }
+
+private fun Server.request(route: String, body: JSONObject? = null) =
+    exchange(route, body?.toString()?.toRequestBody("application/json".toMediaType())) { it.string() }
 
 private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 private fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)
@@ -99,8 +117,9 @@ fun Server.overview(): Overview {
 }
 
 fun Server.history(to: String) = JSONArray(request("messages?to=" + URLEncoder.encode(to, "UTF-8"))).rows().map {
+    val files = it.optJSONArray("attachments")?.rows()?.map(::decodeFile).orEmpty()
     Message(it.getString("id"), it.getString("publisher"), it.getString("recipient"),
-        it.getString("text"), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"))
+        decodeText(it.getString("text"), files), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"), files)
 }
 
 fun Server.publish(body: Submission): String {

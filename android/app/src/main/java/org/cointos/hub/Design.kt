@@ -34,7 +34,7 @@ enum class Glyph(val path: String) {
     Archive("M3 4H21V8H3ZM5 8V20H19V8M10 12H14"),
     Draft("M4 16L16 4L20 8L8 20H4ZM13 7L17 11"),
     Graph("M3 4v16h18 M6 14l5-6 4 4 6-8"),
-    Refresh("M20 4v6h-6 M20 10a8.3 8.3 0 1 0 -1 6"),
+    Sync("M20 4v6h-6 M20 10a8.3 8.3 0 1 0 -1 6"),
     Search("M17 10a7 7 0 1 1 -14 0a7 7 0 1 1 14 0 M15 15l6 6"),
     Close("M6 6l12 12M6 18L18 6"),
     Back("M20 12H4M11 5l-7 7 7 7"),
@@ -43,6 +43,7 @@ enum class Glyph(val path: String) {
     Clock("M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0M12 7v5l3 2"),
     Branch("M5 4v10q0 3 3 3h12M16 13l4 4-4 4"),
     Chat("M7 4H17Q21 4 21 8V14Q21 18 17 18H10L4 21V8Q4 4 7 4M9 10H16M9 13H13"),
+    Attach("M20 11L11 20A6 6 0 0 1 3 12L12 3A4 4 0 0 1 18 9L9 18A2 2 0 0 1 6 15L15 6"),
     Send("M12 20V4M5 11l7-7 7 7"),
     Latest("M12 4v16M5 13l7 7 7-7"),
     Skip("M5 12H19"),
@@ -82,17 +83,7 @@ fun Action(icon: Glyph, label: String, busy: Boolean = false, state: String? = n
 }
 
 @Composable
-fun Refresh(busy: Boolean, label: String, action: () -> Unit) = Action(Glyph.Refresh, label, busy, action = action)
-
-@Composable
-fun Snapshot(ms: Long) {
-    val time = clock(ms)
-    Row(Modifier.clearAndSetSemantics { contentDescription = "Updated $time" },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Symbol(Glyph.Refresh, tint = colors.onSurfaceVariant, size = 13)
-        Text(time, style = type.labelMedium, color = colors.onSurfaceVariant)
-    }
-}
+fun Sync(busy: Boolean, label: String, action: () -> Unit) = Action(Glyph.Sync, label, busy, action = action)
 
 @Composable
 fun StatusDot(state: String, role: String = "Status") {

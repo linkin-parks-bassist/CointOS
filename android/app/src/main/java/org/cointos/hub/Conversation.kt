@@ -15,7 +15,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.*
 
 @Composable
 fun fieldColors() = TextFieldDefaults.colors(
@@ -29,6 +35,7 @@ fun fieldColors() = TextFieldDefaults.colors(
 @Composable
 fun Conversation(hub: Hub, agent: Agent) {
     var details by remember { mutableStateOf(false) }
+    val resolver = LocalContext.current.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
     val state = phase?.actual ?: agent.state
     val timeline = rememberLazyListState()
@@ -51,9 +58,11 @@ fun Conversation(hub: Hub, agent: Agent) {
                 }
                 Hint("Agent details") { Symbol(Glyph.Info, "Agent details", colors.onSurfaceVariant, 18) }
             }
-            Refresh(hub.reading, "Refresh messages and status") { hub.readThread(); hub.refreshRoster() }
+            Sync(hub.reading, "Sync messages and status") { hub.readThread(); hub.loadRoster() }
         }
-        HorizontalDivider(color = colors.outlineVariant.copy(alpha = .6f))
+        hub.sendErrors[agent.id]?.let { Notice(it, diagnose = hub::diagnose) }
+        if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Acceptance unknown. Retry unchanged to avoid duplicates."
+            else "Acceptance unknown. Edits start a new message.")
         agent.warning(phase)?.let { Notice(it) }
         val error = hub.threadError
         if (error != null && hub.threadTime != null) Notice("Messages may be stale. $error", hub::readThread, hub::diagnose)
@@ -66,7 +75,7 @@ fun Conversation(hub: Hub, agent: Agent) {
             }
         }
         Composer(hub, agent.id) {
-            hub.send(agent.id)
+            hub.send(agent.id, resolver)
             scope.launch { timeline.scrollToItem(0) }
         }
     }
@@ -84,25 +93,17 @@ private fun Timeline(hub: Hub, state: LazyListState) {
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
-            item("foot") {
-                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    hub.threadTime?.let { Snapshot(it) }
-                }
-            }
             itemsIndexed(messages, key = { _, message -> "event:${message.id}" }) { i, message ->
                 val previous = messages.getOrNull(i + 1)
                 val newDay = previous == null || local(previous.at).toLocalDate() != local(message.at).toLocalDate()
                 val grouped = !newDay && previous.from == message.from && previous.to == message.to && message.at - previous.at in 0L..300000L
                 Column {
                     if (newDay) Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(day(message.at), Modifier.background(colors.surfaceContainer, CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
+                        Text(day(message.at), Modifier,
                             style = type.labelMedium, color = colors.onSurfaceVariant)
                     }
                     Bubble(hub, message, grouped)
                 }
-            }
-            if (messages.size >= 100) item("limit") {
-                Text("Latest 100 messages", Modifier.padding(12.dp), style = type.bodySmall, color = colors.onSurfaceVariant)
             }
         }
         if (away) {
@@ -135,7 +136,8 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean) {
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            SelectionContainer { Text(m.text, style = type.bodyLarge, color = fg) }
+            if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge, color = fg) }
+            m.files.forEach { FileLink(hub.server, it) }
             Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(clock(m.at), style = type.labelSmall, color = fg.copy(alpha = .78f))
@@ -150,29 +152,33 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
-    var receipt by remember { mutableStateOf(false) }
-    hub.sendErrors[id]?.let { Notice(it, diagnose = hub::diagnose) }
-    if (hub.uncertain(id)) Notice(if (retry) "Acceptance unknown. Retry unchanged to avoid duplicates."
-        else "Previous acceptance unknown. Sending edited text starts a new message.")
-    hub.receipts[id]?.let { event ->
-        if (receipt) AlertDialog({ receipt = false }, title = { Text("Accepted by CointOS") }, text = {
-            SelectionContainer { Text("Event $event\n\nDelivery and a reply are still unconfirmed.") }
-        }, confirmButton = { Action(Glyph.Close, "Close") { receipt = false } })
-        Row(Modifier.fillMaxWidth().clickable { receipt = true }.padding(horizontal = 18.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Symbol(Glyph.Check, "Accepted by CointOS", tint = Tone.Ready.ink(), size = 16)
-            Text("Delivery unconfirmed", Modifier.weight(1f), style = type.labelMedium, color = colors.onSurfaceVariant)
-            Symbol(Glyph.Info, "View event receipt", tint = colors.onSurfaceVariant, size = 16)
-        }
+    val pick = hub.picks[id]
+    val resolver = LocalContext.current.contentResolver
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) hub.picks[id] = Pick(uri)
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextField(draft, { hub.drafts[id] = it }, Modifier.weight(1f).semantics { contentDescription = "Message" }, readOnly = sending, maxLines = 4,
-            shape = RoundedCornerShape(26.dp), colors = fieldColors())
-        FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && draft.isNotBlank()) {
+    Row(Modifier.fillMaxWidth().padding(end = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
+        Column(Modifier.weight(1f)) {
+            if (pick != null) {
+                val name by produceState("File", pick.uri) {
+                    value = withContext(Dispatchers.IO) { runCatching { resolver.name(pick.uri) }.getOrDefault("File") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton({ hub.picks.remove(id) }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
+                }
+            }
+            TextField(draft, { hub.drafts[id] = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, readOnly = sending, maxLines = 4,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = true,
+                    capitalization = KeyboardCapitalization.Sentences), singleLine = false,
+                shape = RoundedCornerShape(26.dp), colors = fieldColors())
+        }
+        FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && (draft.isNotBlank() || pick != null)) {
             when {
                 sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                retry -> Symbol(Glyph.Refresh, "Retry message")
+                retry -> Symbol(Glyph.Sync, "Retry message")
                 else -> Symbol(Glyph.Send, "Send message")
             }
         }
@@ -183,12 +189,12 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
 @Composable
 private fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = close) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Avatar(agent, 56)
+                Avatar(agent, 40)
                 Column(Modifier.weight(1f)) {
-                    SelectionContainer { Text(agent.title, style = type.headlineSmall) }
+                    SelectionContainer { Text(agent.title, style = type.titleMedium) }
                     if (agent.id != agent.title) SelectionContainer { Text(agent.id, style = type.bodyMedium, color = colors.primary) }
                 }
                 StatusDot(agent.state, "State")
@@ -208,7 +214,6 @@ private fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Uni
             agent.warning(phase)?.let { Notice(it) }
             val parents = agent.ancestors(hub.index)
             if (parents.isNotEmpty()) {
-                HorizontalDivider()
                 parents.forEach { id ->
                     val parent = hub.index[id]
                     Row(Modifier.fillMaxWidth().clickable(enabled = parent != null) { close(); hub.select(parent) }.padding(vertical = 10.dp),
@@ -222,6 +227,36 @@ private fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Uni
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FileLink(server: Server, file: ChatFile) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    Row(Modifier.clickable(enabled = !busy, onClickLabel = "Open file") {
+        busy = true
+        scope.launch {
+            try {
+                val intent = withContext(Dispatchers.IO) { server.viewer(context, file) }
+                context.startActivity(intent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val text = if (e is android.content.ActivityNotFoundException) "No viewer installed for this file." else "Couldn’t open file."
+                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+            } finally {
+                busy = false
+            }
+        }
+    }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp)) else Symbol(Glyph.Attach, "File")
+        Column {
+            Text(file.name, style = type.titleSmall)
+            Text(android.text.format.Formatter.formatFileSize(context, file.size), style = type.labelSmall)
         }
     }
 }

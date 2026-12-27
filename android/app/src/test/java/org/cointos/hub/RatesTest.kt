@@ -5,18 +5,22 @@ import org.junit.Test
 
 class RatesTest {
     @Test fun sameSecondReplacesAndWindowEvicts() {
-        var series = Rates()
-        for (s in 100L..220L) series = series.advance(s, Sample(s, 2.0, 0.0))
-        series = series.advance(220, Sample(220, 5.0, 20.0))
-        assertEquals(120, series.samples.size)
-        assertEquals(101L, series.samples.first().at)
-        assertEquals(5.0, series.samples.last().decode, 0.0)
-        assertEquals(0, series.advance(340).samples.size)
+        val series = Rates()
+        for (s in 100L..220L) series.advance(s, Sample(s, 2.0, 0.0))
+        series.advance(220, Sample(220, 5.0, 20.0))
+        val samples = series.plot().runs.single()
+        assertEquals(61, samples.size)
+        assertEquals(101L, samples.first().at)
+        assertEquals(3.696, samples.last().decode, .001)
+        series.advance(340)
+        assertTrue(series.plot().runs.isEmpty())
     }
 
     @Test fun smoothingMatchesOnePoleResponseAndResetsAfterGap() {
-        val series = Rates(204, listOf(Sample(200, 0.0, 0.0), Sample(201, 10.0, 20.0), Sample(204, 80.0, 0.0)))
-        val smoothed = series.smooth()
+        val series = Rates()
+        listOf(Sample(200, 0.0, 0.0), Sample(201, 10.0, 20.0), Sample(204, 80.0, 0.0)).forEach { series.advance(it.at, it) }
+        assertEquals(2, series.plot().runs.size)
+        val smoothed = series.plot().runs.flatten()
         assertEquals(5.654, smoothed[1].decode, .001)
         assertEquals(11.308, smoothed[1].prefill, .001)
         assertEquals(80.0, smoothed.last().decode, 0.0)

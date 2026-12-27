@@ -4524,6 +4524,12 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
 
 
 async def _chat(request, service, parts, body):
+    if parts[2:3] == ['attachments']:
+        if request.method == 'POST' and len(parts) == 3:
+            return await chat.upload(request, service['root'])
+        if request.method == 'GET' and len(parts) == 4:
+            return await asyncio.to_thread(chat.download, service['root'], parts[3])
+        raise web.HTTPNotFound()
     if request.method == 'GET':
         if len(parts) == 2:
             return chat.page()
@@ -4570,8 +4576,9 @@ async def _chat(request, service, parts, body):
 async def handle(request):
     service = request.app['service']
     try:
+        upload = request.method == 'POST' and request.path.rstrip('/') == '/dashboard/chat/attachments'
         if chat.preview(request, service.get('config', {})):
-            body = await request.json() if request.can_read_body else {}
+            body = await request.json() if request.can_read_body and not upload else {}
             return await _chat(request, service, request.path.strip('/').split('/'), body)
         if request.path=='/dashboard/login' and request.method=='GET':
             return dashboard_session.login(service,request)
@@ -4580,7 +4587,7 @@ async def handle(request):
         if request.path == '/health':
             return web.json_response({'ok': True, 'version': '0.1.0'})
         supplied = request.headers.get('Authorization', '').removeprefix('Bearer ')
-        body = await request.json() if request.can_read_body else {}
+        body = await request.json() if request.can_read_body and not upload else {}
         parts = request.path.strip('/').split('/')
         admin = hmac.compare_digest(supplied, service['token'])
         metadata_events=parts==['events'] and request.method=='GET' and request.query.get('stream')=='system.tools'

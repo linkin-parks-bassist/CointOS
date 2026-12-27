@@ -3,7 +3,7 @@ package org.cointos.hub
 import java.util.UUID
 
 data class Agent(val id: String, val parent: String?, val title: String, val state: String, val archived: Boolean)
-data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean)
+data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean, val files: List<ChatFile> = emptyList())
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
 
