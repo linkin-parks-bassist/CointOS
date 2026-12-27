@@ -2,7 +2,8 @@
 import asyncio
 from contextlib import closing
 from dataclasses import dataclass
-import json
+import logging
+import shlex
 import secrets
 import time
 
@@ -37,58 +38,73 @@ async def send(source, method, **params):
 
 @dataclass
 class Request:
-    description: str
-    code: str
+    details: dict
     deadline: float
     result: asyncio.Future
-    attempts: int = 5
+    receipt: str = 'Expired'
+
+
+def review(body):
+    args = body['argv']
+    if not isinstance(args, list) or not args or not all(isinstance(x, str) for x in args):
+        raise ValueError('expected sudo command arguments')
+    reason = body.get('reason', 'No reason was given.')
+    agent = body.get('agent', 'Unknown requester')
+    if not all(isinstance(x, str) and x.strip() and x.isprintable()
+               for x in (agent, reason, body['cwd'])):
+        raise ValueError('expected a non-empty, single-line agent, reason and cwd')
+    command = ' '.join(shlex.quote(x) if x.isprintable() else ascii(x) for x in args)
+    text = f"{agent} requests root access\nCommand: {command}\nDirectory: {body['cwd']}\nWhy: {reason}"
+    if len(text.encode('utf-16-le')) > 7600:
+        raise ValueError('command too long for complete Telegram review')
+    return dict(agent=agent, command=command, cwd=body['cwd'], reason=reason, text=text)
 
 
 class Approvals:
     def __init__(self):
         self.pending = {}
 
-    def decide(self, key, approve, *, code=None):
+    def decide(self, key, approve, *, actor='Controller'):
         req = self.pending.get(key)
         if not req or req.result.done() or time.monotonic() >= req.deadline:
             return 'Expired or already answered'
-        if code is not None and not secrets.compare_digest(req.code, code):
-            req.attempts -= 1
-            if req.attempts > 0:
-                return 'Incorrect code'
-            approve = False
+        status = 'Approved' if approve else 'Denied'
+        req.receipt = f'{status} by {actor} · {time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())}'
         req.result.set_result(approve)
-        return 'Approved' if approve else 'Denied'
+        return status
 
     def listing(self):
-        return [{'id': key, 'command': req.description}
+        return [{'id': key, **req.details}
                 for key, req in self.pending.items()
                 if not req.result.done() and time.monotonic() < req.deadline]
 
     async def request(self, source, body):
         chat = owner(source)
-        args = body['argv']
-        if not isinstance(args, list) or not args or not all(isinstance(x, str) for x in args):
-            raise ValueError('expected sudo command arguments')
-        description = json.dumps({'cwd': body['cwd'], 'argv': args}, ensure_ascii=True)
-        if len(description) > 3400:
-            raise ValueError('command too long for complete Telegram review')
+        details = review(body)
         key = secrets.token_urlsafe(18)
-        code = f'{secrets.randbelow(10**8):08d}'
-        req = Request(description, code, time.monotonic() + TTL, asyncio.get_running_loop().create_future())
+        req = Request(details, time.monotonic() + TTL, asyncio.get_running_loop().create_future())
         self.pending[key] = req
+        message = None
         try:
-            await send(source, 'sendMessage', chat_id=chat, protect_content=True,
-                       text=f'CointOS sudo · root access · 5 min\n{description}\nDashboard code: {code}',
+            message = await send(source, 'sendMessage', chat_id=chat, protect_content=True,
+                       text='CointOS sudo · 5 min\n' + details['text'],
+                       link_preview_options={'is_disabled': True},
                        reply_markup={'inline_keyboard': [[
                            {'text': label, 'callback_data': f'sudo:{action}:{key}'}
-                           for label, action in [('Authenticate', 'yes'), ('Deny', 'no')]]]})
+                           for label, action in [('Approve', 'yes'), ('Deny', 'no')]]]})
             try:
                 return await asyncio.wait_for(req.result, req.deadline - time.monotonic())
             except TimeoutError:
                 raise ValueError('sudo approval expired after five minutes') from None
         finally:
             self.pending.pop(key, None)
+            if message:
+                try:
+                    await send(source, 'editMessageText', chat_id=chat, message_id=message['message_id'],
+                               text=req.receipt + '\n\n' + details['text'],
+                               link_preview_options={'is_disabled': True}, reply_markup={'inline_keyboard': []})
+                except ValueError:
+                    logging.warning('Could not update Telegram sudo card')
 
     async def callbacks(self, source, observations):
         remaining = []
@@ -106,7 +122,7 @@ class Approvals:
                 if (action not in ('yes', 'no') or payload.get('route') != 'bound'
                         or event['from']['id'] != user or message['chat']['id'] != user):
                     continue
-                answer = self.decide(key, action == 'yes')
+                answer = self.decide(key, action == 'yes', actor=f'owner (Telegram {user})')
                 await send(source, 'answerCallbackQuery', callback_query_id=event['id'], text=answer)
             except (KeyError, ValueError):
                 # An expired Telegram acknowledgement cannot undo a decision.
@@ -124,12 +140,21 @@ async def handle(service, request, body, admin):
             source = storage.get(db, 'sources', SOURCE) or {}
         approved = await approvals.request(source, body)
         return web.json_response({'approved': approved}, headers=headers)
-    if request.method == 'GET':
+    # Local dashboard controls can be enabled without login. A root decision
+    # requires the operator session issued by cointos-dashboard even then.
+    from .dashboard_session import COOKIE
+    if not admin and service.get('dashboard_sessions', {}).get(request.cookies.get(COOKIE), 0) <= time.time():
+        raise web.HTTPUnauthorized()
+    return decision(approvals, request.method, body, 'controller admin' if admin else 'owner (dashboard)')
+
+
+def decision(approvals, method, body, actor):
+    headers = {'Cache-Control': 'no-store'}
+    if method == 'GET':
         return web.json_response(approvals.listing(), headers=headers)
-    if request.method != 'POST':
-        raise web.HTTPMethodNotAllowed(request.method, ['GET', 'POST'])
-    code = body.get('code')
-    if not isinstance(code, str) or not code.isascii() or not isinstance(body.get('approve'), bool):
-        raise ValueError('expected approval decision and Telegram code')
-    result = approvals.decide(body['id'], body['approve'], code=code)
+    if method != 'POST':
+        raise web.HTTPMethodNotAllowed(method, ['GET', 'POST'])
+    if not isinstance(body.get('approve'), bool) or not isinstance(body.get('id'), str):
+        raise ValueError('expected approval decision and request id')
+    result = approvals.decide(body['id'], body['approve'], actor=actor)
     return web.json_response({'result': result}, headers=headers)

@@ -2114,27 +2114,31 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   document.addEventListener('click', (ev) => { if (moreMenu.open && !moreMenu.contains(ev.target)) moreMenu.open = false; });
   $('btn-msg-open').addEventListener('click', () => openMessageModal());
   $('btn-spawn-open').addEventListener('click', () => openSpawnModal());
-  $('btn-auth').addEventListener('click', async () => {
+  let lastReview;
+  async function refreshApprovals() {
     const box = $('auth-requests');
-    box.textContent = 'Checking pending requests…';
-    $('dlg-auth').showModal();
     try {
       const res = await fetch('/dashboard/authenticate', {cache:'no-store'});
+      if (res.status === 401) {
+        lastReview = null;
+        box.textContent = 'Open a signed-in dashboard with cointos-dashboard --profile cointel.';
+        return;
+      }
       if (!res.ok) throw Error();
       const requests = await res.json();
-      box.textContent = requests.length ? 'Check the command against Telegram. Enter only the eight-digit code.' :
+      const ids = requests.map(r => r.id).join(',');
+      if (lastReview === ids) return;
+      lastReview = ids;
+      box.textContent = requests.length ? '' :
         'No pending requests. To set up sudo, run cointos-sudo --enroll once in a trusted terminal on the host (SSH works).';
       for (const req of requests) {
         const form = el('form','field');
-        const command = el('pre','',req.command);
+        const command = el('pre','',req.text);
         command.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere';
-        const code = el('input');
-        code.inputMode = 'numeric'; code.pattern = '[0-9]{8}'; code.required = true;
-        code.placeholder = 'Telegram code'; code.autocomplete = 'one-time-code';
-        const approve = el('button','btn primary','Authenticate');
+        const approve = el('button','btn primary','Approve');
         const deny = el('button','btn','Deny');
         const status = el('span');
-        form.append(command,code,deny,approve,status);
+        form.append(command,deny,approve,status);
         form.onsubmit = async ev => {
           ev.preventDefault();
           if (!ev.submitter) return;
@@ -2142,17 +2146,22 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
           try {
             const answer = await fetch('/dashboard/authenticate', {method:'POST',
               headers:{'Content-Type':'application/json'},
-              body:JSON.stringify({id:req.id,code:code.value,approve:ev.submitter===approve})});
+              body:JSON.stringify({id:req.id,approve:ev.submitter===approve})});
             if (!answer.ok) throw Error();
-            status.textContent = (await answer.json()).result;
-            code.value = '';
-            if (status.textContent === 'Incorrect code') approve.disabled = deny.disabled = false;
+            showToast((await answer.json()).result, false);
           } catch { status.textContent = 'Could not confirm. Reopen Authenticate to check.'; }
         };
         box.append(form);
       }
-    } catch { box.textContent = 'Could not load pending requests.'; }
+    } catch { lastReview = null; box.textContent = 'Could not load pending requests.'; }
+  }
+  $('btn-auth').addEventListener('click', () => {
+    lastReview = null;
+    $('auth-requests').textContent = 'Checking pending requests…';
+    $('dlg-auth').showModal();
+    refreshApprovals();
   });
+  setInterval(() => { if ($('dlg-auth').open) refreshApprovals(); }, 2500);
   $('btn-pause-all').addEventListener('click', () => { moreMenu.open = false; sendBulk('pause-all', 'Pause all agents'); });
   $('btn-resume-all').addEventListener('click', () => { moreMenu.open = false; sendBulk('resume-all', 'Resume all agents'); });
   $('btn-discover').addEventListener('click', async () => {

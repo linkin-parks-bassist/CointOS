@@ -48,14 +48,15 @@ def keyring(action):
         print(items[0].get_secret().get_text())
 
 
-def approved(arguments):
+def approved(arguments, reason):
     home = Path.home()
     env = (home / '.config/cointos/cointel.env').read_text().splitlines()
     port = next(int(line.split('=', 1)[1]) for line in env if line.startswith('COINTOS_PORT='))
     token = (home / '.local/state/cointos/cointel/token').read_text().strip()
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=320)
     try:
-        conn.request('POST', '/sudo/request', json.dumps({'cwd': os.getcwd(), 'argv': arguments}),
+        body = dict(cwd=os.getcwd(), argv=arguments, agent='cointelamateur', reason=reason)
+        conn.request('POST', '/sudo/request', json.dumps(body),
                      {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
         response = conn.getresponse()
         result = json.load(response)
@@ -71,9 +72,12 @@ def main(args):
     elif args in (['--enroll'], ['--forget'], ['--status']):
         keyring(args[0])
     else:
+        if len(args) < 3 or args[0] != '--reason' or not args[1].strip():
+            raise ValueError('usage: cointos-sudo --reason "why root is needed" COMMAND [ARG ...]')
+        reason, args = args[1], args[2:]
         keyring('check')
-        print('Waiting up to five minutes for Authenticate in Telegram or the CointOS dashboard.', file=sys.stderr)
-        approved(args)
+        print('Waiting up to five minutes for owner approval.', file=sys.stderr)
+        approved(args, reason)
         os.environ['SUDO_ASKPASS'] = __file__
         os.execv('/usr/bin/sudo', ['sudo', '-kA', '--', *args])
 

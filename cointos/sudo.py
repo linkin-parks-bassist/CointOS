@@ -8,7 +8,7 @@ import sys
 def command(arguments, *, cwd=None):
     """Keep command arguments literal and let the desktop manager supply its session."""
     if not arguments:
-        raise ValueError('usage: cointos-sudo COMMAND [ARG ...]')
+        raise ValueError('usage: cointos-sudo --reason WHY COMMAND [ARG ...]')
     helper = Path(__file__).with_name('sudo_host.py').resolve()
     return [
         '/usr/bin/systemd-run', '--user', '--pipe', '--wait', '--collect', '--quiet',
