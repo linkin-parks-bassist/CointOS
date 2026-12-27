@@ -20,7 +20,10 @@ android {
         versionCode = 7
         versionName = "0.7"
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {

@@ -50,6 +50,8 @@ class Hub(initial: Server, parent: CoroutineScope) {
     var summaryError by mutableStateOf<String?>(null)
     val sendErrors = mutableStateMapOf<String, String>()
     var loading by mutableStateOf(false)
+    var rosterRequest by mutableIntStateOf(0)
+        private set
     var reading by mutableStateOf(false)
     var query by mutableStateOf("")
     var filter by mutableStateOf(Filter.All)
@@ -98,6 +100,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
 
     fun loadRoster() {
         if (loading) return
+        rosterRequest++
         projection?.cancel()
         projection = scope.launch {
             val result = runCatching { request { server.overview() } }

@@ -1,1 +1,4 @@
-<paths><cache-path name="files" path="chat/" /></paths>
+<paths>
+    <cache-path name="files" path="chat/" />
+    <cache-path name="updates" path="updates/" />
+</paths>

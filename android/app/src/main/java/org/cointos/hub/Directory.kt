@@ -54,6 +54,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             Sync(hub.loading, "Sync agents", hub::loadRoster)
         }
     }
+    UpdateLine(hub)
     if (hub.rosterTime == null) {
         if (hub.loading) LoadingRows() else Placeholder(Glyph.Alert, "Can’t reach ${hub.server.host}",
             hub.rosterError.orEmpty(), "Retry", hub::loadRoster, hub::diagnose)
