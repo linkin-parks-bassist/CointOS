@@ -18,7 +18,7 @@ from .chat import HEADERS
 BLOCK = 65536
 KEY = 'hub-device.key'
 ROUTES = {'agents', 'messages', 'inbox', 'overview', 'metrics', 'rates', 'gauges', 'authenticate', 'transcript', 'stream',
-          'attachments', 'app/version', 'app/download', 'settings', 'scheduler'}
+          'attachments', 'dictate', 'app/version', 'app/download', 'settings', 'scheduler'}
 
 
 def seal(cipher, aad, index, data):
@@ -58,7 +58,7 @@ async def dispatch(service, handler, header, content):
     inner = SimpleNamespace(method=method, query=dict(parse_qsl(query)), content=content,
                             content_type=header.get('mime') or 'application/octet-stream')
     body = {}
-    if method != 'POST' or route != 'attachments':
+    if method != 'POST' or route not in ('attachments', 'dictate'):
         raw = bytearray()
         async for chunk in content.iter_chunked(BLOCK):
             raw.extend(chunk)

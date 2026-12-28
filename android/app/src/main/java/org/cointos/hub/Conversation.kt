@@ -57,8 +57,8 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
                 else -> Placeholder(Glyph.Chat, "No messages")
             }
         }
-        Composer(hub, agent.id) {
-            hub.send(agent.id, resolver)
+        key(agent.id) {
+            Composer(hub, agent.id) { hub.send(agent.id, resolver) }
         }
     }
 }
@@ -221,7 +221,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
-    val voice = rememberDictation { hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it) }
+    val voice = rememberDictation(hub.server) { hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it) }
     voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
     val resolver = LocalContext.current.contentResolver
@@ -247,7 +247,11 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
                 shape = RoundedCornerShape(24.dp), colors = fieldColors())
         }
-        IconButton(voice::toggle, enabled = !sending && !voice.finishing) {
+        Box(Modifier.size(48.dp).clip(CircleShape).combinedClickable(
+            enabled = !sending && !voice.finishing, role = Role.Button,
+            onLongClickLabel = "Choose dictation service",
+            onLongClick = if (voice.listening) null else voice::choose,
+            onClick = voice::toggle), contentAlignment = Alignment.Center) {
             when {
                 voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 voice.listening -> Symbol(Glyph.Stop, "Stop dictation", colors.error)

@@ -5,7 +5,9 @@ import json
 import re
 import socket
 import struct
+import tempfile
 import uuid
+import wave
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -234,6 +236,35 @@ def project_message(root, row):
         if files:
             message['attachments'] = files
     return message
+
+
+def _transcribe_pcm(pcm):
+    from .telegram_voice import transcribe_audio
+
+    # Write only a host-generated WAV, never a client-supplied container or path.
+    with tempfile.TemporaryDirectory(prefix='hub-dictation-') as folder:
+        path = Path(folder) / 'speech.wav'
+        with wave.open(str(path), 'wb') as audio:
+            audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            audio.writeframes(pcm)
+        return transcribe_audio(path, timeout=10)
+
+
+async def dictate(request):
+    if request.content_type != 'audio/pcm':
+        raise web.HTTPUnsupportedMediaType()
+    limit = 16000 * 2 * 60
+    pcm = bytearray()
+    async for chunk in request.content.iter_chunked(65536):
+        if len(pcm) + len(chunk) > limit:
+            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=len(pcm) + len(chunk))
+        pcm.extend(chunk)
+    if not pcm or len(pcm) % 2:
+        raise web.HTTPBadRequest()
+    result = await asyncio.to_thread(_transcribe_pcm, pcm)
+    if result['status'] != 'ok':
+        raise web.HTTPServiceUnavailable()
+    return web.json_response({'text': result['text']}, headers=HEADERS)
 
 
 def inbox(root, after, since):

@@ -10,13 +10,14 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.*
 
 internal fun appendSpeech(draft: String, words: String): String {
     if (words.isBlank()) return draft
@@ -25,19 +26,32 @@ internal fun appendSpeech(draft: String, words: String): String {
 }
 
 @Composable
-internal fun rememberDictation(insert: (String) -> Unit): Dictation {
+internal fun rememberDictation(server: Server, insert: (String) -> Unit): Dictation {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentInsert by rememberUpdatedState(insert)
-    val voice = remember(context) { Dictation(context) { currentInsert(it) } }
+    val scope = rememberCoroutineScope()
+    val voice = remember(context, server) { Dictation(context, server, scope) { currentInsert(it) } }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) voice.start() else voice.cancel("Allow microphone access in Settings to dictate.")
     }
     voice.requestPermission = { permission.launch(Manifest.permission.RECORD_AUDIO) }
     if (voice.confirmProvider) {
-        AlertDialog(onDismissRequest = voice::dismiss, title = { Text("Use system speech recognition?") },
-            text = { Text("On-device recognition is unavailable. Android’s speech provider may send audio online even when asked to work offline.") },
-            confirmButton = { TextButton({ voice.dismiss(); voice.requestPermission() }) { Text("Use once") } },
+        val system = SpeechRecognizer.isRecognitionAvailable(context)
+        AlertDialog(onDismissRequest = voice::dismiss, title = { Text("Dictate message") },
+            text = {
+                Column {
+                    Text("Parakeet sends this recording to ${server.host} for transcription. Tap stop when finished.")
+                    TextButton({ voice.selectHost(true) }) { Text("Use Parakeet") }
+                    if (!voice.local && system) {
+                        Text("Android’s speech provider may send audio online even when asked to work offline.")
+                        TextButton({ voice.selectHost(false) }) { Text("Use once") }
+                    }
+                }
+            },
+            confirmButton = {
+                if (voice.local) TextButton({ voice.selectHost(false) }) { Text("Use on-device") }
+            },
             dismissButton = { TextButton(voice::dismiss) { Text("Cancel") } })
     }
     DisposableEffect(lifecycle, voice) {
@@ -51,7 +65,7 @@ internal fun rememberDictation(insert: (String) -> Unit): Dictation {
         }
     }
     LaunchedEffect(voice.session, voice.finishing) {
-        if (voice.listening) {
+        if (voice.session != null) {
             delay(if (voice.finishing) 10000L else 60000L)
             if (voice.finishing) voice.cancel("No speech result. Try again.") else voice.toggle()
         }
@@ -59,27 +73,45 @@ internal fun rememberDictation(insert: (String) -> Unit): Dictation {
     return voice
 }
 
-internal class Dictation(private val context: Context, private val insert: (String) -> Unit) {
+internal class Dictation(private val context: Context, private val server: Server,
+                         private val scope: CoroutineScope, private val insert: (String) -> Unit) {
     var session by mutableStateOf<SpeechRecognizer?>(null)
         private set
-    val listening get() = session != null
+    private var hostJob by mutableStateOf<Job?>(null)
+    private var host = false
+    val listening get() = session != null || hostJob != null
     var finishing by mutableStateOf(false)
         private set
     var confirmProvider by mutableStateOf(false)
         private set
-    private var local = false
+    var local = false
+        private set
     lateinit var requestPermission: () -> Unit
     private var error by mutableStateOf<String?>(null)
     val notice get() = when {
         finishing -> "Transcribing…"
+        hostJob != null -> "Parakeet listening… Tap stop to finish."
         listening -> "Listening… Tap stop to finish."
         else -> error
     }
 
     fun dismiss() { confirmProvider = false }
 
+    fun selectHost(useHost: Boolean) {
+        dismiss()
+        host = useHost
+        requestPermission()
+    }
+
+    fun choose() {
+        local = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        confirmProvider = true
+    }
+
     fun cancel(reason: String? = null) {
         val old = session
+        hostJob?.cancel()
+        hostJob = null
         session = null
         finishing = false
         error = reason
@@ -88,20 +120,39 @@ internal class Dictation(private val context: Context, private val insert: (Stri
 
     fun toggle() {
         val active = session
-        if (active != null) {
+        if (listening) {
             finishing = true
-            active.stopListening()
+            active?.stopListening()
             return
         }
-        local = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        when {
-            local -> requestPermission()
-            SpeechRecognizer.isRecognitionAvailable(context) -> confirmProvider = true
-            else -> cancel("Install or enable a speech recognition service to dictate.")
+        choose()
+        if (local) selectHost(false)
+    }
+
+    private fun complete(words: String?) {
+        if (words.isNullOrBlank()) cancel("No speech detected. Try again.")
+        else {
+            cancel()
+            insert(words)
         }
     }
 
     fun start() {
+        if (host) {
+            hostJob = scope.launch {
+                try {
+                    val pcm = recordSpeech { finishing }
+                    finishing = true
+                    complete(withContext(Dispatchers.IO) { server.transcribe(pcm) })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ensureActive()
+                    this@Dictation.cancel(if (finishing) "Parakeet: ${e.connectionHint()}" else "Couldn’t record. Check microphone access.")
+                }
+            }
+            return
+        }
         try {
             val recognizer = if (local && Build.VERSION.SDK_INT >= 31)
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
@@ -115,11 +166,7 @@ internal class Dictation(private val context: Context, private val insert: (Stri
                     if (session !== recognizer) return
                     val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull { it.isNotBlank() }
-                    if (words == null) cancel("No speech detected. Try again.")
-                    else {
-                        cancel()
-                        insert(words)
-                    }
+                    complete(words)
                 }
                 override fun onError(code: Int) {
                     if (session !== recognizer) return
@@ -148,7 +195,7 @@ internal class Dictation(private val context: Context, private val insert: (Stri
 
     private fun unavailable() {
         cancel("Speech recognition failed. Check your speech service and language pack.")
-        if (local && SpeechRecognizer.isRecognitionAvailable(context)) {
+        if (local) {
             local = false
             confirmProvider = true
         }

@@ -171,12 +171,12 @@ def test_android_owner_session_and_transfer(tmp_path):
 
     async def run():
         async with TestClient(TestServer(app)) as client:
-            async def exchange(route, data=None, tamper=False, expected=200):
+            async def exchange(route, data=None, tamper=False, expected=200, mime=None):
                 hello = await (await client.get(path, headers={'X-Hub-Channel': 'session'})).read()
                 assert len(hello) == 64
                 challenge = hello[:32]
                 cipher = AESGCM(hello[32:])
-                header = dict(method='POST' if data is not None else 'GET', route=route)
+                header = dict(method='POST' if data is not None else 'GET', route=route, mime=mime)
                 first = channel.seal(cipher, b'header' + challenge, 0, json.dumps(header).encode())
                 binding = challenge + first[4:16]
                 payload = challenge + first
@@ -208,6 +208,30 @@ def test_android_owner_session_and_transfer(tmp_path):
                     i += 1
 
             with patch.object(chat, 'preview', return_value=True):
+                import wave
+                pcm = bytes(range(256)) * 7500
+
+                def recognize(path, **kwargs):
+                    with wave.open(str(path)) as audio:
+                        assert audio.getparams()[:4] == (1, 2, 16000, len(pcm) // 2)
+                        assert audio.readframes(len(pcm)) == pcm
+                    return {'status': 'ok', 'text': 'Keep this in my draft.'}
+
+                with patch('cointos.telegram_voice.transcribe_audio', side_effect=recognize) as asr:
+                    await exchange('dictate', expected=404)
+                    await exchange('dictate', b'xx', expected=415)
+                    await exchange('dictate', b'', expected=400, mime='audio/pcm')
+                    await exchange('dictate', b'x', expected=400, mime='audio/pcm')
+                    await exchange('dictate', pcm + b'xx', expected=413, mime='audio/pcm')
+                    await exchange('dictate', b'xx', tamper=True, mime='audio/pcm')
+                    assert (await client.post('/dashboard/chat/dictate', json={})).status == 404
+                    asr.assert_not_called()
+                    result = await exchange('dictate', pcm, mime='audio/pcm')
+                    assert json.loads(result) == {'text': 'Keep this in my draft.'}
+                    assert not asr.call_args.args[0].exists()
+                    asr.side_effect = None
+                    asr.return_value = {'status': 'failed', 'error': 'private'}
+                    assert not await exchange('dictate', b'xx', expected=503, mime='audio/pcm')
                 # Cold launch starts multiple independent exchanges before any key exists.
                 reviews, version, apk, roster = await asyncio.gather(*(
                     exchange(route) for route in ('authenticate', 'app/version', 'app/download', 'agents')))

@@ -4619,6 +4619,8 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
 
 
 async def _chat(request, service, parts, body, *, paired=False):
+    if paired and request.method == 'POST' and parts[2:] == ['dictate']:
+        return await chat.dictate(request)
     if paired and request.method == 'GET' and parts[2:] == ['inbox']:
         page = await asyncio.to_thread(chat.inbox, service['root'], int(request.query['after']),
                                        int(request.query.get('since', 0)) / 1000)
