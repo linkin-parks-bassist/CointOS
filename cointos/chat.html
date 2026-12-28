@@ -70,7 +70,7 @@ if ('serviceWorker' in navigator) {
 const $ = s => document.querySelector(s), feed = $('#feed'), input = $('textarea'), send = $('form button');
 const drafts = new Map(), pending = new Set(), folded = new Set();
 let selected = '', agents = [], stream;
-const displayName = a => (a?.title || a?.name || 'Agent').replace(/^event_[a-f0-9]+$/, 'Agent').replace(/^[a-z]/, c => c.toUpperCase());
+const displayName = a => (a?.name || a?.title || 'Agent').replace(/^event_[a-f0-9]+$/, 'Agent').replace(/^[a-z]/, c => c.toUpperCase());
 function element(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -129,7 +129,7 @@ function draw() {
       const avatar = element('span', [...displayName(a)][0].toUpperCase());
       avatar.className = 'avatar'; avatar.setAttribute('aria-hidden','true');
       const name = element('span', displayName(a)); name.className = 'name';
-      const state = element('span', (a.state || 'Agent').replaceAll('_', ' '));
+      const state = element('span', [a.title, (a.state || 'Agent').replaceAll('_', ' ')].filter(Boolean).join(' · '));
       state.className = 'state'; state.dataset.state = a.state || '';
       button.append(avatar, name, state);
       button.setAttribute('aria-current', String(selected === a.id));
@@ -140,7 +140,7 @@ function draw() {
   const tree = document.createDocumentFragment();
   branch(null, tree); $('#active').replaceChildren(tree); updateFold();
   const count = children.get(archive)?.length || 0;
-  $('details').hidden = !count; $('summary').textContent = `Archived (${count})`;
+  $('details').hidden = !count; $('summary').textContent = `Finished agents (${count})`;
   if ($('details').open) branch(archive, archive);
   $('details').ontoggle = () => {
     archive.replaceChildren();

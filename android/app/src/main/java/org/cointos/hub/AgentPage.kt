@@ -37,6 +37,8 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     var full by rememberSaveable { mutableStateOf(false) }
     var sync by remember { mutableIntStateOf(0) }
     var options by remember { mutableStateOf(false) }
+    var controls by remember { mutableStateOf(false) }
+    if (controls) ControlSheet(hub, agent) { controls = false }
     val phase = hub.summary?.phases?.get(agent.id)
     val actual = phase?.actual ?: agent.state
     LaunchedEffect(owner, server, agent.id, hub.chatSync) {
@@ -45,7 +47,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     LaunchedEffect(owner, agent.id) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
-                hub.loadSummary()
+                hub.loadRoster()
                 delay(10000)
             }
         }
@@ -54,12 +56,13 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
         when {
             full -> full = false
             section == Section.Calendar -> section = Section.Overview
-            else -> hub.select(null)
+            else -> hub.select(hub.index[agent.parent])
         }
     }
     BackHandler { back() }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp),
+        Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
+            colors.primaryContainer.copy(alpha = .35f), colors.surface))).padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
@@ -76,6 +79,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
                 DropdownMenu(options, { options = false }) {
+                    DropdownMenuItem({ Text("Manage agent") }, { options = false; controls = true })
                     DropdownMenuItem({ Text("Sync now") }, {
                         options = false
                         sync++
@@ -96,7 +100,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             }
         }
         PrimaryTabRow(section.ordinal, containerColor = colors.surface, divider = {}) {
-            Section.entries.forEach { tab ->
+            Section.entries.filterNot { agent.temporary && it == Section.Calendar }.forEach { tab ->
                 Tab(section == tab, { full = false; section = tab }, text = {
                     Text(tab.name, style = type.labelLarge, maxLines = 1)
                 }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
@@ -106,18 +110,19 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             when (page) {
                 Section.Chat -> Conversation(hub, agent, full, sync, times)
                 Section.Calendar -> Calendar(hub, agent)
-                Section.Overview -> OverviewPage(hub, agent, phase) { section = it }
+                Section.Overview -> OverviewPage(hub, agent, phase, { controls = true }) { section = it }
             }
         }
     }
 }
 
 @Composable
-private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, open: (Section) -> Unit) {
+private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Unit, open: (Section) -> Unit) {
     val parent = hub.index[agent.parent]
     val children = remember(hub.agents, agent.id) {
-        hub.agents.map { it.first }.filter { it.parent == agent.id && !it.archived }
+        hub.agents.map { it.first }.filter { it.parent == agent.id }.sortedBy { it.archived }
     }
+    var past by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
@@ -152,11 +157,12 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, open: (Section) 
             val preview = when {
                 !draft.isNullOrBlank() -> "Draft · $draft"
                 last == null -> if (hub.reading) "Loading messages…" else "Open conversation"
-                else -> (if (last.mine) "You · " else "") + last.text.ifBlank { "Attachment" }
+                else -> "${hub.participant(last.from)} → ${hub.participant(last.to)}\n" +
+                    last.text.ifBlank { "Attachment" }
             }
             Destination(Glyph.Chat, "Chat", preview) { open(Section.Chat) }
         }
-        item {
+        if (!agent.temporary) item {
             val count = hub.summary?.calendar(agent.id)?.size
             Destination(Glyph.Clock, "Calendar", when (count) {
                 null -> "Check upcoming activity"
@@ -165,10 +171,29 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, open: (Section) 
                 else -> "$count scheduled tasks"
             }) { open(Section.Calendar) }
         }
-        if (parent != null || children.isNotEmpty()) {
-            item { Text("Related agents", style = type.titleMedium, modifier = Modifier.padding(top = 6.dp)) }
-            items(listOfNotNull(parent) + children) { related ->
-                Destination(Glyph.Branch, related.displayName, related.purpose ?: phaseName(related.state)) {
+        if (!agent.archived) item {
+            Destination(Glyph.Settings, "Manage agent",
+                if (agent.temporary) "Run controls and access" else "Run controls, delegation and model settings", action = manage)
+        }
+        if (parent != null) item {
+            Destination(Glyph.Branch, parent.displayName, "Supervising agent") { hub.select(parent) }
+        }
+        if (children.isNotEmpty()) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Temporary agents", style = type.titleMedium, modifier = Modifier.weight(1f))
+                    if (children.any { it.archived }) TextButton({ past = !past }) {
+                        Text(if (past) "Hide finished" else "Show finished")
+                    }
+                }
+            }
+            items(children.filter { past || !it.archived }, key = { it.id }) { related ->
+                val status = phaseName(hub.summary?.phases?.get(related.id)?.actual ?: related.state)
+                val latest = hub.messages.lastOrNull { it.from == related.id || it.to == related.id }
+                val direction = latest?.let { "${hub.participant(it.from)} → ${hub.participant(it.to)}" }
+                Destination(Glyph.Branch, related.displayName,
+                    listOfNotNull(related.purpose, listOfNotNull(status, direction).joinToString(" · ")).joinToString("\n"),
+                    Modifier.animateItem()) {
                     hub.select(related)
                 }
             }
@@ -177,8 +202,8 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, open: (Section) 
 }
 
 @Composable
-private fun Destination(icon: Glyph, heading: String, detail: String, action: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainerLow)
+private fun Destination(icon: Glyph, heading: String, detail: String, modifier: Modifier = Modifier, action: () -> Unit) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainerLow)
         .clickable(onClick = action).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Symbol(icon, tint = colors.secondary)

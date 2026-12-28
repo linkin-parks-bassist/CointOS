@@ -13,8 +13,6 @@ class DirectoryTest {
     private val old = agent("archive", "main", true)
     private val detached = agent("live", "archive")
     private val tree = branches(listOf(leaf, old, child, root, detached))
-    private fun rows(filter: Filter = Filter.All, q: String = "", folded: Set<String> = emptySet()) =
-        visibleRows(tree, filter, q, folded, setOf("archive", "job"))
 
     @Test fun activeHasASpokenNameButNoCaption() {
         assertEquals("Active", phaseName("active"))
@@ -34,17 +32,12 @@ class DirectoryTest {
         assertFalse(reply.copy(from = child.id).directWith(root.id))
     }
 
-    @Test fun archivedParentDoesNotSwallowActiveChild() {
-        assertEquals(listOf("main" to 0, "live" to 0, "job" to 1, "nested" to 2), rows().map { it.agent.id to it.depth })
-        assertEquals(1, rows().first().children)
-        assertEquals(listOf(root, detached), rows(folded = setOf("main")).map { it.agent })
-        assertEquals(listOf(root, detached, child), rows(folded = setOf("job")).map { it.agent })
-    }
-
-    @Test fun filtersAndSearchReachHiddenDescendants() {
-        assertEquals(listOf(old, child), rows(Filter.Drafts).map { it.agent })
-        assertEquals(leaf, rows(q = " NAME Nes ", folded = setOf("main")).single().agent)
-        assertEquals(old, rows(q = "ARCHIVE").single().agent)
+    @Test fun onlyPersistentAgentsAppearAtHomeEvenInSearchAndDrafts() {
+        val rows = tree + (agent("orphan").copy(temporary = true) to 0)
+        assertEquals(listOf(root), homeAgents(rows, Filter.All, "", emptySet()))
+        assertEquals(listOf(root), homeAgents(rows, Filter.Drafts, "", setOf("main", "job")))
+        assertTrue(homeAgents(rows, Filter.All, "nested", emptySet()).isEmpty())
+        assertEquals(listOf(root), homeAgents(rows, Filter.All, " MAIN ", emptySet()))
     }
 
     @Test fun presentationPreservesIdentityAndFontScale() {

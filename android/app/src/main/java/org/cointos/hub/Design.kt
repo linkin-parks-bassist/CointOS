@@ -57,6 +57,7 @@ val HubType = Typography(
 )
 
 enum class Glyph(val path: String) {
+    Settings("M3 7h4m5 0h9M3 17h9m5 0h4M7 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M12 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"),
     More("M5 12h.7 M11.65 12h.7 M18.3 12h.7"),
     Server("M3 3H21V10H3Z M3 14H21V21H3Z M7 6.5h1M7 17.5h1"),
     DoubleDown("M6 6l6 6 6-6M6 13l6 6 6-6"),

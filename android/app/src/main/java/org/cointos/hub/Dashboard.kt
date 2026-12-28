@@ -34,17 +34,25 @@ private fun displayNow() = SystemClock.elapsedRealtimeNanos() / 1e9
 @Composable
 fun Dashboard(hub: Hub, state: LazyListState) {
     var attempt by remember { mutableIntStateOf(0) }
+    var scheduler by remember { mutableStateOf(false) }
+    if (scheduler) ControlSheet(hub, null) { scheduler = false }
     LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Dashboard", style = type.titleLarge)
-                    Text(hub.server.host, style = type.bodySmall, color = colors.onSurfaceVariant)
                 }
                 Sync(hub.loading, "Sync dashboard") { hub.loadRoster(); attempt++ }
             }
         }
         item("telemetry") { key(attempt) { Telemetry(hub, state) } }
+        item {
+            OutlinedButton({ scheduler = true }, Modifier.fillMaxWidth()) {
+                Symbol(Glyph.Settings, size = 18)
+                Spacer(Modifier.width(8.dp))
+                Text("Adjust scheduling")
+            }
+        }
         hub.rosterError?.let { item { Notice("Agent status unavailable. $it", hub::loadRoster, hub::diagnose) } }
         hub.summaryError?.let { item { Notice(it, hub::loadRoster, hub::diagnose) } }
     }

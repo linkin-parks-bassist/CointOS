@@ -178,11 +178,11 @@ private fun Timeline(hub: Hub, state: LazyListState, timestamps: Boolean) {
 @Composable
 private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) {
     var show by remember { mutableStateOf(false) }
-    fun name(id: String) = if (id in setOf("mailbox:dashboard-chat", "user", "dashboard")) "You" else hub.index[id]?.displayName ?: id.displayName()
-    val mine = m.mine
+    fun name(id: String) = hub.participant(id)
+    val mine = m.mine || (!m.directWith(hub.selected?.id) && m.from == hub.selected?.id)
     val shape = RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp)
     val fg = if (mine) colors.onPrimaryContainer else colors.onSurface
-    val accepted = mine && hub.receipts.values.contains(m.id)
+    val accepted = m.mine && hub.receipts.values.contains(m.id)
     if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("Message details") }, text = {
         SelectionContainer { Text("${name(m.from)} → ${name(m.to)}\n\n${day(m.at)} at ${clock(m.at)}" +
             if (accepted) "\n\nCointOS received this message. Delivery is unconfirmed." else "", Modifier.verticalScroll(rememberScrollState())) }

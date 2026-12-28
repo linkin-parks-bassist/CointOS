@@ -54,7 +54,6 @@ class Hub(initial: Server, parent: CoroutineScope) {
     var reading by mutableStateOf(false)
     var query by mutableStateOf("")
     var filter by mutableStateOf(Filter.All)
-    var folded by mutableStateOf(emptySet<String>())
     val rates = LiveRates()
     val rateFrame = mutableDoubleStateOf(0.0)
     var connectedRates by mutableStateOf(false)
@@ -96,6 +95,11 @@ class Hub(initial: Server, parent: CoroutineScope) {
         threadTime = null
         threadError = null
         if (agent == null) loadRoster()
+    }
+
+    fun participant(id: String) = when (id) {
+        "mailbox:dashboard-chat", "user", "dashboard" -> "You"
+        else -> index[id]?.displayName ?: "Another agent"
     }
 
     fun loadSummary() {

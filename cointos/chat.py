@@ -116,8 +116,10 @@ def agents(root):
         state = row['state']
         if row['driver'] == 'external' and state == 'active' and not external_sessions.is_alive(dict(row)):
             state = 'offline'
-        archived = row['kind'] == 'ephemera' and state not in (None, 'active', 'running', 'queued', 'creating')
+        archived = row['kind'] == 'ephemera' and state not in (
+            None, 'active', 'running', 'queued', 'creating', 'paused', 'held', 'stopped', 'waiting')
         result.append({'title': labels.get(origins[row['id']], row['title']), 'archived': archived,
+                       'temporary': row['kind'] == 'ephemera',
                        'id': origins[row['id']], 'name': row['name'] or origins[row['id']],
                        'parent': parent, 'state': state})
     return result
@@ -133,6 +135,14 @@ def target(db, address):
 
 
 ATTACHMENTS = '/dashboard/chat/attachments/'
+
+
+def readable(value):
+    if isinstance(value, dict):
+        return '\n'.join(f"{str(k).replace('_', ' ').capitalize()}: {readable(v)}" for k, v in value.items())
+    if isinstance(value, list):
+        return '\n'.join('• ' + readable(v) for v in value)
+    return str(value) if value is not None else 'None'
 
 
 async def transcript(service, runtime, address, before=None):
@@ -165,7 +175,7 @@ async def transcript(service, runtime, address, before=None):
                 rows.append({'label': f"{part['name']} · {part['status']}", 'text': part['title'] or ''})
                 for field in ('input', 'output', 'error'):
                     if part[field] is not None:
-                        rows.append({'label': field, 'text': transcript_cli._stringify(part[field])})
+                        rows.append({'label': field, 'text': readable(part[field])})
             elif kind in ('text', 'file'):
                 rows.append({'label': kind, 'text': part.get('text', part.get('filename'))})
     return web.json_response({'execution': execution, 'before': start, 'rows': rows}, headers=HEADERS)

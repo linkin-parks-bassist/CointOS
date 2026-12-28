@@ -421,7 +421,7 @@ async def _build_snapshot(service, runtime):
     names = hub_labels.labels(service['root'], 'agents')
     for agent in views + children:
         if agent['id'] in names:
-            agent['name'] = names[agent['id']]
+            agent['purpose'] = names[agent['id']]
     backends_list = sorted(backends.keys()) if isinstance(backends, dict) else []
     return {
         'generated_at': time.time(), 'identities': views, 'telemetry':machine,
@@ -1188,10 +1188,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function nowOf(data) { return data && isNum(data.generated_at) ? data.generated_at : Date.now() / 1000; }
   function fmtStamp(ts) { return isNum(ts) ? new Date(ts * 1000).toLocaleString() : 'unavailable'; }
   function fmtClock(ts) { return isNum(ts) ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''; }
-  function shortId(id) {
-    if (!id || typeof id !== 'string') return 'unknown';
-    return id.length <= 18 ? id : id.slice(0, 10) + '…' + id.slice(-4);
-  }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
   function showToast(msg, isErr) {
     toastEl.textContent = msg;
@@ -1231,7 +1227,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     container.scrollLeft = left;
   }
   function copyId(id) {
-    const s = el('span', 'copy-id', shortId(id));
+    const s = el('button', 'btn sm', 'Copy reference');
+    s.type = 'button';
     s.dataset.copy = id;
     return s;
   }
@@ -1764,18 +1761,17 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       return d;
     };
     swap($('agent-body'), [
+      ...(a.purpose ? [kv('Role', a.purpose)] : []),
       kv('State', stateOf(lastData, a, a.instance).label + (a.desired_phase ? ' · requested ' + a.desired_phase : '')),
       kv('Model', backendParts(a.backend)[0]),
-      kv('Backend', a.backend || 'none'),
       kv('Runs on', a.locality || 'unknown'),
-      kv('Station', (a.station || '—') + (grants.directory ? ' · ' + grants.directory : '')),
-      kv('MCP servers', grants.mcp_servers && grants.mcp_servers.length ? grants.mcp_servers.join(', ') : 'none'),
-      kv('Compaction', a.compaction ? 'on' : 'off'),
+      kv('Workspace', displayName((a.station || 'Default').replace(/[-_]+/g, ' ')) + (grants.directory ? ' · ' + grants.directory : '')),
+      kv('Tool connections', grants.mcp_servers && grants.mcp_servers.length ? grants.mcp_servers.join(', ') : 'none'),
+      kv('Summarise long conversations', a.compaction ? 'yes' : 'no'),
       kv('Requests', ['completed', 'failed', 'running', 'queued'].filter((k) => isNum(ic[k]) && (ic[k] > 0 || k === 'completed')).map((k) => fmtInt(ic[k]) + ' ' + k).join(' · ') || 'unavailable'),
       kv('Pending', plural((a.counts && a.counts.pending_deliveries) || 0, 'message') + ' · ' + plural((a.counts && a.counts.pending_controls) || 0, 'control')),
-      kv('Runtime revision', isNum(a.runtime_revision) ? String(a.runtime_revision) : 'unavailable'),
-      kv('Identity', copyId(a.id)),
-      kv('Instance', copyId(a.instance)),
+      kv('Agent', copyId(a.id)),
+      kv('Current session', copyId(a.instance)),
     ]);
   }
 
@@ -2129,7 +2125,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (!c) return;
     ev.stopPropagation();
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(c.dataset.copy).then(() => showToast('Copied ' + shortId(c.dataset.copy))).catch(() => {});
+      navigator.clipboard.writeText(c.dataset.copy).then(() => showToast('Reference copied')).catch(() => {});
     }
   });
 

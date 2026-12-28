@@ -28,8 +28,8 @@ class HttpFailure(val status: Int) : IOException("HTTP $status")
 fun Throwable.connectionHint(): String = when (this) {
     is PairingRequired -> "Pair this server in Settings with the key from the host terminal."
     is HttpFailure -> if (status == 403)
-        "Access denied (403). Check whether Tailscale is signed in with a different account and verify the server hostname."
-        else if (status == 404) "Unavailable on this server." else "Server returned HTTP $status."
+        "Access denied. Check whether Tailscale is signed in with a different account and verify the server hostname."
+        else if (status == 404) "Unavailable on this server." else "The service is unavailable. Try again shortly."
     is SSLException -> TLS_HINT
     is UnknownHostException -> "DNS lookup failed. Check the server hostname and Tailscale MagicDNS."
     is SocketTimeoutException -> "Connection timed out. Check that Tailscale and the server are online."
@@ -100,7 +100,8 @@ private fun JSONObject.optional(key: String) = if (isNull(key)) null else getStr
 
 fun Server.roster() = JSONArray(request("agents")).rows().map {
     Agent(it.getString("id"), it.optional("parent"), it.getString("name"),
-        it.optional("state") ?: "unknown", it.getBoolean("archived"), it.optional("title"))
+        it.optional("state") ?: "unknown", it.getBoolean("archived"), it.optional("title"),
+        it.optBoolean("temporary", !it.isNull("parent")))
 }
 
 fun Server.overview(): Overview {

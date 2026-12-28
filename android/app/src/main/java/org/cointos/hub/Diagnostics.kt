@@ -23,10 +23,10 @@ internal data class Diagnosis(val server: Server, val step: Check = Check.DNS,
     }
 
     fun label(check: Check) = when (check) {
-        Check.DNS -> "DNS"
-        Check.TCP -> if (useIp) "TCP · $HALOMIT_IP:$port" else "TCP · $port"
-        Check.TLS -> "TLS · certificate and hostname"
-        Check.AGENTS -> "GET /dashboard/chat/agents"
+        Check.DNS -> "Find the server by name"
+        Check.TCP -> if (useIp) "Connect using the backup address" else "Connect to the server"
+        Check.TLS -> "Verify the server certificate"
+        Check.AGENTS -> "Load the agent list"
     }
 
     fun status(check: Check) = when {

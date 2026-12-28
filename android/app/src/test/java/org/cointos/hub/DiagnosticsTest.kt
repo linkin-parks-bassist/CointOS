@@ -10,12 +10,12 @@ import org.json.JSONException
 class DiagnosticsTest {
     private val server = Server.parse(DEFAULT_SERVER)!!
 
-    @Test fun checkLabelsUseTheOriginAboveAndPreserveTheActualRoute() {
+    @Test fun checkLabelsDescribeTheStepAndBackupRoute() {
         val test = Diagnosis(server)
-        assertEquals("DNS", test.label(Check.DNS))
-        assertEquals("TCP · 443", test.label(Check.TCP))
-        assertEquals("TCP · $HALOMIT_IP:443", test.copy(dnsFailed = true).label(Check.TCP))
-        assertEquals("GET /dashboard/chat/agents", test.label(Check.AGENTS))
+        assertEquals("Find the server by name", test.label(Check.DNS))
+        assertEquals("Connect to the server", test.label(Check.TCP))
+        assertEquals("Connect using the backup address", test.copy(dnsFailed = true).label(Check.TCP))
+        assertEquals("Load the agent list", test.label(Check.AGENTS))
         assertFalse(HttpFailure(404).connectionHint().contains("404"))
     }
 
@@ -62,7 +62,7 @@ class DiagnosticsTest {
     }
 
     @Test fun classifyHttpOutcomes() {
-        for ((error, text) in listOf(HttpFailure(403) to "account", HttpFailure(502) to "502",
+        for ((error, text) in listOf(HttpFailure(403) to "account", HttpFailure(502) to "unavailable",
             SocketTimeoutException() to "timed out", JSONException("bad") to "invalid")) {
             val result = simulate(blocked = true, stop = Check.AGENTS, error = error)
             assertTrue(result.verdict!!.contains(text))

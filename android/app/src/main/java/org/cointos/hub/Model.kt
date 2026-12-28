@@ -3,7 +3,7 @@ package org.cointos.hub
 import java.util.UUID
 
 data class Agent(val id: String, val parent: String?, val title: String, val state: String, val archived: Boolean,
-                 val purpose: String? = null)
+                 val purpose: String? = null, val temporary: Boolean = parent != null)
 fun String.displayName(): String {
     if (startsWith("event_") || startsWith("evt_") || startsWith("ses_")) return "Agent"
     return replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
@@ -68,33 +68,10 @@ fun Agent.ancestors(index: Map<String, Agent>): List<String> = buildList {
 }.asReversed()
 
 enum class Filter { All, Drafts }
-data class RowData(val agent: Agent, val depth: Int, val children: Int)
-
-// Matching results are flat, so a folded or archived ancestor cannot hide a hit.
-fun visibleRows(tree: List<Pair<Agent, Int>>, filter: Filter, query: String, folded: Set<String>, drafts: Set<String>): List<RowData> {
+fun homeAgents(tree: List<Pair<Agent, Int>>, filter: Filter, query: String, drafts: Set<String>): List<Agent> {
     val term = query.trim()
-    if (filter != Filter.All || term.isNotEmpty()) return tree.mapNotNull { (a, _) ->
-        val matches = when (filter) {
-            Filter.All -> true
-            Filter.Drafts -> a.id in drafts
-        }
-        if (matches && (a.title.contains(term, true) || a.id.contains(term, true) ||
-                a.purpose?.contains(term, true) == true)) RowData(a, 0, 0) else null
-    }
-    val children = tree.map { it.first }.filterNot { it.archived }.groupingBy { it.parent }.eachCount()
-    val visible = mutableMapOf<String, Int>()
-    val hidden = mutableSetOf<String>()
-    return buildList {
-        for ((a, _) in tree) {
-            if (a.archived) continue
-            if (a.parent in hidden) {
-                hidden.add(a.id)
-                continue
-            }
-            val depth = visible[a.parent]?.plus(1) ?: 0
-            visible[a.id] = depth
-            if (a.id in folded) hidden.add(a.id)
-            add(RowData(a, depth, children[a.id] ?: 0))
-        }
+    return tree.map { it.first }.filter { a ->
+        !a.temporary && !a.archived && (filter == Filter.All || a.id in drafts) &&
+            (a.title.contains(term, true) || a.id.contains(term, true) || a.purpose?.contains(term, true) == true)
     }
 }

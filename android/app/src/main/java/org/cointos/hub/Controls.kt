@@ -1,0 +1,251 @@
+package org.cointos.hub
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.UUID
+
+private data class Change(val label: String, val explanation: String, val body: JSONObject)
+
+private fun JSONObject.labels(key: String): String? {
+    val names = optJSONArray(key) ?: return null
+    return List(names.length()) {
+        val value = names.getString(it)
+        if (value == "*") "All" else value.replace('_', ' ').displayName()
+    }
+        .joinToString(", ").ifBlank { null }
+}
+
+private fun modelLabel(key: String) = key.substringAfter('/').replace('-', ' ').replace('_', ' ').displayName()
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ControlSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val server = hub.server
+    val route = if (agent == null) "scheduler" else "settings?to=" + URLEncoder.encode(agent.id, "UTF-8")
+    var config by remember { mutableStateOf<JSONObject?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Change?>(null) }
+    var revision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(server, revision) {
+        try {
+            config = hub.request { JSONObject(server.request(route)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice = "Couldn’t load controls. ${e.connectionHint()}"
+        }
+    }
+    val title = agent?.displayName ?: "Local scheduler"
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
+            .padding(start = 22.dp, end = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(title, style = type.titleLarge)
+            notice?.let { Text(it, style = type.bodyMedium, color = colors.secondary) }
+            val data = config
+            if (busy || (data == null && notice == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (data == null) TextButton({ notice = null; revision++ }) { Text("Try again") }
+            else key(data) {
+                if (agent == null) SchedulerEditor(data) { pending = it }
+                else AgentEditor(agent, data) { pending = it }
+            }
+        }
+    }
+    pending?.let { change ->
+        AlertDialog(onDismissRequest = { pending = null },
+            title = { Text("${change.label} · $title") },
+            text = { Text(change.explanation, Modifier.verticalScroll(rememberScrollState())) },
+            dismissButton = { TextButton({ pending = null }) { Text("Cancel") } },
+            confirmButton = { Button({
+                pending = null
+                busy = true
+                notice = null
+                scope.launch {
+                    try {
+                        val body = change.body
+                        if (agent != null) body.put("id", UUID.randomUUID().toString())
+                        hub.request { server.request(route, body) }
+                        notice = if (agent == null) "Scheduler updated." else "${change.label} request accepted."
+                        hub.loadRoster()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        notice = if (e is HttpFailure && e.status == 400)
+                            "The controller declined this change. Check the current settings and agent status."
+                        else "The result is unknown. Check the current state before retrying."
+                    } finally {
+                        busy = false
+                        config = null
+                        revision++
+                    }
+                }
+            }) { Text(change.label) } })
+    }
+}
+
+@Composable
+private fun Disclosure(title: String, content: @Composable ColumnScope.() -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = .5f))
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = type.titleMedium)
+            Symbol(if (open) Glyph.Down else Glyph.Chevron, if (open) "Collapse" else "Expand")
+        }
+        androidx.compose.animation.AnimatedVisibility(open) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        }
+    }
+}
+
+@Composable
+private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit) {
+    val persistent = data.optBoolean("persistent")
+    val paused = agent.state in setOf("paused", "stopped")
+    fun request(action: String) = JSONObject().put("action", action)
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FilledTonalButton({
+            change(if (paused) Change("Resume", "Allow this agent to continue working.", request("resume"))
+            else Change("Pause", "Pause only this agent. Its temporary agents can keep working.", request("pause")))
+        }) { Text(if (paused) "Resume" else "Pause") }
+        if (agent.state != "stopped") OutlinedButton({
+            change(Change("Stop", "Stop this agent until you resume it. It won’t wake for messages.", request("stop")))
+        }) { Text("Stop") }
+    }
+    if (persistent) {
+        val schedules = data.optJSONArray("schedules")
+        if (schedules != null && schedules.length() > 0) Disclosure("Manage schedules") {
+            for (i in 0 until schedules.length()) {
+                val item = schedules.getJSONObject(i)
+                val pausedSchedule = item.getBoolean("paused")
+                val label = if (pausedSchedule) "Resume schedule" else "Pause schedule"
+                val purpose = item.getString("purpose")
+                Text(purpose, style = type.titleMedium)
+                Text((if (pausedSchedule) "Paused · " else "") + item.getString("timing"),
+                    style = type.bodyMedium, color = colors.onSurfaceVariant)
+                OutlinedButton({
+                    change(Change(label, purpose + if (pausedSchedule) "\nMissed runs may start now."
+                        else "\nThis also cancels pending deliveries.",
+                        request(if (pausedSchedule) "resume_schedule" else "pause_schedule")
+                            .put("schedule", item.getString("id"))))
+                }) { Text(label) }
+            }
+        }
+        Disclosure("Delegate a task") {
+            var task by remember { mutableStateOf("") }
+            OutlinedTextField(task, { task = it }, Modifier.fillMaxWidth(), label = { Text("What should the new agent do?") },
+                minLines = 3, maxLines = 8)
+            Button({ change(Change("Start agent", task, request("delegate").put("task", task))) },
+                enabled = task.isNotBlank()) { Text("Start a temporary agent") }
+        }
+        Disclosure("Model") {
+            val current = data.optString("model")
+            Text("Current: ${modelLabel(current)}", color = colors.primary)
+            var query by remember { mutableStateOf("") }
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Find a model") })
+            val models = data.getJSONArray("models")
+            for (i in 0 until models.length()) {
+                val item = models.getJSONObject(i)
+                val id = item.getString("id")
+                if (!id.contains(query, true) && !modelLabel(id).contains(query, true)) continue
+                val provider = if (item.optBoolean("local")) "On your computer" else id.substringBefore('/').displayName()
+                TextButton({
+                    change(Change("Switch model", "Use ${modelLabel(id)} · $provider. This replaces the current session and keeps the conversation.",
+                        request("model").put("model", id)))
+                }, enabled = current != id) { Text("${modelLabel(id)} · $provider") }
+            }
+        }
+        Disclosure("Automatic check-ins") {
+            var wake by remember { mutableStateOf(data.getBoolean("wake")) }
+            var budget by remember { mutableStateOf(data.getInt("budget").toString()) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Check for work without a message", Modifier.weight(1f))
+                Switch(wake, { wake = it })
+            }
+            NumberField("Maximum per day", budget) { budget = it }
+            Text("${data.optInt("used")} check-ins in the past 24 hours", style = type.bodySmall)
+            Button({
+                change(Change("Save check-ins", if (wake) "Allow up to $budget checks per day." else "Turn off automatic checks.",
+                    request("wake").put("enabled", wake).put("budget", budget.toInt())))
+            }, enabled = budget.toIntOrNull() in 0..1440) { Text("Save") }
+        }
+    }
+    Disclosure("Workspace and permissions") {
+        Text("Workspace: ${data.getString("station")}")
+        if (!data.isNull("network")) Text(if (data.getBoolean("network")) "Internet access allowed" else "No internet access")
+        Text("Model providers: " + if (data.isNull("providers")) "Any" else data.labels("providers") ?: "None")
+        Text(if (data.optBoolean("compaction")) "Long conversations can be summarised" else "Conversation summaries off")
+        data.labels("stations")?.let { Text("Delegation workspaces: $it") }
+        data.labels("servers")?.let { Text("Tool connections: $it") }
+        data.labels("tools")?.let { Text("Available actions: $it", style = type.bodyMedium) }
+        data.optJSONObject("history")?.let {
+            if (it.has("max_events")) Text("Recent events kept in context: ${it.getInt("max_events")}")
+            if (it.has("trim_events")) Text("Events retained after trimming: ${it.getInt("trim_events")}")
+        }
+    }
+    Disclosure("Advanced controls") {
+        OutlinedButton({
+            change(Change("Pause together", "Pause this agent and the agents it supervises.",
+                request("pause").put("children", true)))
+        }) { Text("Pause with temporary agents") }
+        if (persistent) {
+            val exempt = data.getBoolean("local_exempt")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Use a reserved local slot", Modifier.weight(1f))
+                Switch(exempt, { value ->
+                    change(Change("Change slot", if (value) "Use the reserved pool for local inference." else "Return to the shared local pool.",
+                        request("local_exempt").put("enabled", value)))
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumberField(label: String, value: String, set: (String) -> Unit) {
+    OutlinedTextField(value, set, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+}
+
+@Composable
+private fun SchedulerEditor(data: JSONObject, change: (Change) -> Unit) {
+    if (!data.optBoolean("available")) {
+        Text("The scheduler is unavailable.")
+        return
+    }
+    var write by remember { mutableStateOf(data.optInt("chunk_tokens").toString()) }
+    var read by remember { mutableStateOf(data.optInt("read_chunk_tokens").toString()) }
+    var slice by remember { mutableStateOf(data.optString("slice_seconds")) }
+    Text("These settings affect all agents using your computer. Smaller batches let agents take turns more often.",
+        style = type.bodyMedium, color = colors.onSurfaceVariant)
+    NumberField("Tokens generated per step", write) { write = it }
+    NumberField("Tokens read per step", read) { read = it }
+    NumberField("Seconds per turn", slice) { slice = it }
+    val seconds = slice.replace(',', '.').toDoubleOrNull()
+    Button({
+        change(Change("Apply", "Generate $write tokens and read $read per step, with $slice seconds per turn.",
+            JSONObject().put("chunk_tokens", write.toInt()).put("read_chunk_tokens", read.toInt())
+                .put("slice_seconds", seconds)))
+    }, enabled = data.optBoolean("can_control") && (write.toIntOrNull() ?: 0) > 0 &&
+        (read.toIntOrNull() ?: 0) > 0 && seconds != null && seconds.isFinite() && seconds > 0) { Text("Apply to all agents") }
+    Disclosure("Host settings · read only") {
+        if (!data.isNull("retention")) Text("Temporary agent records kept for ${data.optLong("retention") / 3600.0} hours")
+        if (!data.isNull("source_interval")) Text("Check event sources every ${data.optDouble("source_interval")} seconds")
+        Text(if (data.optBoolean("local_controls")) "Local dashboard controls enabled" else "Dashboard controls require sign-in")
+        if (!data.isNull("default_model")) Text("Default local model: ${modelLabel(data.getString("default_model"))}")
+        data.labels("reserved")?.let { Text("Reserved models: $it") }
+        data.labels("excluded")?.let { Text("Providers excluded from delegation: $it") }
+    }
+}

@@ -118,7 +118,7 @@ class Channel(private val floor: Double) {
 }
 
 // Keep every EMA point in history. For rendering, retain the first original
-// vertex per absolute 50ms interval, every target transition and the exact
+// vertex per absolute 100ms interval (0.9px at 1080px), every target transition and the exact
 // live tip. Between transitions an exponential is monotone. Anchoring to
 // monotonic time (never viewport pixels) locks older vertices as they scroll.
 internal inline fun Channel.project(now: Double, width: Float, height: Float,
@@ -129,7 +129,7 @@ internal inline fun Channel.project(now: Double, width: Float, height: Float,
     for (i in points.indices) {
         val p = points[i]
         if (i > 0 && i < points.lastIndex && !p.start && !p.transition && !points[i + 1].start &&
-            (p.at * 20).toLong() == (points[i - 1].at * 20).toLong()) continue
+            (p.at * 10).toLong() == (points[i - 1].at * 10).toLong()) continue
         vertex(((p.at - (now - WINDOW)) * pixels).toFloat(), (height - gain * p.value).toFloat(), i == 0 || p.start)
     }
 }
