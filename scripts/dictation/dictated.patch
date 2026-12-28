@@ -176,7 +176,7 @@
 +                    # Ordered behind the final decode and before any recipient change.
 +                    self.q.put("long_pause")
 +                    self.voice_end = None
-+                elif quiet >= 2 * RATE and self.speech_start is not None:
++                elif quiet >= 1 * RATE and self.speech_start is not None:
 +                    self._voice_segment()
 +            # Only the HP receiver's ambiguous all-up arms this. Count
 +            # captured quiet, never wall time stalled waiting for the recorder.
