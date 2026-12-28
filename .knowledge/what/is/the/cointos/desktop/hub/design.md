@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-28T00:05:16+00:00"
+revised_at: "2026-12-28T00:45:33+00:00"
 ---
 
 Native Android is the primary CointOS hub. Build it in Kotlin with Jetpack Compose. David should be able to trace a failed timer to a nested job, ask what happened and return to the schedule without losing his draft. The GTK4 prototype remains optional. Keep Telegram, the browser preview and the local dashboard usable in parallel.
@@ -9,7 +9,7 @@ Native Android is the primary CointOS hub. Build it in Kotlin with Jetpack Compo
 
 Home shows the combined throughput graph and a searchable list of persistent agents. Long press for management or details. Temporary agents and finished work appear under the supervising agent. A dedicated Calendar on each persistent agent groups upcoming runs by device date, with purpose first and source recurrence below. Use public_purpose or profile hub-labels.json for descriptions. Never project private schedule instructions.
 
-Tap a row for Overview, Chat and Calendar. Overview presents role, status, recent traffic, delegation and management. Remember message-time and chat-first preferences per server and agent. Keep drafts in memory by stable address and the composer above the keyboard. Respect system font scale. Dashboard combines live rates on one time axis with independent scales, hardware gauges and scheduler controls.
+Tap a row for Overview, Chat and Calendar. Overview presents role, status, recent traffic, delegation and management. Remember message-time and chat-first preferences per server and agent. Keep drafts in memory by stable address and the composer above the keyboard. Respect system font scale. Settings offers per-server preview privacy, updates and diagnostics, agent management and system health. Advanced → Expert exposes host scheduling limits, while the agent’s advanced menu holds reserved local slots. Foreground-only streaming plus catch-up avoids a background polling service and lock-screen message content. Keep Telegram for urgent notifications. Dashboard combines live rates on one time axis with independent scales, hardware gauges and scheduler controls.
 
 Use Material 3 icons, layout and typography in place of redundant visible instructions. Give header actions tooltips and spoken names. Use a status dot for active agents, chevrons for disclosure and standalone filter chips. Keep exact phases accessible, including observed and desired values. Direct chat bubbles convey direction through placement, while other routes need explicit names. Preserve errors, diagnostic results and delivery uncertainty.
 
