@@ -155,7 +155,9 @@ internal fun readChatEvents(source: okio.BufferedSource, emit: (ChatFrame) -> Un
 internal fun Server.liveChat(to: String) =
     liveFeed("stream?to=" + URLEncoder.encode(to, "UTF-8"), ::readChatEvents)
 
-internal fun Server.liveRates() = liveFeed<Sample>("rates") { source, emit ->
+internal fun Server.liveRates() = liveFeed("rates", ::readRateEvents)
+
+internal fun readRateEvents(source: okio.BufferedSource, emit: (Sample) -> Unit) {
     while (true) {
         val line = source.readUtf8LineStrict()
         if (line.startsWith("data: ")) {

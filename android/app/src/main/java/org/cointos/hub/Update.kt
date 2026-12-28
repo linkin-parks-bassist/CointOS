@@ -1,25 +1,32 @@
 package org.cointos.hub
 
-import android.content.Intent
+import android.app.Activity
+import android.app.PendingIntent
+import android.app.job.*
+import android.content.*
+import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
-internal class AppUpdate private constructor(val size: Long, private val hash: String) {
+internal class AppUpdate private constructor(val code: Int, val size: Long, private val hash: String) {
     companion object {
         fun newer(raw: String, installed: Int): AppUpdate? {
             val data = JSONObject(raw)
@@ -33,7 +40,7 @@ internal class AppUpdate private constructor(val size: Long, private val hash: S
             val size = positive("size")
             val hash = data.get("sha256") as String
             require(hash.matches(Regex("[a-fA-F0-9]{64}")))
-            return if (code > installed) AppUpdate(size, hash.lowercase()) else null
+            return if (code > installed) AppUpdate(code.toInt(), size, hash.lowercase()) else null
         }
     }
 
@@ -68,80 +75,203 @@ internal class AppUpdate private constructor(val size: Long, private val hash: S
     }
 }
 
-@Composable
-internal fun UpdateLine(hub: Hub, showState: Boolean = false) {
-    val server = hub.server
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var offer by remember { mutableStateOf<AppUpdate?>(null) }
-    var percent by remember { mutableStateOf<Int?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    var check by remember { mutableIntStateOf(0) }
-    var status by remember { mutableStateOf("Checking for updates…") }
-    LaunchedEffect(server, hub.rosterRequest, check) {
-        if (percent != null) return@LaunchedEffect
-        if (showState) status = "Checking for updates…"
-        val result = runCatching {
-            hub.request { server.exchange("app/version") { AppUpdate.newer(it.string(), BuildConfig.VERSION_CODE) } }
-        }
-        ensureActive()
-        if (percent == null) {
-            offer = result.getOrNull()
-            status = result.exceptionOrNull()?.let {
-                "Couldn’t check for updates. ${it.connectionHint()}"
-            } ?: "You have the latest version."
-            failed = false
+private const val PERIODIC = 1201
+private const val NOW = 1202
+private val Context.updates get() = getSharedPreferences("updates", Context.MODE_PRIVATE)
+private val Context.scheduler get() = getSystemService(JobScheduler::class.java)!!
+private fun Context.grantIntent() = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+    Uri.parse("package:$packageName"))
+
+internal fun Activity.setupUpdates() {
+    if (scheduler.getPendingJob(PERIODIC) == null) {
+        scheduler.schedule(JobInfo.Builder(PERIODIC, ComponentName(this, UpdateJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+            .setPeriodic(15 * 60_000L).build())
+    }
+    if (Build.VERSION.SDK_INT >= 31 && !packageManager.canRequestPackageInstalls() &&
+        !updates.getBoolean("asked", false)) {
+        updates.edit().putBoolean("asked", true).apply()
+        runCatching { startActivity(grantIntent()) }
+    }
+}
+
+internal fun Context.checkUpdates() {
+    if (scheduler.getPendingJob(NOW) == null) {
+        scheduler.schedule(JobInfo.Builder(NOW, ComponentName(this, UpdateJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
+    }
+}
+
+private fun Context.status(text: String) {
+    updates.edit().putString("status", text).apply()
+}
+
+internal enum class Upgrade { CURRENT, MANUAL, GRANT, SILENT }
+
+internal fun upgradeMode(code: Int?, sdk: Int, allowed: Boolean, pending: Int): Upgrade = when {
+    code == null -> Upgrade.CURRENT
+    sdk < 31 || code == pending -> Upgrade.MANUAL
+    !allowed -> Upgrade.GRANT
+    else -> Upgrade.SILENT
+}
+
+// The installer is authoritative after commit. Never start a confirmation UI
+// from a background callback; Settings can retry a vetoed build explicitly.
+class InstallResult : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val code = intent.getIntExtra("code", 0)
+        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            PackageInstaller.STATUS_SUCCESS -> context.status("You have the latest version.")
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+                runCatching { context.packageManager.packageInstaller.abandonSession(id) }
+                context.updates.edit().putInt("manual", code).apply()
+                context.status("Android requires confirmation for build $code.")
+            }
+            else -> context.status("Android couldn’t install build $code. Hub will retry.")
         }
     }
-    val update = offer
-    if (showState) Text("Hub ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}", style = type.titleMedium)
+}
+
+@androidx.annotation.RequiresApi(31)
+private fun Context.submit(update: AppUpdate, apk: File) {
+    val installer = packageManager.packageInstaller
+    val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+        setAppPackageName(packageName)
+        setSize(update.size)
+        setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+    }
+    val id = installer.createSession(params)
+    try {
+        installer.openSession(id).use { session ->
+            session.openWrite("base.apk", 0, update.size).use { out ->
+                apk.inputStream().use { it.copyTo(out) }
+                session.fsync(out)
+            }
+            val callback = PendingIntent.getBroadcast(this, id,
+                Intent(this, InstallResult::class.java).putExtra("code", update.code),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+            session.commit(callback.intentSender)
+        }
+    } catch (e: Exception) {
+        runCatching { installer.abandonSession(id) }
+        throw e
+    }
+}
+
+private val updateLock = Mutex()
+
+private suspend fun Context.checkBuild(manual: Boolean = false) = updateLock.withLock {
+    val prefs = getSharedPreferences("hub", Context.MODE_PRIVATE)
+    // The bundled debug signing key is public. A custom chat origin must
+    // never become a silent code distribution authority.
+    val server = Server.restore(DEFAULT_SERVER, prefs.getBoolean("byIp", false))
+    val update = AppUpdate.newer(server.request("app/version"), BuildConfig.VERSION_CODE)
+    val mode = upgradeMode(update?.code, Build.VERSION.SDK_INT, packageManager.canRequestPackageInstalls(),
+        updates.getInt("manual", 0))
     if (update == null) {
-        if (showState) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(status, Modifier.weight(1f), style = type.bodyMedium, color = colors.onSurfaceVariant)
-            TextButton({ check++ }) { Text("Check now") }
-        }
-        return
+        updates.edit().remove("manual").apply()
+        status("You have the latest version.")
+        return@withLock
     }
-    fun install() {
-        if (percent != null) return
-        percent = 0
-        failed = false
-        scope.launch {
+    if (!manual && mode == Upgrade.MANUAL) {
+        updates.edit().putInt("manual", update.code).apply()
+        status("Android requires confirmation for build ${update.code}.")
+        return@withLock
+    }
+    if (!packageManager.canRequestPackageInstalls()) {
+        status("Allow Hub to install updates from this source.")
+        return@withLock
+    }
+    val installer = packageManager.packageInstaller
+    for (session in installer.mySessions) {
+        if (session.isActive || (Build.VERSION.SDK_INT >= 31 && session.isCommitted)) return@withLock
+        installer.abandonSession(session.sessionId)
+    }
+    status("Downloading build ${update.code}…")
+    val job = currentCoroutineContext().job
+    val apk = server.exchange("app/download") { body ->
+        update.download(cacheDir, body.byteStream()) { job.ensureActive() }
+    }
+    @Suppress("DEPRECATION")
+    val info = packageManager.getPackageArchiveInfo(apk.path, 0)
+    @Suppress("DEPRECATION")
+    check(info?.packageName == packageName && info.versionCode == update.code)
+    job.ensureActive()
+    status("Installing build ${update.code}…")
+    if (manual) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", apk)
+        withContext(Dispatchers.Main) {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }
+    } else if (Build.VERSION.SDK_INT >= 31) {
+        submit(update, apk)
+        apk.delete()
+    }
+}
+
+class UpdateJob : JobService() {
+    private val jobs = mutableMapOf<Int, Job>()
+    override fun onStartJob(params: JobParameters): Boolean {
+        jobs[params.jobId] = CoroutineScope(Dispatchers.Main).launch {
             try {
-                val apk = hub.request {
-                    server.exchange("app/download") { body ->
-                        update.download(context.cacheDir, body.byteStream()) {
-                            ensureActive()
-                            percent = it
-                        }
-                    }
-                }
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
-                context.startActivity(Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                withContext(Dispatchers.IO) { checkBuild() }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                failed = true
-            } finally {
-                percent = null
+            } catch (e: Exception) {
+                status("Update check failed. ${e.connectionHint()}")
             }
+            jobs.remove(params.jobId)
+            jobFinished(params, false)
         }
+        return true
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val progress = percent
-        if (progress != null) {
-            CircularProgressIndicator({ progress / 100f }, Modifier.size(16.dp), strokeWidth = 2.dp)
-            Text("Downloading update · $progress%", style = type.bodyMedium)
-        } else {
-            Text(if (failed) "Update failed" else "Update available", Modifier.weight(1f),
-                color = colors.tertiary, style = type.titleSmall)
-            val action = if (failed) "Retry" else "Install"
-            TextButton(::install, Modifier.semantics { contentDescription = "$action Hub update" }) {
-                Text(action)
-            }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        jobs.remove(params.jobId)?.cancel()
+        return true
+    }
+}
+
+@Composable
+internal fun UpdateLine() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var allowed by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
+    val grant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        allowed = context.packageManager.canRequestPackageInstalls()
+        if (allowed) context.checkUpdates()
+    }
+    val prefs = context.updates
+    var status by remember { mutableStateOf(prefs.getString("status", null)) }
+    var manual by remember { mutableIntStateOf(prefs.getInt("manual", 0)) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, _ ->
+            status = p.getString("status", null)
+            manual = p.getInt("manual", 0)
         }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    Text("Hub ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}", style = type.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(status ?: "Checking for updates…", Modifier.weight(1f), style = type.bodyMedium)
+        TextButton({ context.checkUpdates() }) { Text("Check now") }
+    }
+    if (!allowed) {
+        TextButton({ grant.launch(context.grantIntent()) }) { Text("Allow Hub updates") }
+    } else if (manual > BuildConfig.VERSION_CODE) {
+        TextButton({
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { context.checkBuild(manual = true) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    context.status("Update failed. ${e.connectionHint()}")
+                }
+            }
+        }) { Text("Confirm installation") }
     }
 }

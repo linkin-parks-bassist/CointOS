@@ -77,7 +77,6 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             }
         }
     }
-    UpdateLine(hub)
     hub.rosterError?.let { Notice(it, hub::loadRoster, hub::diagnose) }
     LazyColumn(Modifier.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(bottom = 32.dp)) {
         if (!searching && hub.filter == Filter.All) item("telemetry") { HomeRates(hub) }

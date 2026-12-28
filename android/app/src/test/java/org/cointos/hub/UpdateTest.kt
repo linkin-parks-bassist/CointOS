@@ -19,6 +19,33 @@ class UpdateTest {
         assertEquals(3L, AppUpdate.newer(manifest.toString(), 7)!!.size)
     }
 
+    @Test fun backgroundSelfUpdateRequiresAnEligibleBuildAndGrant() {
+        for (sdk in 26..36) {
+            assertEquals(Upgrade.CURRENT, upgradeMode(null, sdk, true, 0))
+            assertEquals(Upgrade.MANUAL, upgradeMode(13, sdk, true, 13))
+            if (sdk < 31) {
+                assertEquals(Upgrade.MANUAL, upgradeMode(13, sdk, true, 0))
+            } else {
+                assertEquals(Upgrade.GRANT, upgradeMode(13, sdk, false, 0))
+                // A system veto applies to that build, not every future self-update.
+                assertEquals(Upgrade.SILENT, upgradeMode(14, sdk, true, 13))
+            }
+        }
+    }
+
+    @Test fun fullApkSizedTransferIsVerifiedBeforeReplacement() {
+        val payload = ByteArray(11_773_540) { (it * 31 + it / 65536).toByte() }
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload).toHexString()
+        val update = AppUpdate.newer(manifest.put("versionCode", 13).put("size", payload.size)
+            .put("sha256", digest).toString(), 12)!!
+        assertEquals(13, update.code)
+        val file = update.download(cache.root, payload.inputStream()) {}
+        payload[payload.lastIndex]++
+        assertThrows(IllegalStateException::class.java) { update.download(cache.root, payload.inputStream()) {} }
+        assertEquals(digest, java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString())
+        assertEquals(listOf(file), cache.root.walk().filter { it.isFile }.toList())
+    }
+
     @Test fun malformedIsRejected() {
         for (raw in listOf("{", "{}", "null")) {
             assertTrue(runCatching { AppUpdate.newer(raw, 7) }.isFailure)

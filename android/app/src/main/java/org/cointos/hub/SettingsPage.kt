@@ -25,7 +25,7 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
         Text("Settings", style = type.headlineMedium)
         Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(22.dp))
             .padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            UpdateLine(hub, showState = true)
+            UpdateLine()
             HorizontalDivider(color = colors.outlineVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(hub.server.host, Modifier.weight(1f), style = type.bodyMedium)

@@ -5,6 +5,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveRatesTest {
+    @Test fun sameSecondPrefillBetweenDecodeFramesSurvivesSseAndProjection() {
+        val wire = okio.Buffer().writeUtf8(
+            """
+               data: {"at":1798427565,"decode_tps":71.57,"prefill_tps":0}
+
+               : keepalive
+
+               data: {"at":1798427565,"decode_tps":0,"prefill_tps":1451.193}
+
+               data: {"at":1798427565,"decode_tps":0,"prefill_tps":1433.476}
+
+               data: {"at":1798427565,"decode_tps":70,"prefill_tps":0}
+
+            """.trimIndent() + "\n")
+        val rates = LiveRates()
+        val arrivals = listOf(0.0, .1, .235, .7).iterator()
+        assertThrows(java.io.EOFException::class.java) {
+            readRateEvents(wire) { rates.ingest(arrivals.next(), it) }
+        }
+        assertFalse(arrivals.hasNext())
+        rates.draw(1.9)
+        val first = 1451.193 * (1 - exp(-.135 / 1.2))
+        val peak = 1433.476 + (first - 1433.476) * exp(-.465 / 1.2)
+        assertEquals(peak, rates.prefill.peak, 1e-8)
+        assertEquals(peak * exp(-1.0), rates.prefill.value, 1e-8)
+        val ys = mutableListOf<Float>()
+        rates.prefill.project(1.9, 1080f, 264f) { _, y, _ -> ys.add(y) }
+        assertTrue(ys.min() < 40f)
+        assertTrue(ys.last() > ys.min())
+    }
+
     @Test fun disconnectFinishesInputAndDrawsContinuousDecay() {
         val rates = LiveRates()
         rates.ingest(0.0, Sample(0, 50.0, 500.0))
