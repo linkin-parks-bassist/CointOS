@@ -1,10 +1,68 @@
 """Paired operator projections; existing controller methods own every change."""
+from collections import Counter
 from contextlib import closing
 import time
 
 from aiohttp import web
 
-from . import backend_access, chat, hub_labels, self_wake, spawning, storage, telemetry
+from . import backend_access, chat, context_control, hub_labels, priorities, self_wake, spawning, storage, telemetry
+
+
+SCHEDULER_LIMITS = (
+    'initial_prefill_chunk_tokens', 'max_concurrent_local', 'max_local_agents', 'max_local_exempt_agents',
+    'local_agent_preempt_ratio', 'local_agent_aging_seconds', 'local_agent_min_active_seconds',
+    'local_agent_overload_cap', 'local_agent_overload_window_seconds', 'local_agent_overload_prefill_ratio',
+    'local_agent_overload_hold_seconds', 'local_agent_min_headroom_bytes')
+
+
+def connections(db, target=None):
+    """Count routes, not messages, addresses, filters or credentials."""
+    subs = [row[0] for row in db.execute("""
+        SELECT json_extract(body,'$.stream') FROM objects WHERE kind='subscriptions'
+        AND COALESCE(json_extract(body,'$.enabled'),1)=1
+        AND (? IS NULL OR json_extract(body,'$.target')=?)""", (target, target))]
+    streams = set(subs)
+    counts = Counter()
+    for kind, stream, owner, enabled, ok in db.execute("""
+        SELECT json_extract(s.body,'$.kind'),json_extract(s.body,'$.stream'),
+               json_extract(s.body,'$.owner'),COALESCE(json_extract(s.body,'$.enabled'),1),
+               json_extract(t.body,'$.ok')
+        FROM objects s LEFT JOIN objects t ON t.kind='source_status' AND t.id=s.id
+        WHERE s.kind='sources'"""):
+        if target is not None and stream not in streams and owner != target:
+            continue
+        counts[kind if kind in ('filesystem', 'telegram', 'timer', 'startup', 'unit_state',
+                                'process_exit') else 'other'] += 1
+        if not enabled:
+            counts['disabled'] += 1
+        else:
+            counts['healthy' if ok == 1 else 'errors' if ok == 0 else 'unchecked'] += 1
+    counts['subscriptions'] = len(subs)
+    counts['streams'] = len(streams)
+    if target is None:
+        counts['outbound'] = db.execute("""SELECT count(*) FROM objects WHERE kind='sinks'
+            AND COALESCE(json_extract(body,'$.enabled'),1)=1""").fetchone()[0]
+        counts['inboxes'] = db.execute("SELECT count(*) FROM objects WHERE kind='mailboxes'").fetchone()[0]
+    sql = "SELECT status,count(*) FROM deliveries WHERE status IN ('pending','uncertain','failed')"
+    for status, n in db.execute(sql + (' AND target=?' if target else '') + ' GROUP BY status',
+                                (target,) if target else ()):
+        counts[status] = n
+    return dict(counts)
+
+
+def context_summary(db, state, agent):
+    from .service import _context_guard_threshold
+    owner = agent.get('instance') or agent['id']
+    record = storage.get(db, 'context_controls', context_control.key(agent, owner)) or {}
+    if record.get('instance') != owner and record.get('execution') != owner:
+        record = {}
+    privacy = (agent.get('definition') or {}).get('privacy') or {}
+    return dict(enabled=state['config'].get('context_guard_enabled', True) is not False,
+                threshold=telemetry.number(record.get('threshold')) or _context_guard_threshold(state),
+                used=telemetry.number(record.get('used')), limit=telemetry.number(record.get('limit')),
+                held=record.get('state') in context_control.HELD,
+                discard=privacy.get('completed_turns') == 'discard' if privacy else None,
+                diagnostics=privacy.get('diagnostics') if type(privacy.get('diagnostics')) is bool else None)
 
 
 async def settings(state, ident):
@@ -14,6 +72,8 @@ async def settings(state, ident):
         agent = backend_access.bind(db, chat.target(db, ident))
         definition = agent.get('definition') or {}
         station = storage.get(db, 'stations', agent.get('station', '')) or {}
+        if identity is None:
+            station = (agent.get('options') or {}).get('station') or station
         providers = spawning.effective_allowed_providers(agent)
         info = {
             'persistent': identity is not None,
@@ -22,9 +82,15 @@ async def settings(state, ident):
             'compaction': agent.get('compaction', True),
             'providers': sorted(providers) if providers is not None else None,
             'network': station.get('network') if type(station.get('network')) is bool else None,
+            'access': {key: len(station.get(key) or []) for key in (
+                'filesystem_roots', 'read_paths', 'knowledge_read', 'knowledge_write', 'forbidden_roots', 'mcp')},
+            'agent_tools': sorted(k for k in definition.get('agent_tools', station.get('agent_tools', ['*'])) or []
+                                  if isinstance(k, str)),
             'tools': sorted(k for k in station.get('tools') or [] if isinstance(k, str)),
             'servers': sorted(k for k in definition.get('tool_providers') or [] if isinstance(k, str)),
             'models': [],
+            'context': context_summary(db, state, agent),
+            'connections': connections(db, ident),
         }
         if identity is not None:
             from .dashboard import _schedule_label
@@ -40,13 +106,22 @@ async def settings(state, ident):
             if isinstance(history, dict):
                 info['history'] = {k: history[k] for k in ('max_events', 'trim_events')
                                    if type(history.get(k)) is int}
-            info.update(wake=definition.get('self_wake') is True, budget=self_wake.budget(definition),
+            info.update(priority=priorities.identity(state['config'], definition),
+                        wake=definition.get('self_wake') is True, budget=self_wake.budget(definition),
                         used=self_wake.usage(db, ident, time.time())[0],
                         local_exempt=definition.get('local_agent_exempt') is True,
                         stations=[hub_labels.human_name(s) for s in definition.get('spawn_stations', [])
                                   if isinstance(s, str)])
     if identity is not None:
-        catalog = await service.runtime(state, 'backends')
+        try:
+            catalog = await service.runtime(state, 'backends')
+        except (ValueError, OSError, TimeoutError):
+            info['models_unavailable'] = True
+            return info
+        if station:
+            choices = spawning.backend_catalog(state['config'], agent, {agent['station']: station}, catalog)
+            info['delegation'] = [item['id'] for item in choices]
+        info['model_limit'] = telemetry.number((catalog.get(info['model']) or {}).get('context'))
         info['models'] = [{'id': item['id'], 'local': item.get('location') == 'local'}
                           for item in spawning.public_backends(catalog, allowed_providers=providers)
                           if info['compaction'] or item.get('location') == 'local']
@@ -101,11 +176,24 @@ async def handle(state, request, route, body):
         raise web.HTTPMethodNotAllowed(request.method, ['GET', 'POST'])
     write = request.method == 'POST'
     if route == 'scheduler':
-        result = (await telemetry.set_scheduler(state, body) if write
-                  else (await telemetry.snapshot(state))['scheduler'])
+        snapshot = None if write else await telemetry.snapshot(state)
+        result = await telemetry.set_scheduler(state, body) if write else snapshot['scheduler']
         if not write:
             config = state['config']
-            result = {**result, 'retention': config.get('ephemeral_retention_seconds'),
+            try:
+                raw = await service.runtime(state, 'scheduler')
+            except (ValueError, OSError, TimeoutError):
+                raw = {}
+            with closing(storage.reader(state['root'])) as db:
+                routes = connections(db)
+            result = {**result, 'connections': routes,
+                      'limits': {key: telemetry.number(raw.get(key)) for key in SCHEDULER_LIMITS},
+                      'weights': {k: priorities.for_class(config, k) for k in priorities.CLASSES},
+                      'scheduled_weight': priorities.scheduled(config),
+                      'queue': {k: snapshot['generation'].get(k) for k in ('queued', 'running')},
+                      'memory': {k: snapshot['memory'].get(k) for k in
+                                 ('headroom_bytes', 'server_used_bytes', 'server_limit_bytes')},
+                      'retention': config.get('ephemeral_retention_seconds'),
                       'source_interval': config.get('poll_seconds'),
                       'local_controls': bool(config.get('dashboard_local_controls')),
                       'default_model': config.get('default_local_backend'),

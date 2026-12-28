@@ -22,7 +22,7 @@ def test_operator_routes_require_pairing_and_reuse_existing_controller(tmp_path)
         backend_access.set_policy(db, 'reader', ['local'])
         for owner in ('reader', 'other'):
             key = 'schedule.' + owner + '.check'
-            storage.put(db, 'sources', key, dict(id=key, stream='test', owner=owner, message='secret',
+            storage.put(db, 'sources', key, dict(id=key, kind='timer', stream='test', owner=owner, message='secret',
                         enabled=True, cron='47 11 * * 1-5', public_purpose='Check new mail'))
 
     async def run():
@@ -34,6 +34,8 @@ def test_operator_routes_require_pairing_and_reuse_existing_controller(tmp_path)
                           'cloud': {'location': 'hosted', 'provider': 'external'}}):
             info = await hub_settings.settings(state, 'reader')
             assert 'secret' not in str(info)
+            assert info['context']['threshold'] == .8
+            assert info['connections']['timer'] == 1
             assert info['models'] == [{'id': 'desktop', 'local': True}]
             assert info['wake'] and len(info['schedules']) == 1
             assert info['schedules'][0]['timing'] == 'Weekdays at 11:47am UTC'
@@ -143,6 +145,24 @@ def test_paired_sse_push_resume_and_revocation(tmp_path):
 
 
 def test_android_enrollment_and_transfer(tmp_path):
+    storage.initialize(tmp_path)
+    from cointos import backend_access, telemetry
+    with storage.transaction(tmp_path) as db:
+        storage.put(db, 'identities', 'reader', dict(id='reader', station='desktop', instance='active',
+                    definition={'context': 'private'}, state='active', backend='desktop'))
+        backend_access.set_policy(db, 'reader', ['local'])
+        storage.put(db, 'stations', 'desktop', dict(id='desktop', forbidden_roots=['private'],
+                    mcp={'private': {'token': 'private'}}))
+        storage.put(db, 'context_controls', 'reader', dict(instance='active', state='draining',
+                    used=8600, limit=10000, handoff='private'))
+        storage.put(db, 'sources', 'other', dict(id='other', kind='telegram', owner='other',
+                    stream='other', token='private'))
+        storage.put(db, 'sinks', 'sink', dict(id='sink', credentials='private'))
+    folder = tmp_path / 'hub-app'
+    folder.mkdir()
+    (folder / 'app-debug.apk').write_bytes(b'fixture')
+    manifest = dict(versionCode=10, versionName='0.10', size=7, sha256='a' * 64)
+    (folder / 'version.json').write_text(json.dumps(manifest))
     code = channel.enroll(tmp_path)
     assert len(code) == 43 and (tmp_path / channel.KEY).stat().st_mode & 0o777 == 0o600
     with pytest.raises(FileExistsError):
@@ -155,7 +175,7 @@ def test_android_enrollment_and_transfer(tmp_path):
 
     async def run():
         async with TestClient(TestServer(app)) as client:
-            async def exchange(route, data=None, tamper=False, revoked=False):
+            async def exchange(route, data=None, tamper=False, revoked=False, expected=200):
                 challenge = await (await client.get(path)).read()
                 header = dict(method='POST' if data is not None else 'GET', route=route)
                 first = channel.seal(cipher, b'header' + challenge, 0, json.dumps(header).encode())
@@ -178,7 +198,7 @@ def test_android_enrollment_and_transfer(tmp_path):
                 reader.feed_data(wire)
                 reader.feed_eof()
                 _, status = await channel.read_record(reader, cipher, b'reply' + binding, 0)
-                assert struct.unpack('>I', status) == (200,)
+                assert struct.unpack('>I', status) == (expected,)
                 out = bytearray()
                 i = 1
                 while True:
@@ -190,6 +210,25 @@ def test_android_enrollment_and_transfer(tmp_path):
 
             with patch.object(chat, 'preview', return_value=True):
                 assert await exchange('authenticate') == b'[]'
+                assert json.loads(await exchange('app/version')) == manifest
+                assert await exchange('app/download') == b'fixture'
+                with patch.object(service, 'runtime', return_value={
+                        'desktop': {'location': 'local'}, 'other/private': {'location': 'hosted'}}):
+                    info = json.loads(await exchange('settings?to=reader'))
+                    assert 'private' not in str(info)
+                    assert info['context']['held'] and info['context']['used'] == 8600
+                    assert info['access']['forbidden_roots'] == info['access']['mcp'] == 1
+                    assert 'telegram' not in info['connections']
+                    assert info['delegation'] == ['desktop']
+                with patch.object(telemetry, 'snapshot', return_value={
+                        'scheduler': {'available': True}, 'generation': {'running': 2}, 'memory': {}}), \
+                     patch.object(service, 'runtime', return_value={'max_local_agents': 4, 'password': 'private'}):
+                    system = json.loads(await exchange('scheduler'))
+                    assert 'private' not in str(system)
+                    assert system['limits']['max_local_agents'] == 4
+                    assert system['queue']['running'] == 2 and system['connections']['telegram'] == 1
+                    await exchange('scheduler', b'{"max_local_agents":9}', expected=400)
+                    await exchange('settings?to=reader', b'{"action":"backend-policy","id":"op"}', expected=400)
                 from cointos import hub_settings
                 with patch.object(hub_settings, 'apply', return_value={'accepted': True}) as apply:
                     change = dict(action='pause', id='operator')
