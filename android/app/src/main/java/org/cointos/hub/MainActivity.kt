@@ -74,15 +74,17 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
     val agent = hub.selected
     val outline = rememberLazyListState()
     var dashboard by rememberSaveable { mutableStateOf(false) }
+    var preferences by rememberSaveable { mutableStateOf(false) }
     val dashboardState = rememberLazyListState()
-    BackHandler(agent != null || dashboard) {
-        if (agent != null) hub.select(null) else dashboard = false
+    BackHandler(agent != null || dashboard || preferences) {
+        if (agent != null) hub.select(null) else { dashboard = false; preferences = false }
     }
     Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
         ApprovalLine(hub)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= 840.dp
-            if (dashboard && agent == null) Dashboard(hub, dashboardState) else Row(Modifier.fillMaxSize()) {
+            if (preferences && agent == null) SettingsPage(hub) { settings = true }
+            else if (dashboard && agent == null) Dashboard(hub, dashboardState) else Row(Modifier.fillMaxSize()) {
                 if (wide || agent == null) {
                     Column(if (wide) Modifier.width(370.dp) else Modifier.fillMaxWidth()) {
                         Directory(hub, outline) { settings = true }
@@ -95,8 +97,9 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
         }
         if (agent == null && !WindowInsets.isImeVisible) NavigationBar(windowInsets = WindowInsets(0),
             containerColor = colors.surfaceContainerLow, tonalElevation = 0.dp) {
-            NavigationBarItem(!dashboard, { dashboard = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Agents") })
-            NavigationBarItem(dashboard, { dashboard = true }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
+            NavigationBarItem(!dashboard && !preferences, { dashboard = false; preferences = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Agents") })
+            NavigationBarItem(dashboard, { dashboard = true; preferences = false }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
+            NavigationBarItem(preferences, { preferences = true; dashboard = false }, icon = { Symbol(Glyph.Settings) }, label = { Text("Settings") })
         }
     }
 }

@@ -275,7 +275,7 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Symbol(Glyph.Branch, "Parent chain")
                         Column(Modifier.weight(1f)) {
-                            Text(parent?.displayName ?: id.displayName(), style = type.titleSmall)
+                            Text(parent?.displayName ?: "Previous supervisor", style = type.titleSmall)
                         }
                         if (parent != null) Symbol(Glyph.Chevron, "Open parent")
                     }

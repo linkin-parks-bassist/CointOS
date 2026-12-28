@@ -69,25 +69,40 @@ internal class AppUpdate private constructor(val size: Long, private val hash: S
 }
 
 @Composable
-internal fun UpdateLine(hub: Hub) {
+internal fun UpdateLine(hub: Hub, showState: Boolean = false) {
     val server = hub.server
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var offer by remember { mutableStateOf<AppUpdate?>(null) }
     var percent by remember { mutableStateOf<Int?>(null) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(server, hub.rosterRequest) {
+    var check by remember { mutableIntStateOf(0) }
+    var status by remember { mutableStateOf("Checking for updates…") }
+    LaunchedEffect(server, hub.rosterRequest, check) {
         if (percent != null) return@LaunchedEffect
+        if (showState) status = "Checking for updates…"
         val result = runCatching {
             hub.request { server.exchange("app/version") { AppUpdate.newer(it.string(), BuildConfig.VERSION_CODE) } }
         }
         ensureActive()
         if (percent == null) {
             offer = result.getOrNull()
+            status = result.exceptionOrNull()?.let {
+                if (it is PairingRequired) "Pair this phone in Server to check for updates."
+                else "Couldn’t check for updates. ${it.connectionHint()}"
+            } ?: "You have the latest version."
             failed = false
         }
     }
-    val update = offer ?: return
+    val update = offer
+    if (showState) Text("Hub ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}", style = type.titleMedium)
+    if (update == null) {
+        if (showState) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(status, Modifier.weight(1f), style = type.bodyMedium, color = colors.onSurfaceVariant)
+            TextButton({ check++ }) { Text("Check now") }
+        }
+        return
+    }
     fun install() {
         if (percent != null) return
         percent = 0

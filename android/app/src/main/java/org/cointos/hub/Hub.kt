@@ -10,7 +10,9 @@ import kotlinx.coroutines.*
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
     var hub by mutableStateOf(Hub((Server.parse(prefs.getString("server", null).orEmpty())
-        ?: checkNotNull(Server.parse(DEFAULT_SERVER))).withIp(prefs.getBoolean("byIp", false)), viewModelScope))
+        ?: checkNotNull(Server.parse(DEFAULT_SERVER))).withIp(prefs.getBoolean("byIp", false)), viewModelScope).also {
+            it.previews = prefs.getBoolean(it.server.origin + "/previews", true)
+        })
         private set
 
     fun connect(server: Server) {
@@ -20,12 +22,13 @@ class HubModel(app: Application) : AndroidViewModel(app) {
             return
         }
         hub.close()
-        hub = Hub(server, viewModelScope)
+        hub = Hub(server, viewModelScope).also { it.previews = prefs.getBoolean(server.origin + "/previews", true) }
     }
 }
 
 // Requests, drafts and retry IDs belong to one server, even when agent names overlap.
 class Hub(initial: Server, parent: CoroutineScope) {
+    var previews by mutableStateOf(true)
     var server by mutableStateOf(initial)
         private set
 

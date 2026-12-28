@@ -155,6 +155,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
             val last = hub.messages.lastOrNull()
             val draft = hub.drafts[agent.id]
             val preview = when {
+                !hub.previews -> if (draft.isNullOrBlank()) "Open conversation" else "Unsent draft"
                 !draft.isNullOrBlank() -> "Draft · $draft"
                 last == null -> if (hub.reading) "Loading messages…" else "Open conversation"
                 else -> "${hub.participant(last.from)} → ${hub.participant(last.to)}\n" +

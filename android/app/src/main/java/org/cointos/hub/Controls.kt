@@ -25,7 +25,7 @@ private fun JSONObject.labels(key: String): String? {
         .joinToString(", ").ifBlank { null }
 }
 
-private fun modelLabel(key: String) = key.substringAfter('/').replace('-', ' ').replace('_', ' ').displayName()
+internal fun modelLabel(key: String) = key.substringAfter('/').replace('-', ' ').replace('_', ' ').displayName()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,7 +47,7 @@ internal fun ControlSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
             notice = "Couldn’t load controls. ${e.connectionHint()}"
         }
     }
-    val title = agent?.displayName ?: "Local scheduler"
+    val title = agent?.displayName ?: "System settings"
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -95,7 +95,7 @@ internal fun ControlSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun Disclosure(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Disclosure(title: String, content: @Composable ColumnScope.() -> Unit) {
     var open by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = .5f))
@@ -143,11 +143,33 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
                 }) { Text(label) }
             }
         }
+        if (data.optBoolean("models_unavailable")) Text("Model choices are temporarily unavailable.")
         Disclosure("Delegate a task") {
             var task by remember { mutableStateOf("") }
+            var model by remember { mutableStateOf("") }
             OutlinedTextField(task, { task = it }, Modifier.fillMaxWidth(), label = { Text("What should the new agent do?") },
                 minLines = 3, maxLines = 8)
-            Button({ change(Change("Start agent", task, request("delegate").put("task", task))) },
+            val choices = data.optJSONArray("delegation")
+            if (choices != null && choices.length() > 0) {
+                Text("Model: " + model.takeIf { it.isNotEmpty() }?.let(::modelLabel).orEmpty().ifBlank { "Automatic · local" })
+                Disclosure("Choose a model for this task") {
+                    var query by remember { mutableStateOf("") }
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Find a model or provider") })
+                    TextButton({ model = "" }) { Text("Automatic · local") }
+                    Column(Modifier.heightIn(max = 224.dp).verticalScroll(rememberScrollState())) {
+                        for (i in 0 until choices.length()) {
+                            val key = choices.getString(i)
+                            if (!key.contains(query, true) && !modelLabel(key).contains(query, true)) continue
+                            TextButton({ model = key }, enabled = model != key) {
+                                Text(modelLabel(key) + " · " + if ('/' in key) key.substringBefore('/').displayName() else "On your computer")
+                            }
+                        }
+                    }
+                }
+            }
+            Button({ change(Change("Start agent", (if (model.isEmpty()) "Automatic · local" else modelLabel(model)) + "\n\n" + task,
+                request("delegate").put("task", task).apply { if (model.isNotEmpty()) put("model", model) })) },
                 enabled = task.isNotBlank()) { Text("Start a temporary agent") }
         }
         Disclosure("Model") {
@@ -182,6 +204,7 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
             }, enabled = budget.toIntOrNull() in 0..1440) { Text("Save") }
         }
     }
+    AgentInsights(data)
     Disclosure("Workspace and permissions") {
         Text("Workspace: ${data.getString("station")}")
         if (!data.isNull("network")) Text(if (data.getBoolean("network")) "Internet access allowed" else "No internet access")
@@ -189,18 +212,20 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
         Text(if (data.optBoolean("compaction")) "Long conversations can be summarised" else "Conversation summaries off")
         data.labels("stations")?.let { Text("Delegation workspaces: $it") }
         data.labels("servers")?.let { Text("Tool connections: $it") }
-        data.labels("tools")?.let { Text("Available actions: $it", style = type.bodyMedium) }
+        data.labels("tools")?.let { Text("Workspace tools: $it", style = type.bodyMedium) }
+        data.labels("agent_tools")?.let { Text("Agent actions: $it", style = type.bodyMedium) }
         data.optJSONObject("history")?.let {
             if (it.has("max_events")) Text("Recent events kept in context: ${it.getInt("max_events")}")
             if (it.has("trim_events")) Text("Events retained after trimming: ${it.getInt("trim_events")}")
         }
     }
-    Disclosure("Advanced controls") {
+    Disclosure("Advanced") {
         OutlinedButton({
             change(Change("Pause together", "Pause this agent and the agents it supervises.",
                 request("pause").put("children", true)))
         }) { Text("Pause with temporary agents") }
-        if (persistent) {
+        if (persistent) Disclosure("Expert · local scheduling") {
+            if (!data.isNull("priority")) Text("Configured priority weight: ${reading(data, "priority")}")
             val exempt = data.getBoolean("local_exempt")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Use a reserved local slot", Modifier.weight(1f))
@@ -221,31 +246,58 @@ private fun NumberField(label: String, value: String, set: (String) -> Unit) {
 
 @Composable
 private fun SchedulerEditor(data: JSONObject, change: (Change) -> Unit) {
-    if (!data.optBoolean("available")) {
-        Text("The scheduler is unavailable.")
-        return
+    SystemInsights(data)
+    if (!data.optBoolean("available")) Text("The scheduler is unavailable.")
+    else Disclosure("Adjust batch size and turn length") {
+        var write by remember { mutableStateOf(data.optInt("chunk_tokens").toString()) }
+        var read by remember { mutableStateOf(data.optInt("read_chunk_tokens").toString()) }
+        var slice by remember { mutableStateOf(data.optString("slice_seconds")) }
+        Text("Smaller batches let agents take turns more often. A longer turn gives each agent more time before switching.",
+            style = type.bodyMedium, color = colors.onSurfaceVariant)
+        NumberField("Tokens generated per step", write) { write = it }
+        NumberField("Tokens read per step", read) { read = it }
+        NumberField("Seconds per turn", slice) { slice = it }
+        val edits = schedulerEdits(data, write, read, slice)
+        if (edits == null) Text("Use positive whole numbers for tokens and a positive duration.", color = colors.error)
+        else if (!data.optBoolean("can_control")) Text("The active model doesn’t support scheduler changes.")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button({
+                edits?.let { change(Change("Apply", "Changes for all local agents:\n\n${it.second}", it.first)) }
+            }, enabled = data.optBoolean("can_control") && edits != null && edits.first.length() > 0) {
+                Text("Review changes")
+            }
+            TextButton({
+                write = data.optInt("chunk_tokens").toString()
+                read = data.optInt("read_chunk_tokens").toString()
+                slice = data.optString("slice_seconds")
+            }) { Text("Reset") }
+        }
     }
-    var write by remember { mutableStateOf(data.optInt("chunk_tokens").toString()) }
-    var read by remember { mutableStateOf(data.optInt("read_chunk_tokens").toString()) }
-    var slice by remember { mutableStateOf(data.optString("slice_seconds")) }
-    Text("These settings affect all agents using your computer. Smaller batches let agents take turns more often.",
-        style = type.bodyMedium, color = colors.onSurfaceVariant)
-    NumberField("Tokens generated per step", write) { write = it }
-    NumberField("Tokens read per step", read) { read = it }
-    NumberField("Seconds per turn", slice) { slice = it }
-    val seconds = slice.replace(',', '.').toDoubleOrNull()
-    Button({
-        change(Change("Apply", "Generate $write tokens and read $read per step, with $slice seconds per turn.",
-            JSONObject().put("chunk_tokens", write.toInt()).put("read_chunk_tokens", read.toInt())
-                .put("slice_seconds", seconds)))
-    }, enabled = data.optBoolean("can_control") && (write.toIntOrNull() ?: 0) > 0 &&
-        (read.toIntOrNull() ?: 0) > 0 && seconds != null && seconds.isFinite() && seconds > 0) { Text("Apply to all agents") }
-    Disclosure("Host settings · read only") {
+    Disclosure("Advanced · host settings") {
         if (!data.isNull("retention")) Text("Temporary agent records kept for ${data.optLong("retention") / 3600.0} hours")
         if (!data.isNull("source_interval")) Text("Check event sources every ${data.optDouble("source_interval")} seconds")
         Text(if (data.optBoolean("local_controls")) "Local dashboard controls enabled" else "Dashboard controls require sign-in")
         if (!data.isNull("default_model")) Text("Default local model: ${modelLabel(data.getString("default_model"))}")
         data.labels("reserved")?.let { Text("Reserved models: $it") }
         data.labels("excluded")?.let { Text("Providers excluded from delegation: $it") }
+        ExpertLimits(data)
     }
+}
+
+// Only transmit changed fields so another operator's unrelated edits survive.
+internal fun schedulerEdits(data: JSONObject, write: String, read: String, slice: String): Pair<JSONObject, String>? {
+    val generated = write.toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val input = read.toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val seconds = slice.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return null
+    val changes = JSONObject()
+    val summary = mutableListOf<String>()
+    fun edit(key: String, label: String, next: Number) {
+        if (data.optDouble(key) == next.toDouble()) return
+        changes.put(key, next)
+        summary += "$label: ${data.optString(key)} → $next"
+    }
+    edit("chunk_tokens", "Tokens generated", generated)
+    edit("read_chunk_tokens", "Tokens read", input)
+    edit("slice_seconds", "Seconds per turn", seconds)
+    return changes to summary.joinToString("\n")
 }
