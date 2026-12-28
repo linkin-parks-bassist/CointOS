@@ -19,6 +19,15 @@ class SystemKnowledge(unittest.TestCase):
     def test_checkout_uses_the_canonical_tree(self):
         self.assertEqual(system_knowledge.root(), Path(__file__).resolve().parents[2] / '.knowledge')
 
+    def test_startup_orientation_carries_restart_coordination_rule(self):
+        tree = Path(__file__).resolve().parents[2] / '.knowledge'
+        owner = 'how/to/deploy/or/restart/cointos/services/without/interrupting/in-flight/turns.md'
+        self.assertIn(f'![[{owner}]]', (tree / 'where/am/i.md').read_text())
+        rule = (tree / owner).read_text()
+        self.assertIn('systemctl --user', rule)
+        self.assertIn('cointos maintenance begin', rule)
+        self.assertIn('inference.model_reloaded', rule)
+
     def test_installed_package_rejects_unrelated_adjacent_tree(self):
         with tempfile.TemporaryDirectory(prefix='generated-doc-root-') as temporary:
             installed = Path(temporary) / 'site-packages'; package = installed / PACKAGE

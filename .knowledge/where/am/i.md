@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-27T10:32:18+00:00"
+revised_at: "2026-12-28T03:09:56+00:00"
 ---
 
 **For TTS, pronounce CointOS “Coin toss.”**
+
+![[how/to/deploy/or/restart/cointos/services/without/interrupting/in-flight/turns.md]]
 
 **SQLite in CointOS:** Agents must obtain David’s explicit approval before introducing a new SQLite database or a new way to create one, including in workers and helpers. Explain the need, expected SSD writes and retention first. Existing databases and their established runtime lifecycle are covered by their current contracts.
 
