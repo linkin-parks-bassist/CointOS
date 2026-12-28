@@ -23,12 +23,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.platform.InterceptPlatformTextInput
-import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.text.input.ImeAction
-import android.text.InputType
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -400,16 +396,6 @@ internal val composerKeyboardOptions = KeyboardOptions(
     imeAction = ImeAction.Send,
 )
 
-// Let Compose wrap long drafts without advertising a newline key to the IME.
-@OptIn(ExperimentalComposeUiApi::class)
-private val chatInput = PlatformTextInputInterceptor { request, session ->
-    session.startInputMethod { info ->
-        request.createInputConnection(info).also {
-            info.inputType = info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE.inv()
-        }
-    }
-}
-
 @Composable
 private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (() -> Unit)? = null) {
     Row(Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .08f))
@@ -423,7 +409,6 @@ private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
@@ -462,19 +447,17 @@ internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 }
             }
             // Keep the IME session active and echo every edit, even during a send.
-            InterceptPlatformTextInput(chatInput) {
-                TextField(draft, { hub.drafts[id] = it },
-                    Modifier.fillMaxWidth().semantics { contentDescription = "Message" }
-                        .onPreviewKeyEvent { event ->
-                            if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-                            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && canSend) send()
-                            true
-                        }, maxLines = 4,
-                    keyboardOptions = composerKeyboardOptions, singleLine = false,
-                    keyboardActions = KeyboardActions(onSend = { if (canSend) send() }),
-                    placeholder = { Text("Message", color = colors.onSurfaceVariant) },
-                    shape = RoundedCornerShape(24.dp), colors = fieldColors())
-            }
+            TextField(draft, { hub.drafts[id] = it },
+                Modifier.fillMaxWidth().semantics { contentDescription = "Message" }
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && canSend) send()
+                        true
+                    }, maxLines = 4,
+                keyboardOptions = composerKeyboardOptions, singleLine = false,
+                keyboardActions = KeyboardActions(onSend = { if (canSend) send() }),
+                placeholder = { Text("Message", color = colors.onSurfaceVariant) },
+                shape = RoundedCornerShape(24.dp), colors = fieldColors())
         }
         Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
             awaitEachGesture {
