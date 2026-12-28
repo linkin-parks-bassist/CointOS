@@ -70,6 +70,12 @@ class Server private constructor(val origin: String, val host: String, val byIp:
     val supportsIp get() = origin.equals(DEFAULT_SERVER, ignoreCase = true)
     fun withIp(enabled: Boolean) = Server(origin, host, enabled && supportsIp)
 
+    fun edited(input: String, byIp: Boolean): Server? {
+        val target = parse(input) ?: return null
+        // The exact saved origin keys drafts and preferences, even for mixed-case DNS names.
+        return (if (origin.equals(target.origin, ignoreCase = true)) this else target).withIp(byIp)
+    }
+
     companion object {
         fun restore(saved: String?, byIp: Boolean): Server =
             (parse(saved.orEmpty()) ?: checkNotNull(parse(DEFAULT_SERVER))).withIp(byIp)

@@ -137,7 +137,7 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
 private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> Unit, save: (Server) -> Unit) {
     var input by rememberSaveable { mutableStateOf(server.origin) }
     var byIp by rememberSaveable { mutableStateOf(server.byIp) }
-    val parsed = Server.parse(input)?.withIp(byIp)
+    val parsed = server.edited(input, byIp)
     AlertDialog(onDismissRequest = dismiss, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             TextField(input, { input = it }, label = { Text("Server URL") }, colors = fieldColors(),

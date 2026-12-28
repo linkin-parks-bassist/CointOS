@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ServerTest {
+    @Test fun caseOnlyEditKeepsTheExistingServerKey() {
+        val current = Server.restore("https://NODE.invalid:8443", false)
+        val edited = current.edited("https://node.invalid:8443/", true)!!
+        assertEquals("https://NODE.invalid:8443", edited.origin)
+        assertFalse(edited.byIp)
+        assertNotEquals(current.origin, current.edited("https://node.invalid", false)!!.origin)
+        assertNotEquals(current.origin, current.edited("https://other.invalid:8443", false)!!.origin)
+        assertNull(current.edited("http://node.invalid:8443", false))
+        assertTrue(Server.restore(DEFAULT_SERVER, false).edited(DEFAULT_SERVER.uppercase(), true)!!.byIp)
+    }
+
     @Test fun distinctConnectionErrors() {
         assertTrue(HttpFailure(403).connectionHint().contains("different account"))
         assertFalse(HttpFailure(404).connectionHint().contains("404"))
