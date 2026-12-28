@@ -13,9 +13,21 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 internal data class Review(val id: String, val text: String)
+
+internal fun pollReviews(get: (String) -> String): Pair<List<Review>, JSONObject> {
+    val data = JSONObject(get("authenticate?receipts=1"))
+    return reviews(data.getJSONArray("pending")) to data.getJSONObject("receipts")
+}
+
+internal fun Throwable.reviewHint(): String = when {
+    this is JSONException -> "Unexpected sudo review response. Check the Hub and controller versions."
+    this is HttpFailure && status == 404 -> "This controller doesn’t offer sudo reviews."
+    else -> "Can’t check sudo reviews. ${connectionHint()}"
+}
 
 internal fun reviews(rows: JSONArray): List<Review> {
     return List(rows.length()) {
@@ -33,20 +45,17 @@ internal fun ApprovalLine(hub: Hub) {
     var selected by remember { mutableStateOf<Review?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var offline by remember { mutableStateOf(false) }
+    var failure by remember(server) { mutableStateOf<String?>(null) }
     LaunchedEffect(owner, server) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 val previous = pending
                 val result = runCatching {
-                    hub.request {
-                        val data = JSONObject(server.request("authenticate?receipts=1"))
-                        reviews(data.getJSONArray("pending")) to data.getJSONObject("receipts")
-                    }
+                    hub.request { pollReviews { server.request(it) } }
                 }
                 ensureActive()
                 if (!busy && previous == pending) {
-                    offline = result.isFailure
+                    failure = result.exceptionOrNull()?.reviewHint()
                     pending = result.getOrNull()?.first.orEmpty()
                     val receipts = result.getOrNull()?.second
                     val answered = previous.mapNotNull { review ->
@@ -55,7 +64,7 @@ internal fun ApprovalLine(hub: Hub) {
                     if (answered.isNotEmpty()) notice = answered.joinToString("\n")
                     if (selected != null && selected !in pending) {
                         selected = null
-                        if (answered.isEmpty()) notice = if (offline) "Couldn’t check status" else "Request expired"
+                        if (answered.isEmpty()) notice = if (result.isFailure) "Couldn’t check status" else "Request expired"
                     }
                 }
                 delay(3000)
@@ -63,7 +72,7 @@ internal fun ApprovalLine(hub: Hub) {
         }
     }
     notice?.let { TextButton({ notice = null }) { Text("$it  ·  Dismiss") } }
-    if (offline) Text("Sudo reviews unavailable", Modifier.padding(horizontal = 16.dp), style = type.labelMedium)
+    failure?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = type.labelMedium) }
     if (pending.isNotEmpty()) {
         FilledTonalButton({ selected = pending.first() }, Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             Text("Review root access (${pending.size})")
