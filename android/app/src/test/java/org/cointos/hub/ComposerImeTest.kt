@@ -3,6 +3,7 @@ package org.cointos.hub
 import android.content.ComponentName
 import android.text.InputType
 import android.view.View
+import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.LocalView
@@ -31,16 +32,17 @@ class ComposerImeTest {
 
     @get:Rule val compose = createComposeRule()
 
-    @Test fun messageEditorRequestsAutocorrectAndSentenceCaps() {
+    @Test fun correctingEditorSendsOnImeActionAndHardwareEnter() {
         val scope = MainScope()
         val hub = Hub(Server.restore(null, false), scope, rosterSource = { emptyList() },
             summarySource = { Overview(emptyMap(), emptyList()) })
-        val agent = Agent("test", null, "Test", "active", false)
+        val id = "test"
+        val sent = mutableListOf<String>()
         lateinit var view: View
         try {
             compose.setContent {
                 view = LocalView.current
-                Conversation(hub, agent, full = false, syncId = 0, timestamps = false)
+                Composer(hub, id) { sent += hub.drafts.remove(id).orEmpty() }
             }
             compose.onNodeWithContentDescription("Message").performClick()
             val connection = compose.runOnIdle {
@@ -51,19 +53,41 @@ class ComposerImeTest {
                     assertEquals(InputType.TYPE_TEXT_VARIATION_NORMAL, type and InputType.TYPE_MASK_VARIATION)
                     assertTrue(type and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
                     assertTrue(type and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0)
-                    assertTrue(type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
+                    assertEquals(0, type and InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+                    assertEquals(EditorInfo.IME_ACTION_SEND, info.imeOptions and EditorInfo.IME_MASK_ACTION)
+                    assertEquals(0, info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION)
                     assertEquals(0, type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
                 }
             }
             try {
                 compose.runOnIdle { assertTrue(connection.setComposingText("Teh", 1)) }
                 compose.runOnIdle {
-                    assertEquals("Teh", hub.drafts[agent.id])
-                    hub.sending[agent.id] = true
+                    assertEquals("Teh", hub.drafts[id])
+                    hub.sending[id] = true
                 }
                 // A keyboard correction must replace the composing span even after recomposition.
                 compose.runOnIdle { assertTrue(connection.commitText("The ", 1)) }
-                compose.runOnIdle { assertEquals("The ", hub.drafts[agent.id]) }
+                compose.runOnIdle {
+                    assertEquals("The ", hub.drafts[id])
+                    assertTrue(connection.performEditorAction(EditorInfo.IME_ACTION_SEND))
+                }
+                compose.runOnIdle {
+                    assertTrue(sent.isEmpty())
+                    hub.sending[id] = false
+                }
+                compose.runOnIdle { assertTrue(connection.performEditorAction(EditorInfo.IME_ACTION_SEND)) }
+                compose.runOnIdle {
+                    assertEquals(listOf("The "), sent)
+                    hub.drafts[id] = "Second message"
+                }
+                compose.runOnIdle {
+                    view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                    view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                }
+                compose.runOnIdle {
+                    assertEquals(listOf("The ", "Second message"), sent)
+                    assertTrue(hub.drafts[id].isNullOrEmpty())
+                }
             } finally {
                 compose.runOnIdle { connection.closeConnection() }
             }

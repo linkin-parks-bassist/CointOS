@@ -22,6 +22,13 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.text.input.ImeAction
+import android.text.InputType
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -390,7 +397,18 @@ internal val composerKeyboardOptions = KeyboardOptions(
     keyboardType = KeyboardType.Text,
     capitalization = KeyboardCapitalization.Sentences,
     autoCorrectEnabled = true,
+    imeAction = ImeAction.Send,
 )
+
+// Let Compose wrap long drafts without advertising a newline key to the IME.
+@OptIn(ExperimentalComposeUiApi::class)
+private val chatInput = PlatformTextInputInterceptor { request, session ->
+    session.startInputMethod { info ->
+        request.createInputConnection(info).also {
+            info.inputType = info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE.inv()
+        }
+    }
+}
 
 @Composable
 private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (() -> Unit)? = null) {
@@ -405,8 +423,9 @@ private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun Composer(hub: Hub, id: String, send: () -> Unit) {
+internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
@@ -416,6 +435,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     }
     voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
+    val canSend = !sending && !voice.listening && (draft.isNotBlank() || pick != null)
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
@@ -442,11 +462,19 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 }
             }
             // Keep the IME session active and echo every edit, even during a send.
-            TextField(draft, { hub.drafts[id] = it },
-                Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, maxLines = 4,
-                keyboardOptions = composerKeyboardOptions, singleLine = false,
-                placeholder = { Text("Message", color = colors.onSurfaceVariant) },
-                shape = RoundedCornerShape(24.dp), colors = fieldColors())
+            InterceptPlatformTextInput(chatInput) {
+                TextField(draft, { hub.drafts[id] = it },
+                    Modifier.fillMaxWidth().semantics { contentDescription = "Message" }
+                        .onPreviewKeyEvent { event ->
+                            if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && canSend) send()
+                            true
+                        }, maxLines = 4,
+                    keyboardOptions = composerKeyboardOptions, singleLine = false,
+                    keyboardActions = KeyboardActions(onSend = { if (canSend) send() }),
+                    placeholder = { Text("Message", color = colors.onSurfaceVariant) },
+                    shape = RoundedCornerShape(24.dp), colors = fieldColors())
+            }
         }
         Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
             awaitEachGesture {
@@ -483,7 +511,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 else -> Symbol(Glyph.Mic, "Hold to record, release to send")
             }
         }
-        FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && !voice.listening && (draft.isNotBlank() || pick != null)) {
+        FilledIconButton(send, Modifier.size(52.dp), enabled = canSend) {
             when {
                 sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 retry -> Symbol(Glyph.Sync, "Retry message")
