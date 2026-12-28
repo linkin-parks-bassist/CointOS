@@ -148,7 +148,7 @@ def readable(value):
 
 
 async def transcript(service, runtime, address, before=None):
-    """Page backwards through one retained execution; never export reasoning text."""
+    """Page backwards through one retained execution; reasoning exports as Thinking text."""
     from . import transcript_cli
     with contextlib.closing(dbs.reader(service['root'])) as db:
         agent = target(db, address)
@@ -172,7 +172,7 @@ async def transcript(service, runtime, address, before=None):
         for part in message['parts']:
             kind = part['type']
             if kind in ('reasoning', 'thinking'):
-                rows.append({'label': 'Thinking', 'text': ''})
+                rows.append({'label': 'Thinking', 'text': part.get('text') or ''})
             elif kind == 'tool':
                 rows.append({'label': f"{part['name']} · {part['status']}", 'text': part['title'] or ''})
                 for field in ('input', 'output', 'error'):
@@ -180,7 +180,8 @@ async def transcript(service, runtime, address, before=None):
                         rows.append({'label': field, 'text': readable(part[field])})
             elif kind in ('text', 'file'):
                 rows.append({'label': kind, 'text': part.get('text', part.get('filename'))})
-    return web.json_response({'execution': execution, 'before': start, 'rows': rows}, headers=HEADERS)
+    return web.json_response({'execution': execution, 'before': start, 'total': len(messages),
+                              'rows': rows}, headers=HEADERS)
 
 
 async def upload(request, root):

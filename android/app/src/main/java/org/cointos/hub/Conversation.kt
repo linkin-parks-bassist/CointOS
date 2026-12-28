@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -19,6 +20,11 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import android.os.SystemClock
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,12 +81,27 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
     var before by remember { mutableIntStateOf(0) }
     var cursor by remember(syncId) { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
+    var total by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var attempt by remember { mutableIntStateOf(0) }
+    var poll by remember { mutableIntStateOf(0) }
+    var away by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
-    LaunchedEffect(syncId, cursor, attempt) {
-        loading = true
+    val edge = with(LocalDensity.current) { 56.dp.roundToPx() }
+    // Terminal-style tail: follow the inflow unless the reader scrolled up.
+    LaunchedEffect(list) {
+        snapshotFlow {
+            val near = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= edge
+            when {
+                near -> false
+                list.isScrollInProgress -> true
+                else -> null
+            }
+        }.collect { if (it != null) away = it }
+    }
+    LaunchedEffect(syncId, cursor, attempt, poll) {
+        loading = rows.isEmpty()
         error = null
         try {
             val page = hub.request {
@@ -94,22 +115,19 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
             }
             execution = page.getString("execution")
             before = page.getInt("before")
+            total = page.optInt("total", 0)
             val data = page.getJSONArray("rows")
             val batch = buildList {
                 for (i in 0 until data.length()) {
                     val row = data.getJSONObject(i)
                     val text = row.getString("text")
                     val label = row.getString("label")
-                    add(when (label) {
-                        "assistant" -> hub.index[address]?.displayName ?: address.displayName()
-                        "user", "system", "text", "input", "output", "error" -> label.displayName()
-                        else -> hub.index[label]?.displayName ?: label
-                    } to text.take(3000))
-                    text.drop(3000).chunked(3000).forEach { add("" to it) }
+                    add(label to text.take(3000))
+                    text.drop(3000).chunked(3000).forEach { add(label to it) }
                 }
             }
             rows = batch + if (cursor == null) emptyList() else rows
-            if (cursor == null) list.scrollToItem(0)
+            if (cursor == null && !away) list.scrollToItem(0)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -118,22 +136,82 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
             if (isActive) loading = false
         }
     }
-    error?.let { Notice(it, { attempt++ }) }
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (!loading && error == null && rows.isEmpty()) Text("No retained turns")
-    LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(16.dp)) {
-        items(rows.asReversed()) { (label, text) ->
-            Column {
-                if (label.isNotEmpty()) Text(label, Modifier.padding(top = 12.dp),
-                    color = if (label == "Error") colors.error else colors.primary, style = type.labelLarge)
-                if (text.isNotEmpty()) SelectionContainer {
-                    Text(text, style = type.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+    // Live tail: the retained transcript grows in place, so re-reading the newest
+    // page every couple of seconds streams the inflow, thinking included.
+    LaunchedEffect(cursor, away) {
+        while (isActive && cursor == null) {
+            delay(2000)
+            if (!away) poll++
+        }
+    }
+    Column(Modifier.fillMaxSize().background(TuiPage)) {
+        error?.let { Notice(it, { attempt++ }) }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (cursor == null && !away) Text("●", color = TuiGreen, style = type.labelSmall)
+            Text(when {
+                cursor != null -> "earlier turns · tap Live to follow"
+                away -> "paused · scroll down to follow"
+                else -> "live · $total retained turns"
+            }, style = type.labelSmall, fontFamily = FontFamily.Monospace, color = TuiDim)
+            Spacer(Modifier.weight(1f))
+            if (cursor != null) TextButton({ cursor = null; away = false }) { Text("Live") }
+        }
+        if (!loading && error == null && rows.isEmpty())
+            Text("No retained turns", Modifier.padding(16.dp),
+                style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiDim)
+        LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+            items(rows.asReversed()) { (label, text) ->
+                TuiLine(label, text)
+            }
+            if (before > 0) item {
+                TextButton({ cursor = before }, enabled = !loading) {
+                    Text("Load earlier turns", color = TuiDim, fontFamily = FontFamily.Monospace)
                 }
             }
         }
-        if (before > 0) item {
-            TextButton({ cursor = before }, enabled = !loading) { Text("Load earlier turns") }
+    }
+}
+
+// Styling mirrors the OpenCode TUI captures: blue ┃ gutters for user input, a brown
+// Thought header with dimmed reasoning behind a faint gutter, grey ◈ tool headers,
+// white assistant prose on near-black panels.
+@Composable
+private fun TuiLine(label: String, text: String) {
+    when (tuiKind(label)) {
+        TuiKind.User -> Row(Modifier.padding(vertical = 2.dp)) {
+            Text("┃", color = TuiBlue, fontFamily = FontFamily.Monospace)
+            Text(" " + if (text.isEmpty()) "you" else text, color = TuiDim,
+                style = type.labelSmall, fontFamily = FontFamily.Monospace)
         }
+        TuiKind.Assistant -> Text(if (text.isEmpty()) "◆ assistant" else "◆ $text",
+            Modifier.padding(top = 10.dp), color = TuiInk, style = type.labelMedium,
+            fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+        TuiKind.Thinking -> Column {
+            Text("Thought", Modifier.padding(top = 8.dp), color = TuiAmber,
+                style = type.labelSmall, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            if (text.isNotEmpty()) Row {
+                Text("┃", color = TuiGutter, fontFamily = FontFamily.Monospace)
+                SelectionContainer { Text(" " + text.trim(), color = TuiThinking,
+                    style = type.bodySmall, fontFamily = FontFamily.Monospace) }
+            }
+        }
+        TuiKind.Tool -> Text("◈ $label" + if (text.isEmpty()) "" else "  $text",
+            Modifier.padding(top = 8.dp), color = TuiGrey, style = type.labelSmall,
+            fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+        TuiKind.Error -> SelectionContainer { Text("⚠ " + text.ifBlank { label },
+            color = TuiRed, style = type.bodySmall, fontFamily = FontFamily.Monospace) }
+        TuiKind.Detail -> if (text.isNotEmpty()) Column {
+            Text(label, color = TuiGrey, style = type.labelSmall, fontFamily = FontFamily.Monospace)
+            SelectionContainer { Text(text.trim(), color = TuiThinking,
+                style = type.bodySmall, fontFamily = FontFamily.Monospace) }
+        }
+        TuiKind.System -> Text("▪ ${if (text.isEmpty()) label else text}", Modifier.padding(top = 8.dp),
+            color = TuiDim, style = type.labelSmall, fontFamily = FontFamily.Monospace)
+        TuiKind.Text -> if (text.isNotEmpty()) SelectionContainer { Text(text.trim(), color = TuiInk,
+            style = type.bodySmall, fontFamily = FontFamily.Monospace) }
     }
 }
 
@@ -238,15 +316,28 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
-    val voice = rememberDictation(hub.server) { hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it) }
+    var sendAfterVoice by rememberSaveable { mutableStateOf(false) }
+    val voice = rememberDictation(hub.server) {
+        hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it)
+        if (sendAfterVoice) {
+            sendAfterVoice = false
+            send()
+        }
+    }
+    var hold by remember { mutableStateOf(HoldPhase.Idle) }
     voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
     val resolver = LocalContext.current.contentResolver
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) hub.picks[id] = Pick(uri)
     }
-    Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column {
+        if (voice.listening) VoiceBanner(hold, voice.level,
+            finish = { sendAfterVoice = true; if (voice.listening) voice.toggle() },
+            discard = { voice.cancel() },
+            service = { voice.cancel(); voice.choose() })
+        Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
         Column(Modifier.weight(1f)) {
             if (pick != null) {
@@ -266,11 +357,39 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
                 shape = RoundedCornerShape(24.dp), colors = fieldColors())
         }
-        Box(Modifier.size(48.dp).clip(CircleShape).combinedClickable(
-            enabled = !sending && !voice.finishing, role = Role.Button,
-            onLongClickLabel = "Choose dictation service",
-            onLongClick = if (voice.listening) null else voice::choose,
-            onClick = voice::toggle), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice.finishing) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (sending || voice.finishing) return@awaitEachGesture
+                if (voice.listening) { voice.toggle(); return@awaitEachGesture }
+                voice.toggle()
+                val lock = 90.dp.toPx()
+                val cancel = 70.dp.toPx()
+                var phase = HoldPhase.Idle
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
+                        ?: break
+                    if (change.pressed) {
+                        // Recording only begins once the provider and permission are settled; drags before that are ignored.
+                        if (voice.listening) phase = holdPhase(phase, down.position.y - change.position.y, lock, cancel)
+                        hold = phase
+                    } else {
+                        when {
+                            !voice.listening && !voice.finishing -> Unit // Provider dialog opened or the start failed.
+                            phase == HoldPhase.Cancelling -> voice.cancel()
+                            phase == HoldPhase.Locked -> Unit // Hands-free: the banner buttons finish or discard.
+                            holdArmed(SystemClock.uptimeMillis() - down.uptimeMillis) -> {
+                                sendAfterVoice = true
+                                voice.toggle()
+                            }
+                            else -> Unit // A quick tap keeps recording; a second tap finishes without sending.
+                        }
+                        hold = HoldPhase.Idle
+                        break
+                    }
+                }
+            }
+        }, contentAlignment = Alignment.Center) {
             when {
                 voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 voice.listening -> Symbol(Glyph.Stop, "Stop dictation", colors.error)
@@ -284,6 +403,39 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 else -> Symbol(Glyph.Send, "Send message")
             }
         }
+    }
+    }
+}
+
+@Composable
+private fun VoiceBanner(phase: HoldPhase, level: Float, finish: () -> Unit, discard: () -> Unit, service: () -> Unit) {
+    val start = remember { SystemClock.elapsedRealtime() }
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            seconds = ((SystemClock.elapsedRealtime() - start) / 1000).toInt()
+            delay(250)
+        }
+    }
+    val cancelling = phase == HoldPhase.Cancelling
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)
+        .clip(RoundedCornerShape(16.dp))
+        .background(if (cancelling) colors.errorContainer else colors.surfaceContainer)
+        .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LinearProgressIndicator(progress = { level }, modifier = Modifier.fillMaxWidth().height(4.dp))
+            Text(when (phase) {
+                HoldPhase.Cancelling -> "Release to cancel"
+                HoldPhase.Locked -> "Hands-free · ${seconds}s · tap ✓ to send"
+                else -> "Release to send · slide up to lock · down to cancel"
+            }, style = type.labelMedium,
+                color = if (cancelling) colors.onErrorContainer else colors.onSurfaceVariant)
+        }
+        Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
+        Action(Glyph.Check, "Finish and send", action = finish)
+        Action(Glyph.Close, "Discard recording", action = discard)
+        TextButton(service) { Text("Service") }
     }
 }
 

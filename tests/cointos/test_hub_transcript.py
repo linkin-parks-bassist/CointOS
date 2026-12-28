@@ -9,7 +9,7 @@ import pytest
 from cointos import service, storage
 
 
-def test_transcript_is_paired_paged_and_marker_only(tmp_path):
+def test_transcript_is_paired_paged_and_exports_thinking(tmp_path):
     state = dict(root=storage.initialize(tmp_path))
     with storage.transaction(tmp_path) as db:
         storage.put(db, 'identities', 'worker', {'id': 'worker', 'instance': 'session'})
@@ -27,7 +27,8 @@ def test_transcript_is_paired_paged_and_marker_only(tmp_path):
         page = asyncio.run(service._chat(request, state, route, {}, paired=True))
         runtime.assert_awaited_once_with(state, 'instances/session/transcript')
         assert json.loads(page.text)['before'] == 1
-        assert 'Thinking' in page.text and 'private' not in page.text
+        assert json.loads(page.text)['total'] == 31
+        assert 'Thinking' in page.text and 'private' in page.text
         assert all(x in page.text for x in ('read', 'path', 'value' * 200, 'done'))
         request.query['before'] = '1'
         first = asyncio.run(service._chat(request, state, route, {}, paired=True))

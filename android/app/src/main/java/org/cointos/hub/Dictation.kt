@@ -41,7 +41,7 @@ internal fun rememberDictation(server: Server, insert: (String) -> Unit): Dictat
         AlertDialog(onDismissRequest = voice::dismiss, title = { Text("Dictate message") },
             text = {
                 Column {
-                    Text("Parakeet sends this recording to ${server.host} for transcription. Tap stop when finished.")
+                    Text("Parakeet sends this recording to ${server.host} for transcription. Hold to record: release to send, slide up to lock.")
                     TextButton({ voice.selectHost(true) }) { Text("Use Parakeet") }
                     if (!voice.local && system) {
                         Text("Android’s speech provider may send audio online even when asked to work offline.")
@@ -86,12 +86,14 @@ internal class Dictation(private val context: Context, private val server: Serve
         private set
     var local = false
         private set
+    var level by mutableStateOf(0f)
+        private set
     lateinit var requestPermission: () -> Unit
     private var error by mutableStateOf<String?>(null)
     val notice get() = when {
         finishing -> "Transcribing…"
-        hostJob != null -> "Parakeet listening… Tap stop to finish."
-        listening -> "Listening… Tap stop to finish."
+        hostJob != null -> "Parakeet listening… Release to send, slide up to lock."
+        listening -> "Listening… Release to send, slide up to lock."
         else -> error
     }
 
@@ -114,6 +116,7 @@ internal class Dictation(private val context: Context, private val server: Serve
         hostJob = null
         session = null
         finishing = false
+        level = 0f
         error = reason
         old?.destroy()
     }
@@ -180,7 +183,9 @@ internal class Dictation(private val context: Context, private val server: Serve
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (session === recognizer) level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
