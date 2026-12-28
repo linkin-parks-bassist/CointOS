@@ -3,6 +3,9 @@ package org.cointos.hub
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 
 class DirectoryTest {
     private fun agent(id: String, owner: String? = null, archived: Boolean = false) =
@@ -13,6 +16,37 @@ class DirectoryTest {
     private val old = agent("archive", "main", true)
     private val detached = agent("live", "archive")
     private val tree = branches(listOf(leaf, old, child, root, detached))
+
+    @Test fun rowReservesTrailingChatActionInsteadOfActivityTime() {
+        val row = File("src/main/java/org/cointos/hub/Directory.kt").readText()
+            .substringAfter("private fun AgentRow(").substringBefore("DropdownMenu(menu")
+        for (timer in listOf("lastActive", "clock(", "day(")) assertFalse(timer, row.contains(timer))
+        assertTrue(row.contains("onClick = { open(false) }"))
+        assertTrue(row.substringAfter("Column(Modifier.weight(1f)", "").contains(
+            """Action(Glyph.Chat, "Message ${'$'}{agent.displayName}") { open(true) }"""))
+    }
+
+    @Test fun chatActionTargetsMessagesEvenForTheAlreadyOpenTabletPane() {
+        // A cancelled parent keeps roster requests offline.
+        val hub = Hub(Server.parse(DEFAULT_SERVER)!!, CoroutineScope(Job().apply { cancel() }))
+        hub.select(root)
+        assertNull(hub.section) // normal selection uses the saved preference
+        hub.section = Section.Calendar
+        hub.select(root, chat = true)
+        assertEquals(Section.Chat, hub.section)
+        hub.transcript = true
+        hub.messages = listOf(Message("1", root.id, "user", "Hello", 1, false))
+        hub.select(root, chat = true)
+        assertFalse(hub.transcript)
+        assertEquals(1, hub.messages.size)
+        val other = agent("other")
+        hub.select(other, chat = true)
+        assertEquals(other, hub.selected)
+        assertEquals(Section.Chat, hub.section)
+        assertTrue(hub.messages.isEmpty())
+        hub.select(root)
+        assertNull(hub.section)
+    }
 
     @Test fun activeHasASpokenNameButNoCaption() {
         assertEquals("Active", phaseName("active"))

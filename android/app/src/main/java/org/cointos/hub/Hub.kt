@@ -91,7 +91,14 @@ class Hub(initial: Server, parent: CoroutineScope) {
 
     init { loadRoster() }
 
-    fun select(agent: Agent?) {
+    internal var section by mutableStateOf<Section?>(null)
+    internal var transcript by mutableStateOf(false)
+
+    fun select(agent: Agent?, chat: Boolean = false) {
+        if (chat || agent?.id != selected?.id) {
+            section = if (chat) Section.Chat else null
+            transcript = false
+        }
         if (agent?.id == selected?.id) return
         selected = agent
         messages = emptyList()

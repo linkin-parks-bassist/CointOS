@@ -22,7 +22,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 
-private enum class Section { Overview, Chat, Calendar }
+internal enum class Section { Overview, Chat, Calendar }
 
 @Composable
 internal fun AgentPage(hub: Hub, agent: Agent) {
@@ -32,8 +32,9 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     val key = "${server.origin}/${agent.id}/"
     var chatFirst by remember { mutableStateOf(prefs.getBoolean(key + "chat", false)) }
     var times by remember { mutableStateOf(prefs.getBoolean(key + "times", true)) }
-    var section by rememberSaveable { mutableStateOf(if (chatFirst) Section.Chat else Section.Overview) }
-    var full by rememberSaveable { mutableStateOf(false) }
+    val initial = rememberSaveable { if (chatFirst) Section.Chat else Section.Overview }
+    val section = hub.section ?: initial
+    val full = hub.transcript
     var sync by remember { mutableIntStateOf(0) }
     var options by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(false) }
@@ -53,8 +54,8 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     }
     fun back() {
         when {
-            full -> full = false
-            section == Section.Calendar -> section = Section.Overview
+            full -> hub.transcript = false
+            section == Section.Calendar -> hub.section = Section.Overview
             else -> hub.select(hub.index[agent.parent])
         }
     }
@@ -72,7 +73,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                 }
             }
             if (section == Section.Chat) {
-                TextButton({ full = !full }) { Text(if (full) "Messages" else "Transcript") }
+                TextButton({ hub.transcript = !full }) { Text(if (full) "Messages" else "Transcript") }
             }
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
@@ -99,7 +100,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
         }
         PrimaryTabRow(section.ordinal, containerColor = colors.surface, divider = {}) {
             Section.entries.filterNot { agent.temporary && it == Section.Calendar }.forEach { tab ->
-                Tab(section == tab, { full = false; section = tab }, text = {
+                Tab(section == tab, { hub.transcript = false; hub.section = tab }, text = {
                     Text(tab.name, style = type.labelLarge, maxLines = 1)
                 }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
             }
@@ -108,7 +109,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             when (page) {
                 Section.Chat -> Conversation(hub, agent, full, sync, times)
                 Section.Calendar -> Calendar(hub, agent)
-                Section.Overview -> OverviewPage(hub, agent, phase, { controls = true }) { section = it }
+                Section.Overview -> OverviewPage(hub, agent, phase, { controls = true }) { hub.section = it }
             }
         }
     }

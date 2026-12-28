@@ -83,16 +83,16 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             }
         }
         items(rows, key = { "agent:${it.id}" }) { row ->
-            AgentRow(hub, row, row.id in drafts, Modifier.animateItem()) {
+            AgentRow(hub, row, row.id in drafts, Modifier.animateItem()) { chat ->
                 focus.clearFocus()
-                hub.select(row)
+                hub.select(row, chat)
             }
         }
     }
 }
 
 @Composable
-private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, modifier: Modifier, open: () -> Unit) {
+private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, modifier: Modifier, open: (Boolean) -> Unit) {
     val phase = hub.summary?.phases?.get(agent.id)
     val actual = phase?.actual ?: agent.state
     var menu by remember { mutableStateOf(false) }
@@ -104,7 +104,7 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, modifier: Modifier,
     Box(modifier) {
         Row(Modifier.fillMaxWidth().background(background)
             .combinedClickable(onClickLabel = "Open agent", onLongClickLabel = "Agent options",
-                onLongClick = { menu = true }, onClick = open)
+                onLongClick = { menu = true }, onClick = { open(false) })
             .padding(horizontal = 20.dp, vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Avatar(agent, 40)
@@ -123,10 +123,7 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, modifier: Modifier,
                     Text(status.joinToString(" · "), style = type.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
-            phase?.lastActive?.let {
-                val date = day(it)
-                Text(if (date == "Today") clock(it) else date, style = type.labelSmall, color = colors.onSurfaceVariant)
-            }
+            Action(Glyph.Chat, "Message ${agent.displayName}") { open(true) }
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text("Manage agent") }, { menu = false; manage = true })
