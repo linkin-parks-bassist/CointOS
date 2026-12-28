@@ -6,7 +6,7 @@ from . import backend_access, sources, spawning, storage as dbs
 
 KINDS={
     'filesystem':{'path','glob','file','initial'},
-    'timer':{'at','daily','every_seconds','cron','timezone','missed','message'},
+    'timer':{'at','daily','every_seconds','cron','timezone','missed','message','when'},
     'startup':{'message'},
     'plugin':{'plugin','parameters'},
 }
@@ -59,6 +59,10 @@ def _configuration(service,binding,body):
         if forbidden:value['forbidden_roots']=forbidden
     elif kind=='timer':
         if sum(key in body for key in ('at','daily','every_seconds','cron'))!=1:raise ValueError('select exactly one timer schedule')
+        if value.get('when') is not None:
+            roots=read_roots(binding);forbidden=forbidden_roots(binding)
+            if roots is not None:value['read_roots']=roots
+            if forbidden:value['forbidden_roots']=forbidden
         sources.timer(value,None,time.time())
     elif kind=='startup':
         if 'message' in value and not isinstance(value['message'],str):raise ValueError('message must be text')

@@ -292,6 +292,61 @@ def daily_at(config, instant, days=0):
     return datetime.combine(day, datetime.min.time(), tzinfo=zone).replace(hour=hour, minute=minute).timestamp()
 
 
+_WHEN_OPS = {
+    '==': lambda a, b: a == b,
+    '!=': lambda a, b: a != b,
+    '<': lambda a, b: a < b,
+    '<=': lambda a, b: a <= b,
+    '>': lambda a, b: a > b,
+    '>=': lambda a, b: a >= b,
+}
+
+
+def validate_when(when, *, read_roots=None, forbidden_roots=None):
+    """Validate a deterministic numeric file predicate for timer sources."""
+    if not isinstance(when, dict):
+        raise ValueError('when must be an object with path, op and value')
+    unknown = set(when) - {'path', 'op', 'value'}
+    if unknown:
+        raise ValueError('when accepts only path, op and value')
+    raw_path = when.get('path')
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError('when.path must be a nonempty path string')
+    op = when.get('op')
+    if op not in _WHEN_OPS:
+        raise ValueError('when.op must be one of: ==, !=, <, <=, >, >=')
+    threshold = when.get('value')
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
+        raise ValueError('when.value must be a finite number')
+    resolved = Path(raw_path).expanduser().resolve()
+    forbidden = [Path(item).expanduser().resolve() for item in (forbidden_roots or ())]
+    if any(resolved.is_relative_to(denied) for denied in forbidden):
+        raise ValueError('when.path overlaps protected root')
+    if read_roots is not None:
+        allowed = [Path(item).expanduser().resolve() for item in read_roots]
+        in_sysfs = resolved.is_relative_to(Path('/sys'))
+        if not in_sysfs and not any(resolved.is_relative_to(root) for root in allowed):
+            raise ValueError('when.path is outside station read grants')
+    return {'path': str(resolved), 'op': op, 'value': float(threshold)}
+
+
+def evaluate_when(when, *, read_roots=None, forbidden_roots=None):
+    """Read a bounded numeric file and evaluate the predicate without spawning processes."""
+    spec = validate_when(when, read_roots=read_roots, forbidden_roots=forbidden_roots)
+    try:
+        with Path(spec['path']).open('rb') as handle:
+            raw = handle.read(256).decode('utf-8', errors='replace').strip()
+        if not raw:
+            return False, None
+        token = raw.split()[0]
+        observed = float(token)
+        if not math.isfinite(observed):
+            return False, None
+    except (OSError, ValueError):
+        return False, None
+    return bool(_WHEN_OPS[spec['op']](observed, spec['value'])), observed
+
+
 def timer(config, cursor, now):
     if sum(key in config for key in ('at', 'cron', 'daily', 'every_seconds')) > 1:
         raise ValueError('select exactly one timer schedule')
@@ -303,6 +358,9 @@ def timer(config, cursor, now):
     missed = config.get('missed', 'catch_up')
     if missed not in ('catch_up', 'latest'):
         raise ValueError('missed must be catch_up or latest')
+    when = config.get('when')
+    if when is not None:
+        validate_when(when, read_roots=config.get('read_roots'), forbidden_roots=config.get('forbidden_roots'))
     recurring = any(key in config for key in ('cron', 'daily', 'every_seconds'))
     deadline = parse_at(config['at'], config.get('timezone')) if 'at' in config else None
     if state.get('finished') and (recurring or state.get('next') != deadline):
@@ -347,19 +405,39 @@ def timer(config, cursor, now):
             if latest > now:
                 latest = daily_at(config, now, -1)
             due = max(due, latest)
+    when_matched = True
+    observed_value = None
+    if when is not None:
+        when_matched, observed_value = evaluate_when(
+            when, read_roots=config.get('read_roots'), forbidden_roots=config.get('forbidden_roots'))
     output = []
+    skipped = 0
     while due <= now:
-        output.append(observation('timer.due', {'scheduled_at': due,
-            **({'instruction': config['message']} if config.get('message') else {})}, due))
+        if when_matched:
+            payload = {'scheduled_at': due, **({'instruction': config['message']} if config.get('message') else {})}
+            if when is not None:
+                payload['observed_value'] = observed_value
+                payload['condition_path'] = when['path']
+            output.append(observation('timer.due', payload, due))
+        else:
+            skipped += 1
         next_due = following(due)
         if next_due is None:
-            return output, {**state, 'next': due, 'finished': True}
+            next_state = {**state, 'next': due, 'finished': True}
+            if skipped:
+                next_state.update(skipped=int(state.get('skipped', 0)) + skipped,
+                                  last_skipped_at=now, last_observed=observed_value)
+            return output, next_state
         if next_due <= due:
             raise ValueError('schedule interval cannot advance this timestamp')
         due = next_due
         if missed == 'latest' and due <= now:
             output.clear()
-    return output, {**state, 'next': due}
+    next_state = {**state, 'next': due}
+    if skipped:
+        next_state.update(skipped=int(state.get('skipped', 0)) + skipped,
+                          last_skipped_at=now, last_observed=observed_value)
+    return output, next_state
 
 
 def startup(config, cursor, now):

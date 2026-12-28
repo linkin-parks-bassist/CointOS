@@ -2581,6 +2581,14 @@ async def _tool(service, actor, name, body):
                   'id': ident, 'owner': identity['id'], 'kind': 'timer', 'stream': stream_name, 'enabled': True, 'paused': False}
         if len([key for key in ('at', 'daily', 'every_seconds','cron') if key in source]) != 1:
             raise ValueError('select one schedule: at, daily, cron or every_seconds')
+        if source.get('when') is not None:
+            from . import event_resources
+            r_roots = event_resources.read_roots(binding)
+            f_roots = event_resources.forbidden_roots(binding)
+            if r_roots is not None:
+                source['read_roots'] = r_roots
+            if f_roots:
+                source['forbidden_roots'] = f_roots
         sources.timer(source, None, time.time())
         allowed_provs = spawning.effective_allowed_providers(identity)
         if spawn_mode and requested_backend:
@@ -2629,7 +2637,7 @@ async def _tool(service, actor, name, body):
         if service.get('wake'):service['wake'].set()
         _notify_sources(service)
         return {'enabled':saved.get('enabled',True),'spawn':spawn_mode,**({'backend':body.get('backend')} if spawn_mode and body.get('backend') else {}),
-                **{key:saved[key] for key in ('id','stream','at','daily','every_seconds','cron','timezone','missed') if key in saved}}
+                **{key:saved[key] for key in ('id','stream','at','daily','every_seconds','cron','timezone','missed','when') if key in saved}}
     if name == 'attachment_route':
         from . import attachment_routing
         with dbs.transaction(service['root']) as db:
