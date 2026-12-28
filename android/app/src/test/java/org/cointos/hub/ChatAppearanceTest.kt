@@ -2,11 +2,21 @@ package org.cointos.hub
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import java.io.File
 import kotlin.math.pow
 import org.junit.Assert.*
 import org.junit.Test
 
 class ChatAppearanceTest {
+    @Test fun sendingDoesNotSwitchTheComposerOutOfEditMode() {
+        // A JVM test can guard the field configuration; actual IME visibility needs a device.
+        val composer = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
+            .substringAfter("private fun Composer(")
+        val field = composer.substringAfter("TextField(draft,").substringBefore("Box(Modifier")
+        assertTrue(field.contains("hub.drafts[id]"))
+        assertFalse(Regex("""\b(readOnly|enabled)\s*=""").containsMatchIn(field))
+    }
+
     @Test fun dictationPreservesCurrentDraftAndOnlyAddsNeededSpace() {
         assertEquals("Good morning", appendSpeech("", "  Good morning "))
         assertEquals("Plan 📝 for Monday", appendSpeech("Plan 📝", "for Monday"))

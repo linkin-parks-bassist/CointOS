@@ -241,7 +241,9 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                     IconButton({ hub.picks.remove(id) }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
                 }
             }
-            TextField(draft, { hub.drafts[id] = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, readOnly = sending, maxLines = 4,
+            // Toggling readOnly ends the IME session. Freeze the submitted draft instead.
+            TextField(draft, { if (hub.sending[id] != true) hub.drafts[id] = it },
+                Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, maxLines = 4,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = true,
                     capitalization = KeyboardCapitalization.Sentences), singleLine = false,
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
