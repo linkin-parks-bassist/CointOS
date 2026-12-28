@@ -14,6 +14,8 @@ data class Message(val id: String, val from: String, val to: String, val text: S
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
 
+// Newest-first feed for one chat: only traffic between the user and that agent.
+fun List<Message>.chatWith(agent: String?): List<Message> = filter { it.mine || it.directWith(agent) }
 data class Timer(val id: String, val label: String, val due: Long?, val purpose: String, val ownerId: String?)
 data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null, val locality: String? = null)
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)

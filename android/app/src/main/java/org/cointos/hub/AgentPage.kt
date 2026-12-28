@@ -48,8 +48,11 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
         hub.transcript = false
         hub.section = tab
     }
-    // Only the fixed header and tabs can start a swipe. Never observe list or composer touches.
-    val swipe = Modifier.sectionSwipe(section, tabs, LocalLayoutDirection.current == LayoutDirection.Rtl, ::open)
+    // The fixed strip starts a swipe without stealing taps; the page content also accepts
+    // horizontal swipes but leaves vertical drags and taps to lists and the composer.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val swipe = Modifier.sectionSwipe(section, tabs, rtl, open = ::open)
+    val contentSwipe = Modifier.sectionSwipe(section, tabs, rtl, absorbVertical = true, ::open)
     val full = hub.transcript
     var sync by remember { mutableIntStateOf(0) }
     var options by remember { mutableStateOf(false) }
@@ -114,14 +117,15 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                 }
             }
         }
-        PrimaryTabRow(tabs.indexOf(section), modifier = swipe, containerColor = colors.surface, divider = {}) {
+        // In chat the swipe and the header replace the tab strip, so the messages keep the space.
+        if (section != Section.Chat) PrimaryTabRow(tabs.indexOf(section), modifier = swipe, containerColor = colors.surface, divider = {}) {
             tabs.forEach { tab ->
                 Tab(section == tab, { open(tab) }, text = {
                     Text(tab.name, style = type.labelLarge, maxLines = 1)
                 }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
             }
         }
-        Crossfade(section, Modifier.weight(1f), animationSpec = tween(160), label = "Agent section") { page ->
+        Crossfade(section, contentSwipe.weight(1f), animationSpec = tween(160), label = "Agent section") { page ->
             when (page) {
                 Section.Chat -> Conversation(hub, agent, full, sync, times)
                 Section.Calendar -> Calendar(hub, agent)

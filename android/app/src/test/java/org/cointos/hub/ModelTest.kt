@@ -18,4 +18,21 @@ class ModelTest {
         assertEquals(listOf("agent" to 0, "job" to 1, "child" to 2, "orphan" to 0, "cycle" to 0),
             branches(rows).map { it.first.id to it.second })
     }
+
+    @Test fun chatFeedKeepsOnlyUserTrafficWithTheSelectedAgent() {
+        fun row(id: String, from: String, to: String, mine: Boolean) = Message(id, from, to, id, 0L, mine)
+        val rows = listOf(
+            row("own", "dashboard", "cointelamateur", true),                       // user -> agent
+            row("reply", "cointelamateur", "user", false),                         // agent -> user
+            row("mailbox", "cointelamateur", "mailbox:dashboard-chat", false),     // agent -> mailbox
+            row("forward", "cointelamateur", "worker", false),                     // agent -> agent
+            row("order", "cointelamateur", "event_child", false),                  // agent -> ephemera
+            row("inbound", "worker", "cointelamateur", false),                     // agent -> agent
+        )
+        assertEquals(listOf("own", "reply", "mailbox"), rows.chatWith("cointelamateur").map { it.id })
+        emptyList<Message>().chatWith("cointelamateur")
+        // A thread with no user traffic keeps every row so the page is never blank.
+        val onlyAgents = listOf(row("a", "boss", "worker", false), row("b", "worker", "boss", false))
+        assertEquals(listOf("a", "b"), onlyAgents.chatWith("worker").ifEmpty { onlyAgents }.map { it.id })
+    }
 }

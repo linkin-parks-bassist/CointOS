@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
@@ -139,11 +140,22 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
 @Composable
 private fun Timeline(hub: Hub, timestamps: Boolean) {
     val state = rememberLazyListState()
-    val messages = hub.messages.asReversed()
+    // Chat is the user's own thread: agent-to-agent traffic stays out of the feed.
+    // A thread with no user traffic at all (a worker's own page) keeps its full history.
+    val all = hub.messages.asReversed()
+    val messages = remember(all, hub.selected?.id) { all.chatWith(hub.selected?.id).ifEmpty { all } }
     val threshold = with(LocalDensity.current) { 56.dp.roundToPx() }
     var away by rememberSaveable { mutableStateOf(false) }
     var newestSeen by rememberSaveable { mutableStateOf(messages.first().id) }
     val first = messages.first().id
+    // Sending always returns to the bottom, even while browsing history.
+    var lastSent by rememberSaveable { mutableStateOf<String?>(null) }
+    val outbound = messages.firstOrNull { it.mine }?.id
+    LaunchedEffect(outbound) {
+        if (outbound != null && outbound != lastSent) away = false
+        lastSent = outbound
+    }
+
     // Only scrolling can enter history. Key anchoring during layout isn't a scroll.
     LaunchedEffect(state, threshold) {
         snapshotFlow {
@@ -210,7 +222,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge, color = fg) }
+            if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge.copy(fontSize = 15.sp), color = fg) }
             m.files.forEach { FileLink(hub.server, it) }
             Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -249,7 +261,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
             // Keep the IME session active and echo every edit, even during a send.
             TextField(draft, { hub.drafts[id] = it },
                 Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, maxLines = 4,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = false,
                     capitalization = KeyboardCapitalization.Sentences), singleLine = false,
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
                 shape = RoundedCornerShape(24.dp), colors = fieldColors())

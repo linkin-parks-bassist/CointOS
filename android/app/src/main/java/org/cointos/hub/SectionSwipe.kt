@@ -17,8 +17,9 @@ internal fun swipeTarget(tabs: List<Section>, current: Section, width: Int, dx: 
     return tabs.getOrNull(tabs.indexOf(current) + step)
 }
 
-internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: Boolean, open: (Section) -> Unit) =
-    pointerInput(current, tabs, rtl) {
+internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: Boolean, absorbVertical: Boolean = false,
+                                   open: (Section) -> Unit) =
+    pointerInput(current, tabs, rtl, absorbVertical) {
         awaitEachGesture {
             val down = awaitFirstDown(pass = PointerEventPass.Initial)
             val tracker = VelocityTracker()
@@ -33,9 +34,10 @@ internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: B
                 vertical += abs(change.position.y - change.previousPosition.y)
                 val delta = change.position - down.position
                 if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
-                    // A drag on the fixed strip must not become a tap on the starting tab.
                     if (abs(delta.x) < 2 * vertical) {
-                        change.consume()
+                        // On the fixed strip a vertical drag must not tap the starting tab;
+                        // on page content it belongs to the list, so leave it unconsumed.
+                        if (!absorbVertical) change.consume()
                         return@awaitEachGesture
                     }
                     dragging = true
