@@ -368,14 +368,16 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                                 dtok = tokens - last_tokens
                                 dms = ms - last_ms
                                 if dtok > 0 and dms > 0:
-                                    rate = 1000 * dtok / dms
-                                    emit({'stream': {
-                                        'prefill_reading': rate,
+                                    frame = {
                                         'prefill_tokens': dtok,
-                                        'prefill_seconds': dms / 1000.0,
                                         'position': position,
                                         'total': len(ids),
-                                    }})
+                                    }
+                                    # Skip noisy rate updates on tiny trailing slivers of large batches.
+                                    if last_tokens == 0 or dtok >= 128 or tokens < 256:
+                                        frame['prefill_seconds'] = dms / 1000.0
+                                        frame['prefill_reading'] = 1000 * dtok / dms
+                                    emit({'stream': frame})
                                     last_tokens, last_ms = tokens, ms
                 control_operation['phase']='waiting_slot'
                 await engine.slots.acquire()

@@ -515,6 +515,7 @@ def step(config, ident, body, state, *, on_chunk=None):
             if len(held) < value < end]
         if boundaries:
             end = min(boundaries)
+        prefill_ok = False
         try:
             throughput.phase('prefill')
             # Sample inside the scheduling quantum. Keep the full token
@@ -549,13 +550,15 @@ def step(config, ident, body, state, *, on_chunk=None):
             if resident_guard:
                 progress = {**progress, 'cache_tokens':len(held), 'prefill_tokens':processed,
                             'prefill_seconds':elapsed}
+            prefill_ok = True
         except RuntimeError as error:
             from .native_http import CacheLost
             if not isinstance(error,CacheLost):raise
             release(config,ident)
             return {'state':state,'done':False,'chunks':[],'cache_reset':True}
         finally:
-            throughput.phase(None)
+            if not prefill_ok or end >= len(tokens):
+                throughput.phase(None)
         actual = verify(call(config, 'select', lane=lane, owner=owner(config, ident))['tokens'])
         if actual != tokens[:end]:
             raise RuntimeError('native prefill retained an unexpected context')
