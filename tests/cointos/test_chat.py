@@ -310,6 +310,10 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         await self.post(path, dict(body, text='After replacement', id='next'), origin)
         messages = await self.get(path + '?to=' + old)
         self.assertEqual([row['recipient'] for row in messages], [old, revived['id']])
+        self.assertEqual(await self.get(path + "?to=" + revived["id"]), messages)
+        self.assertEqual(await self.get(path + f"?to={revived['id']}&before={messages[1]['seq']}"), messages[:1])
+        async with self.http.get(self.url + "/dashboard/chat/stream?to=" + old) as live:
+            self.assertEqual((await self.frame(live))["messages"], messages)
         agents = await self.get('/dashboard/chat/agents')
         self.assertEqual([a['id'] for a in agents if a['parent'] == 'librarian'], [old])
 
@@ -332,3 +336,67 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.get(path + f"&after={first[2]['seq']}&before={middle[0]['seq']}"), first[3:])
         async with self.http.get(self.url + path + '&before=invalid', headers=self.headers) as response:
             self.assertEqual(response.status, 400)
+
+    async def test_concurrent_sends_and_offline_retry(self):
+        self.app['service']['config']['dashboard_local_controls'] = True
+        path = '/dashboard/chat/messages'
+        origin = {'Origin': self.url}
+        body = dict(to='planner', id='lost-response', text='Did this arrive?')
+        # Disconnect after acceptance, before consuming the JSON receipt.
+        async with ClientSession() as client:
+            async with client.post(self.url + path, json=body, headers=origin) as response:
+                self.assertEqual(response.status, 200)
+        first, = await self.get(path + '?to=planner')
+        sends = [dict(body, id=f'{tab}-{i}', text=f'{tab}/{i}') for i in range(8) for tab in 'ab']
+        receipts = await asyncio.gather(*(self.post(path, item, origin) for item in [body, *sends, body]))
+        self.assertEqual(receipts[0], receipts[-1])
+        self.assertEqual(receipts[0]['id'], first['id'])
+        history = await self.get(path + '?to=planner')
+        self.assertEqual(history[0], first)
+        self.assertCountEqual([m['id'] for m in history], [r['id'] for r in receipts[:-1]])
+        self.assertCountEqual([m['text'] for m in history[1:]], [s['text'] for s in sends])
+        for cursor in (first, history[8]):
+            self.assertEqual(await self.get(path + '?to=planner&after=' + str(cursor['seq'])),
+                             history[history.index(cursor) + 1:])
+
+    async def test_archive_and_expiry_on_open_feed(self):
+        state = self.app['service']
+        state['config']['dashboard_local_controls'] = True
+        job = await self.spawn()
+        address = job['id']
+        path = '/dashboard/chat/messages'
+        body = dict(to=address, id='retained', text='Still readable until expiry')
+        receipt = await self.post(path, body, {'Origin': self.url})
+        await self.post('/tools/complete_job', {'result': 'Finished'}, self.child_headers(job))
+        await self.post('/tick', {})
+        history = await self.get(path + '?to=' + address)
+        self.assertEqual([m['id'] for m in history], [receipt['id']])
+        url = self.url + '/dashboard/chat/stream?to=' + address
+        async with self.http.get(url) as live:
+            snapshot = await self.frame(live)
+            self.assertEqual(snapshot['messages'], history)
+            self.assertTrue(next(a for a in snapshot['agents'] if a['id'] == address)['archived'])
+            await expire_job(state)
+            async with self.http.get(self.url + path + '?to=' + address) as missing:
+                self.assertEqual(missing.status, 400)
+                self.assertNotIn(body['text'], await missing.text())
+            await self.post(path, body, {'Origin': self.url}, status=400)
+            self.assertNotIn(address, [a['id'] for a in await self.get('/dashboard/chat/agents')])
+            self.assertEqual(await asyncio.wait_for(live.content.readline(), 2), b'event: removed\n')
+        async with self.http.get(url) as reconnect:
+            self.assertEqual(await reconnect.content.readline(), b'event: removed\n')
+        # Force expiry between the roster snapshot and the history query.
+        with patch.object(chat, "agents", side_effect=[snapshot["agents"], chat.agents(state["root"])]):
+            async with self.http.get(url) as raced:
+                self.assertEqual(await raced.content.readline(), b"event: removed\n")
+
+
+async def expire_job(state):
+    # Advance the retention clock without publishing another event to wake SSE.
+    import time
+    from cointos import expiry
+
+    async def scheduler(service, route, body):
+        return {'expiry/recent': [], 'expiry/purge': {'done': True}}[route]
+
+    assert await expiry.prune(state, scheduler, now=time.time() + expiry.seconds(state['config']) + 60) == 1
