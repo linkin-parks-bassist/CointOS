@@ -3,6 +3,6 @@ Description=CointOS Scheduler worker jobs
 
 [Slice]
 MemoryAccounting=yes
-MemoryHigh=12G
-MemoryMax=16G
+MemoryHigh=20G
+MemoryMax=22G
 MemorySwapMax=2G

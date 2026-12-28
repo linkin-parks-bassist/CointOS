@@ -55,12 +55,17 @@ class SchedulerUnitResourceTests(unittest.TestCase):
         worker_max = _bytes(service.WORKER_MEMORY_MAX)
         worker_swap = _bytes(service.WORKER_MEMORY_SWAP_MAX)
         self.assertLessEqual(high, maximum)
-        self.assertLessEqual(maximum, 16 * 1024 ** 3)
+        self.assertLessEqual(maximum, 22 * 1024 ** 3)
         self.assertLessEqual(swap_maximum, 2 * 1024 ** 3)
         self.assertGreater(worker_high, 0)
         self.assertLessEqual(worker_high, worker_max)
         self.assertLess(worker_max, maximum)
         self.assertLessEqual(worker_swap, swap_maximum)
+        # Four concurrent legitimate workers (detector sweep plus Android
+        # builds) peaked near 17 GiB on 29 December 2026 and livelocked the
+        # old 12G/16G aggregate slice; at least two full worker allowances
+        # must fit under the aggregate soft cap.
+        self.assertGreaterEqual(high, 2 * worker_high)
 
     def test_worker_limits_clear_measured_android_build_working_set(self):
         # A Gradle/Kotlin build plus headless emulator peaks around 6.7-7.6 GiB;
