@@ -73,7 +73,7 @@ class InboxTest {
         assertTrue(page.chats.isEmpty())
     }
 
-    @Test fun lateJobCannotRewindServiceCursorOrReplayAlerts() {
+    @Test fun lateJobCannotRewindCursorOrReplayAlerts() {
         val first = parseInbox(raw, 10) { 11 }
         val late = parseInbox(raw, 37) { 11 }
         assertEquals(25L, first.cursor)
@@ -81,7 +81,7 @@ class InboxTest {
         assertEquals(37L, late.cursor)
     }
 
-    @Test fun overlappingJobAndServiceRecheckReadStateAtDelivery() {
+    @Test fun overlappingPollsRecheckReadStateAtDelivery() {
         for (newestFirst in listOf(true, false)) {
             var cursor = 0L
             val notices = mutableListOf<Long>()
@@ -113,17 +113,4 @@ class InboxTest {
         assertEquals(25L, cursor)
     }
 
-    @Test fun wakeCadenceDrainsBacklogAndRecoversFromOutage() {
-        val schedule = InboxCadence()
-        assertEquals(0L, schedule.next(500))
-        assertEquals(1000L, schedule.next(1))
-        val backoff = listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L)
-        assertEquals(backoff, List(7) { schedule.next(0) })
-        repeat(10) { assertEquals(1000L, schedule.next(0, foreground = true)) }
-        assertEquals(backoff, List(7) { schedule.next(0) })
-        assertEquals(1000L, schedule.next(1))
-        assertEquals(listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L), List(7) { schedule.next(null) })
-        assertEquals(1000L, schedule.next(0))
-        assertEquals(1000L, schedule.next(null))
-    }
 }

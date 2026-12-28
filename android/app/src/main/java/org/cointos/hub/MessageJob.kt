@@ -33,7 +33,6 @@ internal fun Context.syncAlerts() {
     val scheduler = getSystemService(JobScheduler::class.java)!!
     manager.createNotificationChannel(NotificationChannel(CHANNEL, "Direct messages", NotificationManager.IMPORTANCE_DEFAULT))
     if (preferences.getLong(ENABLED_AT, 0) == 0L || !canNotify()) {
-        stopService(Intent(this, MessageService::class.java))
         scheduler.cancel(JOB)
         clearAlerts()
         return
@@ -43,10 +42,13 @@ internal fun Context.syncAlerts() {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
             .setPeriodic(15 * 60_000L).build())
     }
-    try {
-        startForegroundService(Intent(this, MessageService::class.java))
-    } catch (e: IllegalStateException) {
-        Log.w("HubInbox", "Android deferred live alerts; scheduled checks remain enabled")
+}
+
+class RestoreAlerts : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            context.syncAlerts()
+        }
     }
 }
 
@@ -134,7 +136,7 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
     }
 }
 
-// Both callers resume on Main. Re-read the committed cursor and seen marks
+// On Main, re-read the committed cursor and seen marks
 // AFTER I/O, then post and advance without suspension so a late reply is harmless.
 internal fun deliverInbox(batch: JSONObject, committed: Long, seen: (String) -> Long,
                           post: (Inbox) -> Unit, advance: (Long) -> Unit) {
@@ -147,17 +149,16 @@ internal fun Context.alertsEnabled() = preferences.getLong(ENABLED_AT, 0) != 0L 
 
 private fun SharedPreferences.endpoint() = Server.restore(getString("server", null), getBoolean("byIp", false))
 
-internal suspend fun Context.checkInbox(): Int {
+internal suspend fun Context.checkInbox(fetch: suspend Server.(Long, Long) -> JSONObject = Server::inboxBatch) {
     val prefs = preferences
     val enabled = prefs.getLong(ENABLED_AT, 0)
-    if (enabled == 0L || !canNotify()) return 0
+    if (enabled == 0L || !canNotify()) return
     val server = prefs.endpoint()
     val key = "${server.origin}/inbox/$enabled"
-    val batch = server.inboxBatch(prefs.getLong(key, 0), enabled)
-    if (!canNotify() || prefs.getLong(ENABLED_AT, 0) != enabled || prefs.endpoint().origin != server.origin) return 0
+    val batch = server.fetch(prefs.getLong(key, 0), enabled)
+    if (!canNotify() || prefs.getLong(ENABLED_AT, 0) != enabled || prefs.endpoint().origin != server.origin) return
     deliverInbox(batch, prefs.getLong(key, 0), { prefs.getLong("${server.origin}/seen/$it", 0) },
         { postAlerts(server.origin, it) }, { prefs.edit { putLong(key, it) } })
-    return batch.getJSONArray("messages").length()
 }
 
 class MessageJob : JobService() {
