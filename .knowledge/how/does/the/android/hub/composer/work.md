@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-28T16:26:03+00:00"
+revised_at: "2026-12-28T16:32:57+00:00"
 ---
 
 On Android, press Enter or tap Send to submit a message. The editor grows to four lines while its scoped input interceptor clears TYPE_TEXT_FLAG_MULTI_LINE so the keyboard sees a single-line field with the Send action. The composer requests normal text with sentence capitalization and autocorrection enabled. Whether suggestions appear or corrections take effect depends on the keyboard and its settings. Incoming messages and send echoes keep the timeline pinned within 56 dp of the bottom. Scrolling into history preserves the visible message and reveals a jump button with the unseen count.
@@ -11,4 +11,4 @@ Send hands the text, attachment and reply target to Hub.send immediately so typi
 
 With Android microphone permission granted, pressing the mic starts recording immediately. Release to send the transcript with the current draft through Hub.send. Slide down to discard or up to lock, then use the check mark to send a locked recording. A permission grant never starts recording after the finger lifts.
 
-The phone buffers up to 60 seconds in memory and waits for release or explicit finish before uploading 16 kHz mono signed little-endian PCM16 over paired POST dictate. The selected server wraps it in a temporary WAV and calls cointos.telegram_voice.transcribe_audio via the local dictation socket. The controller deletes the WAV after transcription. Empty transcripts and recording errors leave the draft unsent.
+The recorder writes 16 kHz mono signed little-endian PCM16 to a private temporary file until release or explicit finish. Paired POST dictate streams that file into a temporary WAV on the selected server with a 30-minute upload ceiling. The local dictation socket has 120 seconds to transcribe, while the phone allows 150 seconds for the response. Both sides delete their temporary files after the request. Empty transcripts and recording errors leave the draft unsent.

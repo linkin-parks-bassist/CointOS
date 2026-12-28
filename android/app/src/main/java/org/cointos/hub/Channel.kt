@@ -89,7 +89,7 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
     val envelope = Envelope(key, challenge, route, payload)
     val transport = when (route) {
         "rates" -> client.newBuilder().readTimeout(27, java.util.concurrent.TimeUnit.SECONDS).build()
-        "dictate" -> client.newBuilder().readTimeout(35, java.util.concurrent.TimeUnit.SECONDS).build()
+        "dictate" -> client.newBuilder().readTimeout(150, java.util.concurrent.TimeUnit.SECONDS).build()
         else -> client
     }
     val call = transport.newCall(base.post(envelope).build())

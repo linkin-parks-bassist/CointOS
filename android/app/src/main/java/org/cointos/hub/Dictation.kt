@@ -1,5 +1,6 @@
 package org.cointos.hub
 
+import java.io.File
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,7 +30,7 @@ internal fun rememberDictation(server: Server, insert: (String) -> Unit): Dictat
         permissionNotice = if (granted) null else "Allow microphone access in Settings to record."
     }
     val voice = remember(context, server) {
-        Dictation(scope, ::recordSpeech, { pcm -> withContext(Dispatchers.IO) { server.transcribe(pcm) } },
+        Dictation(scope, context.cacheDir, ::recordSpeech, { pcm -> withContext(Dispatchers.IO) { server.transcribe(pcm) } },
             permitted = {
                 permissionNotice = null
                 if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) true
@@ -55,8 +56,9 @@ internal fun rememberDictation(server: Server, insert: (String) -> Unit): Dictat
 
 internal class Dictation(
     private val scope: CoroutineScope,
-    private val record: suspend (() -> Boolean) -> ByteArray,
-    private val transcribe: suspend (ByteArray) -> String,
+    private val cache: File,
+    private val record: suspend (File, () -> Boolean) -> Unit,
+    private val transcribe: suspend (File) -> String,
     private val permitted: () -> Boolean,
     private val send: (String) -> Unit
 ) {
@@ -77,10 +79,11 @@ internal class Dictation(
         val stop = CompletableDeferred<Unit>()
         released = stop
         job = scope.launch {
+            var recording: File? = null
             try {
-                val pcm = record { stop.isCompleted }
-                // Reaching the one-minute capture limit must not send while still held.
-                if (!stop.isCompleted) notice = "Recording limit reached (60s)."
+                val pcm = File.createTempFile("voice-", ".pcm", cache)
+                recording = pcm
+                record(pcm) { stop.isCompleted }
                 stop.await()
                 notice = null
                 val words = transcribe(pcm)
@@ -93,6 +96,7 @@ internal class Dictation(
                 ensureActive()
                 notice = if (finishing) "Voice: ${e.connectionHint()}" else "Couldn’t record. Check microphone access."
             } finally {
+                recording?.delete()
                 if (released === stop) phase = HoldPhase.Idle
             }
         }

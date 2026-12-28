@@ -179,10 +179,11 @@ def test_android_owner_session_and_transfer(tmp_path):
                 header = dict(method='POST' if data is not None else 'GET', route=route, mime=mime)
                 first = channel.seal(cipher, b'header' + challenge, 0, json.dumps(header).encode())
                 binding = challenge + first[4:16]
-                payload = challenge + first
+                payload = bytearray(challenge + first)
                 chunks = [data[i:i+65536] for i in range(0, len(data or b''), 65536)] + [b'']
                 for i, chunk in enumerate(chunks, 1):
                     payload += channel.seal(cipher, b'body' + binding, i, chunk)
+                payload = bytes(payload)
                 if tamper:
                     payload = payload[:-1] + bytes([payload[-1] ^ 1])
                 response = await client.post(path, data=payload)
@@ -209,9 +210,10 @@ def test_android_owner_session_and_transfer(tmp_path):
 
             with patch.object(chat, 'preview', return_value=True):
                 import wave
-                pcm = bytes(range(256)) * 7500
+                pcm = bytes(range(256)) * 15000  # Two minutes of mono PCM16 at 16 kHz
 
-                def recognize(path, **kwargs):
+                def recognize(path, *, timeout):
+                    assert timeout == 120
                     with wave.open(str(path)) as audio:
                         assert audio.getparams()[:4] == (1, 2, 16000, len(pcm) // 2)
                         assert audio.readframes(len(pcm)) == pcm
@@ -222,7 +224,8 @@ def test_android_owner_session_and_transfer(tmp_path):
                     await exchange('dictate', b'xx', expected=415)
                     await exchange('dictate', b'', expected=400, mime='audio/pcm')
                     await exchange('dictate', b'x', expected=400, mime='audio/pcm')
-                    await exchange('dictate', pcm + b'xx', expected=413, mime='audio/pcm')
+                    with patch.object(chat, 'MAX_DICTATION_BYTES', 65536):
+                        await exchange('dictate', pcm[:65538], expected=413, mime='audio/pcm')
                     await exchange('dictate', b'xx', tamper=True, mime='audio/pcm')
                     assert (await client.post('/dashboard/chat/dictate', json={})).status == 404
                     asr.assert_not_called()
