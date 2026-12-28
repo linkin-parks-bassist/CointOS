@@ -22,12 +22,14 @@ from . import worker_recovery, privacy, lifecycle_push, metrics, inference_contr
 RETIRE_TIMEOUT_SECONDS = 3.0
 WORKER_SLICE = 'cointos-workers.slice'
 # An Android Gradle/Kotlin build plus headless emulator peaks at 6.7-7.6 GiB
-# anonymous memory. A 6G high limit reclaims and refaults that working set in
-# a loop; 10G/12G keeps it resident. Concurrent legitimate workers (detector
-# JVM batches plus Android builds) peak near 17G, so the aggregate worker slice
-# is bounded at 22G high/24G max instead of livelocking at 12G/16G.
-WORKER_MEMORY_HIGH = '10G'
-WORKER_MEMORY_MAX = '12G'
+# anonymous memory; a multi-JVM Gradle/Kotlin test batch in one worker reached
+# 10.4 GiB RAM plus 1 GiB swap on 29 December 2026 and livelocked the 10G high
+# limit. 14G/16G keeps those working sets resident. Concurrent legitimate
+# workers (detector JVM batches, test batches plus Android builds) need two
+# full worker allowances, so the aggregate worker slice is bounded at 28G
+# high/30G max instead of livelocking at 12G/16G or 22G/24G.
+WORKER_MEMORY_HIGH = '14G'
+WORKER_MEMORY_MAX = '16G'
 WORKER_MEMORY_SWAP_MAX = '1G'
 
 

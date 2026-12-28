@@ -55,7 +55,7 @@ class SchedulerUnitResourceTests(unittest.TestCase):
         worker_max = _bytes(service.WORKER_MEMORY_MAX)
         worker_swap = _bytes(service.WORKER_MEMORY_SWAP_MAX)
         self.assertLessEqual(high, maximum)
-        self.assertLessEqual(maximum, 24 * 1024 ** 3)
+        self.assertLessEqual(maximum, 32 * 1024 ** 3)
         self.assertLessEqual(swap_maximum, 2 * 1024 ** 3)
         self.assertGreater(worker_high, 0)
         self.assertLessEqual(worker_high, worker_max)
@@ -69,9 +69,10 @@ class SchedulerUnitResourceTests(unittest.TestCase):
 
     def test_worker_limits_clear_measured_android_build_working_set(self):
         # A Gradle/Kotlin build plus headless emulator peaks around 6.7-7.6 GiB;
-        # a 6 GiB soft limit livelocked reclaim/refault on 28 December 2026.
-        self.assertGreaterEqual(_bytes(service.WORKER_MEMORY_HIGH), 10 * 1024 ** 3)
-        self.assertGreaterEqual(_bytes(service.WORKER_MEMORY_MAX), 12 * 1024 ** 3)
+        # a multi-JVM test batch reached 10.4 GiB RAM plus 1 GiB swap on
+        # 29 December 2026, livelocking the old 10G high limit.
+        self.assertGreaterEqual(_bytes(service.WORKER_MEMORY_HIGH), 14 * 1024 ** 3)
+        self.assertGreaterEqual(_bytes(service.WORKER_MEMORY_MAX), 16 * 1024 ** 3)
 
     def test_worker_launch_uses_bounded_scope_and_falls_back_without_systemd(self):
         root = Path('/tmp/generated-root')
