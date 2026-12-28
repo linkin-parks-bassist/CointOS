@@ -16,7 +16,8 @@ Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/sbin:/usr/local/bin:/
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=MALLOC_ARENA_MAX=2
 # Protect the pinned inference engine: agent jobs are expendable before it on
-# host OOM, and their cgroup is bounded so one runaway script cannot exhaust RAM.
+# host OOM. Workers run in bounded per-worker scopes under cointos-workers.slice;
+# this service cgroup bounds the controller and any unscoped legacy workers.
 OOMScoreAdjust=600
 MemoryHigh=12G
 MemoryMax=16G

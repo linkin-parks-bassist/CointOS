@@ -21,6 +21,7 @@ SYMLINK_COMMANDS = ('health-reply', 'cointos', 'cointos-console', 'cointos-trial
 UNIT_FILES = (
     'cointos-inference.service',
     'cointos-scheduler@.service',
+    'cointos-workers.slice',
     'cointos@.service',
     'cointos-scheduler-trial.service',
     'cointos-trial.service',

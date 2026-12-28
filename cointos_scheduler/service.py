@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -19,6 +20,10 @@ from . import backend_profiles, admission, context, history, local_agents, model
 from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity, retention
 
 RETIRE_TIMEOUT_SECONDS = 3.0
+WORKER_SLICE = 'cointos-workers.slice'
+WORKER_MEMORY_HIGH = '6G'
+WORKER_MEMORY_MAX = '8G'
+WORKER_MEMORY_SWAP_MAX = '1G'
 
 
 def token(root):
@@ -132,6 +137,25 @@ def _replay_chunks(db, ident, record):
     return chunks
 
 
+def worker_launch_command(service, ident):
+    """Launch each worker in its own bounded systemd user scope when available."""
+    command = [sys.executable, '-m', 'cointos_scheduler.worker', '--root', str(service['root']), '--id', ident]
+    bus = os.environ.get('DBUS_SESSION_BUS_ADDRESS') or Path(f'/run/user/{os.getuid()}/bus').exists()
+    if not (shutil.which('systemd-run') and bus):
+        return command
+    key = hashlib.sha256(f"{Path(service['root']).resolve()}:{ident}".encode()).hexdigest()[:12]
+    safe = ''.join(ch if ch.isalnum() or ch in '_.-' else '_' for ch in ident)
+    unit = f'cointos-worker-{key}-{safe}'
+    return [
+        'systemd-run', '--user', '--scope', '--quiet', '--collect',
+        f'--unit={unit}', f'--slice={WORKER_SLICE}',
+        '-p', f'MemoryHigh={WORKER_MEMORY_HIGH}',
+        '-p', f'MemoryMax={WORKER_MEMORY_MAX}',
+        '-p', f'MemorySwapMax={WORKER_MEMORY_SWAP_MAX}',
+        '--', *command,
+    ]
+
+
 def ensure_worker(service, instance):
     if instance.get('driver')=='external':
         watch_client(service, instance)
@@ -177,7 +201,7 @@ def ensure_worker(service, instance):
             env.pop(backend['api_key_env'], None)
     log_path=directory/'worker.log' if privacy.diagnostics(instance) else Path(os.devnull)
     with log_path.open('ab') as log:
-        service['children'][instance['id']] = subprocess.Popen([sys.executable, '-m', 'cointos_scheduler.worker', '--root', str(service['root']), '--id', instance['id']],
+        service['children'][instance['id']] = subprocess.Popen(worker_launch_command(service, instance['id']),
                          env=env, stdout=log, stderr=log, start_new_session=True)
         if recovery:
             with store.transaction(service['root']) as db:
