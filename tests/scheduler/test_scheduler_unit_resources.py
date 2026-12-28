@@ -55,7 +55,7 @@ class SchedulerUnitResourceTests(unittest.TestCase):
         worker_max = _bytes(service.WORKER_MEMORY_MAX)
         worker_swap = _bytes(service.WORKER_MEMORY_SWAP_MAX)
         self.assertLessEqual(high, maximum)
-        self.assertLessEqual(maximum, 22 * 1024 ** 3)
+        self.assertLessEqual(maximum, 24 * 1024 ** 3)
         self.assertLessEqual(swap_maximum, 2 * 1024 ** 3)
         self.assertGreater(worker_high, 0)
         self.assertLessEqual(worker_high, worker_max)

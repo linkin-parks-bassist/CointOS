@@ -25,7 +25,7 @@ WORKER_SLICE = 'cointos-workers.slice'
 # anonymous memory. A 6G high limit reclaims and refaults that working set in
 # a loop; 10G/12G keeps it resident. Concurrent legitimate workers (detector
 # JVM batches plus Android builds) peak near 17G, so the aggregate worker slice
-# is bounded at 20G high/22G max instead of livelocking at 12G/16G.
+# is bounded at 22G high/24G max instead of livelocking at 12G/16G.
 WORKER_MEMORY_HIGH = '10G'
 WORKER_MEMORY_MAX = '12G'
 WORKER_MEMORY_SWAP_MAX = '1G'
