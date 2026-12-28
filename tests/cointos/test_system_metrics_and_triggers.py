@@ -208,6 +208,37 @@ class SystemMetricsAndTriggersTests(unittest.TestCase):
             self.assertLessEqual(len(dbs.events(db, 's.b')), 10)
             self.assertLessEqual(len(dbs.events(db, 's.c')), 10)
 
+    def test_shorthand_expressions_and_shared_ttl_cache_coalescing(self):
+        from unittest import mock
+
+        # Ergonomic shorthand strings parse to canonical AST and evaluate cleanly
+        ok, obs = system_metrics.evaluate_when(
+            'gpu.busy_percent <= 5 and not memory.used_percent >= 90 or payload.force == 1',
+            overrides={'gpu.busy_percent': 3.0, 'memory.used_percent': 45.0},
+            event={'payload': {'force': 0}},
+        )
+        self.assertTrue(ok)
+        self.assertEqual(obs['gpu.busy_percent'], 3.0)
+
+        # Shared TTL cache ensures 20 concurrent metric evaluations hit _read_host_metrics only ONCE
+        system_metrics.clear_cache()
+        fake_host = {'gpu.busy_percent': 4.0, 'memory.used_percent': 30.0}
+        with mock.patch.object(system_metrics, '_read_host_metrics', return_value=fake_host) as mocked_read:
+            for _ in range(20):
+                matched, _ = system_metrics.evaluate_when('gpu.busy_percent <= 5')
+                self.assertTrue(matched)
+            self.assertEqual(mocked_read.call_count, 1)
+        system_metrics.clear_cache()
+
+        # Metric poll_seconds floor prevents accidental sub-second busy-poll storms
+        from cointos import event_resources
+        cfg = event_resources._configuration(
+            {'config': {'poll_seconds': 1.0}},
+            {'directory': str(self.base)},
+            {'id': 'fast-metric', 'kind': 'metric', 'stream': 's.a', 'when': 'gpu.busy_percent <= 5', 'poll_seconds': 0.05},
+        )
+        self.assertEqual(cfg['poll_seconds'], 2.0)
+
 
 if __name__ == '__main__':
     unittest.main()

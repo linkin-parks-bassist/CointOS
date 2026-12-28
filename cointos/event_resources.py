@@ -43,6 +43,8 @@ def _configuration(service,binding,body):
     default_interval = 10.0 if kind == 'metric' else service['config'].get('poll_seconds', 1)
     interval=body.get('poll_seconds', default_interval)
     if type(interval) not in (int,float) or not math.isfinite(interval) or interval<=0:raise ValueError('poll_seconds must be finite and positive')
+    if kind == 'metric' and interval < 2.0:
+        interval = 2.0
     value={'kind':kind,'stream':_named(body.get('stream')),'enabled':body.get('enabled',True),'poll_seconds':interval}
     value.update({key:body[key] for key in KINDS[kind] if key in body})
     if kind=='filesystem':

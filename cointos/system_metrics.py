@@ -10,9 +10,27 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+import re
+import threading
 import time
 
 from . import telemetry
+
+_CACHE_LOCK = threading.Lock()
+_GROUP_CACHE: dict[str, tuple[float, dict[str, float | None]]] = {}
+_GROUP_TTL_SECONDS: dict[str, float] = {
+    'host': 2.0,
+    'cpu': 2.0,
+    'disk': 5.0,
+    'network': 2.0,
+    'scheduler': 3.0,
+}
+
+
+def clear_cache() -> None:
+    """Clear the shared TTL metric sample cache (primarily for tests)."""
+    with _CACHE_LOCK:
+        _GROUP_CACHE.clear()
 
 OPS = {
     '==': lambda a, b: a == b,
@@ -213,20 +231,35 @@ class _SampleCache:
         group = meta['group']
         bucket_key = 'host' if group in ('gpu', 'memory') else group
         if bucket_key not in self._groups:
-            if bucket_key == 'host':
-                self._groups[bucket_key] = _read_host_metrics()
-            elif bucket_key == 'cpu':
-                self._groups[bucket_key] = _read_cpu()
-            elif bucket_key == 'disk':
-                self._groups[bucket_key] = _read_disk()
-            elif bucket_key == 'network':
-                self._groups[bucket_key] = _read_network()
-            elif bucket_key == 'time':
-                self._groups[bucket_key] = _read_time(self.now)
-            elif bucket_key == 'scheduler':
-                self._groups[bucket_key] = _read_scheduler_metrics(self.service)
+            ttl = _GROUP_TTL_SECONDS.get(bucket_key, 0.0)
+            cached = None
+            if ttl > 0.0:
+                mono = time.monotonic()
+                with _CACHE_LOCK:
+                    entry = _GROUP_CACHE.get(bucket_key)
+                    if entry is not None and (mono - entry[0]) < ttl:
+                        cached = entry[1]
+            if cached is not None:
+                self._groups[bucket_key] = cached
             else:
-                self._groups[bucket_key] = {}
+                if bucket_key == 'host':
+                    sampled = _read_host_metrics()
+                elif bucket_key == 'cpu':
+                    sampled = _read_cpu()
+                elif bucket_key == 'disk':
+                    sampled = _read_disk()
+                elif bucket_key == 'network':
+                    sampled = _read_network()
+                elif bucket_key == 'time':
+                    sampled = _read_time(self.now)
+                elif bucket_key == 'scheduler':
+                    sampled = _read_scheduler_metrics(self.service)
+                else:
+                    sampled = {}
+                self._groups[bucket_key] = sampled
+                if ttl > 0.0:
+                    with _CACHE_LOCK:
+                        _GROUP_CACHE[bucket_key] = (time.monotonic(), sampled)
         val = self._groups[bucket_key].get(name)
         if val is None or isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
             return None
@@ -262,12 +295,44 @@ def _validate_file_path(raw_path, *, read_roots=None, forbidden_roots=None) -> s
     return str(resolved)
 
 
+_LEAF_RE = re.compile(r'^\s*(\S+)\s*(==|!=|<=|>=|<|>)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*$')
+
+
+def _parse_when_expr(expr: str) -> dict:
+    """Parse ergonomic shorthand like ``'gpu.busy_percent <= 5 and time.is_night == 1'`` into canonical AST."""
+    text = expr.strip()
+    if not text:
+        raise ValueError('when expression cannot be empty')
+    or_parts = re.split(r'\s+or\s+', text, flags=re.IGNORECASE)
+    if len(or_parts) > 1:
+        return {'any': [_parse_when_expr(part) for part in or_parts]}
+    and_parts = re.split(r'\s+and\s+', text, flags=re.IGNORECASE)
+    if len(and_parts) > 1:
+        return {'all': [_parse_when_expr(part) for part in and_parts]}
+    if re.match(r'^not\s+', text, flags=re.IGNORECASE):
+        return {'not': _parse_when_expr(text[4:])}
+    m = _LEAF_RE.match(text)
+    if not m:
+        raise ValueError(f'invalid when expression: {expr!r}; expected "<metric|path|field> <op> <number>"')
+    lhs, op, raw_num = m.group(1), m.group(2), m.group(3)
+    num = float(raw_num)
+    if lhs in CATALOG:
+        return {'metric': lhs, 'op': op, 'value': num}
+    if lhs.startswith('/') or lhs.startswith('~/'):
+        return {'path': lhs, 'op': op, 'value': num}
+    if lhs.startswith('payload.') or lhs in ('seq', 'at'):
+        return {'field': lhs, 'op': op, 'value': num}
+    raise ValueError(f'unknown metric/path/field in when expression: {lhs!r}; call list_metrics for available names')
+
+
 def validate_when(when, *, read_roots=None, forbidden_roots=None, _depth: int = 0) -> dict:
-    """Validate a single or composable (`all`/`any`/`not`) declarative condition."""
+    """Validate a single or composable (`all`/`any`/`not`) declarative condition, accepting string shorthand."""
     if _depth > MAX_DEPTH:
         raise ValueError(f'when condition nesting exceeds maximum depth ({MAX_DEPTH})')
+    if isinstance(when, str):
+        when = _parse_when_expr(when)
     if not isinstance(when, dict) or not when:
-        raise ValueError('when must be a non-empty object')
+        raise ValueError('when must be a non-empty object or expression string')
     keys = set(when)
     if keys == {'all'} or keys == {'any'}:
         comb = next(iter(keys))
