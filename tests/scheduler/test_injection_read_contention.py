@@ -9,6 +9,44 @@ from cointos_scheduler import injection, store, worker
 
 
 class InjectionReadContention(unittest.TestCase):
+    def test_reused_boundary_reader_observes_new_commit_and_releases_wal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(Path(tmp))
+            with contextlib.closing(store.reader(root)) as db:
+                svc = {'root': root, 'input_notices': {'actor'}, 'injection_reader': db}
+                actor = {'id': 'actor'}
+                with patch.object(store, 'reader', side_effect=AssertionError('reopen')):
+                    self.assertEqual(injection.pending(svc, actor, 1), [])
+                    with store.transaction(root) as writer:
+                        store.put(writer, 'requests', 'new', dict(
+                            id='new', instance='actor', state='queued', mode='inject', admitted_at=2))
+                    svc['input_notices'].add('actor')
+                    self.assertEqual(injection.pending(svc, actor, 1), ['new'])
+                    with contextlib.closing(store.connect(root)) as writer:
+                        self.assertEqual(writer.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0], 0)
+
+    def test_boundary_skips_other_owners_and_active_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = store.initialize(Path(tmp))
+            with store.transaction(root) as db:
+                for key, owner in [('self', 'actor'), ('other', 'sibling'), ('old', 'actor'),
+                                   ('z', 'actor'), ('a', 'actor')]:
+                    store.put(db, 'requests', key, dict(
+                        id=key, instance=owner, state='running', wakes_wait=True,
+                        admitted_at=1 if key == 'old' else 10, text='x' * 100000))
+            svc = {'root': root, 'input_notices': {'actor'}}
+            actor = {'id': 'actor', 'active_request': 'self'}
+            queries = []
+            reader = store.reader(root)
+            reader.set_trace_callback(queries.append)
+            with patch.object(store, 'reader', return_value=reader):
+                self.assertEqual(injection.pending(svc, actor, 5), ['z', 'a'])
+            with contextlib.closing(store.reader(root)) as db:
+                plan = [row[3] for row in db.execute('EXPLAIN QUERY PLAN ' + queries[0])]
+            self.assertTrue(any('requests_admission_status' in line for line in plan), plan)
+            self.assertEqual(injection.pending(svc, actor, 10), [])
+            self.assertIn('actor', svc['input_notices'])
+
     def test_native_deduplicated_replay_does_not_interrupt_recovery_as_new_input(self):
         for prior_admission, expected in ((100,[]),(None,['message'])):
             with self.subTest(prior_admission=prior_admission),tempfile.TemporaryDirectory() as tmp:

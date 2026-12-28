@@ -3039,6 +3039,7 @@ def application(root, config, url):
             owner.close()
             raise RuntimeError('another controller owns this state root') from None
         service['owner_lock'] = owner
+        service['injection_reader'] = store.reader(root)
         with store.transaction(root) as db:
             store.configure_stream_log(db, config.get('stream_log', True))
         store.atomic_json(root / 'controller.json', {'url': url, 'config': config})
@@ -3084,6 +3085,7 @@ def application(root, config, url):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         # Agent workers survive controller replacement; stop/delete is explicit.
+        service['injection_reader'].close()
         service['owner_lock'].close()
     async def shutdown(app):
         service['closing'] = True
