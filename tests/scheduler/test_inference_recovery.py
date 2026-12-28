@@ -580,12 +580,16 @@ class InferenceRecoveryTest(InferenceHTTPFixture):
             'id': 'inf_1', 'owner': 'agent1', 'paused': False,
             'native': {'prompt': [1, 2, 3], 'generated': [10, 11], 'decode_seconds': 0.5},
         }
+        # Generated tokens survive between slices, so they cannot establish live decode.
+        queued = inference_control.snapshot(svc)['instances']['agent1']
+        self.assertEqual((queued['queued'], queued['decoding']), (1, 0))
+        svc['throughput'].set_phase('agent1', 'decode')
         svc.setdefault('request_metrics', {})['inf_req'] = {
             'instance': 'agent1',
             'live': {'phase': 'decode', 'prompt_tokens': 100, 'generated_tokens': 20, 'prefill_tokens': 100, 'cache_tokens': 0},
         }
 
-        # Before pause: telemetry reports 1 running/decoding request.
+        # Both the pool job and the separate request observation are live.
         before = inference_control.snapshot(svc)
         self.assertEqual(before['generation']['running'], 2)
         self.assertEqual(before['instances']['agent1']['decoding'], 2)
