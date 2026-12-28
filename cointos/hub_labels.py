@@ -18,8 +18,20 @@ def labels(root, group):
 
 
 def public_line(value):
-    return (isinstance(value, str) and value.isprintable() and value.strip()
-            and len(value) <= 160 and not value.lstrip().startswith(('{', '[')))
+    if not (isinstance(value, str) and value.isprintable() and value.strip()
+            and len(value) <= 160 and not value.lstrip().startswith(('{', '['))):
+        return False
+    if re.search(r'\b(?:event_|evt_|ses_)[A-Za-z0-9_-]{8,}|\bschedule\.[\w.-]+', value):
+        return False
+    # Even public captions must not repeat the timer expression.
+    fields = value.split()
+    for i in range(len(fields) - 4):
+        try:
+            cron.parse(' '.join(fields[i:i+5]))
+        except ValueError:
+            continue
+        return False
+    return True
 
 
 def human_name(value):

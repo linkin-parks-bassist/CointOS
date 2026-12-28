@@ -21,6 +21,10 @@ class DashboardTests(unittest.TestCase):
                          ['Daily at 2:30am Sydney time', 'Every 15 minutes', 'One-time'])
 
     def test_human_schedule_projection(self):
+        for opaque in ('47 11 * * 1-5', 'Check mail 47 11 * * 1-5', 'schedule.coin.check', 'event_12345678'):
+            projected, = dashboard._schedule_views([
+                dict(id='schedule.coin.check', cron='47 11 * * 1-5', public_purpose=opaque)], {})
+            self.assertEqual(projected['purpose'], 'Check')
         for expression, expected in [
                 ('47 11 * * 1-5', 'Weekdays at 11:47am'), ('0 18 * * wed', 'Wednesdays at 6:00pm'),
                 ('0 9,15 * * *', 'Daily at 9:00am and 3:00pm'), ('0 9 */2 * *', 'On odd dates at 9:00am'),
