@@ -56,12 +56,13 @@ scope['request'] = calls.append
 def press():
     scope['mods_down'].add(e.KEY_LEFTCTRL)
     hp.observe(dev, SimpleNamespace(code=code, value=1, timestamp=lambda: 10))
-    scope['send'](code, True)
+    scope['mods_down'].add(e.KEY_LEFTALT)
+    (scope['agent_key'] if code in scope['AGENTS'] else scope['send'])(code, True)
     scope['mods_down'].clear()
 def release(duration, together=True):
     hp.ctrl_up = (dev.path, 10 + duration if together else 9 + duration)
     if not hp.observe(dev, SimpleNamespace(code=code, value=0, timestamp=lambda: 10 + duration)):
-        scope['send'](code, False)
+        (scope['agent_key'] if code in scope['AGENTS'] else scope['send'])(code, False)
 def followup(data):
     hp.since -= 1
     os.write(writer, data)
@@ -69,23 +70,23 @@ def followup(data):
     os.close(writer)
 
 with patch('glob.glob', return_value=['/fake/hidraw0']):
-    for expected in (False, True):
+    for code in [e.KEY_MACRO1, *scope['AGENTS']]:
         reader, writer = os.pipe()
         with patch('os.open', return_value=reader):
             press()
             release(60.75)
-        assert calls[-1]['down'] == expected
-        followup(bytes(8))
-        assert not calls[-1]['down'] and hp.confirmed
+        assert calls[-1] == dict(calls[-2], down=False, deferred=True)
+        assert code in scope['held']
+        followup(bytes(8) if code == e.KEY_MACRO1 else bytes([1]) + bytes(7))
+        assert calls[-1] == dict(calls[-3], down=False)
+        assert code not in scope['held']
     for duration, together in [(10, True), (60, False), (80, True)]:
         press()
         release(duration, together)
         assert not calls[-1]['down'] and hp.fd is None
-    reader, writer = os.pipe()
-    with patch('os.open', return_value=reader):
+    with patch('os.open', side_effect=OSError('fixture')):
         press()
         release(60)
-    followup(bytes([1]) + bytes(7))
-    assert not calls[-1]['down'] and not hp.confirmed
-    assert [row['down'] for row in calls] == [True, False] * 6
-print('HP release detection requires a witnessed duplicate and simultaneous Ctrl release')
+    assert calls[-1]['deferred'] and code not in scope['held']
+    assert len(calls) == 4 * 3 + 3 * 2 + 2
+print('HP first all-up deferred for all four holds; normal releases unchanged')

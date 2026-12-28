@@ -1,0 +1,89 @@
+#!/home/david/.local/share/dictate/venv/bin/python
+"""Replay an HP hold through the helper and real PCM/ASR pipeline in isolation."""
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here.parents[1]))
+module = runpy.run_path(str(Path.home() / '.local/bin/dictated'))
+daemon = module['Daemon'].__new__(module['Daemon'])
+daemon.lock = threading.Lock()
+daemon.engine = module['Engine']()
+rate = module['RATE']
+output = Mock(indicator=None, pending=False, outbox=[])
+
+def speech(sentence):
+    wav = subprocess.check_output(['espeak-ng', '--stdout', sentence])
+    return subprocess.check_output(['ffmpeg', '-loglevel', 'error', '-i', '-',
+                                    '-ar', str(rate), '-f', 's16le', '-'], input=wav)
+
+first = speech('Please open the red folder.')
+last = speech('The quick brown fox jumps over the lazy dog.')
+audio = bytearray(96 * rate * 2)
+for second, clip in [(59, first), (71, first), (81, last)]:
+    start = second * rate * 2
+    audio[start:start + len(clip)] = clip
+
+def exercise(followup):
+    helper = {}
+    exec((here / 'dictate-hotkeyd').read_text().split('\nscan()\n')[0], helper)
+    e, hp = helper['e'], helper['hp']
+    dev = SimpleNamespace(path='/dev/input/event4', info=SimpleNamespace(vendor=0x03f0, product=0x5341),
+                          active_keys=lambda: [])
+    helper['request'] = daemon.handle
+    output.reset_mock()
+    daemon.session = None
+    proc = Mock(returncode=0)
+    with (patch('subprocess.Popen'), patch('threading.Thread.start'),
+          patch('cointos.voice.Voice', return_value=output),
+          patch('cointos.voice_indicator.show'), patch('cointos.voice_indicator.meter'),
+          patch.dict(daemon.handle.__globals__, recorder=lambda source: proc)):
+        helper['mods_down'].update([e.KEY_LEFTCTRL, e.KEY_LEFTALT])
+        hp.observe(dev, SimpleNamespace(code=e.KEY_A, value=1, timestamp=lambda: 0))
+        helper['agent_key'](e.KEY_A, True)
+        helper['mods_down'].clear()
+    session = daemon.session
+    reader, writer = os.pipe()
+    def read(size):
+        pos = session.total * 2
+        if pos == 61 * rate * 2:
+            hp.ctrl_up = (dev.path, 60.98)
+            with patch('glob.glob', return_value=['/fake/hidraw0']), patch('os.open', return_value=reader):
+                if not hp.observe(dev, SimpleNamespace(code=e.KEY_A, value=0, timestamp=lambda: 60.98)):
+                    helper['agent_key'](e.KEY_A, False)
+            assert daemon.recording(), 'HP all-up stopped capture at 61s'
+        if pos == 87 * rate * 2 and followup:
+            assert daemon.recording()
+            os.write(writer, bytes(8))
+            hp.next_report()
+            assert session.stop_evt.is_set()
+            return b''
+        assert pos < len(audio) or not followup
+        if pos >= len(audio):
+            return bytes(min(size, rate * 2)) if pos < 102 * rate * 2 else b''
+        return audio[pos:pos + min(size, 640)]
+
+    proc.stdout.read1.side_effect = read
+    try:
+        session._capture()
+        assert session.stop_evt.is_set()
+        session._worker()
+        texts = [call.args[0] for call in output.type.call_args_list]
+        seconds = session.total / rate
+        print(f'{seconds:.2f}s captured; followup={followup}: {texts}')
+        assert seconds == 87 if followup else 98 < seconds < 102
+        assert len(texts) == 3 and 'lazy dog' in texts[-1].lower()
+        output.finish.assert_called_once()
+    finally:
+        hp.close()
+        os.close(writer)
+        helper['sel'].close()
+
+exercise(True)
+exercise(False)

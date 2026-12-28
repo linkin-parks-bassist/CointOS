@@ -71,11 +71,10 @@ watched = {}
 
 
 class HPRelease:
-    """Check the HP receiver for a second all-up report hidden by evdev."""
+    """Defer the HP receiver's minute-long all-up until the next HID report."""
     def __init__(self):
         self.started = {}
         self.fd = None
-        self.confirmed = False
         self.ctrl_up = None
 
     def observe(self, dev, ev):
@@ -97,18 +96,24 @@ class HPRelease:
             return False
         # Open only after a suspect release, on the same physical HID interface.
         paths = glob.glob(f'/sys/class/input/{os.path.basename(dev.path)}/device/device/hidraw/hidraw*')
-        if len(paths) != 1:
-            return False
         try:
+            if len(paths) != 1:
+                raise OSError("no unique keyboard hidraw node")
             self.fd = os.open('/dev/' + os.path.basename(paths[0]), os.O_RDONLY | os.O_NONBLOCK)
             sel.register(self.fd, selectors.EVENT_READ, self)
-        except OSError:
+        except OSError as ex:
             self.close()
-            return False
+            print(f'HP follow-up unavailable: {ex}; using quiet fallback', flush=True)
         self.code = code
         self.since = time.monotonic()
-        print(f'HP all-up at {duration:.2f}s; second release verified={self.confirmed}', flush=True)
-        return self.confirmed
+        print(f'HP all-up at {duration:.2f}s; deferring release', flush=True)
+        # Some receivers never send a second all-up. Arm a speech-aware
+        # fallback even when hidraw is available. Keep the binding for next_report.
+        request(dict(cmd="voice", target=AGENTS.get(code, "focused"), toggle=False,
+                     down=False, deferred=True))
+        if self.fd is None:
+            held.pop(code)
+        return True
 
     def close(self):
         if self.fd is not None:
@@ -129,10 +134,8 @@ class HPRelease:
             empty = False
         self.close()
         elapsed = time.monotonic() - self.since
-        deferred = self.confirmed
-        self.confirmed = empty and elapsed >= .25
         print(f'HP follow-up after {elapsed:.2f}s; duplicate all-up={empty}', flush=True)
-        if deferred and self.code in held:
+        if self.code in held:
             (agent_key if self.code in AGENTS else send)(self.code, False)
 
 
