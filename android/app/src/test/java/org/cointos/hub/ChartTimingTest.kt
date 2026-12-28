@@ -2,7 +2,6 @@ package org.cointos.hub
 
 import java.awt.BasicStroke
 import java.awt.Color
-import java.awt.GradientPaint
 import java.awt.RenderingHints
 import java.awt.geom.Path2D
 import java.awt.image.BufferedImage
@@ -19,7 +18,7 @@ class ChartTimingTest {
         canvas.stroke = BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
         val path = Path2D.Float()
         val samples = LongArray(300)
-        val channels = listOf(rates.decode to Color.CYAN, rates.prefill to Color.BLUE)
+        val channels = listOf(rates.decode to Color(0xA3C5B6), rates.prefill to Color(0xD4BA8E))
         fun frame(i: Int) {
             val now = i / 60.0
             if (i % 6 == 0) rates.ingest(now, Sample(i.toLong(), (i % 84).toDouble(), (i % 786).toDouble()))
@@ -42,7 +41,7 @@ class ChartTimingTest {
                 path.lineTo(last, 264f)
                 path.lineTo(0f, 264f)
                 path.closePath()
-                canvas.paint = GradientPaint(0f, 0f, ink, 0f, 264f, Color(0, true))
+                canvas.color = Color(ink.red, ink.green, ink.blue, 31) // 12% trace fill
                 canvas.fill(path)
             }
         }

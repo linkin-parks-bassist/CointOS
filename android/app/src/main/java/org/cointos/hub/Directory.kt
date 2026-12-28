@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,8 +42,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             }
         }
     }
-    Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(
-        colors.primaryContainer.copy(alpha = .34f), colors.surface, colors.surfaceContainerLow)))
+    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
         .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (searching) {
@@ -55,11 +53,8 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             Action(Glyph.Close, "Close search", action = ::closeSearch)
             LaunchedEffect(Unit) { request.requestFocus() }
         } else {
-            Column(Modifier.weight(1f)) {
-                Text("CointOS", style = type.labelMedium, color = colors.primary)
-                Text(if (hub.filter == Filter.All) "Agents" else "Drafts",
-                    style = type.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            Text(if (hub.filter == Filter.All) "CointOS" else "Drafts", Modifier.weight(1f),
+                style = type.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Action(Glyph.Search, "Search agents") { searching = true }
             Box {
                 Action(Glyph.More, "More options") { options = true }

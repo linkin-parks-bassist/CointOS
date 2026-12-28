@@ -28,17 +28,20 @@ val colors @Composable get() = MaterialTheme.colorScheme
 val type @Composable get() = MaterialTheme.typography
 
 val Night = darkColorScheme(
-    primary = Color(0xFF69E4C7), onPrimary = Color(0xFF062D2A),
-    primaryContainer = Color(0xFF15423F), onPrimaryContainer = Color(0xFFD3FFF4),
-    secondary = Color(0xFF9BC8FF), onSecondary = Color(0xFF102B45),
-    secondaryContainer = Color(0xFF1B393F), onSecondaryContainer = Color(0xFF96F1DD),
-    tertiary = Color(0xFFF7C65A), onTertiary = Color(0xFF382500),
-    surface = Color(0xFF0B1119), onSurface = Color(0xFFEAF1F8),
-    surfaceContainerLowest = Color(0xFF080D14), surfaceContainerLow = Color(0xFF121C28),
-    surfaceContainer = Color(0xFF192635), surfaceContainerHigh = Color(0xFF203040),
-    surfaceContainerHighest = Color(0xFF29394A), onSurfaceVariant = Color(0xFFACBDCE),
-    outline = Color(0xFF72859A), outlineVariant = Color(0xFF2B3C4C),
-    error = Color(0xFFFFA6AC), errorContainer = Color(0xFF49242F), onErrorContainer = Color(0xFFFFDADB)
+    primary = Color(0xFFA3C5B6), onPrimary = Color(0xFF172B24),
+    primaryContainer = Color(0xFF2B4039), onPrimaryContainer = Color(0xFFDCEBE3),
+    secondary = Color(0xFFA6BAD3), onSecondary = Color(0xFF1B2938),
+    secondaryContainer = Color(0xFF303E4E), onSecondaryContainer = Color(0xFFDCE6F2),
+    tertiary = Color(0xFFD4BA8E), onTertiary = Color(0xFF34291A),
+    background = Color(0xFF15191C), onBackground = Color(0xFFEBEDEB),
+    surface = Color(0xFF15191C), onSurface = Color(0xFFEBEDEB),
+    surfaceContainerLowest = Color(0xFF101315), surfaceContainerLow = Color(0xFF1D2226),
+    surfaceContainer = Color(0xFF242A2E), surfaceContainerHigh = Color(0xFF2C3237),
+    surfaceContainerHighest = Color(0xFF343B40), onSurfaceVariant = Color(0xFFBEC5C7),
+    surfaceVariant = Color(0xFF343B40), surfaceTint = Color.Transparent,
+    outline = Color(0xFF909A9F), outlineVariant = Color(0xFF454E54),
+    error = Color(0xFFE1AAA7), onError = Color(0xFF361F20),
+    errorContainer = Color(0xFF482D30), onErrorContainer = Color(0xFFF4DBD9)
 )
 
 private fun face(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, tracking: Float = 0f) =
@@ -143,7 +146,7 @@ fun Tone.ink(): Color {
 @Composable
 fun Avatar(agent: Agent, diameter: Int = 44) {
     val fg = if (agent.parent != null) colors.onSurfaceVariant else colors.secondary
-    val bg = Brush.linearGradient(listOf(fg.copy(.22f), fg.copy(.06f)))
+    val bg = if (agent.parent == null) colors.secondaryContainer else colors.surfaceContainerHigh
     Box(Modifier.size(diameter.dp).background(bg, if (agent.parent == null) CircleShape else RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center) {
         if (agent.parent != null) Symbol(Glyph.Branch, tint = fg, size = 19)
@@ -155,8 +158,7 @@ fun Avatar(agent: Agent, diameter: Int = 44) {
 fun Placeholder(icon: Glyph, title: String, hint: String = "", action: String? = null, onClick: () -> Unit = {}, diagnose: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(80.dp).background(Brush.radialGradient(listOf(colors.primary.copy(.19f),
-                colors.primary.copy(.03f))), CircleShape).border(1.dp, colors.primary.copy(.17f), CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(80.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
                 Symbol(icon, tint = colors.primary, size = 32)
             }
             Text(title, style = type.titleLarge, textAlign = TextAlign.Center)

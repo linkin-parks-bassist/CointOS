@@ -14,7 +14,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,8 +60,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     }
     BackHandler { back() }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
-            colors.primaryContainer.copy(alpha = .35f), colors.surface))).padding(vertical = 8.dp, horizontal = 4.dp),
+        Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
@@ -126,8 +124,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
-            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(
-                colors.primaryContainer.copy(alpha = .55f), colors.surfaceContainerLow)), RoundedCornerShape(24.dp))
+            Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(24.dp))
                 .padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(when {
                     agent.archived -> "Finished agent"

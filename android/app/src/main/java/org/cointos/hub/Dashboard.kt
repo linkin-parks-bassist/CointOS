@@ -221,8 +221,8 @@ private fun Plot(rates: LiveRates, frame: DoubleState, mint: Color, gold: Color,
                 drawLine(grid, Offset(0f, h - .5.dp.toPx()), Offset(w, h - .5.dp.toPx()), 1.dp.toPx())
                 decode.project(rates.decode, now, w, h)
                 prefill.project(rates.prefill, now, w, h)
-                drawPath(decode.fill, decode.brush)
-                drawPath(prefill.fill, prefill.brush)
+                drawPath(decode.fill, decode.fillColor)
+                drawPath(prefill.fill, prefill.fillColor)
                 drawPath(decode.line, mint, style = stroke)
                 drawPath(prefill.line, gold, style = stroke)
             }
@@ -232,7 +232,7 @@ private fun Plot(rates: LiveRates, frame: DoubleState, mint: Color, gold: Color,
 private class Trace(ink: Color) {
     val line = Path()
     val fill = Path()
-    val brush = Brush.verticalGradient(listOf(ink.copy(.24f), ink.copy(.02f)))
+    val fillColor = ink.copy(alpha = .12f)
 
     fun project(channel: Channel, now: Double, w: Float, h: Float) {
         line.reset()
@@ -313,13 +313,12 @@ private fun Gauge(label: String, detail: String, fraction: Float, ink: Color) {
         }
         val fill = animateFloatAsState(fraction.coerceIn(0f, 1f), tween(550))
         val track = colors.outlineVariant
-        val gradient = Brush.horizontalGradient(listOf(ink.copy(.56f), ink))
         Canvas(Modifier.fillMaxWidth().height(12.dp)) {
             val r = size.height / 2
             val start = Offset(r, r)
             val end = Offset(r + (size.width - 2*r) * fill.value, r)
             drawLine(track, start, Offset(size.width - r, r), r, StrokeCap.Round)
-            drawLine(gradient, start, end, r, StrokeCap.Round)
+            drawLine(ink, start, end, r, StrokeCap.Round)
             drawCircle(ink, r, end)
             drawCircle(track, r * .45f, end)
         }
