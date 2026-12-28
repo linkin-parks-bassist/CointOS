@@ -30,6 +30,12 @@ class ChatAppearanceTest {
         assertTrue(composer.contains("autoCorrectEnabled = false"))
     }
 
+    @Test fun messageBubblesUseTheSmallestAgreedFontSize() {
+        val source = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
+        assertTrue(source.contains("fontSize = 14.sp"))
+        assertFalse(source.contains("fontSize = 15.sp"))
+    }
+
     @Test fun sendingAlwaysReturnsTheTimelineToTheBottom() {
         val timeline = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
             .substringAfter("private fun Timeline(").substringBefore("val unseen")

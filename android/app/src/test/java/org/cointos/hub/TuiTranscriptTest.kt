@@ -8,6 +8,7 @@ class TuiTranscriptTest {
         assertEquals(TuiKind.User, tuiKind("user"))
         assertEquals(TuiKind.Assistant, tuiKind("assistant"))
         assertEquals(TuiKind.System, tuiKind("system"))
+        assertEquals(TuiKind.System, tuiKind("idle"))
         assertEquals(TuiKind.Thinking, tuiKind("Thinking"))
         assertEquals(TuiKind.Error, tuiKind("error"))
         for (detail in listOf("input", "output", "file", "text")) assertEquals(TuiKind.Detail, tuiKind(detail))

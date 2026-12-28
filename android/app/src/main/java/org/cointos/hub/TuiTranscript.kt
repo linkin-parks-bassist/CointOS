@@ -23,7 +23,7 @@ enum class TuiKind { User, Assistant, System, Thinking, Tool, Detail, Error, Tex
 internal fun tuiKind(label: String): TuiKind = when {
     label == "user" -> TuiKind.User
     label == "assistant" -> TuiKind.Assistant
-    label == "system" -> TuiKind.System
+    label in setOf("system", "idle") -> TuiKind.System
     label == "Thinking" -> TuiKind.Thinking
     label == "error" -> TuiKind.Error
     label in setOf("input", "output", "file", "text") -> TuiKind.Detail

@@ -300,7 +300,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge.copy(fontSize = 15.sp), color = fg) }
+            if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge.copy(fontSize = 14.sp), color = fg) }
             m.files.forEach { FileLink(hub.server, it) }
             Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
