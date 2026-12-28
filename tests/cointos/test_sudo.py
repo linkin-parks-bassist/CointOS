@@ -51,3 +51,42 @@ def test_exit_status_and_inherited_io(monkeypatch):
         sudo.main()
     assert result.value.code == 23
     assert calls == [['generated', '/usr/bin/false']]
+
+
+def test_desktop_askpass_is_primary_and_remote_is_opt_in(monkeypatch, tmp_path):
+    from cointos import sudo_host
+
+    fake_askpass = tmp_path / 'sudo-askpass'
+    fake_askpass.write_text('#!/bin/sh\necho pw\n')
+    fake_askpass.chmod(0o700)
+
+    execs = []
+    remote_calls = []
+
+    monkeypatch.setattr(sudo_host, '_desktop_askpass', lambda: fake_askpass)
+    monkeypatch.setattr(sudo_host, 'keyring', lambda action: remote_calls.append(('keyring', action)))
+    monkeypatch.setattr(sudo_host, 'approved', lambda cmd, reason, agent=None: remote_calls.append(('approved', cmd, reason, agent)))
+    monkeypatch.setattr(sudo_host.os, 'execv', lambda exe, argv: execs.append((exe, argv, sudo_host.os.environ.get('SUDO_ASKPASS'))))
+    monkeypatch.delenv('COINTOS_SUDO_REMOTE', raising=False)
+
+    # 1. Default invocation on desktop uses local askpass, never Telegram/remote approval.
+    sudo_host.main(['--reason', 'install pkg', '/usr/bin/true'])
+    assert remote_calls == []
+    assert execs[-1] == ('/usr/bin/sudo', ['sudo', '-A', '--', '/usr/bin/true'], str(fake_askpass))
+
+    # 2. Explicit --remote opts into Telegram/dashboard approval without touching desktop askpass.
+    sudo_host.main(['--remote', '--agent', 'cointelamateur', '--reason', 'restart unit', '/usr/bin/true'])
+    assert remote_calls == [
+        ('keyring', 'check'),
+        ('approved', ['/usr/bin/true'], 'restart unit', 'cointelamateur'),
+    ]
+    assert execs[-1] == ('/usr/bin/sudo', ['sudo', '-kA', '--', '/usr/bin/true'], sudo_host.__file__)
+
+    # 3. Headless fallback (no desktop askpass) uses remote approval when --reason is supplied.
+    remote_calls.clear()
+    monkeypatch.setattr(sudo_host, '_desktop_askpass', lambda: None)
+    sudo_host.main(['--reason', 'away from desk', '/usr/bin/true'])
+    assert remote_calls == [
+        ('keyring', 'check'),
+        ('approved', ['/usr/bin/true'], 'away from desk', None),
+    ]

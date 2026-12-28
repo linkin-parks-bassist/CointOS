@@ -24,7 +24,7 @@ def test_reason():
     legacy = sudo_auth.review(dict(cwd='/', argv=['echo', 'two words']))
     assert "echo 'two words'" in legacy['text'] and 'No reason was given' in legacy['text']
     with pytest.raises(ValueError, match='reason'):
-        sudo_host.main(['id'])
+        sudo_host.main(['--remote', 'id'])
 
 
 def test_phone_and_dashboard(tmp_path):
@@ -130,10 +130,10 @@ def test_host_runs_only_after_approval(monkeypatch):
             patch.object(sudo_host.os, 'execv') as execute:
         approved.side_effect = ValueError('denied')
         with pytest.raises(ValueError, match='denied'):
-            sudo_host.main(['--reason', 'Check uid', *BODY['argv']])
+            sudo_host.main(['--remote', '--reason', 'Check uid', *BODY['argv']])
         execute.assert_not_called()
         approved.side_effect = None
-        sudo_host.main(['--reason', 'Check uid', *BODY['argv']])
-        approved.assert_called_with(BODY['argv'], 'Check uid')
+        sudo_host.main(['--remote', '--reason', 'Check uid', *BODY['argv']])
+        approved.assert_called_with(BODY['argv'], 'Check uid', agent=None)
         keyring.assert_called_with('check')
         execute.assert_called_once_with('/usr/bin/sudo', ['sudo', '-kA', '--', *BODY['argv']])

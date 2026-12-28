@@ -10,9 +10,15 @@ def command(arguments, *, cwd=None):
     if not arguments:
         raise ValueError('usage: cointos-sudo --reason WHY COMMAND [ARG ...]')
     helper = Path(__file__).with_name('sudo_host.py').resolve()
+    env_flags = [
+        f'--setenv={k}={os.environ[k]}'
+        for k in ('COINTOS_SUDO_REMOTE', 'COINTOS_AGENT_ID', 'COINTOS_IDENTITY')
+        if os.environ.get(k)
+    ]
     return [
         '/usr/bin/systemd-run', '--user', '--pipe', '--wait', '--collect', '--quiet',
         '--service-type=exec', f'--working-directory={cwd or os.getcwd()}',
+        *env_flags,
         '--', '/usr/bin/python3', '-I', str(helper), *arguments,
     ]
 
