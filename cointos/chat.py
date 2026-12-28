@@ -326,12 +326,23 @@ async def frames(service, router, address, *, include_roster=True):
         while not service.get('closing'):
             changed.clear()
             roster = await asyncio.to_thread(agents, service['root'])
-            if address and not any(a['id'] == address for a in roster):
-                if previous is None:
+            missing = address and not any(a['id'] == address for a in roster)
+            messages = []
+            if address and not missing:
+                try:
+                    messages = await asyncio.to_thread(history, service['root'], address, cursor)
+                except (KeyError, ValueError):
+                    # Expiry can commit between the roster and history reads.
+                    roster = await asyncio.to_thread(agents, service['root'])
+                    if any(a['id'] == address for a in roster):
+                        raise
+                    missing = True
+            if missing:
+                # A reconnecting browser may still display the expired window.
+                if previous is None and not include_roster:
                     raise web.HTTPNotFound()
                 yield b'event: removed\ndata: {}\n\n'
                 break
-            messages = await asyncio.to_thread(history, service['root'], address, cursor) if address else []
             if previous is None or (include_roster and roster != previous) or messages:
                 update = {'messages': messages, 'reset': previous is None}
                 if include_roster and roster != previous:

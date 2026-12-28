@@ -202,6 +202,10 @@ async def prune(service, runtime, now=None):
         recent = set(await runtime(service,'expiry/recent',{'ids':ids,'cutoff':cutoff}))
         groups = {o:g for o,g in groups.items() if recent.isdisjoint(g)}
     count = await asyncio.to_thread(claim, service['root'], cutoff, groups) if groups else 0
+    if count and service.get('router') is not None:
+        # The roster changed without publishing an event. Wake live views
+        # immediately, even if scheduler cleanup has to retry.
+        service['router'].notify({}, deliveries_created=False)
     await drain(service, runtime)
     return count
 
