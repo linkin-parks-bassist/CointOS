@@ -5328,7 +5328,7 @@ def application(root, config, url):
                         return
                     enabled = source.get('enabled', True)
                     kind = source.get('kind')
-                    if kind == 'files' and enabled:
+                    if kind in ('files', 'filesystem') and enabled:
                         sig = (source.get('path'), source.get('glob'), source.get('file'),
                                tuple(source.get('read_roots') or ()), tuple(source.get('forbidden_roots') or ()))
                         if file_watcher is None or watched_signature != sig:

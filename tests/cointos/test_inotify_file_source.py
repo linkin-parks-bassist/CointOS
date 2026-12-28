@@ -83,3 +83,55 @@ class InotifyAndPruningTests(unittest.TestCase):
             self.assertIn('history', dbs.require(db, 'ephemera', 'job_creating'))
             remaining = [r[0] for r in db.execute("SELECT id FROM events WHERE type='health.probe'")]
             self.assertEqual(remaining, ['p_new'])
+
+    def test_source_loop_uses_inotify_for_filesystem_kind(self):
+        import asyncio
+        from unittest import mock
+        from cointos import service as cointos_service
+
+        async def run():
+            watch_dir = self.base / 'fs_watched'
+            watch_dir.mkdir()
+            root = dbs.initialize(self.base / 'events_fs')
+            tok_file = self.base / 'sched.token'
+            tok_file.write_text('tok')
+            with dbs.transaction(root) as db:
+                dbs.put(db, 'streams', 'fs.stream', {'id': 'fs.stream'})
+                dbs.put(db, 'sources', 'fs-src', {
+                    'id': 'fs-src', 'kind': 'filesystem', 'stream': 'fs.stream',
+                    'path': str(watch_dir), 'glob': '*', 'initial': 'baseline',
+                    'poll_seconds': 60.0, 'enabled': True,
+                })
+            cfg = {'scheduler_url': 'http://127.0.0.1:1', 'scheduler_token_file': str(tok_file), 'poll_seconds': 60.0}
+            app = cointos_service.application(root, cfg, 'http://127.0.0.1:0')
+            svc = app['service']
+            with mock.patch.object(cointos_service, 'sync_runtime_metadata', new=mock.AsyncMock(return_value=None)), \
+                 mock.patch.object(cointos_service, 'tick', new=mock.AsyncMock(return_value=None)):
+                app.freeze()
+                await app.startup()
+                try:
+                    # Wait for baseline scan to complete and arm inotify.
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        with contextlib.closing(dbs.reader(root)) as db:
+                            if dbs.get(db, 'cursors', 'fs-src') is not None:
+                                break
+                        await asyncio.sleep(0.02)
+                    t0 = time.monotonic()
+                    (watch_dir / 'note.eml').write_text('hello')
+                    found = []
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        with contextlib.closing(dbs.reader(root)) as db:
+                            found = [e for e in dbs.events(db, 'fs.stream') if e['type'] == 'file.created']
+                        if found:
+                            break
+                        await asyncio.sleep(0.02)
+                    elapsed = time.monotonic() - t0
+                    self.assertEqual(len(found), 1)
+                    self.assertLess(elapsed, 1.5)
+                finally:
+                    await app.shutdown()
+                    await app.cleanup()
+
+        asyncio.run(run())
