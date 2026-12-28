@@ -214,6 +214,64 @@ class HumanReadableEvents(unittest.TestCase):
         event.update(stream='checks', type='done', payload={'tests':{'passed':3,'failed':1}})
         self.assertIn('Tests:\n  Passed: 3\n  Failed: 1', context.brief(event, None))
 
+    def test_telegram_photo_presentation_and_text_only_compatibility(self):
+        photos = [
+            {'file_id': 'small-id', 'width': 320, 'height': 240, 'file_size': 10000},
+            {'file_id': 'large-id', 'width': 1280, 'height': 960, 'file_size': 95000},
+        ]
+        # 1. Captioned photo without local download: explicit photo marker + retrieval hint + caption.
+        captioned = {
+            'id': 'evt_p1', 'seq': 501, 'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+            'publisher': 'source:coin.telegram', 'at': 1700000000,
+            'payload': {'route': 'bound', 'message': {
+                'message_id': 77, 'from': {'id': 999}, 'caption': 'Check this error', 'photo': photos,
+            }},
+        }
+        rendered_cap = context.brief(captioned, None)
+        self.assertIn('(telegram message_id 77)', rendered_cap)
+        self.assertIn('[photo attached (1280x960, not downloaded): call read_event(id=501) for largest photo file_id, then telegram_download_file]', rendered_cap)
+        self.assertIn('Check this error', rendered_cap)
+        self.assertNotIn('[attachment]', rendered_cap)
+
+        # 2. Uncaptioned photo without local download: explicit photo marker + retrieval hint, no [attachment].
+        uncaptioned = {
+            'id': 'evt_p2', 'seq': 502, 'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+            'publisher': 'source:coin.telegram', 'at': 1700000001,
+            'payload': {'route': 'bound', 'message': {
+                'message_id': 78, 'from': {'id': 999}, 'photo': photos,
+            }},
+        }
+        rendered_uncap = context.brief(uncaptioned, None)
+        self.assertIn('(telegram message_id 78)', rendered_uncap)
+        self.assertIn('[photo attached (1280x960, not downloaded): call read_event(id=502) for largest photo file_id, then telegram_download_file]', rendered_uncap)
+        self.assertNotIn('[attachment]', rendered_uncap)
+
+        # 3. Staged local photo (captioned and uncaptioned): shows local path directly.
+        staged = {
+            'id': 'evt_p3', 'seq': 503, 'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+            'publisher': 'source:coin.telegram', 'at': 1700000002,
+            'payload': {
+                'route': 'bound',
+                'staged_attachments': [{'kind': 'photo', 'path': '/tmp/staged/uid_photo.jpg'}],
+                'message': {'message_id': 79, 'from': {'id': 999}, 'caption': 'Board photo', 'photo': photos},
+            },
+        }
+        rendered_staged = context.brief(staged, None)
+        self.assertIn('[photo attached: /tmp/staged/uid_photo.jpg] Board photo', rendered_staged)
+        self.assertNotIn('not downloaded', rendered_staged)
+
+        # 4. Text-only message: unchanged rendering with no photo marker.
+        text_only = {
+            'id': 'evt_p4', 'seq': 504, 'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+            'publisher': 'source:coin.telegram', 'at': 1700000003,
+            'payload': {'route': 'bound', 'message': {
+                'message_id': 80, 'from': {'id': 999}, 'text': 'Plain text message',
+            }},
+        }
+        rendered_text = context.brief(text_only, None)
+        self.assertIn('Telegram message received from 999 (telegram message_id 80): Plain text message', rendered_text)
+        self.assertNotIn('[photo attached', rendered_text)
+
 
 def test_history_projection_filters_before_payload_decode(tmp_path):
     from contextlib import closing

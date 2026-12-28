@@ -366,6 +366,37 @@ class Burst:
         return previous is not None and previous[0] == key and 0 <= at - previous[1] < seconds
 
 
+def _telegram_photo_marker(payload, message, event):
+    """Describe an attached Telegram photo with its local staged path or retrieval steps."""
+    photos = message.get('photo')
+    candidates = [p for p in photos if isinstance(p, dict) and p.get('file_id')] if isinstance(photos, list) else []
+    staged_path = None
+    staged = payload.get('staged_attachments')
+    if isinstance(staged, list):
+        for item in staged:
+            if isinstance(item, dict) and item.get('kind') == 'photo':
+                raw_path = item.get('path')
+                if isinstance(raw_path, str) and raw_path.strip():
+                    staged_path = raw_path.strip()
+                    break
+    if not candidates and staged_path is None:
+        return None
+    if staged_path is not None:
+        return f'[photo attached: {staged_path}]'
+    largest = max(
+        candidates,
+        key=lambda p: (
+            p.get('file_size') or 0,
+            (p.get('width') or 0) * (p.get('height') or 0),
+        ),
+    )
+    width, height = largest.get('width'), largest.get('height')
+    dims = f'{width}x{height}, ' if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0 else ''
+    ref = event.get('seq') or event.get('id')
+    read_hint = f'read_event(id={ref})' if isinstance(ref, int) else (f'read_event(id="{ref}")' if ref else 'read_event')
+    return f'[photo attached ({dims}not downloaded): call {read_hint} for largest photo file_id, then telegram_download_file]'
+
+
 def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst=None, burst_seconds=None, truncate=None):
     payload = event.get('payload')
     voice = (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
@@ -378,10 +409,13 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
     elif event.get('type') == 'telegram.message' and isinstance(payload, dict) and isinstance(payload.get('message'), dict):
         message = payload['message']
         sender = message.get('from') if isinstance(message.get('from'), dict) else {}
+        photo_marker = _telegram_photo_marker(payload, message, event)
         body = message.get('text')
         if body is None:
             body = message.get('caption')
-        if body is None:
+        if photo_marker is not None:
+            body = f'{photo_marker} {body}' if body else photo_marker
+        elif body is None:
             body = '[attachment]'
         description = ('Telegram message received from ' + str(sender.get('id')) + telegram_id(message)
             + ': ' + str(body))
