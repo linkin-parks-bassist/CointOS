@@ -180,33 +180,29 @@ internal fun JSONArray.messages() = rows().map {
         it.optLong("seq"))
 }
 
-internal fun readChatEvents(source: okio.BufferedSource, emit: (ChatFrame) -> Unit) {
+// Shared SSE pump: hand each `data:` payload to the parser, react to removals.
+private fun readEvents(source: okio.BufferedSource, onRemoved: () -> Unit = {}, data: (JSONObject) -> Unit) {
     while (true) {
         val line = source.readUtf8LineStrict()
         when {
-            line == "event: removed" -> throw HttpFailure(404)
-            line.startsWith("data: ") -> {
-                val event = JSONObject(line.substring(6))
-                emit(ChatFrame(event.getBoolean("reset"), event.getJSONArray("messages").messages()))
-            }
+            line == "event: removed" -> onRemoved()
+            line.startsWith("data: ") -> data(JSONObject(line.substring(6)))
         }
     }
 }
+
+internal fun readChatEvents(source: okio.BufferedSource, emit: (ChatFrame) -> Unit) =
+    readEvents(source, { throw HttpFailure(404) }) {
+        emit(ChatFrame(it.getBoolean("reset"), it.getJSONArray("messages").messages()))
+    }
 
 internal fun Server.liveChat(to: String) =
     liveFeed("stream?to=" + URLEncoder.encode(to, "UTF-8"), ::readChatEvents)
 
 internal fun Server.liveRates() = liveFeed("rates", ::readRateEvents)
 
-internal fun readRateEvents(source: okio.BufferedSource, emit: (Sample) -> Unit) {
-    while (true) {
-        val line = source.readUtf8LineStrict()
-        if (line.startsWith("data: ")) {
-            val row = JSONObject(line.substring(6))
-            emit(Sample(row.getLong("at"), row.getDouble("decode_tps"), row.getDouble("prefill_tps")))
-        }
-    }
-}
+internal fun readRateEvents(source: okio.BufferedSource, emit: (Sample) -> Unit) =
+    readEvents(source) { emit(Sample(it.getLong("at"), it.getDouble("decode_tps"), it.getDouble("prefill_tps"))) }
 
 internal fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T) -> Unit) -> Unit,
                                 client: OkHttpClient = http, openMs: Long = OPEN_MS) = callbackFlow<T> {
