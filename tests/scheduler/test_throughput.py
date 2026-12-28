@@ -274,3 +274,43 @@ def test_layer_samples_move_the_graph_without_counting_uncommitted_tokens():
         assert meter.state()['prefill_reading'] == 800
     finally:
         throughput.unbind(token)
+
+
+def test_single_gpu_phase_authority_prevents_simultaneous_prefill_and_decode():
+    from cointos_scheduler import inference_control
+    clock = Clock()
+    meter = throughput.Meter(clock=clock)
+    meter.set_phase('cointelamateur', 'decode')
+    svc = {
+        'throughput': meter,
+        'pools': {
+            'local': {
+                'j1': {
+                    'owner': 'cointelprofessional',
+                    'native': {'prompt': [1] * 1000, 'generated': [], 'prefill_position': 500},
+                    'native_metrics': {'phase': 'prefill', 'prefill_chunk_tps': 600.0},
+                    'step_observation': {'stage': 'prefill'},
+                },
+                'j2': {
+                    'owner': 'cointelamateur',
+                    'native': {'prompt': [1] * 200, 'generated': [2, 3, 4]},
+                    'native_metrics': {'phase': 'decode'},
+                    'step_observation': {'stage': 'think'},
+                },
+            }
+        },
+        'request_metrics': {},
+        'config': {
+            'backends': {},
+            'slice_seconds': 2.0, 'native_decode_chunk': 128, 'native_prefill_chunk': 1024,
+            'native_pause_poll_seconds': 0.25, 'native_control_timeout': 30.0,
+        },
+    }
+    snap = inference_control.snapshot(svc)
+    pro = snap['instances']['cointelprofessional']
+    ama = snap['instances']['cointelamateur']
+    # Only cointelamateur holds the GPU slice right now:
+    assert ama['decoding'] == 1 and ama['executing'] == 1 and ama['reading'] == 0
+    # cointelprofessional is queued between slices, NOT simultaneously prefilling, yet keeps progress:
+    assert pro['reading'] == 0 and pro['executing'] == 0 and pro['queued'] == 1
+    assert pro['prefill_position'] == 500 and pro['prefill_pct'] == 50.0

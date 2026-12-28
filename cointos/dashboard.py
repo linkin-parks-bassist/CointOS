@@ -769,7 +769,7 @@ textarea{white-space:pre-wrap;}
 
 /* Buttons: fixed heights */
 .btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;flex:none;
-  height:30px;padding:0 11px;border-radius:7px;border:1px solid var(--line-2);background:var(--panel);
+  height:30px;padding:0 11px;border-radius:7px;border:1px solid var(--line-2);background:var(--panel);color:inherit;text-decoration:none;
   font-size:13px;font-weight:560;line-height:1;transition:background .12s,border-color .12s;}
 .btn:hover:not(:disabled){background:var(--sunk);border-color:var(--ink-3);}
 .btn:disabled{opacity:.45;cursor:not-allowed;}
@@ -787,7 +787,7 @@ textarea{white-space:pre-wrap;}
 /* Header */
 .top{position:sticky;top:0;z-index:20;height:50px;background:rgba(244,244,241,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);}
 .top-in{max-width:1240px;height:49px;margin:0 auto;padding:0 24px;display:grid;
-  grid-template-columns:auto minmax(0,1fr) 184px 292px;align-items:center;gap:14px;}
+  grid-template-columns:auto minmax(0,1fr) 156px 416px;align-items:center;gap:14px;}
 .brand{font-weight:760;letter-spacing:-.02em;font-size:15px;}
 .summary{color:var(--ink-2);}
 .conn{display:flex;align-items:center;gap:7px;width:100%;height:28px;padding:0 11px;border-radius:999px;cursor:pointer;
@@ -796,7 +796,8 @@ textarea{white-space:pre-wrap;}
 .conn.warn{color:var(--warn);border-color:var(--warn-line);background:var(--warn-bg);}
 .conn.err{color:var(--fault);border-color:var(--fault-line);background:var(--fault-bg);}
 .conn .t{flex:1;text-align:left;}
-.ctl{display:flex;align-items:center;justify-content:flex-end;gap:6px;width:292px;}
+.ctl{display:flex;align-items:center;justify-content:flex-end;gap:6px;width:416px;min-width:0;white-space:nowrap;}
+#global-controls{width:100%;}
 .ro{font-size:12.5px;color:var(--ink-3);}
 .menu{position:relative;}
 .menu summary{list-style:none;}
@@ -1308,14 +1309,23 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return cell(model, provider || (locality === 'local' ? 'this machine' : ''));
   }
 
-  const SMOOTH = 1.2;
+  const SMOOTH_UP = 0.22;
+  const SMOOTH_DOWN = 0.45;
+  function niceScale(v, minScale) {
+    const base = Math.max(minScale, v);
+    const mag = Math.pow(10, Math.floor(Math.log10(base)));
+    for (const m of [1, 1.5, 2, 2.5, 5, 10]) {
+      if (m * mag >= base) return m * mag;
+    }
+    return 10 * mag;
+  }
   function makeChannel(minScale) {
     return {lanes:{}, ema:0, reading:0, running:false, lastAt:0,
             history:[], cursor:null, lastNonzero:null, scale:minScale, minScale};
   }
   const live = {
     connected:false, known:false,
-    decode:makeChannel(30), prefill:makeChannel(250), prefillProg:{},
+    decode:makeChannel(100), prefill:makeChannel(1000), prefillProg:{},
   };
   let rateEls = [], pfRateEls = [], rafId = 0, stream = null;
 
@@ -1331,9 +1341,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (now <= ch.cursor) return;
     const x = ch.running ? ch.reading : 0;
     const value = ch.ema, start = ch.cursor;
+    const tau = x >= value ? SMOOTH_UP : SMOOTH_DOWN;
     // Evaluate the same one-pole response across missed frames. Only the
     // visible window needs points, even after a long browser suspension.
-    const sample = t => x + (value - x) * Math.exp(-(t - start) / SMOOTH);
+    const sample = t => x + (value - x) * Math.exp(-(t - start) / tau);
     for (let t = Math.max(left, start + 1/30); t < now - 0.000001; t += 1/30)
       ch.history.push([t, sample(t)]);
     ch.ema = sample(now);
@@ -1348,11 +1359,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const w = 600, h = 76, left = now - WINDOW_SECONDS;
     let peak = 0;
     for (const [at,v] of ch.history) if (at >= left) peak = Math.max(peak,v);
-    const dt = Math.max(0, now - (ch.drawn ?? now));
     ch.drawn = now;
-    const target = Math.max(ch.minScale, peak * 1.15);
-    ch.scale += (target - ch.scale) * (1 - Math.exp(-dt / 0.7));
-    const y = v => h - 70 * v / Math.max(peak, ch.scale);
+    if (peak > ch.scale) ch.scale = niceScale(peak, ch.minScale);
+    const y = v => h - 70 * Math.min(v, ch.scale) / ch.scale;
     const x = t => w * (t-left) / WINDOW_SECONDS;
     // Project the same immutable samples at the current scroll and scale.
     let d = '';
@@ -1434,7 +1443,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
     ch.lanes = lanes;
     ch.running = Boolean(isRunning);
-    if (at > ch.lastAt) ch.reading = isNum(channelTps) ? channelTps : sum;
+    if (isNum(channelTps) && (ch.running || at > ch.lastAt)) {
+      ch.reading = channelTps;
+    } else if (at > ch.lastAt) {
+      ch.reading = sum;
+    } else if (!ch.running) {
+      ch.reading = 0;
+    }
     ch.lastAt = Math.max(at,ch.lastAt);
   }
   function ingest(d) {
@@ -1541,7 +1556,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       return { label: 'Waiting for events', tone: 'idle', group: 'waiting' };
     if (a && a.doing === 'tool') return running(toolWords(a.tool));
     if (a && a.doing === 'retrying') return { label: 'Retry scheduled', tone: 'warn', group: 'retrying' };
-    if (lp === 'queued') return { label: 'Inference queued', tone: 'live', group: 'queued' };
+    if (lp === 'queued') {
+      const pfDetail = prefillSummary(x);
+      return { label: 'Inference queued', tone: 'live', ...(pfDetail ? { detail: pfDetail } : {}), group: 'queued' };
+    }
     if (lp === 'prefill') return { label: 'Prefilling', tone: 'prefill', pulse: true, pfRate: inst, detail: prefillSummary(x), group: 'running' };
     const streaming = (label) => ({ ...running(label), rate: lp === 'decode' ? inst : null });
     if (a && a.doing === 'preparing') return streaming('Preparing tool call');

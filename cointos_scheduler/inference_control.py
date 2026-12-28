@@ -170,6 +170,9 @@ def snapshot(service):
     by_owner={}
     paused_owners=service.get('paused_owners') or ()
     benched_owners=set((service.get('local_agents_status') or {}).get('benched_ids') or ())
+    meter = service.get('throughput')
+    has_phase_authority = hasattr(meter, 'active_phase')
+    active_owner, active_phase = meter.active_phase() if has_phase_authority else (None, None)
     for pool in service.get('pools',{}).values():
         for job in pool.values():
             if job.get('request_metrics') is not None:
@@ -208,6 +211,14 @@ def snapshot(service):
             benched = owner in benched_owners
             if benched:
                 reading = executing = decoding = False
+            elif has_phase_authority:
+                if active_owner == owner:
+                    executing = True
+                    reading = active_phase == 'prefill'
+                    decoding = active_phase == 'decode'
+                else:
+                    # Single-stream GPU: jobs in the pool not holding the current slice are queued.
+                    reading = executing = decoding = False
             else:
                 executing = bool(stage or prompt_tokens)
                 decoding = stage == 'think' if stage else bool(generated_tokens and not reading)
@@ -243,13 +254,28 @@ def snapshot(service):
         req_pct = min(100.0, (req_pos / req_prompt) * 100.0) if (req_prompt and req_prompt > 0 and req_pos is not None) else None
         req_psec = _num(metric.get('prefill_seconds'))
         req_ptps = _num(live.get('prefill_tps')) or (req_prefill / req_psec if req_prefill and req_psec and req_psec > 0 else None)
-        item = {'instance': metric['instance'], 'prompt_tokens': live['prompt_tokens'],
+        req_owner = metric['instance']
+        req_benched = req_owner in benched_owners
+        if req_benched:
+            req_reading = req_executing = req_decoding = False
+        elif has_phase_authority and active_owner is not None:
+            if active_owner == req_owner:
+                req_executing = True
+                req_reading = active_phase == 'prefill'
+                req_decoding = active_phase == 'decode'
+            else:
+                req_reading = req_executing = req_decoding = False
+        else:
+            req_reading = phase == 'prefill'
+            req_executing = phase != 'queued'
+            req_decoding = phase == 'decode'
+        item = {'instance': req_owner, 'prompt_tokens': live['prompt_tokens'],
                 'queued_at': _num(live.get('queued_at')),
                 'generated_tokens': live['generated_tokens'],
-                'reading': phase == 'prefill' and metric['instance'] not in benched_owners,
-                'executing': phase != 'queued' and metric['instance'] not in benched_owners,
-                'decoding': phase == 'decode' and metric['instance'] not in benched_owners,
-                'benched': metric['instance'] in benched_owners,
+                'reading': req_reading,
+                'executing': req_executing,
+                'decoding': req_decoding,
+                'benched': req_benched,
                 'prefill_tokens': live['prefill_tokens'], 'prefill_seconds': req_psec,
                 'prefill_position': req_pos, 'prefill_tps': req_ptps, 'prefill_pct': req_pct,
                 'cache_tokens': live['cache_tokens'],
@@ -270,7 +296,7 @@ def snapshot(service):
         queued=sum(not j.get('executing', bool(j['prompt_tokens'])) for j in owner_jobs)
         running=len(owner_jobs)-queued
         reading=sum(bool(j['reading']) for j in owner_jobs)
-        prompt_tokens=_sum_opt(j['prompt_tokens'] for j in owner_jobs) if running else None
+        prompt_tokens=_sum_opt(j['prompt_tokens'] for j in owner_jobs) if active else None
         generated_tokens=_sum_opt(j['generated_tokens'] for j in owner_jobs) if running else None
         prefill_tokens=_sum_opt(j['prefill_tokens'] for j in owner_jobs if (j['prefill_tokens'] or 0)>0) if active else None
         prefill_seconds=_sum_opt(j['prefill_seconds'] for j in owner_jobs if (j.get('prefill_seconds') or 0)>0) if active else None

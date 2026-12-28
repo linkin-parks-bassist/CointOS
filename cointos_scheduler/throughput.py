@@ -48,6 +48,14 @@ class Meter:
             except RuntimeError:
                 pass  # the listener's loop has closed
 
+    def active_phase(self):
+        """Return ``(owner, phase)`` for the single active GPU slice holder, or ``(None, None)``."""
+        with self._lock:
+            for owner, phase in self._phases.items():
+                if phase in ('prefill', 'decode'):
+                    return owner, phase
+        return None, None
+
     def set_phase(self, owner, phase):
         """Explicitly mark the single active GPU phase ('prefill', 'decode', or idle None)."""
         if not isinstance(owner, str) or not owner:
