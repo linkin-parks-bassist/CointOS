@@ -138,10 +138,10 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
 @Composable
 private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Unit, open: (Section) -> Unit) {
     val parent = hub.index[agent.parent]
-    val children = remember(hub.agents, agent.id) {
-        hub.agents.map { it.first }.filter { it.parent == agent.id }.sortedBy { it.archived }
+    val phases = hub.summary?.phases.orEmpty()
+    val ephemera = remember(hub.index, agent.id, phases) {
+        ephemeraSection(agent.id, hub.index.values, phases)
     }
-    var past by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
@@ -169,6 +169,19 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         }
         agent.warning(phase)?.let { item { Notice(it) } }
         hub.summaryError?.let { item { Notice(it, hub::loadSummary) } }
+        ephemera?.let { children ->
+            item { Text("Ephemera", style = type.titleMedium, color = colors.primary) }
+            items(children, key = { it.id }) { related ->
+                val status = phaseName(phases[related.id]?.actual ?: related.state)
+                val latest = hub.messages.lastOrNull { it.from == related.id || it.to == related.id }
+                val direction = latest?.let { "${hub.participant(it.from)} → ${hub.participant(it.to)}" }
+                Destination(Glyph.Branch, related.displayName,
+                    listOfNotNull(related.purpose, listOfNotNull(status, direction).joinToString(" · ")).joinToString("\n"),
+                    Modifier.animateItem()) {
+                    hub.select(related)
+                }
+            }
+        }
         item {
             val last = hub.messages.lastOrNull()
             val draft = hub.drafts[agent.id]
@@ -196,26 +209,6 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         }
         if (parent != null) item {
             Destination(Glyph.Branch, parent.displayName, "Supervising agent") { hub.select(parent) }
-        }
-        if (children.isNotEmpty()) {
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Ephemeral agents", style = type.titleMedium, modifier = Modifier.weight(1f))
-                    if (children.any { it.archived }) TextButton({ past = !past }) {
-                        Text(if (past) "Hide finished" else "Show finished")
-                    }
-                }
-            }
-            items(children.filter { past || !it.archived }, key = { it.id }) { related ->
-                val status = phaseName(hub.summary?.phases?.get(related.id)?.actual ?: related.state)
-                val latest = hub.messages.lastOrNull { it.from == related.id || it.to == related.id }
-                val direction = latest?.let { "${hub.participant(it.from)} → ${hub.participant(it.to)}" }
-                Destination(Glyph.Branch, related.displayName,
-                    listOfNotNull(related.purpose, listOfNotNull(status, direction).joinToString(" · ")).joinToString("\n"),
-                    Modifier.animateItem()) {
-                    hub.select(related)
-                }
-            }
         }
     }
 }
