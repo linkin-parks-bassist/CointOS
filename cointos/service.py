@@ -212,9 +212,21 @@ def matches(subscription, event):
         if (event['publisher'] != 'system' or subscription.get('execution')
                 or subscription.get('target') != field(event, 'payload.identity')):
             return False
-    return (subscription.get('enabled', True) and subscription['stream'] == event['stream']
+    if not (subscription.get('enabled', True) and subscription['stream'] == event['stream']
             and (not subscription.get('type') or subscription['type'] == event['type'])
-            and all(field(event, path) == expected for path, expected in subscription.get('equals', {}).items()))
+            and all(field(event, path) == expected for path, expected in subscription.get('equals', {}).items())):
+        return False
+    when = subscription.get('when')
+    if when is not None:
+        from . import system_metrics
+        ok, _ = system_metrics.evaluate_when(
+            when,
+            read_roots=subscription.get('read_roots'),
+            forbidden_roots=subscription.get('forbidden_roots'),
+            event=event,
+        )
+        return ok
+    return True
 
 
 def _is_model_facing_subscription(subscription):
@@ -222,7 +234,7 @@ def _is_model_facing_subscription(subscription):
         bool(subscription.get('target'))
         and not subscription.get('sink')
         and not subscription.get('condition')
-        and subscription.get('action') not in ('spawn', 'respawn')
+        and subscription.get('action') not in ('spawn', 'respawn', 'emit')
     )
 
 
@@ -251,7 +263,7 @@ class PublicationConflict(ValueError):
     """The operation already belongs to a different immutable publication."""
 
 
-def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, at=None, dispatch=True, priority=None):
+def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, at=None, dispatch=True, priority=None, _depth=0):
     stream_config = dbs.require(db, 'streams', stream)
     explicit_priority = event_priority.normalize(priority)
     if priority is not None and explicit_priority is None:
@@ -342,6 +354,29 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
             )
             selected_subscriptions.append(chosen)
     for subscription in selected_subscriptions:
+        if subscription.get('action') == 'emit' and subscription.get('result_stream'):
+            if _depth < 8:
+                derived_payload = {
+                    'source_event': event['id'],
+                    'source_stream': event['stream'],
+                    'source_type': event['type'],
+                    'source_payload': event.get('payload'),
+                    **(subscription.get('emit_payload') if isinstance(subscription.get('emit_payload'), dict) else {}),
+                }
+                publish_tx(
+                    db,
+                    subscription['result_stream'],
+                    subscription.get('result_type') or event['type'],
+                    derived_payload,
+                    'rule:' + subscription['id'],
+                    f"rule:{subscription['id']}:{event['id']}",
+                    causation=event['id'],
+                    at=event['at'],
+                    dispatch=True,
+                    priority=explicit_priority,
+                    _depth=_depth + 1,
+                )
+            continue
         delivery = dbs.digest([subscription['id'], event['id']])
         # Acknowledgement is opt-in per subscription. Sink and spawn
         # subscriptions complete through their own receipts, so they never
@@ -1726,15 +1761,30 @@ def event_subscriptions(service, actor, body, *, remove=False):
     filters=body.get('equals',{})
     if event_type is not None and not isinstance(event_type,str):raise ValueError('type must be text')
     if not isinstance(filters,dict):raise ValueError('equals must be a mapping')
-    options={key:body[key] for key in ('condition','result_stream','result_type','evaluator_backend','evaluator_station','delivery_mode','require_ack') if key in body}
+    options={key:body[key] for key in ('condition','when','result_stream','result_type','emit_payload','evaluator_backend','evaluator_station','delivery_mode','require_ack') if key in body}
     if 'delivery_mode' in options:event_context.validate_delivery_mode(options['delivery_mode'])
     if 'require_ack' in options and not isinstance(options['require_ack'], bool):raise ValueError('require_ack must be a boolean')
+    if 'emit_payload' in options:
+        if not isinstance(options['emit_payload'], dict):
+            raise ValueError('emit_payload must be an object')
+        if not options.get('result_stream') or options.get('condition'):
+            raise ValueError('emit_payload requires a deterministic result_stream without condition')
     if 'condition' in options:
         if not isinstance(options['condition'],str) or not options['condition'].strip():raise ValueError('condition must be nonempty text')
         if not isinstance(options.get('result_stream'),str):raise ValueError('condition needs a result_stream')
-        if any(not isinstance(value,str) or not value for key,value in options.items()):raise ValueError('subscription options must be nonempty text')
-    elif options.keys()-{'delivery_mode','require_ack'}:raise ValueError('evaluator options require a condition')
-    semantic={key:value for key,value in options.items() if key in ('condition','result_stream','result_type')}
+        if any(not isinstance(value,str) or not value for key,value in options.items() if key not in ('when','require_ack','emit_payload')):raise ValueError('subscription options must be nonempty text')
+    else:
+        if options.keys() & {'evaluator_backend', 'evaluator_station'}:
+            raise ValueError('evaluator options require a condition')
+        if 'result_type' in options and not options.get('result_stream'):
+            raise ValueError('result_type requires result_stream')
+        if 'result_stream' in options:
+            if not isinstance(options['result_stream'], str) or not options['result_stream']:
+                raise ValueError('result_stream must be nonempty text')
+            if 'result_type' in options and (not isinstance(options['result_type'], str) or not options['result_type']):
+                raise ValueError('result_type must be nonempty text')
+    deterministic_emit = bool(options.get('result_stream') and not options.get('condition'))
+    semantic={key:value for key,value in options.items() if key in ('condition','when','result_stream','result_type','emit_payload')}
     with dbs.transaction(service['root']) as db:
         identity=dbs.get(db,'identities',actor['identity'])
         if identity is None and actor['identity']=='__interactive__' and actor.get('ephemeral'):
@@ -1742,8 +1792,25 @@ def event_subscriptions(service, actor, body, *, remove=False):
             if job['parent']!='__interactive__':raise ValueError('job belongs to another identity')
             identity={'id':'__interactive__','publish':['*'],'definition':{}}
         if identity is None:raise ValueError('identity does not exist')
+        if 'when' in options:
+            from . import event_resources, system_metrics
+            station_id = None
+            if actor.get('ephemeral'):
+                ep = dbs.get(db, 'ephemera', actor['execution'])
+                station_id = (ep or {}).get('station')
+            if not station_id:
+                station_id = identity.get('station')
+            binding = dbs.get(db, 'stations', station_id) if station_id else {}
+            r_roots = event_resources.read_roots(binding or {})
+            f_roots = event_resources.forbidden_roots(binding or {})
+            options['when'] = system_metrics.validate_when(options['when'], read_roots=r_roots, forbidden_roots=f_roots)
+            if r_roots is not None:
+                options['read_roots'] = r_roots
+            if f_roots:
+                options['forbidden_roots'] = f_roots
+            semantic['when'] = options['when']
         ceiling=identity['definition'].get('subscribe',identity['publish'])
-        if options.get('condition'):
+        if options.get('result_stream'):
             result_stream=dbs.require(db,'streams',options['result_stream'])
             if '*' not in identity['publish'] and result_stream['id'] not in identity['publish']:raise ValueError('result stream publication is not granted')
         location=disclosure.execution_location(db,identity,actor['execution'] if actor['ephemeral'] else None)
@@ -1775,7 +1842,7 @@ def event_subscriptions(service, actor, body, *, remove=False):
             def_ap = spawning.effective_allowed_providers(definition)
             if not spawning.provider_permitted(location, caller_provider, def_ap):
                 grants.validate_message(True, location)
-            if options.get('condition') and def_ap is not None:
+            if options.get('result_stream') and def_ap is not None:
                 res_ap = spawning.effective_allowed_providers(result_stream)
                 if res_ap is None or not (res_ap <= def_ap):
                     raise ValueError('restricted semantic subscription requires a matching restricted result_stream')
@@ -1800,14 +1867,14 @@ def event_subscriptions(service, actor, body, *, remove=False):
                         and bool(inbox.get('require_ack'))==bool(options.get('require_ack'))):
                     inbox.update(enabled=True,**options);prepared.append(inbox);continue
             equivalent=next((row for row in existing if owned(row) and row['stream']==stream and row.get('type')==event_type
-                and row.get('equals',{})==equals and {key:row[key] for key in ('condition','result_stream','result_type') if key in row}==semantic
+                and row.get('equals',{})==equals and {key:row[key] for key in ('condition','when','result_stream','result_type','emit_payload') if key in row}==semantic
                 and bool(row.get('require_ack'))==bool(options.get('require_ack'))
-                and not row.get('action')),None)
+                and row.get('action')==('emit' if deterministic_emit else None)),None)
             if equivalent:
                 equivalent.update(enabled=True,**options);prepared.append(equivalent);continue
-            if event_type is None and not filters and not semantic:
+            if event_type is None and not filters and not semantic and not deterministic_emit:
                 existing_stream=next((row for row in existing if owned(row) and row['stream']==stream
-                    and row.get('enabled',True) and not row.get('condition') and not row.get('action')
+                    and row.get('enabled',True) and not row.get('condition') and not row.get('action') and not row.get('when')
                     and not row.get('sink')
                     and ('require_ack' not in options or bool(row.get('require_ack'))==bool(options.get('require_ack')))),None)
                 if existing_stream:
@@ -1817,6 +1884,7 @@ def event_subscriptions(service, actor, body, *, remove=False):
                 mandatory.update(options);prepared.append(mandatory);continue
             key='events.'+dbs.digest([actor['execution'],stream,event_type,equals,*([semantic] if semantic else []),*([ack_option] if ack_option else [])])
             row={'id':key,'stream':stream,'target':identity['id'],'enabled':True,'equals':equals,**options}
+            if deterministic_emit:row['action']='emit'
             if actor['ephemeral']:row['execution']=actor['execution']
             if event_type is not None:row['type']=event_type
             conflict = _find_conflicting_model_facing_subscription(db, row)
@@ -2148,7 +2216,7 @@ async def _tool(service, actor, name, body):
         if name == 'catalog':
             from . import mcp as mcp_module
             allowed = {
-                'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_streams',
+                'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_metrics', 'list_streams',
                 'create_stream', 'configure_source', 'remove_source', 'list_sources',
                 'send_message', 'inbox', 'emit_event', 'ack_event', 'read_event',
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
@@ -2195,6 +2263,14 @@ async def _tool(service, actor, name, body):
                 parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
             stations.setdefault(parent['station'], binding)
             return await _spawn_backend_catalog(service, body, parent, stations, usage_only=name == 'get_provider_usage')
+        if name == 'list_metrics':
+            from . import system_metrics
+            return await asyncio.to_thread(
+                system_metrics.catalog,
+                include_values=bool(body.get('include_values', True)),
+                group=body.get('group'),
+                service=service,
+            )
         if name == 'list_streams':
             loc = actor.get('locality', 'hosted')
             prov = actor.get('provider')
@@ -2921,6 +2997,14 @@ async def _tool(service, actor, name, body):
         with contextlib.closing(dbs.reader(service['root'])) as db:
             parent, stations, _ = parentage.resolve(db, actor['identity'], actor['execution'] if actor['ephemeral'] else None)
         return await _spawn_backend_catalog(service, body, parent, stations, usage_only=name == 'get_provider_usage')
+    if name == 'list_metrics':
+        from . import system_metrics
+        return await asyncio.to_thread(
+            system_metrics.catalog,
+            include_values=bool(body.get('include_values', True)),
+            group=body.get('group'),
+            service=service,
+        )
     if name == 'list_ephemera':
         with contextlib.closing(dbs.reader(service['root'])) as db:
             return _list_ephemera(db, actor, body)
@@ -2994,7 +3078,8 @@ async def poll_source(service, source):
         if source is None or not source.get('enabled', True):
             return None
         try:
-            observations, following = await asyncio.to_thread(sources.poll, source, cursor, time.time())
+            poll_cfg = {**source, '_service': service} if source.get('kind') in ('timer', 'metric') else source
+            observations, following = await asyncio.to_thread(sources.poll, poll_cfg, cursor, time.time())
             from . import sudo_auth
             if source['id'] == sudo_auth.SOURCE and observations:
                 approvals = service.setdefault('sudo_approvals', sudo_auth.Approvals())

@@ -292,59 +292,103 @@ def daily_at(config, instant, days=0):
     return datetime.combine(day, datetime.min.time(), tzinfo=zone).replace(hour=hour, minute=minute).timestamp()
 
 
-_WHEN_OPS = {
-    '==': lambda a, b: a == b,
-    '!=': lambda a, b: a != b,
-    '<': lambda a, b: a < b,
-    '<=': lambda a, b: a <= b,
-    '>': lambda a, b: a > b,
-    '>=': lambda a, b: a >= b,
-}
+from . import system_metrics
 
 
 def validate_when(when, *, read_roots=None, forbidden_roots=None):
-    """Validate a deterministic numeric file predicate for timer sources."""
-    if not isinstance(when, dict):
-        raise ValueError('when must be an object with path, op and value')
-    unknown = set(when) - {'path', 'op', 'value'}
-    if unknown:
-        raise ValueError('when accepts only path, op and value')
-    raw_path = when.get('path')
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        raise ValueError('when.path must be a nonempty path string')
-    op = when.get('op')
-    if op not in _WHEN_OPS:
-        raise ValueError('when.op must be one of: ==, !=, <, <=, >, >=')
-    threshold = when.get('value')
-    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
-        raise ValueError('when.value must be a finite number')
-    resolved = Path(raw_path).expanduser().resolve()
-    forbidden = [Path(item).expanduser().resolve() for item in (forbidden_roots or ())]
-    if any(resolved.is_relative_to(denied) for denied in forbidden):
-        raise ValueError('when.path overlaps protected root')
-    if read_roots is not None:
-        allowed = [Path(item).expanduser().resolve() for item in read_roots]
-        in_sysfs = resolved.is_relative_to(Path('/sys'))
-        if not in_sysfs and not any(resolved.is_relative_to(root) for root in allowed):
-            raise ValueError('when.path is outside station read grants')
-    return {'path': str(resolved), 'op': op, 'value': float(threshold)}
+    """Validate a single or composable declarative condition (`metric`, `path`, `all`/`any`/`not`)."""
+    return system_metrics.validate_when(when, read_roots=read_roots, forbidden_roots=forbidden_roots)
 
 
-def evaluate_when(when, *, read_roots=None, forbidden_roots=None):
-    """Read a bounded numeric file and evaluate the predicate without spawning processes."""
-    spec = validate_when(when, read_roots=read_roots, forbidden_roots=forbidden_roots)
-    try:
-        with Path(spec['path']).open('rb') as handle:
-            raw = handle.read(256).decode('utf-8', errors='replace').strip()
-        if not raw:
-            return False, None
-        token = raw.split()[0]
-        observed = float(token)
-        if not math.isfinite(observed):
-            return False, None
-    except (OSError, ValueError):
-        return False, None
-    return bool(_WHEN_OPS[spec['op']](observed, spec['value'])), observed
+def evaluate_when(when, *, read_roots=None, forbidden_roots=None, service=None, now=None, overrides=None):
+    """Evaluate a condition tree and return ``(matched, observed_dict)``."""
+    return system_metrics.evaluate_when(
+        when, read_roots=read_roots, forbidden_roots=forbidden_roots,
+        service=service, now=now, overrides=overrides,
+    )
+
+
+def metric(config, cursor, now):
+    """Edge-triggered watch over named system metrics and/or file predicates."""
+    when = config.get('when')
+    if when is None:
+        raise ValueError('metric source requires a when condition')
+    validate_when(when, read_roots=config.get('read_roots'), forbidden_roots=config.get('forbidden_roots'))
+    trigger = config.get('trigger', 'enter')
+    if trigger not in ('enter', 'exit', 'change', 'while'):
+        raise ValueError('metric trigger must be enter, exit, change or while')
+    for_seconds = config.get('for_seconds', 0.0)
+    if isinstance(for_seconds, bool) or not isinstance(for_seconds, (int, float)) or not math.isfinite(for_seconds) or for_seconds < 0:
+        raise ValueError('for_seconds must be a finite non-negative number')
+    cooldown = config.get('cooldown_seconds', 0.0)
+    if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) or not math.isfinite(cooldown) or cooldown < 0:
+        raise ValueError('cooldown_seconds must be a finite non-negative number')
+
+    if config.get('_validate_only'):
+        return [], dict(cursor or {})
+
+    matched, observed = evaluate_when(
+        when, read_roots=config.get('read_roots'), forbidden_roots=config.get('forbidden_roots'),
+        service=config.get('_service'), now=now, overrides=config.get('_metric_overrides'),
+    )
+    prev = dict(cursor or {})
+    was_active = bool(prev.get('active', False))
+    true_since = prev.get('true_since')
+    last_fired = prev.get('last_fired_at')
+    fire_count = int(prev.get('fire_count', 0))
+
+    if matched:
+        if true_since is None:
+            true_since = now
+        sustained = (now - float(true_since)) >= float(for_seconds)
+    else:
+        true_since = None
+        sustained = False
+
+    cooldown_ok = last_fired is None or (now - float(last_fired)) >= float(cooldown)
+    output = []
+    next_active = was_active
+
+    if sustained and not was_active:
+        next_active = True
+        if trigger in ('enter', 'change') and cooldown_ok:
+            fire_count += 1
+            last_fired = now
+            output.append(observation('metric.entered', {
+                'observed': observed, 'observed_at': now, 'trigger': trigger,
+                **({'instruction': config['message']} if config.get('message') else {}),
+            }, f'enter:{fire_count}'))
+        elif trigger == 'while' and cooldown_ok:
+            fire_count += 1
+            last_fired = now
+            output.append(observation('metric.matched', {
+                'observed': observed, 'observed_at': now, 'trigger': trigger,
+                **({'instruction': config['message']} if config.get('message') else {}),
+            }, f'while:{fire_count}'))
+    elif not matched and was_active:
+        next_active = False
+        if trigger in ('exit', 'change') and cooldown_ok:
+            fire_count += 1
+            last_fired = now
+            output.append(observation('metric.exited', {
+                'observed': observed, 'observed_at': now, 'trigger': trigger,
+                **({'instruction': config['message']} if config.get('message') else {}),
+            }, f'exit:{fire_count}'))
+    elif sustained and was_active and trigger == 'while' and cooldown_ok:
+        fire_count += 1
+        last_fired = now
+        output.append(observation('metric.matched', {
+            'observed': observed, 'observed_at': now, 'trigger': trigger,
+            **({'instruction': config['message']} if config.get('message') else {}),
+        }, f'while:{fire_count}'))
+
+    next_state = {
+        'active': next_active,
+        'true_since': true_since,
+        'last_fired_at': last_fired,
+        'fire_count': fire_count,
+    }
+    return output, next_state
 
 
 def timer(config, cursor, now):
@@ -406,18 +450,25 @@ def timer(config, cursor, now):
                 latest = daily_at(config, now, -1)
             due = max(due, latest)
     when_matched = True
+    observed_map = None
     observed_value = None
     if when is not None:
-        when_matched, observed_value = evaluate_when(
-            when, read_roots=config.get('read_roots'), forbidden_roots=config.get('forbidden_roots'))
+        when_matched, observed_map = evaluate_when(
+            when, read_roots=config.get('read_roots'), forbidden_roots=config.get('forbidden_roots'),
+            service=config.get('_service'), now=now, overrides=config.get('_metric_overrides'))
+        if len(observed_map) == 1:
+            observed_value = next(iter(observed_map.values()))
     output = []
     skipped = 0
     while due <= now:
         if when_matched:
             payload = {'scheduled_at': due, **({'instruction': config['message']} if config.get('message') else {})}
             if when is not None:
-                payload['observed_value'] = observed_value
-                payload['condition_path'] = when['path']
+                payload['observed'] = observed_map
+                if observed_value is not None:
+                    payload['observed_value'] = observed_value
+                if isinstance(when, dict) and 'path' in when:
+                    payload['condition_path'] = when['path']
             output.append(observation('timer.due', payload, due))
         else:
             skipped += 1
@@ -426,7 +477,8 @@ def timer(config, cursor, now):
             next_state = {**state, 'next': due, 'finished': True}
             if skipped:
                 next_state.update(skipped=int(state.get('skipped', 0)) + skipped,
-                                  last_skipped_at=now, last_observed=observed_value)
+                                  last_skipped_at=now,
+                                  last_observed=observed_value if (isinstance(observed_map, dict) and len(observed_map) == 1) else observed_map)
             return output, next_state
         if next_due <= due:
             raise ValueError('schedule interval cannot advance this timestamp')
@@ -436,7 +488,8 @@ def timer(config, cursor, now):
     next_state = {**state, 'next': due}
     if skipped:
         next_state.update(skipped=int(state.get('skipped', 0)) + skipped,
-                          last_skipped_at=now, last_observed=observed_value)
+                          last_skipped_at=now,
+                          last_observed=observed_value if (isinstance(observed_map, dict) and len(observed_map) == 1) else observed_map)
     return output, next_state
 
 
@@ -580,6 +633,7 @@ def process_exit(config, cursor, now):
 POLL = {
     'filesystem': files,
     'timer': timer,
+    'metric': metric,
     'startup': startup,
     'telegram': telegram,
     'unit_state': unit_state,

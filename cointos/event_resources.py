@@ -7,6 +7,7 @@ from . import backend_access, sources, spawning, storage as dbs
 KINDS={
     'filesystem':{'path','glob','file','initial'},
     'timer':{'at','daily','every_seconds','cron','timezone','missed','message','when'},
+    'metric':{'when','trigger','for_seconds','cooldown_seconds','message'},
     'startup':{'message'},
     'plugin':{'plugin','parameters'},
 }
@@ -30,16 +31,17 @@ def forbidden_roots(binding):
 
 
 def _receipt(source):
-    return {key:source[key] for key in ('id','kind','stream','enabled','allowed_providers','burst_seconds','truncate') if key in source}
+    return {key:source[key] for key in ('id','kind','stream','enabled','poll_seconds','when','trigger','for_seconds','cooldown_seconds','allowed_providers','burst_seconds','truncate') if key in source}
 
 
 def _configuration(service,binding,body):
     kind=body.get('kind')
-    if kind not in KINDS:raise ValueError('source kind must be filesystem, timer, startup or plugin')
+    if kind not in KINDS:raise ValueError('source kind must be filesystem, timer, metric, startup or plugin')
     unknown=body.keys()-({'id','stream','kind','enabled','poll_seconds'}|KINDS[kind])
     if unknown:raise ValueError('unknown source arguments: '+', '.join(sorted(unknown)))
     if type(body.get('enabled',True)) is not bool:raise ValueError('enabled must be boolean')
-    interval=body.get('poll_seconds',service['config'].get('poll_seconds',1))
+    default_interval = 10.0 if kind == 'metric' else service['config'].get('poll_seconds', 1)
+    interval=body.get('poll_seconds', default_interval)
     if type(interval) not in (int,float) or not math.isfinite(interval) or interval<=0:raise ValueError('poll_seconds must be finite and positive')
     value={'kind':kind,'stream':_named(body.get('stream')),'enabled':body.get('enabled',True),'poll_seconds':interval}
     value.update({key:body[key] for key in KINDS[kind] if key in body})
@@ -64,6 +66,12 @@ def _configuration(service,binding,body):
             if roots is not None:value['read_roots']=roots
             if forbidden:value['forbidden_roots']=forbidden
         sources.timer(value,None,time.time())
+    elif kind=='metric':
+        if value.get('when') is None:raise ValueError('metric source requires a when condition')
+        roots=read_roots(binding);forbidden=forbidden_roots(binding)
+        if roots is not None:value['read_roots']=roots
+        if forbidden:value['forbidden_roots']=forbidden
+        sources.metric({**value, '_validate_only': True}, None, time.time())
     elif kind=='startup':
         if 'message' in value and not isinstance(value['message'],str):raise ValueError('message must be text')
     else:
