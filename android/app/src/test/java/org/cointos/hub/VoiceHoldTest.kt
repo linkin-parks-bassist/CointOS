@@ -1,5 +1,6 @@
 package org.cointos.hub
 
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -32,10 +33,57 @@ class VoiceHoldTest {
         assertEquals(HoldPhase.Idle, holdPhase(HoldPhase.Idle, 500f, lock, cancel))
     }
 
-    @Test fun onlyAHoldPastTheThresholdArmsAutoSend() {
-        assertFalse(holdArmed(0L))
-        assertFalse(holdArmed(249L))
-        assertTrue(holdArmed(250L))
-        assertTrue(holdArmed(9000L))
+    @Test fun pressAndReleaseAlonePublishExactlyOnce() = runBlocking {
+        val hub = Hub(Server.restore(null, false), this, rosterSource = { emptyList() },
+            summarySource = { throw java.io.IOException() })
+        val events = mutableListOf<String>()
+        val voice = Dictation(this, { stopped ->
+            events.add("record")
+            while (!stopped()) yield()
+            byteArrayOf(1, 2)
+        }, { pcm ->
+            assertArrayEquals(byteArrayOf(1, 2), pcm)
+            events.add("transcribe")
+            "bring milk"
+        }, { true }) { words ->
+            hub.drafts["a"] = appendSpeech(hub.drafts["a"].orEmpty(), words)
+            hub.send("a", { error("unexpected upload") }) { events.add(it.text); "receipt" }
+        }
+        try {
+            voice.press()
+            yield()
+            assertEquals(HoldPhase.Recording, voice.phase)
+            assertEquals(listOf("record"), events)
+            assertNull(voice.notice)
+            voice.release()
+            voice.release()
+            withTimeout(3000) { while (voice.listening || hub.sending["a"] == true) yield() }
+            assertEquals(listOf("record", "transcribe", "bring milk"), events)
+            assertEquals("receipt", hub.receipts["a"])
+            assertNull(hub.drafts["a"])
+            assertNull(voice.notice)
+        } finally {
+            voice.cancel()
+            hub.close()
+        }
+    }
+
+    @Test fun captureLimitStillWaitsForReleaseAndCancelDiscardsAudio() = runBlocking {
+        val sent = mutableListOf<String>()
+        val voice = Dictation(this, { byteArrayOf(42) }, { "hello" }, { true }) { sent.add(it) }
+        voice.press()
+        yield()
+        assertTrue(sent.isEmpty())
+        voice.drag(-cancel, lock, cancel)
+        voice.release()
+        voice.press()
+        voice.drag(lock, lock, cancel)
+        voice.release()
+        yield()
+        assertEquals(HoldPhase.Locked, voice.phase)
+        assertTrue(sent.isEmpty())
+        voice.finish()
+        yield()
+        assertEquals(listOf("hello"), sent)
     }
 }
