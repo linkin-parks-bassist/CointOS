@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-28T04:21:01+00:00"
+revised_at: "2026-12-28T07:16:43+00:00"
 ---
 
 Use [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] as the shared messaging contract. Android presentation follows [[what/is/the/cointos/desktop/hub/design.md]].
@@ -15,4 +15,4 @@ Use [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] as the sha
 
 The selected Android page follows encrypted SSE while resumed. Reconnecting restores the most recent 100 messages before deltas. Changing selection or leaving the foreground cancels the connection. Manual sync remains available. While backgrounded, Android Hub notifies David of incoming operator messages per ![[how/does/the/android/hub/background/message/notification/work.md]]. Agents → Server stores an HTTPS origin (default `https://halomit.tail4e6fb2.ts.net`) in SharedPreferences. Saving a different origin immediately replaces the session, clearing drafts and pending retries. The native client sends requests through `/dashboard/chat/paired` per [[how/to/pair/the/android/hub.md]]. Use the certificate hostname because the Tailscale IP fails TLS. Tailscale Serve supplies verified login and host headers. Never forward port 4222.
 
-For local clients, honor dashboard session and same-origin requirements. A read-only snapshot can work without chat access. Use existing ticket/login/logout flows for profiles requiring login. Keep credentials, message bodies and leaf contents out of logs and persistent client caches. Dashboard authorization does not grant general administration or knowledge access. Use scoped KT tools for authorized tree browsing via a future local adapter; current dashboard HTTP lacks that interface. Keep phone transport separate from local controls.
+For local clients, honor dashboard session and same-origin requirements. A read-only snapshot can work without chat access. Use existing ticket/login/logout flows for profiles requiring login. Keep credentials, message bodies and leaf contents out of logs and persistent client caches except for [[how/does/android/hub/cache/conversations.md]]. Dashboard authorization does not grant general administration or knowledge access. Use scoped KT tools for authorized tree browsing via a future local adapter; current dashboard HTTP lacks that interface. Keep phone transport separate from local controls.

@@ -114,7 +114,9 @@ internal fun Server.request(route: String, body: JSONObject? = null) =
 private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 private fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)
 
-fun Server.roster() = JSONArray(request("agents")).rows().map {
+fun Server.roster() = parseRoster(JSONArray(request("agents")))
+
+internal fun parseRoster(rows: JSONArray) = rows.rows().map {
     Agent(it.getString("id"), it.optional("parent"), it.getString("name"),
         it.optional("state") ?: "unknown", it.getBoolean("archived"), it.optional("title"),
         it.optBoolean("temporary", !it.isNull("parent")))
@@ -136,10 +138,16 @@ fun Server.overview(): Overview {
 
 internal data class ChatFrame(val reset: Boolean, val messages: List<Message>)
 
-internal fun ChatFrame.merge(current: List<Message>) =
-    (if (reset) messages else (current + messages).distinctBy { it.id }).takeLast(100)
+internal fun ChatFrame.merge(current: List<Message>): List<Message> {
+    val head = current.lastOrNull()?.seq ?: 0
+    if (reset) {
+        if (messages.isNotEmpty() && messages.last().seq < head) return current
+        return messages.takeLast(100)
+    }
+    return (current + messages.filter { it.seq == 0L || it.seq > head }).distinctBy { it.id }.takeLast(100)
+}
 
-private fun JSONArray.messages() = rows().map {
+internal fun JSONArray.messages() = rows().map {
     val files = it.optJSONArray("attachments")?.rows()?.map(::decodeFile).orEmpty()
     Message(it.getString("id"), it.getString("publisher"), it.getString("recipient"),
         decodeText(it.getString("text"), files), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"), files,

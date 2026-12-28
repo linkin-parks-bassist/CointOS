@@ -75,7 +75,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
     hub.rosterError?.let { Notice(it, hub::loadRoster, hub::diagnose) }
     LazyColumn(Modifier.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(bottom = 32.dp)) {
         if (!searching && hub.filter == Filter.All) item("telemetry") { HomeRates(hub) }
-        if (hub.rosterTime == null && hub.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (hub.agents.isEmpty() && hub.rosterTime == null && hub.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (rows.isEmpty() && hub.rosterTime != null) item {
             Box(Modifier.fillParentMaxHeight(.45f)) {
                 if (hub.query.isNotBlank()) Placeholder(Glyph.Search, "No matches", action = "Clear search", onClick = ::closeSearch)

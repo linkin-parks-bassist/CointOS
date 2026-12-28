@@ -48,7 +48,7 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
             else "Send unconfirmed. Editing sends a new message.")
         agent.warning(phase)?.let { Notice(it) }
         val error = hub.threadError
-        if (error != null && hub.threadTime != null) Notice("Messages may be stale. $error", hub::readThread, hub::diagnose)
+        if (error != null && (hub.threadTime != null || hub.messages.isNotEmpty())) Notice("Messages may be stale. $error", hub::readThread, hub::diagnose)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 hub.messages.isNotEmpty() -> Timeline(hub, timestamps)

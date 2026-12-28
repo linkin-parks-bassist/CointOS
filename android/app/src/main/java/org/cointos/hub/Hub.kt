@@ -9,8 +9,9 @@ import kotlinx.coroutines.*
 
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
-    var hub by mutableStateOf(Hub(Server.restore(prefs.getString("server", null),
-        prefs.getBoolean("byIp", false)), viewModelScope).also {
+    private fun session(server: Server) = Hub(server, viewModelScope, getApplication<Application>().conversationCache(server.origin))
+    var hub by mutableStateOf(session(Server.restore(prefs.getString("server", null),
+        prefs.getBoolean("byIp", false))).also {
             it.previews = prefs.getBoolean(it.server.origin + "/previews", true)
         })
         private set
@@ -23,12 +24,15 @@ class HubModel(app: Application) : AndroidViewModel(app) {
         }
         hub.close()
         getApplication<Application>().clearAlerts()
-        hub = Hub(server, viewModelScope).also { it.previews = prefs.getBoolean(server.origin + "/previews", true) }
+        hub = session(server).also { it.previews = prefs.getBoolean(server.origin + "/previews", true) }
     }
 }
 
 // Requests, drafts and retry IDs belong to one server, even when agent names overlap.
-class Hub(initial: Server, parent: CoroutineScope) {
+class Hub internal constructor(initial: Server, parent: CoroutineScope,
+    private val cache: ConversationCache? = null,
+    private val rosterSource: (Server) -> List<Agent> = Server::roster,
+    private val summarySource: (Server) -> Overview = Server::overview) {
     var previews by mutableStateOf(true)
     var server by mutableStateOf(initial)
         private set
@@ -90,7 +94,11 @@ class Hub(initial: Server, parent: CoroutineScope) {
 
     internal suspend fun <T> request(block: () -> T) = withContext(Dispatchers.IO) { block() }
 
-    init { loadRoster() }
+    init {
+        agents = branches(cache?.roster().orEmpty())
+        index = agents.associate { it.first.id to it.first }
+        loadRoster()
+    }
 
     internal var section by mutableStateOf<Section?>(null)
     internal var transcript by mutableStateOf(false)
@@ -102,7 +110,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
         }
         if (agent?.id == selected?.id) return
         selected = agent
-        messages = emptyList()
+        messages = agent?.let { cache?.thread(it.id) }.orEmpty()
         threadTime = null
         threadError = null
         if (agent == null) loadRoster()
@@ -116,7 +124,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
     fun loadSummary() {
         projection?.cancel()
         projection = scope.launch {
-            val result = runCatching { request { server.overview() } }
+            val result = runCatching { request { summarySource(server) } }
             ensureActive()
             summary = result.getOrNull()
             val error = result.exceptionOrNull()
@@ -132,7 +140,10 @@ class Hub(initial: Server, parent: CoroutineScope) {
             loading = true
             rosterError = null
             try {
-                agents = request { branches(server.roster()) }
+                val roster = request { rosterSource(server) }
+                val tree = branches(roster)
+                if (tree != agents || rosterTime == null) cache?.storeRoster(roster)
+                agents = tree
                 index = agents.associate { it.first.id to it.first }
                 selected?.let { selected = index[it.id] ?: it }
                 rosterTime = System.currentTimeMillis()
@@ -148,6 +159,16 @@ class Hub(initial: Server, parent: CoroutineScope) {
 
     fun readThread() { chatSync++ }
 
+    internal fun receive(target: String, update: ChatFrame) {
+        if (selected?.id != target) return
+        val merged = update.merge(messages)
+        if (merged != messages) cache?.storeThread(target, merged)
+        messages = merged
+        threadTime = System.currentTimeMillis()
+        threadError = null
+        reading = false
+    }
+
     suspend fun follow(target: String, endpoint: Server) {
         var retry = 500L
         while (currentCoroutineContext().isActive && selected?.id == target && server === endpoint) {
@@ -156,10 +177,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
                 endpoint.liveChat(target).collect { update ->
                     currentCoroutineContext().ensureActive()
                     if (selected?.id != target || server !== endpoint) return@collect
-                    messages = update.merge(messages)
-                    threadTime = System.currentTimeMillis()
-                    threadError = null
-                    reading = false
+                    receive(target, update)
                     retry = 500L
                 }
             } catch (cancelled: CancellationException) {
@@ -169,6 +187,7 @@ class Hub(initial: Server, parent: CoroutineScope) {
                 if (selected?.id != target || server !== endpoint) return
                 reading = false
                 if (e is HttpFailure && e.status == 404) {
+                    cache?.storeThread(target, emptyList())
                     messages = emptyList()
                     threadError = "This conversation is no longer available."
                     return

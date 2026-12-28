@@ -50,6 +50,8 @@ internal fun Context.markSeen(origin: String, agent: String, seq: Long) {
     val key = "$origin/seen/$agent"
     if (seq > preferences.getLong(key, 0)) {
         preferences.edit { putLong(key, seq) }
+        val active = manager.activeNotifications.firstOrNull { it.id == MESSAGE && it.tag == agent }
+        if (active != null && active.notification.extras.getLong("inbox.seq") > seq) return
         manager.cancel(agent, MESSAGE)
         if (manager.activeNotifications.none { it.id == MESSAGE && it.tag != agent }) manager.cancel(SUMMARY)
     }
@@ -108,6 +110,7 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.mark)
             .setContentIntent(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
+            .addExtras(android.os.Bundle().apply { putLong("inbox.seq", item.seq) })
             .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setGroup(GROUP).setGroupAlertBehavior(if (grouped) Notification.GROUP_ALERT_SUMMARY else Notification.GROUP_ALERT_ALL)
             .setAutoCancel(true).setWhen(item.time)
