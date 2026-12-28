@@ -322,6 +322,9 @@ class NativeOpenCode(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(restored['pid'], pid)
                 self.assertEqual(restored['state'], 'paused')
                 self.assertEqual(restored['session'], instance['session'])
+                with contextlib.closing(store.reader(root / 'state')) as db:
+                    deaths = store.events(db, 'native', kind='daemon.died')
+                self.assertEqual([event['data']['pid'] for event in deaths], [pid])
                 service.submit(replacement['service'], 'native', {'id': 'third', 'text': 'Third restored-session request.'})
                 await service.control(replacement['service'], 'native', 'resume')
                 deadline = time.monotonic() + 20

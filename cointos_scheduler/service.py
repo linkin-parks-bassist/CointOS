@@ -140,7 +140,9 @@ def _replay_chunks(db, ident, record):
 def worker_launch_command(service, ident):
     """Launch each worker in its own bounded systemd user scope when available."""
     command = [sys.executable, '-m', 'cointos_scheduler.worker', '--root', str(service['root']), '--id', ident]
-    return bounded_scope(service, ident, command)
+    # pidfd can report exit before the previous scope has been collected.
+    # Give each launch its own scope while keeping the worker's durable ID.
+    return bounded_scope(service, f'{ident}-{secrets.token_hex(6)}', command)
 
 
 def bounded_scope(service, ident, command, *, kind='worker'):
