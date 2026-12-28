@@ -8,9 +8,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
@@ -146,8 +149,25 @@ fun Tone.ink(): Color {
     }
 }
 
+internal fun coinAvatarRes(agentId: String): Int? = when (agentId) {
+    "cointelamateur" -> R.drawable.coin_amateur
+    "cointelprofessional" -> R.drawable.coin_professional
+    "cointelpersonal" -> R.drawable.coin_personal
+    else -> null
+}
+
 @Composable
 fun Avatar(agent: Agent, diameter: Int = 44) {
+    val icon = coinAvatarRes(agent.id)
+    if (icon != null) {
+        Image(
+            painter = painterResource(icon),
+            contentDescription = "Avatar for ${agent.displayName}",
+            modifier = Modifier.size(diameter.dp).clip(CircleShape),
+            contentScale = ContentScale.Crop
+        )
+        return
+    }
     val fg = if (agent.parent != null) colors.onSurfaceVariant else colors.secondary
     val bg = if (agent.parent == null) colors.secondaryContainer else colors.surfaceContainerHigh
     Box(Modifier.size(diameter.dp).background(bg, if (agent.parent == null) CircleShape else RoundedCornerShape(12.dp)),
