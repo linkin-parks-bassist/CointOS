@@ -508,7 +508,7 @@ internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
             when {
                 voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
-                else -> Symbol(Glyph.Mic, "Hold to record, release to send")
+                else -> Symbol(Glyph.Mic, "Voice message")
             }
         }
         FilledIconButton(send, Modifier.size(52.dp), enabled = canSend) {
@@ -538,14 +538,8 @@ private fun VoiceBanner(phase: HoldPhase, finish: () -> Unit, discard: () -> Uni
         .background(if (cancelling) colors.errorContainer else colors.surfaceContainer)
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(when (phase) {
-                HoldPhase.Cancelling -> "Release to cancel"
-                HoldPhase.Locked -> "Hands-free · ${seconds}s · tap ✓ to send"
-                else -> "Release to send · slide up to lock · down to cancel"
-            }, style = type.labelMedium,
-                color = if (cancelling) colors.onErrorContainer else colors.onSurfaceVariant)
-        }
+        Symbol(if (cancelling) Glyph.Close else Glyph.Mic, if (cancelling) "Cancelling" else "Recording", colors.error)
+        Spacer(Modifier.weight(1f))
         Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
         Action(Glyph.Check, "Finish and send", action = finish)
         Action(Glyph.Close, "Discard recording", action = discard)

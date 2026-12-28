@@ -239,30 +239,29 @@ def project_message(root, row):
     return message
 
 
-def _transcribe_pcm(pcm):
-    from .telegram_voice import transcribe_audio
-
-    # Write only a host-generated WAV, never a client-supplied container or path.
-    with tempfile.TemporaryDirectory(prefix='hub-dictation-') as folder:
-        path = Path(folder) / 'speech.wav'
-        with wave.open(str(path), 'wb') as audio:
-            audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
-            audio.writeframes(pcm)
-        return transcribe_audio(path, timeout=10)
+MAX_DICTATION_BYTES = 16000 * 2 * 30 * 60  # 30 minutes of mono PCM16
 
 
 async def dictate(request):
+    from .telegram_voice import transcribe_audio
+
     if request.content_type != 'audio/pcm':
         raise web.HTTPUnsupportedMediaType()
-    limit = 16000 * 2 * 60
-    pcm = bytearray()
-    async for chunk in request.content.iter_chunked(65536):
-        if len(pcm) + len(chunk) > limit:
-            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=len(pcm) + len(chunk))
-        pcm.extend(chunk)
-    if not pcm or len(pcm) % 2:
-        raise web.HTTPBadRequest()
-    result = await asyncio.to_thread(_transcribe_pcm, pcm)
+    # Only the host supplies the WAV header and path. Close the file to finalize
+    # its frame count before the local transcription service opens it.
+    with tempfile.TemporaryDirectory(prefix='hub-dictation-') as folder:
+        path = Path(folder) / 'speech.wav'
+        size = 0
+        with wave.open(str(path), 'wb') as audio:
+            audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            async for chunk in request.content.iter_chunked(65536):
+                size += len(chunk)
+                if size > MAX_DICTATION_BYTES:
+                    raise web.HTTPRequestEntityTooLarge(max_size=MAX_DICTATION_BYTES, actual_size=size)
+                await asyncio.to_thread(audio.writeframesraw, chunk)
+        if not size or size % 2:
+            raise web.HTTPBadRequest()
+        result = await asyncio.to_thread(transcribe_audio, path, timeout=120)
     if result['status'] != 'ok':
         raise web.HTTPServiceUnavailable()
     return web.json_response({'text': result['text']}, headers=HEADERS)

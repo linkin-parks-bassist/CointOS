@@ -3,8 +3,11 @@ package org.cointos.hub
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class VoiceHoldTest {
+    @get:Rule val cache = TemporaryFolder()
     private val lock = 180f
     private val cancel = 140f
 
@@ -37,12 +40,12 @@ class VoiceHoldTest {
         val hub = Hub(Server.restore(null, false), this, rosterSource = { emptyList() },
             summarySource = { throw java.io.IOException() })
         val events = mutableListOf<String>()
-        val voice = Dictation(this, { stopped ->
+        val voice = Dictation(this, cache.root, { file, stopped ->
             events.add("record")
             while (!stopped()) yield()
-            byteArrayOf(1, 2)
+            file.writeBytes(byteArrayOf(1, 2))
         }, { pcm ->
-            assertArrayEquals(byteArrayOf(1, 2), pcm)
+            assertArrayEquals(byteArrayOf(1, 2), pcm.readBytes())
             events.add("transcribe")
             "bring milk"
         }, { true }) { words ->
@@ -61,6 +64,7 @@ class VoiceHoldTest {
             assertEquals(listOf("record", "transcribe", "bring milk"), events)
             assertEquals("receipt", hub.receipts["a"])
             assertNull(hub.drafts["a"])
+            assertTrue(cache.root.listFiles()!!.isEmpty())
             assertNull(voice.notice)
         } finally {
             voice.cancel()
@@ -68,9 +72,12 @@ class VoiceHoldTest {
         }
     }
 
-    @Test fun captureLimitStillWaitsForReleaseAndCancelDiscardsAudio() = runBlocking {
+    @Test fun lockedRecordingWaitsForFinishAndCancelDiscardsAudio() = runBlocking {
         val sent = mutableListOf<String>()
-        val voice = Dictation(this, { byteArrayOf(42) }, { "hello" }, { true }) { sent.add(it) }
+        val voice = Dictation(this, cache.root, { file, _ -> file.writeBytes(ByteArray(3_840_000)) }, { file ->
+            assertEquals(3_840_000L, file.length())
+            "hello"
+        }, { true }) { sent.add(it) }
         voice.press()
         yield()
         assertTrue(sent.isEmpty())
@@ -85,5 +92,6 @@ class VoiceHoldTest {
         voice.finish()
         yield()
         assertEquals(listOf("hello"), sent)
+        assertTrue(cache.root.listFiles()!!.isEmpty())
     }
 }
