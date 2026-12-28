@@ -371,6 +371,24 @@ def _notify_event(service, event=None):
         waiter.set()
 
 
+def set_schedule_state(service, ident, action):
+    with dbs.transaction(service['root']) as db:
+        source = dbs.require(db, 'sources', ident)
+        source['enabled'] = action == 'resume_schedule'
+        source['paused'] = action == 'pause_schedule'
+        if not source['enabled']:
+            db.execute("UPDATE deliveries SET status='cancelled',error=? WHERE status='pending' "
+                       "AND EXISTS (SELECT 1 FROM events WHERE events.id=deliveries.event AND publisher=?)",
+                       ('schedule paused' if source['paused'] else 'schedule cancelled', 'source:' + ident))
+        dbs.put(db, 'sources', ident, source)
+        if action == 'cancel_schedule':
+            db.execute("DELETE FROM objects WHERE kind='source_status' AND id=?", (ident,))
+    if source['enabled'] and service.get('wake'):
+        service['wake'].set()
+    _notify_sources(service)
+    return {key: source[key] for key in ('id', 'enabled', 'paused', 'stream')}
+
+
 def _notify_sources(service):
     service['source_gen'] = service.get('source_gen', 0) + 1
     for waiter in list(service.get('source_waiters', ())):
@@ -2550,28 +2568,8 @@ async def _tool(service, actor, name, body):
                 return [item for item in dbs.objects(db, 'sources') if item['id'].startswith(prefix)]
         supplied = named(body['id'])
         ident = supplied if supplied.startswith(prefix) else prefix + supplied
-        if name in ('cancel_schedule', 'pause_schedule'):
-            with dbs.transaction(service['root']) as db:
-                source = dbs.require(db, 'sources', ident)
-                source['enabled'] = False
-                source['paused'] = (name == 'pause_schedule')
-                db.execute("UPDATE deliveries SET status='cancelled',error=? WHERE status='pending' "
-                           "AND EXISTS (SELECT 1 FROM events WHERE events.id=deliveries.event AND publisher=?)",
-                           ('schedule paused' if name == 'pause_schedule' else 'schedule cancelled', 'source:' + ident))
-                dbs.put(db, 'sources', ident, source)
-                if name == 'cancel_schedule':
-                    db.execute("DELETE FROM objects WHERE kind='source_status' AND id=?", (ident,))
-                _notify_sources(service)
-                return {'id':ident,'enabled':False,'paused':source['paused'],'stream':source['stream']}
-        if name == 'resume_schedule':
-            with dbs.transaction(service['root']) as db:
-                source = dbs.require(db, 'sources', ident)
-                source['enabled'] = True
-                source['paused'] = False
-                dbs.put(db, 'sources', ident, source)
-                if service.get('wake'):service['wake'].set()
-                _notify_sources(service)
-                return {'id':ident,'enabled':True,'paused':False,'stream':source['stream']}
+        if name in ('cancel_schedule', 'pause_schedule', 'resume_schedule'):
+            return set_schedule_state(service, ident, name)
         if not isinstance(body.get('message'), str) or not body['message'].strip():
             raise ValueError('schedule needs the retained user instruction')
         spawn_mode = bool(body.get('spawn'))
@@ -4528,6 +4526,9 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
 
 
 async def _chat(request, service, parts, body, *, paired=False):
+    if paired and parts[2:] in (['settings'], ['scheduler']):
+        from . import hub_settings
+        return await hub_settings.handle(service, request, parts[2], body)
     if paired and request.method == 'GET' and parts[2:] == ['gauges']:
         return web.json_response(await dashboard.chat_metrics(service, with_rates=False), headers=chat.HEADERS)
     if paired and request.method == 'GET' and parts[2:] == ['rates']:

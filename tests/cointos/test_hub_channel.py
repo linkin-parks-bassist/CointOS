@@ -12,6 +12,44 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cointos import chat, hub_channel as channel, service, storage
 
 
+def test_operator_routes_require_pairing_and_reuse_existing_controller(tmp_path):
+    from types import SimpleNamespace
+    from cointos import backend_access, hub_settings
+    state = dict(root=storage.initialize(tmp_path), config={})
+    with storage.transaction(tmp_path) as db:
+        storage.put(db, 'identities', 'reader', dict(id='reader', state='active', backend='desktop',
+                    definition={'context': 'secret', 'self_wake': True}))
+        backend_access.set_policy(db, 'reader', ['local'])
+        for owner in ('reader', 'other'):
+            key = 'schedule.' + owner + '.check'
+            storage.put(db, 'sources', key, dict(id=key, stream='test', owner=owner, message='secret',
+                        enabled=True, cron='47 11 * * 1-5', public_purpose='Check new mail'))
+
+    async def run():
+        request = SimpleNamespace(method='GET', query={'to': 'reader'})
+        for route in ('settings', 'scheduler'):
+            with pytest.raises(web.HTTPNotFound):
+                await service._chat(request, state, ['dashboard', 'chat', route], {})
+        with patch.object(service, 'runtime', return_value={'desktop': {'location': 'local'},
+                          'cloud': {'location': 'hosted', 'provider': 'external'}}):
+            info = await hub_settings.settings(state, 'reader')
+            assert 'secret' not in str(info)
+            assert info['models'] == [{'id': 'desktop', 'local': True}]
+            assert info['wake'] and len(info['schedules']) == 1
+            assert info['schedules'][0]['timing'] == 'Weekdays at 11:47am UTC'
+            change = dict(action='pause_schedule', id='operation', schedule='schedule.other.check')
+            with pytest.raises(web.HTTPBadRequest):
+                await hub_settings.apply(state, 'reader', change)
+            change['schedule'] = 'schedule.reader.check'
+            for action, paused in [('pause_schedule', True), ('resume_schedule', False)]:
+                await hub_settings.apply(state, 'reader', dict(change, action=action))
+                assert (await hub_settings.settings(state, 'reader'))['schedules'][0]['paused'] is paused
+        with patch.object(service, 'control_identity') as control:
+            await hub_settings.apply(state, 'reader', dict(action='pause', children=True, id='op'))
+            control.assert_awaited_once_with(state, 'reader', 'pause', 'op', hereditary=True)
+    asyncio.run(run())
+
+
 def test_rates_push_phase_changes_and_strip_instance_data():
     async def run():
         calls = []
@@ -152,6 +190,11 @@ def test_android_enrollment_and_transfer(tmp_path):
 
             with patch.object(chat, 'preview', return_value=True):
                 assert await exchange('authenticate') == b'[]'
+                from cointos import hub_settings
+                with patch.object(hub_settings, 'apply', return_value={'accepted': True}) as apply:
+                    change = dict(action='pause', id='operator')
+                    assert json.loads(await exchange('settings?to=reader', json.dumps(change).encode()))['accepted']
+                    apply.assert_awaited_once_with(app['service'], 'reader', change)
                 data = b'private' * 12000
                 await exchange('attachments?name=private', data, tamper=True)
                 assert not list((tmp_path / 'chat-attachments').iterdir())

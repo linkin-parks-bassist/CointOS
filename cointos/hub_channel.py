@@ -23,7 +23,7 @@ from .chat import HEADERS
 BLOCK = 65536
 KEY = 'hub-device.key'
 ROUTES = {'agents', 'messages', 'overview', 'metrics', 'rates', 'gauges', 'authenticate', 'transcript', 'stream',
-          'attachments', 'app/version', 'app/download'}
+          'attachments', 'app/version', 'app/download', 'settings', 'scheduler'}
 
 
 def enroll(root):
@@ -120,6 +120,8 @@ async def stream_reply(request, service, key, cipher, aad, frames):
         except (ConnectionError, FileNotFoundError):
             pass
     if not response.prepared:
+        if (service['root'] / KEY).exists() and (service['root'] / KEY).read_bytes() == key:
+            return await respond(request, cipher, aad, web.Response(status=503))
         raise web.HTTPForbidden()
     if request.transport is not None:
         await response.write(seal(cipher, aad, index, b''))
