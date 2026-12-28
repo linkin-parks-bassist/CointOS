@@ -2,7 +2,7 @@
 import json
 import tempfile
 import unittest
-from cointos import context, context_control as control, storage as dbs
+from cointos import context, context_control as control, disclosure, storage as dbs
 
 
 class UniformEventHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -87,6 +87,39 @@ class UniformEventHistoryTests(unittest.IsolatedAsyncioTestCase):
                 'INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)',
                 (did, eid, target, sub_id, 'accepted', None, None),
             )
+
+    def test_hosted_history_batches_labels_and_matches_individual_disclosure(self):
+        with dbs.transaction(self.root) as db:
+            ids = {f'item-{i}' for i in range(401)}
+            for i, eid in enumerate(sorted(ids)):
+                self._insert_event_and_delivery(
+                    db, eid, 'agent.messages', 'message.sent', eid, 'prof', None,
+                    allowed_providers=['local'] if i % 5 == 0 else ['openai'], deliver=False)
+            events = [dbs.event(row) for row in db.execute('SELECT * FROM events ORDER BY seq')]
+            statements = []
+            db.set_trace_callback(statements.append)
+            try:
+                expected = [e for e in events if disclosure.readable(db, e, 'hosted', 'openai')]
+                individual = len(statements)
+                statements.clear()
+                actual = context.history_events(db, {}, ids, 401, 'hosted', 'openai')
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(actual, expected)
+            self.assertEqual(len(actual), 320)
+            self.assertEqual(len(statements), 2)
+            self.assertGreaterEqual(individual, len(ids))
+            print(f'401 events: {individual} individual label reads vs {len(statements)} joined batches')
+
+            # Reusing decisions across providers or treating absent labels as
+            # unrestricted would expose records to the wrong recipient.
+            dbs.put(db, 'streams', 'legacy', {'allowed_providers': ['local']})
+            for eid, stream in [('private', 'legacy'), ('public', 'agent.messages')]:
+                self._insert_event_and_delivery(
+                    db, eid, stream, 'message.sent', eid, 'prof', None, deliver=False)
+            setting = {'include': [{'stream_prefix': 'leg'}, {'stream': 'agent.messages'}]}
+            other = context.history_events(db, setting, ids, 403, 'hosted', 'other')
+            self.assertEqual([e['id'] for e in other], ['public'])
 
     async def api(self, svc, path, body=None):
         if path == 'instances':

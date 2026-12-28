@@ -250,18 +250,22 @@ def history_events(db, setting, delivered_ids, through, location, provider):
     """Decode only recipient deliveries and explicitly included streams."""
     from . import disclosure
     found = {}
+    query = "SELECT events.* FROM events "
+    permitted = None
+    if location != 'local':
+        query = ("SELECT events.*, labels.body AS label_body FROM events "
+                 "LEFT JOIN objects AS labels ON labels.kind='event_labels' AND labels.id=events.id ")
+        permitted = disclosure.history_filter(db, location, provider)
 
     def collect(predicate, args):
-        for row in db.execute("SELECT * FROM events WHERE seq<=? AND " + predicate, (through, *args)):
-            if row['id'] not in found:
-                item = dbs.event(row)
-                if disclosure.readable(db, item, location, provider):
-                    found[item['id']] = item
+        for row in db.execute(query + "WHERE seq<=? AND " + predicate, (through, *args)):
+            if row['id'] not in found and (permitted is None or permitted(row)):
+                found[row['id']] = dbs.event(row)
 
     ids = list(delivered_ids)
     for offset in range(0, len(ids), 400):
         batch = ids[offset:offset + 400]
-        collect("id IN (" + ",".join("?" for _ in batch) + ")", batch)
+        collect("events.id IN (" + ",".join("?" for _ in batch) + ")", batch)
     for rule in setting.get('include') or ():
         if rule.get('stream') is not None:
             collect("stream=?", (rule['stream'],))

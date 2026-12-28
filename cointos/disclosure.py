@@ -1,4 +1,6 @@
 """One locality and provider-trust rule for publication, addressed routing, delivery and event reads."""
+import json
+
 from . import storage as dbs, grants, spawning, backend_access
 
 
@@ -70,6 +72,25 @@ def readable(db, event, location, provider=None):
         return True
     allowed = event_allowed_providers(db, event)
     return spawning.provider_permitted(location, provider, allowed)
+
+
+def history_filter(db, location, provider):
+    """Reuse decisions for identical stored labels within one hosted projection."""
+    decisions = {}
+
+    def permitted(row):
+        body = row['label_body']
+        if body is not None and body not in decisions:
+            label = json.loads(body)
+            if label is not None:
+                allowed = spawning.intersect_allowed_providers(label)
+                decisions[body] = spawning.provider_permitted(location, provider, allowed)
+        if body in decisions:
+            return decisions[body]
+        # Legacy rows without a label depend on the event's stream and publisher.
+        return readable(db, row, location, provider)
+
+    return permitted
 
 
 def require_route(db, event, target, execution=None):
