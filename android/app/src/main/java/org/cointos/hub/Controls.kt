@@ -118,7 +118,7 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         FilledTonalButton({
             change(if (paused) Change("Resume", "Allow this agent to continue working.", request("resume"))
-            else Change("Pause", "Pause only this agent. Its temporary agents can keep working.", request("pause")))
+            else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", request("pause")))
         }) { Text(if (paused) "Resume" else "Pause") }
         if (agent.state != "stopped") OutlinedButton({
             change(Change("Stop", "Stop this agent until you resume it. It won’t wake for messages.", request("stop")))
@@ -170,7 +170,7 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
             }
             Button({ change(Change("Start agent", (if (model.isEmpty()) "Automatic · local" else modelLabel(model)) + "\n\n" + task,
                 request("delegate").put("task", task).apply { if (model.isNotEmpty()) put("model", model) })) },
-                enabled = task.isNotBlank()) { Text("Start a temporary agent") }
+                enabled = task.isNotBlank()) { Text("Start an ephemeral agent") }
         }
         Disclosure("Model") {
             val current = data.optString("model")
@@ -223,7 +223,7 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
         OutlinedButton({
             change(Change("Pause together", "Pause this agent and the agents it supervises.",
                 request("pause").put("children", true)))
-        }) { Text("Pause with temporary agents") }
+        }) { Text("Pause with ephemeral agents") }
         if (persistent) Disclosure("Expert · local scheduling") {
             if (!data.isNull("priority")) Text("Configured priority weight: ${reading(data, "priority")}")
             val exempt = data.getBoolean("local_exempt")
@@ -274,7 +274,7 @@ private fun SchedulerEditor(data: JSONObject, change: (Change) -> Unit) {
         }
     }
     Disclosure("Advanced · host settings") {
-        if (!data.isNull("retention")) Text("Temporary agent records kept for ${data.optLong("retention") / 3600.0} hours")
+        if (!data.isNull("retention")) Text("Ephemeral agent records kept for ${data.optLong("retention") / 3600.0} hours")
         if (!data.isNull("source_interval")) Text("Check event sources every ${data.optDouble("source_interval")} seconds")
         Text(if (data.optBoolean("local_controls")) "Local dashboard controls enabled" else "Dashboard controls require sign-in")
         if (!data.isNull("default_model")) Text("Default local model: ${modelLabel(data.getString("default_model"))}")

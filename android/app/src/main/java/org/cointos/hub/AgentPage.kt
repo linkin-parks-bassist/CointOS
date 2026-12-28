@@ -139,7 +139,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
                 Text(when {
                     agent.archived -> "Finished agent"
                     parent != null -> "Working with ${parent.displayName}"
-                    agent.parent != null -> "Temporary agent"
+                    agent.parent != null -> "Ephemeral agent"
                     else -> "Ongoing agent"
                 }, style = type.labelMedium, color = colors.primary)
                 Text(agent.purpose ?: agent.displayName, style = type.titleLarge)
@@ -189,7 +189,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         if (children.isNotEmpty()) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Temporary agents", style = type.titleMedium, modifier = Modifier.weight(1f))
+                    Text("Ephemeral agents", style = type.titleMedium, modifier = Modifier.weight(1f))
                     if (children.any { it.archived }) TextButton({ past = !past }) {
                         Text(if (past) "Hide finished" else "Show finished")
                     }
