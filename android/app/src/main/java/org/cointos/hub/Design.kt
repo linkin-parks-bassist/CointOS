@@ -66,13 +66,6 @@ val HubType = Typography(
 enum class Glyph(val path: String) {
     Settings("M3 7h4m5 0h9M3 17h9m5 0h4M7 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M12 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"),
     More("M5 12h.7 M11.65 12h.7 M18.3 12h.7"),
-    Server("M3 3H21V10H3Z M3 14H21V21H3Z M7 6.5h1M7 17.5h1"),
-    DoubleDown("M6 6l6 6 6-6M6 13l6 6 6-6"),
-    DoubleUp("M6 11l6-6 6 6M6 18l6-6 6 6"),
-    Eye("M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1 -6 0a3 3 0 1 1 6 0"),
-    Target("M20 12a8 8 0 1 1 -16 0a8 8 0 1 1 16 0M15 12a3 3 0 1 1 -6 0a3 3 0 1 1 6 0"),
-    Archive("M3 4H21V8H3ZM5 8V20H19V8M10 12H14"),
-    Draft("M4 16L16 4L20 8L8 20H4ZM13 7L17 11"),
     Graph("M3 4v16h18 M6 14l5-6 4 4 6-8"),
     Sync("M20 4v6h-6 M20 10a8.3 8.3 0 1 0 -1 6"),
     Search("M17 10a7 7 0 1 1 -14 0a7 7 0 1 1 14 0 M15 15l6 6"),
@@ -90,8 +83,7 @@ enum class Glyph(val path: String) {
     Latest("M12 4v16M5 13l7 7 7-7"),
     Skip("M5 12H19"),
     Check("M4 13l5 5L20 6"),
-    Alert("M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0M12 7v6M12 16v.1"),
-    Info("M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0M12 11v6M12 7v.1")
+    Alert("M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0M12 7v6M12 16v.1")
 }
 
 @Composable

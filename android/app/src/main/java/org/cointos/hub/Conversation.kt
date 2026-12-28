@@ -33,6 +33,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.*
+import java.net.URLEncoder
+import org.json.JSONArray
+import org.json.JSONObject
 
 @Composable
 fun fieldColors() = TextFieldDefaults.colors(
@@ -43,9 +46,26 @@ fun fieldColors() = TextFieldDefaults.colors(
     disabledIndicatorColor = Color.Transparent
 )
 
+// Terminal-style tail shared by the chat timeline and the TUI transcript: follow the
+// inflow while the reader sits at the edge, pause as soon as they scroll up.
+@Composable
+private fun LazyListState.observeEdge(edge: Int, away: (Boolean) -> Unit) {
+    LaunchedEffect(this, edge) {
+        snapshotFlow {
+            val near = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= edge
+            when {
+                near -> false
+                isScrollInProgress -> true
+                else -> null
+            }
+        }.collect { if (it != null) away(it) }
+    }
+}
+
 @Composable
 fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps: Boolean) {
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
     Column(Modifier.fillMaxSize()) {
         if (full) {
@@ -57,7 +77,7 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
         if (failed != null) {
             val preview = failed.text.take(80).ifBlank { "Attachment" }
             Notice("Previous send unconfirmed: $preview. Sending a new message replaces this retry.",
-                retry = { hub.send(agent.id, resolver, retryPrevious = true) })
+                retry = { hub.send(agent.id, resolver, context.cacheDir, retryPrevious = true) })
         } else if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Send unconfirmed. Retry without editing to avoid duplicates."
             else "Send unconfirmed. Editing sends a new message.")
         agent.warning(phase)?.let { Notice(it) }
@@ -72,7 +92,7 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
             }
         }
         key(agent.id) {
-            Composer(hub, agent.id) { hub.send(agent.id, resolver) }
+            Composer(hub, agent.id) { hub.send(agent.id, resolver, context.cacheDir) }
         }
     }
 }
@@ -91,25 +111,15 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
     var away by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val edge = with(LocalDensity.current) { 56.dp.roundToPx() }
-    // Terminal-style tail: follow the inflow unless the reader scrolled up.
-    LaunchedEffect(list) {
-        snapshotFlow {
-            val near = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= edge
-            when {
-                near -> false
-                list.isScrollInProgress -> true
-                else -> null
-            }
-        }.collect { if (it != null) away = it }
-    }
+    list.observeEdge(edge) { away = it }
     LaunchedEffect(syncId, cursor, attempt, poll) {
         loading = rows.isEmpty()
         error = null
         try {
             val page = hub.request {
-                val route = "transcript?to=" + java.net.URLEncoder.encode(address, "UTF-8") +
+                val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") +
                     (cursor?.let { "&before=$it" } ?: "")
-                org.json.JSONObject(hub.server.request(route))
+                JSONObject(hub.server.request(route))
             }
             if (cursor != null && page.getString("execution") != execution) {
                 cursor = null
@@ -118,16 +128,7 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
             execution = page.getString("execution")
             before = page.getInt("before")
             total = page.optInt("total", 0)
-            val data = page.getJSONArray("rows")
-            val batch = buildList {
-                for (i in 0 until data.length()) {
-                    val row = data.getJSONObject(i)
-                    val text = row.getString("text")
-                    val label = row.getString("label")
-                    add(label to text.take(3000))
-                    text.drop(3000).chunked(3000).forEach { add(label to it) }
-                }
-            }
+            val batch = parseTranscriptRows(page.getJSONArray("rows"))
             rows = batch + if (cursor == null) emptyList() else rows
             if (cursor == null && !away) list.scrollToItem(0)
         } catch (e: CancellationException) {
@@ -174,6 +175,18 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
                 }
             }
         }
+    }
+}
+
+// Split one transcript page into render rows, capping each row so a huge thinking
+// block cannot dominate the list; overflow continues as extra rows with the same label.
+internal fun parseTranscriptRows(data: JSONArray): List<Pair<String, String>> = buildList {
+    for (i in 0 until data.length()) {
+        val row = data.getJSONObject(i)
+        val text = row.getString("text")
+        val label = row.getString("label")
+        add(label to text.take(3000))
+        text.drop(3000).chunked(3000).forEach { add(label to it) }
     }
 }
 
@@ -237,16 +250,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean) {
     }
 
     // Only scrolling can enter history. Key anchoring during layout isn't a scroll.
-    LaunchedEffect(state, threshold) {
-        snapshotFlow {
-            val near = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= threshold
-            when {
-                near -> false
-                state.isScrollInProgress -> true
-                else -> null
-            }
-        }.collect { if (it != null) away = it }
-    }
+    state.observeEdge(threshold) { away = it }
     // Override stable-key anchoring for the next measure, including asynchronous
     // send echoes. In history retain the visible key even when a burst arrives.
     SideEffect {
@@ -357,9 +361,16 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     var hold by remember { mutableStateOf(HoldPhase.Idle) }
     voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    val scope = rememberCoroutineScope()
+    // Freeze the pick immediately: metadata and bytes are read together at pick time,
+    // so a later retry cannot upload content the user never chose.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) hub.picks[id] = Pick(uri)
+        if (uri != null) scope.launch {
+            hub.picks[id] = withContext(Dispatchers.IO) { runCatching { capturePick(resolver, uri, context.cacheDir) } }
+                .getOrDefault(Pick(uri))
+        }
     }
     Column {
         if (voice.listening) VoiceBanner(hold, voice.level,
@@ -371,9 +382,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
         IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
         Column(Modifier.weight(1f)) {
             if (pick != null) {
-                val name by produceState("File", pick.uri) {
-                    value = withContext(Dispatchers.IO) { runCatching { resolver.name(pick.uri) }.getOrDefault("File") }
-                }
+                val name = pick.name ?: "File"
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     IconButton({ hub.picks.remove(id) }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
