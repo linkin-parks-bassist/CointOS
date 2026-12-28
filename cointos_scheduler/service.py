@@ -947,6 +947,91 @@ def _is_local_job(job):
     return job['backend'].get('location') == 'local'
 
 
+def _control_backend_for_request(backend):
+    """Point the frontend's control endpoint at the base URL of a vision request backend."""
+    url = backend.get('url')
+    if isinstance(url, str):
+        base = url.rstrip('/')
+        if base.endswith('/v1'):
+            return {**backend, 'url': base[:-3]}
+    return backend
+
+
+async def _release_request_stall_resident(service, backend, owner, pool):
+    control_backend = _control_backend_for_request(backend)
+    if await cache_snapshots.release_idle_resident(service, control_backend, owner, pool):
+        return True
+    return await cache_snapshots.release_inactive_resident(service, control_backend, set(), owner)
+
+
+async def _watch_request_stall(service, backend, owner, pool, progress):
+    timeout = service['config'].get('local_request_stall_evict_seconds', 20.0)
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        timeout = 20.0
+    if not timeout > 0:
+        return
+    retry = min(1.0, timeout)
+    while True:
+        await asyncio.sleep(retry)
+        if time.monotonic() - progress[0] < timeout:
+            continue
+        try:
+            await _release_request_stall_resident(service, backend, owner, pool)
+        except Exception:
+            pass
+
+
+def _is_prompt_progress_frame(line):
+    if not line.startswith(b'data:'):
+        return False
+    payload = line[5:].strip()
+    if payload == b'[DONE]':
+        return False
+    try:
+        message = json.loads(payload)
+    except (TypeError, ValueError):
+        return False
+    return (isinstance(message, dict)
+            and isinstance(message.get('prompt_progress'), dict)
+            and not message.get('choices'))
+
+
+async def _forward_request_mode(service, name, job):
+    backend, body, emit = job['backend'], job['body'], job['emit']
+    if not (backend.get('location') == 'local' and backend.get('mode') == 'request'
+            and backend.get('adapter') == 'cointos_scheduler.control_socket'
+            and body.get('stream')):
+        await model.forward(backend, body, emit)
+        return
+    progress = [time.monotonic()]
+
+    async def progress_emit(data):
+        raw = data if isinstance(data, (bytes, bytearray)) else str(data).encode()
+        forwarded = []
+        for line in bytes(raw).splitlines(keepends=True):
+            stripped = line.strip()
+            if stripped and not stripped.startswith(b':'):
+                if _is_prompt_progress_frame(stripped):
+                    progress[0] = time.monotonic()
+                    continue
+                progress[0] = time.monotonic()
+            forwarded.append(line)
+        if forwarded:
+            await emit(b''.join(forwarded))
+
+    watcher = asyncio.create_task(
+        _watch_request_stall(service, backend, job['owner'], name, progress))
+    try:
+        # Keep vision turns on the frontend, but ask it for prompt-progress frames
+        # so a KV-pool retirement wait is distinguishable from a slow cold prefill.
+        await model.forward(backend, {**body, 'return_progress': True}, progress_emit)
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+
+
 def _base_scheduling_client(job):
     client = job.get('client', job['owner'])
     if job.get('purpose') == 'compaction' and client.endswith(':client:compaction'):
@@ -1655,7 +1740,7 @@ async def dispatch_pool(service, name):
             else:
                 if job.get('request_metrics') is not None:
                     job['request_metrics']['live']['phase'] = 'active'
-                await model.forward(job['backend'], job['body'], job['emit'])
+                await _forward_request_mode(service, name, job)
                 done = True
             if done:
                 # External native clients have no worker completion event.
