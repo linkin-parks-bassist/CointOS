@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-28T08:18:54+00:00"
+revised_at: "2026-12-28T23:02:32+00:00"
 ---
 
 Requirements: [[cointos:what/are/the/requirements/for/background/foreign/workloads/in/the/scheduler.md]].
@@ -18,7 +18,7 @@ Authenticated POST /background accepts `{"id":"run42","cwd":"/work","argv":["/op
 
 Scheduler JSON settings: max_concurrent_background (default 1, zero suspends admission), background_priority (positive finite, default 1, overridable per submission as priority), background_grace_seconds (default 1, range 0–60). Free slots take the highest queued priority first with oldest queue time breaking ties.
 
-On hosts with systemd-run and a user bus, service.bounded_scope places each attempt under cointos-workers.slice with the same memory limits as an agent worker (10 GiB high, 12 GiB max, 1 GiB swap). The guard stays outside that scope to report workload failure. Without systemd-run or a bus, the guard starts the command directly.
+On hosts with systemd-run and a user bus, service.bounded_scope places each attempt under cointos-workers.slice with the same memory limits as an agent worker (14 GiB high, 16 GiB max, 1 GiB swap). The guard stays outside that scope to report workload failure. Without systemd-run or a bus, the guard starts the command directly.
 
 Any unpaused queued local inference, including a waiter outside the active slots, or an executing local call including direct upstream forwarding, revokes all jobs. Hosted requests and idle seats do not compete. This covers local GPU demand visible to this scheduler only. The controller waits for teardown before local dispatch; a timeout reports uncertain GPU release. Linux sends SIGTERM to the workload group before forced cleanup of remaining descendants after grace. Scheduling delays, uninterruptible kernel work and asynchronous VRAM release prevent an instantaneous or hard real-time guarantee. Model weights can remain resident.
 
