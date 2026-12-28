@@ -272,6 +272,35 @@ class HumanReadableEvents(unittest.TestCase):
         self.assertIn('Telegram message received from 999 (telegram message_id 80): Plain text message', rendered_text)
         self.assertNotIn('[photo attached', rendered_text)
 
+        # 5. Ctrl+V PNG image sent by Telegram Desktop as message['document'] with caption!
+        doc_image = {
+            'id': 'evt_p5', 'seq': 505, 'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+            'publisher': 'source:coin.telegram', 'at': 1700000004,
+            'payload': {'route': 'bound', 'message': {
+                'message_id': 81, 'from': {'id': 999}, 'caption': 'Look at this screenshot',
+                'document': {
+                    'file_id': 'doc-img-id', 'file_unique_id': 'du1',
+                    'file_name': 'image_2026-12-28_13-33-18.png', 'mime_type': 'image/png', 'file_size': 92379,
+                },
+            }},
+        }
+        rendered_doc_img = context.brief(doc_image, None)
+        self.assertIn('[image attached (image_2026-12-28_13-33-18.png, image/png, 90.2 KiB, not downloaded): call read_event(id=505) for document file_id, then telegram_download_file] Look at this screenshot', rendered_doc_img)
+
+        # 6. Video and deduplicated animation+document GIF with caption.
+        gif_event = {
+            'id': 'evt_p6', 'seq': 506, 'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+            'publisher': 'source:coin.telegram', 'at': 1700000005,
+            'payload': {'route': 'bound', 'message': {
+                'message_id': 82, 'from': {'id': 999}, 'caption': 'Loop',
+                'animation': {'file_id': 'anim-1', 'file_unique_id': 'same-uid', 'file_name': 'loop.mp4', 'mime_type': 'video/mp4', 'duration': 3},
+                'document': {'file_id': 'anim-1', 'file_unique_id': 'same-uid', 'file_name': 'loop.mp4', 'mime_type': 'video/mp4'},
+            }},
+        }
+        rendered_gif = context.brief(gif_event, None)
+        self.assertIn('[animation attached (loop.mp4, video/mp4, 3s, not downloaded): call read_event(id=506) for animation file_id, then telegram_download_file] Loop', rendered_gif)
+        self.assertEqual(rendered_gif.count('attached'), 1)
+
 
 def test_history_projection_filters_before_payload_decode(tmp_path):
     from contextlib import closing

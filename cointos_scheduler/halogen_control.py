@@ -361,7 +361,7 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                             # previous pin before committing the replacement tail.
                             await engine.release(old_handle)
                             released = True
-                        if emit is not None and op == 'prefill' and not lost:
+                        if emit is not None and op in ('prefill', 'think') and not lost:
                             # Halogen P positions include the cached prefix. Only
                             # DONE credits tokens, these frames just measure speed.
                             position, ms = event.get('processed'), event.get('time_ms')

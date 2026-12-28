@@ -1325,7 +1325,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
   const live = {
     connected:false, known:false,
-    decode:makeChannel(100), prefill:makeChannel(1000), prefillProg:{},
+    decode:makeChannel(100), prefill:makeChannel(500), prefillProg:{},
   };
   let rateEls = [], pfRateEls = [], rafId = 0, stream = null;
 
@@ -1432,7 +1432,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
-  function ingestChannel(ch, rawMap, channelTps, isRunning) {
+  function ingestChannel(ch, rawMap, channelTps, isRunning, fallbackTps) {
     const lanes = {};
     let at = 0, sum = 0;
     for (const [id,x] of Object.entries(rawMap || {})) {
@@ -1443,11 +1443,23 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
     ch.lanes = lanes;
     ch.running = Boolean(isRunning);
-    if (isNum(channelTps) && (ch.running || at > ch.lastAt)) {
-      ch.reading = channelTps;
-    } else if (at > ch.lastAt) {
-      ch.reading = sum;
-    } else if (!ch.running) {
+    const fresh = at > ch.lastAt;
+    const measured = isNum(channelTps) && channelTps > 0 ? channelTps : (isNum(fallbackTps) && fallbackTps > 0 ? fallbackTps : sum);
+    if (ch.running) {
+      if (measured > 0) ch.reading = measured;
+    } else if (fresh && measured > 0) {
+      // A completed prefill/decode chunk whose phase ended immediately before
+      // this SSE frame must still register its measured rate on the chart.
+      ch.reading = 0;
+      const burst = isNum(fallbackTps) && fallbackTps > 0 ? fallbackTps : measured;
+      if (burst > ch.ema) {
+        const now = displayNow();
+        ch.ema = burst;
+        ch.cursor = now;
+        ch.lastNonzero = now;
+        ch.history.push([now, ch.ema]);
+      }
+    } else {
       ch.reading = 0;
     }
     ch.lastAt = Math.max(at,ch.lastAt);
@@ -1457,8 +1469,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const now = displayNow();
     advanceChannel(live.decode, now);
     advanceChannel(live.prefill, now);
-    ingestChannel(live.decode, d.instances, d.decode_reading ?? d.decode_tps, d.decoding);
-    ingestChannel(live.prefill, d.prefill, d.prefill_reading ?? d.prefill_tps, d.prefilling);
+    ingestChannel(live.decode, d.instances, d.decode_reading ?? d.decode_tps, d.decoding, d.decode_tps);
+    ingestChannel(live.prefill, d.prefill, d.prefill_reading ?? d.prefill_tps, d.prefilling, d.prefill_tps);
     const nextProg = {};
     for (const [id, x] of Object.entries(d.prefill || {})) {
       if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {

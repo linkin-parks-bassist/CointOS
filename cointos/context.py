@@ -453,6 +453,83 @@ def _telegram_voice_marker(payload, message, event):
     return header
 
 
+def _fmt_bytes(n):
+    if not isinstance(n, (int, float)) or n <= 0:
+        return ''
+    if n >= 1024 * 1024:
+        return f'{n / (1024 * 1024):.1f} MiB'
+    if n >= 1024:
+        return f'{n / 1024:.1f} KiB'
+    return f'{int(n)} B'
+
+
+def _telegram_read_hint(event):
+    ref = event.get('seq') or event.get('id')
+    return f'read_event(id={ref})' if isinstance(ref, int) else (f'read_event(id="{ref}")' if ref else 'read_event')
+
+
+def _telegram_staged_path(payload, kind):
+    staged = payload.get('staged_attachments')
+    if isinstance(staged, list):
+        for item in staged:
+            if isinstance(item, dict) and item.get('kind') == kind:
+                raw_path = item.get('path')
+                if isinstance(raw_path, str) and raw_path.strip():
+                    return raw_path.strip()
+    return None
+
+
+def _telegram_attachment_markers(payload, message, event):
+    """Describe every non-voice Telegram media attachment (photo, document, video, animation, video_note, sticker)."""
+    markers = []
+    read_hint = _telegram_read_hint(event)
+    seen_unique = set()
+
+    # 1. Photo array
+    photo_marker = _telegram_photo_marker(payload, message, event)
+    if photo_marker is not None:
+        markers.append(photo_marker)
+
+    # 2. Single-object media types (check animation before document to skip Telegram's GIF duplicate)
+    for kind in ('animation', 'document', 'video', 'video_note', 'sticker'):
+        media = message.get(kind)
+        if not isinstance(media, dict) or not media.get('file_id'):
+            continue
+        unique = str(media.get('file_unique_id') or '')
+        if unique and unique in seen_unique:
+            continue
+        if unique:
+            seen_unique.add(unique)
+
+        mime = str(media.get('mime_type') or '').strip()
+        fname = str(media.get('file_name') or '').strip()
+        size_str = _fmt_bytes(media.get('file_size'))
+        dur = media.get('duration')
+        dur_str = f'{int(round(dur))}s' if isinstance(dur, (int, float)) and dur > 0 else ''
+
+        if kind == 'document' and mime.startswith('image/'):
+            label = 'image attached'
+        elif kind == 'video_note':
+            label = 'video note attached'
+        else:
+            label = f'{kind} attached'
+
+        staged_path = _telegram_staged_path(payload, kind)
+        if staged_path is not None:
+            meta = ', '.join(p for p in (fname, mime, size_str, dur_str) if p)
+            markers.append(f'[{label} ({meta}): {staged_path}]' if meta else f'[{label}: {staged_path}]')
+            continue
+
+        if kind == 'sticker':
+            emoji = str(media.get('emoji') or '').strip()
+            meta = ', '.join(p for p in (emoji, 'not downloaded') if p)
+        else:
+            meta = ', '.join(p for p in (fname, mime, size_str, dur_str, 'not downloaded') if p)
+        markers.append(f'[{label} ({meta}): call {read_hint} for {kind} file_id, then telegram_download_file]')
+
+    return markers
+
+
 def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst=None, burst_seconds=None, truncate=None):
     payload = event.get('payload')
     voice = (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
@@ -465,12 +542,13 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
     elif event.get('type') == 'telegram.message' and isinstance(payload, dict) and isinstance(payload.get('message'), dict):
         message = payload['message']
         sender = message.get('from') if isinstance(message.get('from'), dict) else {}
-        photo_marker = _telegram_photo_marker(payload, message, event)
+        markers = _telegram_attachment_markers(payload, message, event)
         voice_marker = _telegram_voice_marker(payload, message, event)
+        if voice_marker is not None:
+            markers.append(voice_marker)
         body = message.get('text')
         if body is None:
             body = message.get('caption')
-        markers = [m for m in (photo_marker, voice_marker) if m is not None]
         if markers:
             prefix = '\n'.join(markers)
             body = f'{prefix}\n{body}' if (body and '\n' in prefix) else (f'{prefix} {body}' if body else prefix)

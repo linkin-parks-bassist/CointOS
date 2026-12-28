@@ -59,7 +59,8 @@ def _parse_response(response, body, on_frame):
             if 'stream' not in event:
                 break
             frame = event['stream']
-            if body.get('op') == 'prefill' and 'prefill_reading' in frame:
+            if 'prefill_reading' in frame:
+                throughput.phase('prefill')
                 throughput.observe_prefill_sample(frame['prefill_reading'])
                 continue
             tokens = frame.get('tokens')
