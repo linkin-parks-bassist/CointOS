@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-13T04:54:43+00:00"
+revised_at: "2026-12-28T12:51:22+00:00"
 ---
 
 Cointelamateur runs in the shared cointel profile. Use `cointos --profile cointel status`; the retired cointelamateur profile can refuse connections while the current identity is healthy. how/to/migrate/cointel/amateur.md owns deployment placement.
@@ -13,7 +13,9 @@ Trace a late Telegram reply through the controller's `events.sqlite3` by followi
 
 For a slow send, inspect scheduler `state.sqlite3` metadata for inbox delivery, `context.injected`, step completion, cached and uncached token counts, first-token time and tool order. Compare the acknowledgement rule in the admitted request and continuation prefixes. A tool search before a required acknowledgement can delay replies even when inference is healthy. [[/home/david/.local/state/cointos-health/.knowledge:why/do/new/deliveries/preempt/an/in-flight/qwen4/prefill/at/chunk/boundaries.md]] explains a zero-output step when a follow-up reaches the same conversation.
 
-For example, Cointelamateur's 13 December 2026 incoming events 67867 and 67870 link to sends 67874 and 67875 after 104 and 63 seconds. Telegram receipts 67877 and 67878 arrived within two seconds of sending. The first step ended at an injection boundary with zero output. The next step used 16,243 cached and 11,171 uncached input tokens. These timings locate the wait before transport.
+For dashboard chat, join events.id to deliveries.event for the target. Match mailbox:dashboard-chat inputs to mailbox.dashboard-chat posts by causation. A post proves neither UI display nor task completion.
+
+Match the dashboard instance ID to scheduler records. Completed inference with yielded_for means new deliveries interrupted generation. Match those IDs to messages or lifecycle events. Compare metrics.prompt_tokens, cached_tokens and wall_seconds on completed generations because live cache_tokens includes newly built prefixes. Halogen “not kept” logs show shared cache pressure without identifying the affected owner.
 
 For Gufo `invalid_messages`, inspect the locally filtered canonical request error and the preceding tool's content types. Image input can originate in a tool result even when subsequent user messages are text-only. QFN needs its matching vision projector; Gufo's image capability depends on that deployment. [[how/does/the/scheduler/recover/unsupported/image/input.md]] owns continuation through explicit image rejection. Filter status locally because full configurations contain credentials.
 
