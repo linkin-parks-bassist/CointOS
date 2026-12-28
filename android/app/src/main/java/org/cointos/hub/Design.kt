@@ -49,6 +49,7 @@ private fun face(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, t
         letterSpacing = tracking.sp, fontFeatureSettings = "tnum")
 
 val HubType = Typography(
+    headlineLarge = face(30, 36, FontWeight.Bold, -.5f),
     headlineMedium = face(24, 30, FontWeight.SemiBold, -.45f),
     headlineSmall = face(19, 25, FontWeight.Medium),
     titleLarge = face(20, 26, FontWeight.SemiBold, -.35f),

@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-28T03:16:07+00:00"
+revised_at: "2026-12-28T03:18:17+00:00"
 ---
 
 [[what/is/the/cointos/desktop/hub/design.md]] defines the Android-first target. The native Kotlin/Compose v0.11 (versionCode 12) build in `android/` uses Android 8+ and the Gradle wrapper. From that directory run `ANDROID_HOME=$HOME/Android/Sdk ./gradlew testDebugUnitTest assembleDebug lintDebug` with SDK 36 and JDK 25 on halomit. Debug builds use the public `android/debug.keystore` across machines (signer SHA-256 `5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91`). Never use this key for releases. If the installed app has a different signer, uninstall it once first (this clears app data). Install `app/build/outputs/apk/debug/app-debug.apk` with `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk` on an authorized USB device. Connect Tailscale as the configured owner.
 
-Agents opens first and connects automatically via [[how/to/pair/the/android/hub.md]]. See [[what/is/the/cointos/desktop/hub/design.md]] for navigation and [[how/does/the/desktop/hub/chat/work.md]] for live messaging. The GTK4 prototype runs separately with `/usr/bin/python3 -m cointos.hub` against loopback.
+Home opens first and connects automatically via [[how/to/pair/the/android/hub.md]]. See [[what/is/the/cointos/desktop/hub/design.md]] for navigation and [[how/does/the/desktop/hub/chat/work.md]] for live messaging. The GTK4 prototype runs separately with `/usr/bin/python3 -m cointos.hub` against loopback.
 
 Build 12 installs through the previous updater or an owner download. On Android 12+ first launch opens Install unknown apps for CointOS Hub. Enable Allow from this source once. Settings → Allow Hub updates reopens that screen. JobScheduler checks on resume and periodically (15-minute requested interval, subject to Android scheduling and network access). It uses the built-in owner HTTPS origin even if chat points elsewhere because the shared debug signer is public. The APK must match the newer manifest’s size, SHA-256, package and build. Android verifies the signature. PackageInstaller handles self-update with USER_ACTION_NOT_REQUIRED and UPDATE_PACKAGES_WITHOUT_USER_ACTION. Android may still require confirmation. On a veto or Android 8–11, use Settings → Confirm installation. Settings also shows status and Check now.
 

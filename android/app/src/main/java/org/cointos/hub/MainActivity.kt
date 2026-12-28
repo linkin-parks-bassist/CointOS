@@ -103,7 +103,7 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit) {
         }
         if (agent == null && !WindowInsets.isImeVisible) NavigationBar(windowInsets = WindowInsets(0),
             containerColor = colors.surfaceContainerLow, tonalElevation = 0.dp) {
-            NavigationBarItem(!dashboard && !preferences, { dashboard = false; preferences = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Agents") })
+            NavigationBarItem(!dashboard && !preferences, { dashboard = false; preferences = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Home") })
             NavigationBarItem(dashboard, { dashboard = true; preferences = false }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
             NavigationBarItem(preferences, { preferences = true; dashboard = false }, icon = { Symbol(Glyph.Settings) }, label = { Text("Settings") })
         }

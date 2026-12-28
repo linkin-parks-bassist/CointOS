@@ -54,7 +54,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             LaunchedEffect(Unit) { request.requestFocus() }
         } else {
             Text(if (hub.filter == Filter.All) "CointOS" else "Drafts", Modifier.weight(1f),
-                style = type.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                style = type.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Action(Glyph.Search, "Search agents") { searching = true }
             Box {
                 Action(Glyph.More, "More options") { options = true }
