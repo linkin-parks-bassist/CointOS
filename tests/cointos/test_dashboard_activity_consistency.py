@@ -70,3 +70,38 @@ assert.equal(result.textContent, '1 agent state unknown · 2 temporary agents ru
 assert.equal(workingNow(data).length,5);
 """])
     subprocess.run(['node', '-e', script], check=True)
+
+
+def test_working_now_chat_links():
+    page = dashboard.page()
+    script = page[page.index('function chatLink('):page.index('/* ---------- lower row')]
+    subprocess.run(['node', '-e', script + """
+const assert = require('node:assert/strict');
+const setInterval = () => 1;
+let canControl = true, table;
+const el = (tag, cls) => ({tag, cls, children:[], append(n){this.children.push(n)},
+  setAttribute(k,v){this[k]=v}});
+const t = el, $ = x => x, cell = (...args) => args, row = (_,cells) => cells;
+const grid = (cols,rows) => ({cols,rows}), swap = (_,nodes) => table = nodes[0];
+const stateEl = () => '', modelCell = () => '', btn = label => label;
+const nameIndex = () => ({id:'Coin'}), parentLabel = () => 'Coin';
+const triggerText = () => 'message from Coin', jobTitle = () => 'Task';
+const workingNow = () => ['agent','job','session'].map((kind,i) => ({
+  kind, ref:[{id:'id'}, {id:'replacement',origin:'first+job'}, {id:'a&b'}][i],
+  state:{}, a:i ? {turn_since:1,since:2} : null
+}));
+renderNow({});
+assert.equal(table.cols.at(-1).w,'136px');
+for (const [i,cells] of table.rows.entries()) {
+  const actions = cells.at(-1).children, link = actions.at(-1);
+  assert.deepEqual(actions.slice(0,-1), [['Console'],['View'],[]][i]);
+  assert.equal(link.tag,'a');
+  assert.equal(link.href, '/dashboard/chat?to=' + ['id','first%2Bjob','a%26b'][i]);
+  assert.match(link['aria-label'], /^Message /);
+  assert.equal(cells[1][1], i ? 'message from Coin' : '');
+  assert.equal(cells[2][1], '');
+}
+canControl = false;
+renderNow({});
+assert.ok(table.rows.every(cells => cells.length === 4));
+"""], check=True)

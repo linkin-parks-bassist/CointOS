@@ -313,7 +313,7 @@ def _read_snapshot_db(root):
             inst = st.get('instance') if isinstance(st, dict) and isinstance(st.get('instance'), dict) else None
             counts = res.get('input_counts') if isinstance(res, dict) and isinstance(res.get('input_counts'), dict) else None
             jobs.append({
-                'id': row['id'], 'name': item.get('name'), 'title': item.get('title'),
+                'id': row['id'], 'origin': item.get('origin'), 'name': item.get('name'), 'title': item.get('title'),
                 'parent': item.get('parent'), 'station': item.get('station'),
                 'created_at': item.get('created_at'), 'state': item.get('state'), 'backend': item.get('backend'),
                 '_driver': item.get('driver'),
@@ -397,7 +397,7 @@ async def _build_snapshot(service, runtime):
     pending_by_identity = Counter(control.get('identity') for control in pending_controls)
     children, children_by_parent = [], {}
     for job in jobs:
-        child = {'id': job['id'], 'name': job.get('name'), 'title': job.get('title'),
+        child = {'id': job['id'], 'origin': job['origin'], 'name': job.get('name'), 'title': job.get('title'),
                  'parent': job.get('parent'), 'station': job.get('station'),
                  'created_at': job.get('created_at'),
                  'last_active': _latest_activity(last_active, job['id']), **executions[job['id']]}
@@ -890,6 +890,9 @@ table.grid{width:100%;min-width:960px;table-layout:fixed;border-collapse:separat
   display:block;max-width:100%;line-height:18px;}
 .agent-name:hover{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-2);}
 .actions{display:flex;gap:5px;justify-content:flex-end;}
+.btn.chat-link{width:30px;padding:0;}
+.now .actions{display:grid;grid-template-columns:72px 30px;}
+.now .chat-link{grid-column:2;}
 .copy-id{font:500 11.5px/18px var(--mono);color:var(--ink-3);cursor:pointer;border-radius:4px;padding:0 3px;}
 .copy-id:hover{background:var(--line);color:var(--ink);}
 #agents-body{height:232px;}
@@ -1718,18 +1721,17 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const nameBtn = t('button', 'agent-name', displayName(a.name || a.id), 'Show details');
       nameBtn.type = 'button';
       nameBtn.addEventListener('click', () => openDetails(a.id));
-      const nameCell = cell(nameBtn, isNum(a.last_active) ? ago(a.last_active, 'l2', 'active ') : 'no recent activity');
 
       const wanted = a.desired_phase;
       const trivial = wanted === a.actual_phase || (wanted === 'active' && ['idle', 'running', 'queued'].includes(a.actual_phase));
       const stCell = stateCell(st, !trivial && wanted && wanted !== 'unknown' ? 'requested: ' + wanted : '');
 
-      const cells = [nameCell, stCell, modelCell(a.backend, a.locality)];
+      const cells = [nameBtn, stCell, modelCell(a.backend, a.locality)];
       if (canControl) {
         const busy = inflightIds.has(a.id);
         const acts = el('div', 'actions');
         acts.append(btn('Console', 'sm', () => openViewer({ identity: a.id }), 'Open the native console in a terminal'));
-        acts.append(btn('Message', 'sm', () => openMessageModal(a.id)));
+        acts.append(chatLink(a, nameBtn.textContent));
         const paused = a.actual_phase === 'paused' || a.desired_phase === 'paused' || a.actual_phase === 'stopped';
         const toggle = paused
           ? btn(busy ? '…' : 'Resume', 'sm', () => sendAction(a.id, 'resume'))
@@ -1803,9 +1805,8 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const items = [];
     const add = (kind, ref, inst) => {
       const live = liveOf(data, inst);
-      const a = ref.activity && ref.activity.busy ? ref.activity : null;
       const state = stateOf(data, ref, inst);
-      if (state.group) items.push({ kind, ref, inst, live, a, state });
+      if (state.group) items.push({ kind, ref, inst, live, state });
     };
     for (const a of data.identities || []) add('agent', a, a.instance);
     for (const c of (data.children && data.children.items) || []) add(isSession(c) ? 'session' : 'job', c, c.id);
@@ -1822,41 +1823,50 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (tr.type.indexOf('ephemeral.') === 0) return (tr.job ? who(tr.job) : 'an agent') + ' ' + tr.type.slice(10).replace(/[._]+/g, ' ');
     return humanType(tr.type).toLowerCase();
   }
-  let nowTicker = 0;
+  function chatLink(ref, name) {
+    const link = el('a', 'btn sm chat-link');
+    link.href = '/dashboard/chat?' + new URLSearchParams({to: ref.origin || ref.id});
+    link.title = 'Message ' + name;
+    link.setAttribute('aria-label', link.title);
+    link.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2Z"/></svg>';
+    return link;
+  }
+  let relativeTimeTicker = 0;
   function renderNow(data) {
     const work = workingNow(data);
     const names = nameIndex(data);
     const cols = [{ h: 'Who', w: '210px' }, { h: 'Working on' }, { h: 'Doing now', w: '270px' }, { h: 'Model', w: '190px' }];
-    if (canControl) cols.push({ h: '', w: '96px', r: true });
+    if (canControl) cols.push({ h: '', w: '136px', r: true });
     const rows = work.map((w) => {
-      const r = w.ref, a = w.a;
+      const r = w.ref;
       const kind = w.kind === 'agent' ? 'agent' : w.kind === 'session' ? 'interactive session' : 'agent for ' + parentLabel(r, names);
       const trig = triggerText(r.trigger, names);
       const task = w.kind === 'agent' ? (trig ? trig.charAt(0).toUpperCase() + trig.slice(1) : '—') : jobTitle(r);
-      const taskSub = t('div', 'l2', '');
-      if (a && isNum(a.turn_since)) taskSub.append(ago(a.turn_since, '', 'for ', '', 'span'));
-      if (w.kind !== 'agent' && trig) taskSub.append(t('span', '', (taskSub.childNodes.length ? ' · ' : '') + trig));
-      let doSub;
+      const taskSub = w.kind === 'agent' ? '' : trig;
+      let doSub = '';
       if (w.state.rate) {
         doSub = rateEl(w.inst, 'l2', '');
       } else if (w.state.pfRate) {
         doSub = pfRateEl(w.inst, 'l2', prefillSummary(w.live), '');
-      } else {
-        doSub = a && !w.live && r.actual_phase !== 'waiting' && isNum(a.since) ? ago(a.since, 'l2', 'for ', '') : t('div', 'l2', '');
       }
       const cells = [cell(t('div', 'l1 who', names[r.id] || 'Agent'), kind), cell(task, taskSub),
         cell(stateEl(w.state), doSub), modelCell(r.backend, r.locality)];
       if (canControl) {
-        cells.push(w.kind === 'agent' ? btn('Console', 'sm', () => openViewer({ identity: r.id }), 'Open the native console in a terminal')
-          : w.kind === 'job' ? btn('View', 'sm', () => openViewer({ job: r.id }), 'Open this agent in a terminal') : el('span'));
+        const acts = el('div', 'actions');
+        if (w.kind === 'agent') acts.append(btn('Console', 'sm', () => openViewer({ identity: r.id }), 'Open the native console in a terminal'));
+        if (w.kind === 'job') acts.append(btn('View', 'sm', () => openViewer({ job: r.id }), 'Open this agent in a terminal'));
+        acts.append(chatLink(r, names[r.id] || 'Agent'));
+        cells.push(acts);
       }
       return row(cols, cells, 'live');
     });
     if (!rows.length) rows.push(wideRow(cols, 'No current work reported.', 'empty'));
     swap($('now'), [grid(cols, rows)]);
-    /* Durations count up each second while someone is working; nothing ticks otherwise. */
-    if (work.length && !nowTicker) nowTicker = setInterval(() => { if (!document.hidden) updateTimes(Date.now() / 1000); }, 1000);
-    if (!work.length && nowTicker) { clearInterval(nowTicker); nowTicker = 0; }
+    // While work is active, keep relative times elsewhere (Upcoming, Activity) current.
+    if (work.length && !relativeTimeTicker) relativeTimeTicker = setInterval(() => {
+      if (!document.hidden) updateTimes(Date.now() / 1000);
+    }, 1000);
+    if (!work.length && relativeTimeTicker) { clearInterval(relativeTimeTicker); relativeTimeTicker = 0; }
   }
 
   /* ---------- lower row ---------- */

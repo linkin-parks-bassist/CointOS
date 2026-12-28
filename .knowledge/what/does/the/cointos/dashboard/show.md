@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-27T23:17:37+00:00"
+revised_at: "2026-12-28T03:17:03+00:00"
 ---
 
 The loopback `/dashboard` reads top to bottom: GPU activity, current work, agent roster and recent events. It shows only what someone would act on (what/information/does/david/reject/on/the/cointos/dashboard.md). Its skeleton is rigid: fixed-size panels and rows that scroll inside, with every text line cut by an ellipsis rather than wrapping (how/does/the/cointos/dashboard/keep/a/rigid/layout.md).
@@ -13,7 +13,7 @@ The loopback `/dashboard` reads top to bottom: GPU activity, current work, agent
 
 **Working now.** Who is working, on what, and what they are doing now (what/does/the/working/now/panel/show.md).
 
-**Agents.** Snapshots exclude deleted identities and jobs. Local rows show configured models when available. Each row shows its state (with its live share while decoding), model, the latest completed request's tokens and cached share, and Console, Message, Pause or Resume, and Stop. Clicking a name opens details. Stop and the bulk actions ask for confirmation.
+**Agents.** Snapshots exclude deleted identities and jobs. Local rows show configured models when available. Each row shows its state (with its live share while decoding), model and, when enabled, Console, direct chat, Pause or Resume, and Stop. Clicking a name opens details. Stop and the bulk actions ask for confirmation.
 
 **Bottom row.** Upcoming lists pending schedules by due time with recurrence. Activity lists recent events except health probes, collapses consecutive repeats, and names the agent or job. Runtime totals shows requests, cache reuse, request time, tokens, source health and the last health probe.
 

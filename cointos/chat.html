@@ -70,6 +70,7 @@ if ('serviceWorker' in navigator) {
 const $ = s => document.querySelector(s), feed = $('#feed'), input = $('textarea'), send = $('form button');
 const drafts = new Map(), pending = new Set(), folded = new Set();
 let selected = '', agents = [], stream;
+let initialTarget = new URLSearchParams(location.search).get('to');
 const displayName = a => (a?.name || a?.title || 'Agent').replace(/^event_[a-f0-9]+$/, 'Agent').replace(/^[a-z]/, c => c.toUpperCase());
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -149,6 +150,7 @@ function draw() {
 }
 function select(agent) {
   selected = agent?.id || '';
+  history.replaceState(null, '', location.pathname + (selected ? '?' + new URLSearchParams({to:selected}) : ''));
   document.body.classList.toggle('open', !!agent);
   $('#title').textContent = agent ? displayName(agent) : 'Select an agent';
   feed.replaceChildren();
@@ -169,7 +171,13 @@ function connect() {
     if (source !== stream) return;
     const update = JSON.parse(event.data);
     if (update.agents) {
-      agents = update.agents; draw();
+      agents = update.agents;
+      if (initialTarget) {
+        const agent = agents.find(a => a.id === initialTarget);
+        initialTarget = null;
+        return select(agent);
+      }
+      draw();
       $('#notice').textContent = agents.length ? '' : 'No agents yet';
     }
     if (!selected) return;
