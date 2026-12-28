@@ -345,6 +345,12 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
     }
 }
 
+internal val composerKeyboardOptions = KeyboardOptions(
+    keyboardType = KeyboardType.Text,
+    capitalization = KeyboardCapitalization.Sentences,
+    autoCorrectEnabled = true,
+)
+
 @Composable
 private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
@@ -391,8 +397,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
             // Keep the IME session active and echo every edit, even during a send.
             TextField(draft, { hub.drafts[id] = it },
                 Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, maxLines = 4,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text,
-                    capitalization = KeyboardCapitalization.Sentences), singleLine = false,
+                keyboardOptions = composerKeyboardOptions, singleLine = false,
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
                 shape = RoundedCornerShape(24.dp), colors = fieldColors())
         }
