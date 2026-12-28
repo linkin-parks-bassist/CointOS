@@ -17,6 +17,27 @@ class SchedulerPruningAndAsyncTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_no_expiry_skips_anchor_scan_and_writer(self):
+        from unittest.mock import patch
+        with patch.object(retention, '_anchors') as anchors, patch.object(store, 'transaction') as writer:
+            retention.prune_scheduler_db(self.root)
+        anchors.assert_not_called()
+        writer.assert_not_called()
+
+    def test_unchanged_stream_policy_does_not_append_wal(self):
+        with contextlib.closing(store.connect(self.root)) as db:
+            db.execute('CREATE TRIGGER suppress_stream_log BEFORE INSERT ON events BEGIN SELECT 1; END')
+            store.configure_stream_log(db, False)
+            db.commit()
+            wal = self.root / 'state.sqlite3-wal'
+            size = wal.stat().st_size
+            self.assertGreater(size, 0)
+            store.configure_stream_log(db, False)
+            db.commit()
+            self.assertEqual(wal.stat().st_size, size)
+            self.assertIn('RAISE(IGNORE)', db.execute(
+                "SELECT sql FROM sqlite_master WHERE name='suppress_stream_log'").fetchone()[0])
+
     def test_anchor_bound_after_retention_read_preserves_its_context(self):
         from unittest.mock import patch
         transaction = store.transaction

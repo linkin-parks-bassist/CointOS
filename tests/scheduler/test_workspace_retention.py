@@ -102,6 +102,30 @@ class PruneTerminalWorkspacesTests(unittest.TestCase):
         self.prune()
         self.assertEqual(self.prune()['pruned'], [])
 
+    def test_clean_workspace_needs_no_lock_probe(self):
+        from unittest.mock import patch
+        self.instance('clean', 'complete')
+        self.prune()
+        with patch.object(retention, '_busy') as busy:
+            self.prune()
+        busy.assert_not_called()
+
+    def test_disappearing_scratch_does_not_abort_sweep(self):
+        from unittest.mock import patch
+        directory = self.instance('race', 'complete')
+        size = retention._size
+
+        def concurrent_expiry(path):
+            if path == directory / 'tmp':
+                raise FileNotFoundError
+            return size(path)
+
+        with patch.object(retention, '_size', concurrent_expiry):
+            result = self.prune()
+        self.assertIn('race', result['skipped'])
+        self.assertFalse((directory / 'cache').exists())
+        self.assertTrue((directory / 'data').exists())
+
     def test_missing_instance_directory_is_tolerated(self):
         with store.transaction(self.root) as db:
             store.put(db, 'instances', 'gone', {'id': 'gone', 'state': 'deleted', 'created_at': 1.0})

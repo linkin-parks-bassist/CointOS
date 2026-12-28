@@ -136,11 +136,12 @@ def configure_stream_log(db, enabled):
     """Apply the controller's profile to all writers, including adopted workers."""
     if type(enabled) is not bool:
         raise ValueError('stream_log must be boolean')
-    db.execute('DROP TRIGGER IF EXISTS suppress_stream_log')
-    if not enabled:
+    if enabled:
+        db.execute('DROP TRIGGER IF EXISTS suppress_stream_log')
+    else:
         # Adopted workers can rely on the controller to promote these lifecycle
         # events. Only turn-completed jobs need session.result for collection.
-        db.execute("""CREATE TRIGGER suppress_stream_log BEFORE INSERT ON events
+        sql = """CREATE TRIGGER suppress_stream_log BEFORE INSERT ON events
             WHEN NEW.kind='chunk' OR (NEW.kind='output'
               AND coalesce(json_extract(NEW.body,'$.output.type'),'') NOT IN (
                 'session.inbox.delivered','session.execution.succeeded','session.idle',
@@ -159,7 +160,13 @@ def configure_stream_log(db, enabled):
               WHERE NEW.kind='output' AND json_extract(NEW.body,'$.output.type') IN
                 ('session.tool.called','session.tool.success','session.tool.failed');
               SELECT RAISE(IGNORE);
-            END""")
+            END"""
+        current = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
+                             "AND name='suppress_stream_log'").fetchone()
+        if current and current[0] == sql:
+            return
+        db.execute('DROP TRIGGER IF EXISTS suppress_stream_log')
+        db.execute(sql)
 
 
 def get(db, kind, key, default=None):

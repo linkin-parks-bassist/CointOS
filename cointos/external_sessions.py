@@ -1,5 +1,6 @@
 """Register interactive external harness sessions as temporary CointOS ephemera."""
 import contextlib
+import json
 import os
 from pathlib import Path
 import re
@@ -209,7 +210,9 @@ def disconnect(service, ident, registration_id=None):
 
 def list_active(root):
     with contextlib.closing(dbs.reader(root)) as db:
-        return [
-            item for item in dbs.objects(db, 'ephemera')
-            if item.get('driver') == 'external' and item.get('state') == 'active'
-        ]
+        # Use the partial external-session index and preserve primary-key order.
+        rows = db.execute(
+            "SELECT body FROM objects INDEXED BY idx_ephemera_external_ppid "
+            "WHERE kind='ephemera' AND json_extract(body, '$.driver')='external' "
+            "AND json_extract(body, '$.state')='active' ORDER BY id")
+        return [json.loads(row[0]) for row in rows]

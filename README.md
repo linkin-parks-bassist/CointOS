@@ -6,6 +6,10 @@ Each agent has a stable identity, a private knowledge tree it keeps notes in, a 
 
 In this way one can create rather complex, responsive systems that carry out all sorts of tasks in a coordinated manner. Combining with *knowledgetrees*, agents are supplied with full-fidelity, permanent, ~zero-cost-lookup, autonomously maintained memory and configuration, so CointOS agents have, in effect, perfect memory, and can be configured, individually, to behave in any manner the user sees fit. In addition to persistent agents with identities, CointOS also has the *drones* of the hive: *ephemera*, identityless agents that appear temporarily simply to complete a task. CointOS agents, including ephemera, have the ability to spawn ephemera at will, allowing for delegation, parallelism, swarming, all of that kind of stuff.
 
+## Resource use
+
+The maintainer owns CPU, network, database and disk overhead across idle operation, active work and recovery. Avoid unnecessary wakeups, connections, SQL reads and SSD writes. Measure required model reads separately. Clean up temporary data through existing lifecycle hooks while preserving delivery, recovery and retained sessions. The [resource policy](.knowledge/how/must/cointos/limit/resource/use.md) defines the review criteria.
+
 ## Session retention
 
 Ephemeral jobs expire after 24 hours of inactivity by default. Persistent agents keep their current session, including when stopped. Once a successor takes over, the old session and its transcript expire after 14 days from the later of retirement and the last stop or deletion. The half-hourly sweep skips busy workers and sessions without a recorded stop or deletion.

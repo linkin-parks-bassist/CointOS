@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-08T00:51:42+00:00"
+revised_at: "2026-12-28T00:19:56+00:00"
 ---
+
+![[how/must/cointos/limit/resource/use.md]]
 
 ![[what/are/the/requirements/for/the/standalone/scheduler.md]]
 

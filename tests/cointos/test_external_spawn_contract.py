@@ -8,6 +8,21 @@ from pathlib import Path
 from cointos import external_sessions, scheduled_ephemera, service, storage
 
 
+class ExternalListingTests(unittest.TestCase):
+    def test_list_only_active_external_sessions_in_id_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage.initialize(root)
+            with storage.transaction(root) as db:
+                for key, driver, state in [('b', 'external', 'active'), ('c', 'native', 'active'),
+                                           ('a', 'external', 'active'), ('d', 'external', 'complete')]:
+                    row = dict(id=key, driver=driver, state=state, ppid=ord(key))
+                    db.execute("INSERT INTO objects VALUES ('ephemera',?,?)", (key, json.dumps(row)))
+            with mock.patch.object(storage, 'objects', side_effect=AssertionError('full listing')):
+                rows = external_sessions.list_active(root)
+            self.assertEqual([row['id'] for row in rows], ['a', 'b'])
+
+
 def _fake_runtime():
     instances = {}
 

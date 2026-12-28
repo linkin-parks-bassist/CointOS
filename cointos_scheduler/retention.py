@@ -14,6 +14,7 @@ scratch.
 
 import contextlib
 import fcntl
+import itertools
 import os
 import shutil
 import sqlite3
@@ -111,13 +112,17 @@ def prune_terminal_workspaces(root, *, now=None, grace_seconds=DEFAULT_GRACE_SEC
         if now - last < grace_seconds:
             summary['skipped'].append(ident)
             continue
+        targets = [directory / name for name in PRUNABLE_SUBTREES
+                   if (directory / name).is_dir() and not (directory / name).is_symlink()]
+        if not targets:
+            continue
         if _busy(directory):
             summary['skipped'].append(ident)
             continue
         removed = 0
         dropped = []
-        for name in PRUNABLE_SUBTREES:
-            target = directory / name
+        for target in targets:
+            name = target.name
             if target.is_symlink() or not target.is_dir():
                 continue
             try:
@@ -125,7 +130,12 @@ def prune_terminal_workspaces(root, *, now=None, grace_seconds=DEFAULT_GRACE_SEC
                     continue
             except OSError:
                 continue
-            freed = _size(target)
+            try:
+                freed = _size(target)
+            except OSError:
+                # An expired job can disappear during the sweep.
+                summary['skipped'].append(ident)
+                continue
             if apply:
                 shutil.rmtree(target, ignore_errors=True)
                 if target.exists():
@@ -223,18 +233,24 @@ def prune_scheduler_db(
                 (inf_cutoff, min(batch_limit, 500)),
             )
         ]
-        anchored = _anchors(db)
-        req_ids = [
-            row[0] for row in db.execute(
-                "SELECT id FROM records WHERE kind='requests' "
-                "AND json_extract(body,'$.state') IN ('complete','cancelled') "
-                "AND (json_type(body,'$.context') IS NOT NULL OR json_type(body,'$.history') IS NOT NULL) "
-                "AND COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0)<? "
-                "ORDER BY COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0) LIMIT ?",
-                (req_cutoff, min(batch_limit, 500) + len(anchored)),
-            )
-            if row[0] not in anchored
-        ][:min(batch_limit, 500)]
+        candidates = db.execute(
+            "SELECT id FROM records WHERE kind='requests' "
+            "AND json_extract(body,'$.state') IN ('complete','cancelled') "
+            "AND (json_type(body,'$.context') IS NOT NULL OR json_type(body,'$.history') IS NOT NULL) "
+            "AND COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0)<? "
+            "ORDER BY COALESCE(json_extract(body,'$.completed_at'),json_extract(body,'$.created_at'),0)",
+            (req_cutoff,),
+        )
+        # Read anchors only when the expiry index yields a candidate.
+        # Stop the indexed walk as soon as the batch is full.
+        req_ids = []
+        first = candidates.fetchone()
+        if first is not None:
+            anchored = _anchors(db)
+            rows = itertools.chain((first,), candidates)
+            req_ids = list(itertools.islice(
+                (row[0] for row in rows if row[0] not in anchored), min(batch_limit, 500)))
+        candidates.close()
         inst_ids = [
             row[0] for row in db.execute(
                 "SELECT id FROM records WHERE kind='instances' "
