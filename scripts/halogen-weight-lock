@@ -84,6 +84,42 @@ def engine_alive(pid: int, comm: str, proc_root: Path = Path("/proc")) -> bool:
     return name == comm
 
 
+def worker_residency(pid: int, proc_root: Path = Path("/proc")) -> tuple[int, int] | None:
+    """Return (VmLck, VmRSS) in KiB for a lock worker, or None if unreadable."""
+    try:
+        status = (proc_root / str(pid) / "status").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    values = {}
+    for line in status.splitlines():
+        key, _, rest = line.partition(":")
+        if key in ("VmLck", "VmRSS"):
+            try:
+                values[key] = int(rest.split()[0])
+            except (IndexError, ValueError):
+                return None
+    if len(values) != 2:
+        return None
+    return values["VmLck"], values["VmRSS"]
+
+
+def worker_lost_residency(pid: int, proc_root: Path = Path("/proc")) -> bool:
+    """Return whether a lock worker's resident locked pages fell below its VmLck.
+
+    mlock() marks the VMA locked even if pages later lose their PTEs and
+    PG_mlocked state; VmLck alone then overstates protection. Allow 1% (at least
+    64 MiB) for normal accounting before treating the shortfall as a lost lock.
+    """
+    values = worker_residency(pid, proc_root)
+    if values is None:
+        return False
+    locked_kb, rss_kb = values
+    if locked_kb <= 0:
+        return False
+    tolerance = max(64 * 1024, locked_kb // 100)
+    return rss_kb + tolerance < locked_kb
+
+
 def wait_for_loaded_engine() -> int:
     last_rss = None
     while True:
@@ -396,6 +432,10 @@ def main() -> int:
                 time.sleep(1)
                 if any(os.waitpid(pid, os.WNOHANG) != (0, 0) for pid in children):
                     raise RuntimeError("a lock worker exited")
+                lost = next((pid for pid in children if worker_lost_residency(pid)), None)
+                if lost is not None:
+                    raise RuntimeError(
+                        f"lock worker {lost} lost resident locked pages; relocking weights")
                 if not engine_alive(engine_pid, ENGINE_COMM):
                     raise RuntimeError(f"{ENGINE_COMM} {engine_pid} exited; releasing weights")
                 if next_refresh is None or time.monotonic() < next_refresh:

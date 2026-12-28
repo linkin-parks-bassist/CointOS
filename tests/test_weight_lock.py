@@ -71,6 +71,23 @@ class WeightLockPlanning(unittest.TestCase):
             (proc / '11' / 'comm').unlink()
             self.assertFalse(weight_lock.engine_alive(11, 'flash_serve', proc))
 
+    def test_worker_lost_residency_detects_locked_pages_dropped_from_rss(self):
+        import tempfile
+        weight_lock = load_weight_lock()
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            entry = proc / '20'
+            entry.mkdir()
+            (entry / 'status').write_text('Name:\tpython3\nVmRSS:\t13631488 kB\nVmLck:\t13631488 kB\n')
+            self.assertEqual(weight_lock.worker_residency(20, proc), (13631488, 13631488))
+            self.assertFalse(weight_lock.worker_lost_residency(20, proc))
+            (entry / 'status').write_text('Name:\tpython3\nVmRSS:\t11765972 kB\nVmLck:\t13631488 kB\n')
+            self.assertTrue(weight_lock.worker_lost_residency(20, proc))
+            (entry / 'status').write_text('Name:\tpython3\nVmRSS:\t30000 kB\nVmLck:\t30000 kB\n')
+            self.assertFalse(weight_lock.worker_lost_residency(20, proc))
+            (entry / 'status').unlink()
+            self.assertFalse(weight_lock.worker_lost_residency(20, proc))
+
     def test_collect_spans_default_halogen_shape(self):
         weight_lock = load_weight_lock()
         weight_lock.SPARSE = False
