@@ -30,6 +30,11 @@ class MainActivity : ComponentActivity() {
         if (intent.action == OPEN_CHAT) chatLink = intent
     }
 
+    override fun onStart() {
+        beginForeground()
+        super.onStart()
+    }
+
     override fun onResume() {
         super.onResume()
         syncAlerts()

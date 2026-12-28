@@ -62,9 +62,17 @@ internal class AutomaticDns(private val resolver: Dns) : Dns {
     }
 }
 
-private val automaticClient by lazy { client(AutomaticDns(Dns.SYSTEM)) }
-private val normalClient by lazy { client(Dns.SYSTEM) }
-private val ipClient by lazy { client(halomitDns) }
+private class Clients {
+    val automatic by lazy { client(AutomaticDns(Dns.SYSTEM)) }
+    val normal by lazy { client(Dns.SYSTEM) }
+    val ip by lazy { client(halomitDns) }
+}
+
+@Volatile private var clients = Clients()
+
+// A background HTTP/2 socket may still look healthy after the VPN changed.
+// Leave in-flight calls alone, but don't let any new call multiplex onto it.
+internal fun beginForeground() { clients = Clients() }
 
 class Server private constructor(val origin: String, val host: String, val byIp: Boolean = false) {
     val supportsIp get() = origin.equals(DEFAULT_SERVER, ignoreCase = true)
@@ -98,10 +106,10 @@ class Server private constructor(val origin: String, val host: String, val byIp:
     fun endpoint(route: String) = URL("$origin/dashboard/chat/$route")
 }
 
-private val Server.http get() = when {
-        byIp -> ipClient
-        supportsIp -> automaticClient
-        else -> normalClient
+internal val Server.http get() = when {
+        byIp -> clients.ip
+        supportsIp -> clients.automatic
+        else -> clients.normal
     }
 
 // Cancel either leg of the paired exchange immediately on opt-out or job stop.
@@ -200,15 +208,23 @@ internal fun readRateEvents(source: okio.BufferedSource, emit: (Sample) -> Unit)
     }
 }
 
-private fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T) -> Unit) -> Unit) = callbackFlow<T> {
+internal fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T) -> Unit) -> Unit,
+                                client: OkHttpClient = http, openMs: Long = OPEN_MS) = callbackFlow<T> {
     val call = AtomicReference<okhttp3.Call>()
+    // Call.timeout() would also terminate a healthy SSE response. Stop the
+    // opening clock only when the parser has delivered a usable first event.
+    val opening = launch {
+        delay(openMs)
+        close(SocketTimeoutException("No initial event"))
+    }
     val worker = launch(Dispatchers.IO) {
         try {
-            pairedExchange(http, route, null, started = {
+            pairedExchange(client, route, null, started = {
                 call.set(it)
                 ensureActive()
             }) { response ->
                 parse(response.source()) { update ->
+                    opening.cancel()
                     if (trySend(update).isFailure) throw IOException("Chat stream interrupted")
                 }
             }
@@ -217,6 +233,7 @@ private fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T) 
         }
     }
     awaitClose {
+        opening.cancel()
         worker.cancel()
         call.get()?.cancel()
     }

@@ -12,6 +12,7 @@ import okio.*
 import org.json.JSONObject
 
 private const val BLOCK = 65536
+internal const val OPEN_MS = 6000L
 private val binary = "application/octet-stream".toMediaType()
 private fun index(i: Int) = ByteBuffer.allocate(4).putInt(i).array()
 
@@ -73,7 +74,12 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
                                       read: (ResponseBody) -> T): T {
     val base = Request.Builder().url(endpoint("paired")).header("Origin", origin)
     val hello = base.build().newBuilder().header("X-Hub-Channel", "session").build()
-    val (challenge, key) = client.newCall(hello).also(started).execute().use {
+    // Share one wall-clock budget across the challenge and initial snapshot.
+    // Never retry the one-shot POST or impose this limit on file transfers.
+    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(OPEN_MS)
+    val greeting = client.newCall(hello)
+    greeting.timeout().deadlineNanoTime(deadline)
+    val (challenge, key) = greeting.also(started).execute().use {
         if (it.code != 200) throw HttpFailure(it.code)
         val source = it.body!!.source()
         val challenge = source.readByteArray(32)
@@ -86,7 +92,10 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
         "dictate" -> client.newBuilder().readTimeout(35, java.util.concurrent.TimeUnit.SECONDS).build()
         else -> client
     }
-    transport.newCall(base.post(envelope).build()).also(started).execute().use { response ->
+    val call = transport.newCall(base.post(envelope).build())
+    if (route == "agents" || route == "overview" || route.startsWith("inbox?"))
+        call.timeout().deadlineNanoTime(deadline)
+    call.also(started).execute().use { response ->
         if (response.code != 200) throw HttpFailure(response.code)
         return decryptResponse(response.body!!.source(), key, envelope.binding, read)
     }
