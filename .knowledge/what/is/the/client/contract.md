@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-23T12:59:01+00:00"
+revised_at: "2026-12-28T04:33:11+00:00"
 ---
 
 Use authenticated HTTP via cointos_scheduler.client. Model context limits apply independently of the disabled aiohttp body cap. Prefill waits check closed HTTP transports every 0.1 seconds and cancel their scheduler futures before first output; native work yields at safe chunk boundaries. POST /instances binds a handle to backend/station; POST /instances/ID/inputs admits text with mode inject (default) or queue. /capabilities advertises execution_protocol:2, input modes, context/history versions, lifecycle_policy, execution_status_versions:[1], control_protocol:1 and lifecycle_push_versions:[1].
+
+For controller-only /background jobs see [[how/to/run/background/gpu/commands/with/the/scheduler.md]].
 
 GET /instances?summary=1 returns IDs, states, sessions and PIDs. POST /execution-summaries accepts an ids array for [[what/does/the/cointos/dashboard/show.md]]. Missing executions are omitted. GET /instances/ID/status supplies atomic lifecycle metadata and optional authority control_sequence. Under /instances/ID, GET /requests returns full inputs and POST /control accepts stable id/action and optional authority/sequence. See [[how/does/the/controller/remain/responsive/during/sqlite/contention.md]].
 

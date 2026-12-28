@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-28T03:09:56+00:00"
+revised_at: "2026-12-28T04:35:43+00:00"
 ---
 
 **For TTS, pronounce CointOS “Coin toss.”**
@@ -17,7 +17,7 @@ revised_at: "2026-12-28T03:09:56+00:00"
 
 CointOS is the persistent agent environment: identities, stations, messaging, event streams and semantic triggers in the `cointos/` package. The CointOS Scheduler is a separate standalone module in `cointos_scheduler/`: a pre-emptive, priority-weighted, time-slice based inference scheduler and KV-cache manager that creates an impression of long-term parallelism by mimicking traditional CPU scheduling at much larger scales, including timescale. CointOS may run without the scheduler, for example with externally hosted agents; it reaches the scheduler only through the public `cointos_scheduler.client` contract. The standalone `cointos_router/` package selects a backend from provider privacy, resident-model pressure and task shape; it imports neither core package and selects a permitted local model for implicit spawns. The CointOS `list_backends` tool uses its provider policy. Legacy v1 lives only on git branch `archive/v1` (`archive/v1-final`).
 
-`cointos_scheduler/` implements commanded execution, independent OpenCode daemons, retained native sessions and capability-aware local/hosted inference scheduling. `client.py` owns the public HTTP client; `local_client.py` and `private_session.py` integrate independently running native clients; `service.py` owns commands and scheduling, `worker.py` owns native sessions, `context.py` owns context-v1 projection, `control_socket.py` owns native safe steps and namespaced KV snapshots, `native_http.py` transports those over HTTP, `engine.py` and `halogen_control.py` own the independent Halogen service, `inference_control.py` owns scheduler controls and telemetry, and `store.py` owns durable receipts.
+`cointos_scheduler/` implements commanded execution, independent OpenCode daemons, retained native sessions and capability-aware local/hosted inference scheduling. `client.py` owns the public HTTP client; `local_client.py` and `private_session.py` integrate independently running native clients; `background.py` owns idle-only host commands with `background_guard.py` supervising process trees, `service.py` owns commands and scheduling, `worker.py` owns native sessions, `context.py` owns context-v1 projection, `control_socket.py` owns native safe steps and namespaced KV snapshots, `native_http.py` transports those over HTTP, `engine.py` and `halogen_control.py` own the independent Halogen service, `inference_control.py` owns scheduler controls and telemetry, and `store.py` owns durable receipts.
 
 Android hub: `android/`. GTK4 prototype: `cointos/hub.py`. See [[what/is/the/cointos/desktop/hub/design.md]] and [[what/is/the/desktop/hub/implementation/plan.md]].
 

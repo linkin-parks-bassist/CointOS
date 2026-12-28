@@ -21,6 +21,15 @@ def main():
     call.add_argument('--url', default='http://127.0.0.1:4210')
     call.add_argument('--token-file', type=Path, required=True)
     call.add_argument('--json')
+    bg = sub.add_parser('background', help='manage idle-only host commands (checkpoint before eviction)')
+    bg.add_argument('--root', type=Path, required=True, help='scheduler state root for URL and token')
+    actions = bg.add_subparsers(dest='action', required=True)
+    submit = actions.add_parser('submit')
+    submit.add_argument('--priority', type=float)
+    submit.add_argument('--id')
+    submit.add_argument('argv', nargs=argparse.REMAINDER)
+    actions.add_parser('list')
+    actions.add_parser('stop').add_argument('id')
     attach = sub.add_parser('attach', help='open the existing native session in this terminal')
     attach.add_argument('instance')
     attach.add_argument('--root', type=Path, required=True)
@@ -37,6 +46,25 @@ def main():
         config = backend_profiles.load(args.config)
         app = service.application(args.root, config, f'http://{args.host}:{args.port}')
         web.run_app(app, host=args.host, port=args.port, print=None)
+    elif args.command == 'background':
+        url = json.loads((args.root / 'controller.json').read_text())['url']
+        token = (args.root / 'token').read_text().strip()
+        path, body = 'background', None
+        if args.action == 'submit':
+            argv = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
+            if not argv:
+                parser.error('submit requires -- COMMAND [ARGS ...]')
+            body = {'argv': argv, 'cwd': str(Path.cwd())}
+            if args.priority is not None:
+                body['priority'] = args.priority
+            if args.id is not None:
+                body['id'] = args.id
+        elif args.action == 'stop':
+            path, body = f'background/{args.id}/stop', {}
+        try:
+            print(json.dumps(client.call(url, token, path, body), indent=2))
+        except ValueError as error:
+            parser.error(str(error))
     elif args.command == 'attach':
         from .viewer import attach
         attach(args.root, args.instance)

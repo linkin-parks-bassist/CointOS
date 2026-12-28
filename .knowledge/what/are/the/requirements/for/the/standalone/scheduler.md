@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-11T21:53:30+00:00"
+revised_at: "2026-12-28T04:39:08+00:00"
 ---
 
 The CointOS Scheduler (`cointos_scheduler`) is a standalone module: a pre-emptive, time-slice based inference scheduler and KV-cache manager that mimics CPU scheduling at much larger scales, including timescale, to give an impression of long-term parallelism. Selection is one weighted lottery pool with no strict priority levels (how/are/scheduling/priorities/configured.md). Ports and refactors keep mechanisms unchanged unless David asks otherwise. The scheduler must operate with CointOS stopped or absent and never import `cointos`; CointOS source and experiments are reference evidence, never a dependency or fallback. Keep small coherent modules rather than superseded machinery behind a facade. Its caller creates retained agent instances, submits generic inputs, reads output/status/results, and commands pause/resume/stop/delete. CointOS owns identities, subscriptions, event sources and wake policy.
+
+Foreign workload requirements: [[cointos:what/are/the/requirements/for/background/foreign/workloads/in/the/scheduler.md]].
 
 Runners and backends use functions over plain data. Tools and OS-user filesystem access default permissive; enforce only explicit caller restrictions, independently of cwd. The first native runner is installed OpenCode. Backend configuration names endpoint/model, local or hosted location, and actual execution capabilities; locality does not imply native preemption/cache support. Native step adapters support controlled preemption, resident/prefix reuse and cache restoration where implemented; hosted endpoints use ordinary requests/streaming. Request endpoints that already own a scheduler may set upstream_scheduler:true so concurrent callers reach it without whole-request serialization.
 

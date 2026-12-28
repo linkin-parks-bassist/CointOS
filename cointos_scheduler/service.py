@@ -15,7 +15,7 @@ import sys
 import time
 
 from aiohttp import web
-from . import backend_profiles, admission, context, history, local_agents, model, scheduler, snapshot_manager, store, injection, cache_snapshots
+from . import background, backend_profiles, admission, context, history, local_agents, model, scheduler, snapshot_manager, store, injection, cache_snapshots
 
 from . import worker_recovery, privacy, lifecycle_push, metrics, inference_control, processes, control_socket, throughput, activity, retention
 
@@ -140,12 +140,16 @@ def _replay_chunks(db, ident, record):
 def worker_launch_command(service, ident):
     """Launch each worker in its own bounded systemd user scope when available."""
     command = [sys.executable, '-m', 'cointos_scheduler.worker', '--root', str(service['root']), '--id', ident]
+    return bounded_scope(service, ident, command)
+
+
+def bounded_scope(service, ident, command, *, kind='worker'):
     bus = os.environ.get('DBUS_SESSION_BUS_ADDRESS') or Path(f'/run/user/{os.getuid()}/bus').exists()
     if not (shutil.which('systemd-run') and bus):
         return command
     key = hashlib.sha256(f"{Path(service['root']).resolve()}:{ident}".encode()).hexdigest()[:12]
     safe = ''.join(ch if ch.isalnum() or ch in '_.-' else '_' for ch in ident)
-    unit = f'cointos-worker-{key}-{safe}'
+    unit = f'cointos-{kind}-{key}-{safe}'
     return [
         'systemd-run', '--user', '--scope', '--quiet', '--collect',
         f'--unit={unit}', f'--slice={WORKER_SLICE}',
@@ -762,6 +766,8 @@ async def _control(service, ident, action, command_id=None, authority=None, sequ
                     job['paused'] = False
         for wake in service.get('pool_wakes', {}).values():
             wake.set()
+    if 'background' in service:
+        service['background'].changed()
     if not silent and action in ('stop', 'delete', 'complete') and instance.get('server_url') and privacy.diagnostics(instance):
         password_file = service['root'] / 'instances' / ident / 'password'
         if password_file.exists():
@@ -1465,6 +1471,8 @@ def _dequeue_job(service, pool, ident):
     queue = service['pools'].get(pool, {})
     if queue.pop(ident, None) is not None and not queue:
         _notify_maintain(service)  # Retry idle captures deferred for this pool.
+    if 'background' in service:
+        service['background'].wake.set()
     admission_pool = service.get('admission_pools', {}).get(pool)
     if admission_pool is not None:
         promoted = admission_pool.release(ident)
@@ -1696,7 +1704,9 @@ async def dispatch_pool(service, name):
                 raise injection.ContextInjected(pending)
             if job['backend']['mode'] == 'step':
                 lock = service['backend_locks'].setdefault(name, asyncio.Lock())
-                async with lock:
+                async with lock, background.claim(service, job['backend']):
+                    if job['future'].done() or job.get('paused'):
+                        continue
                     obs = job.setdefault('step_observation', {'timing': {}})
                     obs['stage'] = 'processing'
                     obs['timing'].setdefault('dispatch', time.time() - job.get('queued_at', time.time()))
@@ -1764,7 +1774,10 @@ async def dispatch_pool(service, name):
             else:
                 if job.get('request_metrics') is not None:
                     job['request_metrics']['live']['phase'] = 'active'
-                await _forward_request_mode(service, name, job)
+                async with background.claim(service, job['backend']):
+                    if job['future'].done() or job.get('paused'):
+                        continue
+                    await _forward_request_mode(service, name, job)
                 done = True
             if done:
                 # External native clients have no worker completion event.
@@ -2210,7 +2223,8 @@ async def inference(request, service):
             try:
                 if backend['mode'] == 'request' and (backend.get('upstream_scheduler') or (backend['location'] == 'hosted' and not backend.get('pool'))):
                     telemetry['live']['phase'] = 'active'
-                    await model.forward(backend, body, emit)
+                    async with background.claim(service, backend):
+                        await model.forward(backend, body, emit)
                 else:
                     pool = pool_name(backend, instance['backend'])
                     if pool not in service['pools']:
@@ -2234,6 +2248,8 @@ async def inference(request, service):
                         'future': future, 'emit': emit, 'yield_check': yield_check, 'native': None}
                     if backend.get('location') == 'local' and instance.get('local_admission') != 'active':
                         reconcile_local_agents(service)
+                    if 'background' in service:
+                        service['background'].changed()
                     _notify_pool(service, pool)
                     await _await_generation(future, request)
                     active_pool, active_future = None, None
@@ -2439,6 +2455,13 @@ async def handle(request):
             raise web.HTTPUnauthorized()
         parts = request.path.strip('/').split('/')
         body = await request.json() if request.can_read_body else {}
+        if parts == ['background']:
+            if request.method == 'POST':
+                return web.json_response(service['background'].submit(body))
+            if request.method == 'GET':
+                return web.json_response(service['background'].snapshot(details=True))
+        if len(parts) == 3 and parts[0] == 'background' and parts[2] == 'stop' and request.method == 'POST':
+            return web.json_response(service['background'].stop(parts[1]))
         if parts == ['capabilities']:
             return web.json_response({'execution_protocol': 2, 'input_modes': ['inject','queue'], 'context_versions': [1],
                 'history_formats': ['openai-text.v1', 'opencode.projected.v1'],
@@ -3137,6 +3160,7 @@ def application(root, config, url):
                 "AND json_extract(body,'$.state') IN ('queued','running')"
             ) if row[0]
         }
+    service['background'] = background.Background(service, bounded_scope)
     app = web.Application(client_max_size=0)
     app['service'] = service
     app.router.add_route('*', '/{tail:.*}', handle)
@@ -3148,6 +3172,7 @@ def application(root, config, url):
             owner.close()
             raise RuntimeError('another controller owns this state root') from None
         service['owner_lock'] = owner
+        await service['background'].recover()
         service['injection_reader'] = store.reader(root)
         with store.transaction(root) as db:
             store.configure_stream_log(db, config.get('stream_log', True))
@@ -3178,6 +3203,7 @@ def application(root, config, url):
         service['activity_task'] = asyncio.create_task(service['activity'].run(service))
         service['maintenance'] = asyncio.create_task(maintain(service))
         service['local_agents_task'] = asyncio.create_task(local_agents_loop(service))
+        service['background_task'] = asyncio.create_task(service['background'].run())
     async def cleanup(app):
         service['closing'] = True
         _notify_all_pools(service)
@@ -3198,6 +3224,8 @@ def application(root, config, url):
         service['owner_lock'].close()
     async def shutdown(app):
         service['closing'] = True
+        service['background'].wake.set()
+        await service['background_task']
         lifecycle_push.close_watcher(service)
         with store.transaction(root) as db:
             for record in store.inference_by_state(db, 'running'):

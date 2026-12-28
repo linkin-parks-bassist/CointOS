@@ -115,6 +115,17 @@ cointos-service serve --root ~/.local/state/cointos/NAME --config examples/event
 
 Defaults are `127.0.0.1:4210` for `cointos-scheduler serve` and `127.0.0.1:4220` for `cointos-service serve`.
 
+To use idle GPU time for a checkpointable host command, run this from its working directory:
+
+```bash
+root=~/.local/state/cointos-scheduler/NAME
+cointos-scheduler background --root "$root" submit --id run42 -- /opt/train/bin/python train.py --resume
+cointos-scheduler background --root "$root" list
+cointos-scheduler background --root "$root" stop run42
+```
+
+Local inference demand triggers SIGTERM followed by forced cleanup after the configured grace period. VRAM release can lag process exit. When idle time returns, the scheduler starts the command again, so the command must restore its own progress. See the [background API and settings](.knowledge/how/to/run/background/gpu/commands/with/the/scheduler.md).
+
 ## Configuration and Profiles
 
 Each named profile `NAME` keeps its configuration and scheduler/CointOS state separated under XDG user directories:

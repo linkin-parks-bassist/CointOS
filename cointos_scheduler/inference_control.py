@@ -378,6 +378,7 @@ def snapshot(service):
     meter=service.get('throughput')
     return {'sampled_at':time.time(),'scheduler':settings(service),'instances':instances,
         'throughput':meter.rates() if meter is not None else None,
+        'background':service['background'].snapshot() if 'background' in service else None,
         'admission':{'pools':admission_pools,'snapshots':snapshot_mgr.telemetry() if snapshot_mgr is not None else None,
                      'local_agents': service.get('local_agents_status') or {}},
         'generation':{'available':True,'native_chunk_tps':perf_state.get('native_chunk_tps'),

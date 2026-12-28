@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-23T00:36:28+00:00"
+revised_at: "2026-12-28T04:39:08+00:00"
 ---
 
 The CointOS Scheduler runs a single-pool priority lottery over eligible admitted contenders using one positive finite `priority` value (the old separate `weight` / integer-tier split is removed with no compatibility alias). Without the initial-prefill group adjustment, each slice gives contender n probability p(n)/Σp. Positive priorities give a nonzero chance, not a bounded maximum wait. Native calls are nonpreemptible, so safe scheduling opportunities can also be far apart. While both groups exist, initial-prefill priorities are scaled to the configured maximum-prefill share (default 75%). Local admission orders the wait queue by descending `priority` (FIFO tie-break) and may preempt strictly lower-`priority` active slots.
+
+Scheduler background_priority orders foreign commands independently of inference selection; see [[how/to/run/background/gpu/commands/with/the/scheduler.md]].
 
 Local agent seats are governed separately from request admission by two configurable pools, priority/age ordering and event priority tiers. [[how/are/local/agents/admitted/and/event/priorities/scheduled.md]] owns `max_local_agents`, `max_local_exempt_agents`, `local_agent_exempt`, `local_agent_preempt_ratio`, aging/dwell, overload auto-benching and critical event unbenching. `scheduling_tier` applies event-tier multipliers (normal 1, high 1000, critical 1,000,000) after the external-client override; `dispatch_pool` refreshes both standing and event priority each loop.
 
