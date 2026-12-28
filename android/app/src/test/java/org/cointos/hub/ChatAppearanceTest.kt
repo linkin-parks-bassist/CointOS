@@ -13,7 +13,7 @@ class ChatAppearanceTest {
     @Test fun sendingDoesNotSwitchTheComposerOutOfEditMode() {
         // A JVM test can guard the field configuration; actual IME visibility needs a device.
         val composer = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-            .substringAfter("private fun Composer(")
+            .substringAfter("internal fun Composer(")
         val field = composer.substringAfter("TextField(draft,").substringBefore("Box(Modifier")
         assertTrue(field.contains("hub.drafts[id]"))
         assertTrue(field.contains("keyboardOptions = composerKeyboardOptions"))

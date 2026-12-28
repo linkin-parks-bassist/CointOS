@@ -29,7 +29,7 @@ class ReplySwipeTest {
         val page = File("src/main/java/org/cointos/hub/AgentPage.kt").readText()
         assertTrue(page.contains("absorbVertical = true, yieldRight = true"))
         val bubble = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-            .substringAfter("private fun Bubble(").substringBefore("private fun Composer(")
+            .substringAfter("private fun Bubble(").substringBefore("internal fun Composer(")
         assertTrue(bubble.contains("if (!claimed && dx > claim && dx > 2 * abs(dy)) claimed = true"))
         assertTrue(bubble.contains("replyHere()"))
         val swipe = File("src/main/java/org/cointos/hub/SectionSwipe.kt").readText()
