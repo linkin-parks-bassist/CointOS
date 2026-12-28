@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-04T00:01:37+00:00"
+revised_at: "2026-12-28T12:03:49+00:00"
 ---
 
-Setting a `sandbox` object on a station isolates untrusted or externally-facing agents (such as Slack/Zulip bots) so they have no awareness of the host machine, user identity, or CointOS itself.
+Setting a `sandbox` object on a station isolates untrusted or externally-facing agents so they have no awareness of the host machine, user identity, or CointOS itself.
 
 `cointos_scheduler/sandbox.py` supports two modes: `bwrap-airgap` (rootless bubblewrap with `--unshare-net`, `--unshare-pid`, `--unshare-uts`, `--hostname sandbox`, `--cap-drop ALL`, empty `/home`, workspace bound at neutral `/workspace`, instance state at `/state`) and `container` (rootless Podman with `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, memory/CPU/PID limits). Optional `ro_mounts` bind read-only host data (such as channel archives) at explicit container paths, and `inference_socket_dir` mounts an inference socket directory read-only at `/run/inference`.
 
