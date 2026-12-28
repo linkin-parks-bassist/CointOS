@@ -48,6 +48,22 @@ class DirectoryTest {
         assertNull(hub.section)
     }
 
+    @Test fun chatHeaderOpensTheCurrentAgentsOverviewFromMessagesOrTranscript() {
+        val hub = Hub(Server.parse(DEFAULT_SERVER)!!, CoroutineScope(Job().apply { cancel() }))
+        for (agent in listOf(root, child)) {
+            for (full in listOf(false, true)) {
+                hub.select(agent, chat = true)
+                hub.transcript = full
+                hub.drafts[agent.id] = "Unsent"
+                hub.openOverview()
+                assertEquals(agent, hub.selected)
+                assertEquals(Section.Overview, hub.section)
+                assertFalse(hub.transcript)
+                assertEquals("Unsent", hub.drafts[agent.id])
+            }
+        }
+    }
+
     @Test fun activeHasASpokenNameButNoCaption() {
         assertEquals("Active", phaseName("active"))
         assertNull(phaseCaption("active"))

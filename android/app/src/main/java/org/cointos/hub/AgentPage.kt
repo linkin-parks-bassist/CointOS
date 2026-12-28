@@ -74,13 +74,16 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     fun back() {
         when {
             full -> hub.transcript = false
-            section == Section.Calendar -> hub.section = Section.Overview
+            section == Section.Calendar -> hub.openOverview()
             else -> hub.select(hub.index[agent.parent])
         }
     }
     BackHandler { back() }
     Column(Modifier.fillMaxSize()) {
-        Row(swipe.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp, horizontal = 4.dp),
+        val header = if (section == Section.Chat)
+            swipe.clickable(onClickLabel = "Open agent overview", onClick = hub::openOverview)
+        else swipe
+        Row(header.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
