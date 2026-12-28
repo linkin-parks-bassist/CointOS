@@ -534,7 +534,15 @@ def step(config, ident, body, state, *, on_chunk=None):
                 if resident_guard and (progress.get('position') != stop or count != stop - pos):
                     raise RuntimeError('native prefill progress disagrees with requested suffix')
                 if type(count) is int and count > 0:
-                    throughput.observe_prefill(count, seconds=seconds, position=stop, total=len(tokens))
+                    streamed_pf = int(progress.get('_streamed_prefill_tokens') or 0)
+                    rem = count - streamed_pf
+                    if rem > 0:
+                        throughput.observe_prefill(
+                            rem,
+                            seconds=seconds if streamed_pf == 0 else None,
+                            position=stop,
+                            total=len(tokens),
+                        )
                 processed += count
                 elapsed += seconds
                 pos = stop

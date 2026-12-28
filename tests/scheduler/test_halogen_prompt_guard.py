@@ -60,7 +60,8 @@ class PromptGuard(unittest.IsolatedAsyncioTestCase):
             stream = await routes['/control'](Request(dict(op='prefill', stream=True,
                 lane=0,tokens=original,held=68,max_input_tokens=1024,keep_prefix=False)))
             frames = [json.loads(line) async for line in stream]
-        self.assertEqual(frames[:-1], [{'stream': {'prefill_reading': rate}} for rate in (120, 200)])
+        self.assertEqual([f['stream']['prefill_reading'] for f in frames[:-1]], [120, 200])
+        self.assertEqual([f['stream']['prefill_tokens'] for f in frames[:-1]], [12, 20])
         self.assertEqual(frames[-1]['result']['prefill_tokens'], 32)
         await call('think',lane=0,tokens=original,held=100,max_new=1,max_input_tokens=1024)
         # An incoming event replaces four generation-prompt tokens. The generated

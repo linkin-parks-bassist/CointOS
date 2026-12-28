@@ -51,6 +51,7 @@ def _drop_connection(key):
 def _parse_response(response, body, on_frame):
     if response.headers.get_content_type() == 'application/x-ndjson':
         streamed = []
+        streamed_prefill = 0
         while True:
             line = response.readline()
             if not line:
@@ -59,9 +60,20 @@ def _parse_response(response, body, on_frame):
             if 'stream' not in event:
                 break
             frame = event['stream']
-            if 'prefill_reading' in frame:
+            if 'prefill_tokens' in frame or 'prefill_reading' in frame:
                 throughput.phase('prefill')
-                throughput.observe_prefill_sample(frame['prefill_reading'])
+                ptok = frame.get('prefill_tokens')
+                psec = frame.get('prefill_seconds')
+                if type(ptok) is int and ptok > 0:
+                    streamed_prefill += ptok
+                    throughput.observe_prefill(
+                        ptok,
+                        seconds=psec if isinstance(psec, (int, float)) and not isinstance(psec, bool) and psec > 0 else None,
+                        position=frame.get('position'),
+                        total=frame.get('total'),
+                    )
+                elif 'prefill_reading' in frame:
+                    throughput.observe_prefill_sample(frame['prefill_reading'])
                 continue
             tokens = frame.get('tokens')
             if not isinstance(tokens, list) or not tokens or any(type(t) is not int for t in tokens):
@@ -77,6 +89,8 @@ def _parse_response(response, body, on_frame):
             raise RuntimeError('native streamed tokens disagree with terminal receipt')
         if streamed:
             event = {**event, '_streamed_tokens': True}
+        if streamed_prefill:
+            event = {**event, '_streamed_prefill_tokens': streamed_prefill}
         return event
     return json.loads(response.read().decode('utf-8'))
 
@@ -175,6 +189,7 @@ def call(config, op, on_frame=None, **body):
             raise ConnectionError('native control bridge unavailable: ' + err_text)
         raise RuntimeError('native control: '+err_text)
     result=event['result']
+    streamed_pf = int(event.get('_streamed_prefill_tokens') or 0)
     if op == 'prefill' and isinstance(result, dict):
         ptok = result.get('prefill_tokens')
         psec = result.get('prefill_seconds')
@@ -183,7 +198,17 @@ def call(config, op, on_frame=None, **body):
                 elapsed = max(0.0, time.monotonic() - started)
                 if elapsed > 0:
                     result = {**result, 'prefill_seconds': elapsed}
+        if streamed_pf > 0:
+            result = {**result, '_streamed_prefill_tokens': streamed_pf}
     if op == 'think' and isinstance(result, dict):
+        ptok = result.get('prefill_tokens')
+        psec = result.get('prefill_seconds')
+        if type(ptok) is int and ptok > streamed_pf:
+            rem = ptok - streamed_pf
+            throughput.observe_prefill(
+                rem,
+                seconds=psec if (streamed_pf == 0 and isinstance(psec, (int, float)) and not isinstance(psec, bool) and psec > 0) else None,
+            )
         tokens = result.get('tokens')
         if isinstance(tokens, list) and tokens:
             if not event.get('_streamed_tokens'):

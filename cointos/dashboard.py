@@ -1309,8 +1309,6 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return cell(model, provider || (locality === 'local' ? 'this machine' : ''));
   }
 
-  const SMOOTH_UP = 0.22;
-  const SMOOTH_DOWN = 0.45;
   function niceScale(v, minScale) {
     const base = Math.max(minScale, v);
     const mag = Math.pow(10, Math.floor(Math.log10(base)));
@@ -1320,7 +1318,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     return 10 * mag;
   }
   function makeChannel(minScale) {
-    return {lanes:{}, ema:0, reading:0, running:false, lastAt:0,
+    return {lanes:{}, tau:3.0, baseTps:0, sampleAt:null, ema:0,
             history:[], cursor:null, lastNonzero:null, scale:minScale, minScale};
   }
   const live = {
@@ -1332,6 +1330,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   function displayNow() {
     return performance.now() / 1000;
   }
+  function evalChannel(ch, t) {
+    if (ch.sampleAt === null || ch.baseTps <= 0) return 0;
+    return ch.baseTps * Math.exp(-Math.max(0, t - ch.sampleAt) / ch.tau);
+  }
   function advanceChannel(ch, now) {
     const left = now - WINDOW_SECONDS;
     if (ch.cursor === null) {
@@ -1339,15 +1341,10 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       ch.history.push([left, 0]);
     }
     if (now <= ch.cursor) return;
-    const x = ch.running ? ch.reading : 0;
-    const value = ch.ema, start = ch.cursor;
-    const tau = x >= value ? SMOOTH_UP : SMOOTH_DOWN;
-    // Evaluate the same one-pole response across missed frames. Only the
-    // visible window needs points, even after a long browser suspension.
-    const sample = t => x + (value - x) * Math.exp(-(t - start) / tau);
+    const start = ch.cursor;
     for (let t = Math.max(left, start + 1/30); t < now - 0.000001; t += 1/30)
-      ch.history.push([t, sample(t)]);
-    ch.ema = sample(now);
+      ch.history.push([t, evalChannel(ch, t)]);
+    ch.ema = evalChannel(ch, now);
     ch.cursor = now;
     if (ch.ema >= 0.05) ch.lastNonzero = now;
     ch.history.push([now, ch.ema]);
@@ -1392,13 +1389,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
 
     for (const n of rateEls) {
       const lane = live.decode.lanes[n.dataset.rate];
-      const r = lane ? lane.ema : 0;
+      const r = lane ? lane.ema * Math.exp(-Math.max(0, now - lane.at) / live.decode.tau) : 0;
       n.textContent = r >= 0.05 ? fmtRate(r) : (n.dataset.idle || '');
     }
     for (const n of pfRateEls) {
       const id = n.dataset.pfRate;
       const lane = live.prefill.lanes[id];
-      const r = lane ? lane.ema : 0;
+      const r = lane ? lane.ema * Math.exp(-Math.max(0, now - lane.at) / live.prefill.tau) : 0;
       const prog = fmtPfProgress(id, n.dataset.pfFallback || '');
       const parts = [];
       if (prog) parts.push(prog);
@@ -1417,7 +1414,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     );
   }
   function channelActive(ch, now) {
-    return ch.running || ch.ema >= 0.05 || (ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1);
+    return evalChannel(ch, now) >= 0.05 || (ch.lastNonzero !== null && now - ch.lastNonzero <= WINDOW_SECONDS + 1);
   }
   function frame() {
     rafId = 0;
@@ -1432,45 +1429,30 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     $('stream-state').className = 'stream-state ' + (live.connected ? 'ok' : 'err');
     $('stream-text').textContent = live.connected ? 'live from the scheduler' : 'scheduler stream offline';
   }
-  function ingestChannel(ch, rawMap, channelTps, isRunning, fallbackTps) {
+  function ingestChannel(ch, rawMap, totalTps, tau, now) {
     const lanes = {};
-    let at = 0, sum = 0;
-    for (const [id,x] of Object.entries(rawMap || {})) {
-      if (!x || !isNum(x.at) || !isNum(x.tps)) continue;
-      lanes[id] = {at:x.at, ema:x.tps};
-      at = Math.max(at,x.at);
+    let sum = 0;
+    for (const [id, x] of Object.entries(rawMap || {})) {
+      if (!x || !isNum(x.tps)) continue;
+      lanes[id] = {at: now, ema: x.tps};
       sum += x.tps;
     }
     ch.lanes = lanes;
-    ch.running = Boolean(isRunning);
-    const fresh = at > ch.lastAt;
-    const measured = isNum(channelTps) && channelTps > 0 ? channelTps : (isNum(fallbackTps) && fallbackTps > 0 ? fallbackTps : sum);
-    if (ch.running) {
-      if (measured > 0) ch.reading = measured;
-    } else if (fresh && measured > 0) {
-      // A completed prefill/decode chunk whose phase ended immediately before
-      // this SSE frame must still register its measured rate on the chart.
-      ch.reading = 0;
-      const burst = isNum(fallbackTps) && fallbackTps > 0 ? fallbackTps : measured;
-      if (burst > ch.ema) {
-        const now = displayNow();
-        ch.ema = burst;
-        ch.cursor = now;
-        ch.lastNonzero = now;
-        ch.history.push([now, ch.ema]);
-      }
-    } else {
-      ch.reading = 0;
-    }
-    ch.lastAt = Math.max(at,ch.lastAt);
+    ch.tau = tau;
+    ch.baseTps = isNum(totalTps) && totalTps >= 0 ? totalTps : sum;
+    ch.sampleAt = now;
+    ch.ema = ch.baseTps;
+    if (ch.ema >= 0.05) ch.lastNonzero = now;
+    ch.cursor = now;
+    ch.history.push([now, ch.ema]);
   }
   function ingest(d) {
-    // Finish the previous input interval before switching rates or phases.
     const now = displayNow();
+    const tau = isNum(d.tau_seconds) && d.tau_seconds > 0 ? d.tau_seconds : 3.0;
     advanceChannel(live.decode, now);
     advanceChannel(live.prefill, now);
-    ingestChannel(live.decode, d.instances, d.decode_reading ?? d.decode_tps, d.decoding, d.decode_tps);
-    ingestChannel(live.prefill, d.prefill, d.prefill_reading ?? d.prefill_tps, d.prefilling, d.prefill_tps);
+    ingestChannel(live.decode, d.instances, d.decode_tps, tau, now);
+    ingestChannel(live.prefill, d.prefill, d.prefill_tps, tau, now);
     const nextProg = {};
     for (const [id, x] of Object.entries(d.prefill || {})) {
       if (x && isNum(x.position) && isNum(x.total) && x.total > 0) {
@@ -1487,7 +1469,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       const now = displayNow();
       for (const ch of [live.decode,live.prefill]) {
         advanceChannel(ch, now);
-        ch.running = false; ch.reading = 0;
+        ch.baseTps = 0; ch.sampleAt = now;
       }
       kick();
     }

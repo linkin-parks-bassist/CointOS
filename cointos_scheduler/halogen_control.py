@@ -362,14 +362,20 @@ def install(app, tok, engine, max_owners=None, max_tokens=None, stall_evict_seco
                             await engine.release(old_handle)
                             released = True
                         if emit is not None and op in ('prefill', 'think') and not lost:
-                            # Halogen P positions include the cached prefix. Only
-                            # DONE credits tokens, these frames just measure speed.
                             position, ms = event.get('processed'), event.get('time_ms')
                             if type(position) is int and type(ms) is int:
                                 tokens = position - cache_seen
-                                if tokens > last_tokens and ms > last_ms:
-                                    rate = 1000 * (tokens - last_tokens) / (ms - last_ms)
-                                    emit({'stream': {'prefill_reading': rate}})
+                                dtok = tokens - last_tokens
+                                dms = ms - last_ms
+                                if dtok > 0 and dms > 0:
+                                    rate = 1000 * dtok / dms
+                                    emit({'stream': {
+                                        'prefill_reading': rate,
+                                        'prefill_tokens': dtok,
+                                        'prefill_seconds': dms / 1000.0,
+                                        'position': position,
+                                        'total': len(ids),
+                                    }})
                                     last_tokens, last_ms = tokens, ms
                 control_operation['phase']='waiting_slot'
                 await engine.slots.acquire()
