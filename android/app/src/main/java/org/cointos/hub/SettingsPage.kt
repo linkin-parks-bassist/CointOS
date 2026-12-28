@@ -202,7 +202,7 @@ internal fun ExpertLimits(data: JSONObject) {
         data.optJSONObject("weights")?.let {
             MetricRow("Persistent agents", reading(it, "identities"))
             MetricRow("Interactive sessions", reading(it, "interactive"))
-            MetricRow("Ephemeral agents", reading(it, "ephemera"))
+            MetricRow("Ephemera", reading(it, "ephemera"))
             MetricRow("Scheduled agents", reading(data, "scheduled_weight"))
         }
         data.optJSONObject("limits")?.let { limits ->

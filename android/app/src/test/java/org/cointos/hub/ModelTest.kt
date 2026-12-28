@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModelTest {
+    @Test fun overviewOmitsEphemeraSectionUnlessDirectChildrenAreActive() {
+        val child = Agent("worker", "owner", "Worker", "active", false)
+        val inactive = listOf(child.copy(id = "stopped", state = "stopped"),
+            child.copy(id = "paused", state = "paused"), child.copy(id = "finished", archived = true),
+            child.copy(id = "other", parent = "elsewhere"), child.copy(id = "stale"))
+        val phases = mapOf("stale" to Phase("stopped", "active"), "busy" to Phase("running", "active"))
+        assertNull(ephemeraSection("owner", inactive, phases))
+        assertNull(ephemeraSection("owner", emptyList(), phases))
+        val busy = child.copy(id = "busy", state = "unknown")
+        assertEquals(listOf(child, busy), ephemeraSection("owner", inactive + child + busy, phases))
+    }
+
     @Test fun retryOnlyUnchangedMessage() {
         val original = submission("agent", "hello", null)
         assertSame(original, submission("agent", "hello", original))

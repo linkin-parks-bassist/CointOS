@@ -25,6 +25,12 @@ data class Submission(val to: String, val text: String, val id: String = UUID.ra
 fun submission(to: String, text: String, pending: Submission?): Submission =
     pending?.takeIf { it.to == to && it.text == text } ?: Submission(to, text)
 
+internal fun ephemeraSection(parent: String, agents: Collection<Agent>, phases: Map<String, Phase>): List<Agent>? =
+    agents.filter { agent ->
+        agent.parent == parent && agent.temporary && !agent.archived &&
+            (phases[agent.id]?.actual ?: agent.state).let { it == "active" || tone(it) == Tone.Working }
+    }.takeIf { it.isNotEmpty() }
+
 fun branches(agents: List<Agent>): List<Pair<Agent, Int>> = buildList {
     val children = agents.groupBy { it.parent }
     val seen = mutableSetOf<String>()
