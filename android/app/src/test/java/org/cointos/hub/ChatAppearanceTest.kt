@@ -2,6 +2,8 @@ package org.cointos.hub
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import java.io.File
 import kotlin.math.pow
 import org.junit.Assert.*
@@ -14,6 +16,7 @@ class ChatAppearanceTest {
             .substringAfter("private fun Composer(")
         val field = composer.substringAfter("TextField(draft,").substringBefore("Box(Modifier")
         assertTrue(field.contains("hub.drafts[id]"))
+        assertTrue(field.contains("keyboardOptions = composerKeyboardOptions"))
         assertFalse(Regex("""\b(readOnly|enabled)\s*=""").containsMatchIn(field))
     }
 
@@ -24,11 +27,10 @@ class ChatAppearanceTest {
         assertEquals("Keep this ", appendSpeech("Keep this ", "\t"))
     }
 
-    @Test fun composerLeavesAutocorrectionOn() {
-        // David reversed the build 24 decision: autocorrect and suggestions must stay on.
-        val composer = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-            .substringAfter("keyboardOptions = KeyboardOptions(").substringBefore(")")
-        assertFalse(composer.contains("autoCorrectEnabled = false"))
+    @Test fun composerRequestsCorrectingSentenceText() {
+        assertEquals(KeyboardType.Text, composerKeyboardOptions.keyboardType)
+        assertEquals(KeyboardCapitalization.Sentences, composerKeyboardOptions.capitalization)
+        assertEquals(true, composerKeyboardOptions.autoCorrectEnabled)
     }
 
     @Test fun messageBubblesUseTheSmallestAgreedFontSize() {

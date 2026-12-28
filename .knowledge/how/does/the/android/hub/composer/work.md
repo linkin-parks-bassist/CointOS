@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-28T16:18:12+00:00"
+revised_at: "2026-12-28T16:18:38+00:00"
 ---
 
-On Android, use the Send button and a multiline IME. Incoming messages and send echoes keep the timeline pinned within 56 dp of the bottom. Scrolling into history preserves the visible message and reveals a jump button with the unseen count.
+On Android, use the Send button and a multiline IME. The composer requests normal text with sentence capitalization and autocorrection enabled. Whether suggestions appear or corrections take effect depends on the keyboard and its settings. Incoming messages and send echoes keep the timeline pinned within 56 dp of the bottom. Scrolling into history preserves the visible message and reveals a jump button with the unseen count.
 
 Swipe right to select a message by event ID. The chip shows the sender and preview. Its X cancels the reply without changing text or attachments. POST messages sends the unchanged body alongside `reply_to`. The controller resolves the original in this thread across pages, so the recipient sees the sender and snippet. History and live updates return `reply_preview`, which Android caches with the reference.
 
