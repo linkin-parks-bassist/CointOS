@@ -53,7 +53,9 @@ class ComposerImeTest {
                     assertEquals(InputType.TYPE_TEXT_VARIATION_NORMAL, type and InputType.TYPE_MASK_VARIATION)
                     assertTrue(type and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
                     assertTrue(type and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0)
-                    assertEquals(0, type and InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+                    // Leave completions to the IME; AUTO_COMPLETE signals an app-supplied list.
+                    assertEquals(0, type and InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE)
+                    assertTrue(type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
                     assertEquals(EditorInfo.IME_ACTION_SEND, info.imeOptions and EditorInfo.IME_MASK_ACTION)
                     assertEquals(0, info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION)
                     assertEquals(0, type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
@@ -70,18 +72,23 @@ class ComposerImeTest {
                 compose.runOnIdle {
                     assertEquals("The ", hub.drafts[id])
                     assertTrue(connection.performEditorAction(EditorInfo.IME_ACTION_SEND))
+                    view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                    view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
                 }
                 compose.runOnIdle {
                     assertTrue(sent.isEmpty())
+                    assertEquals("The ", hub.drafts[id])
                     hub.sending[id] = false
                 }
                 compose.runOnIdle { assertTrue(connection.performEditorAction(EditorInfo.IME_ACTION_SEND)) }
                 compose.runOnIdle {
                     assertEquals(listOf("The "), sent)
+                    assertTrue(hub.drafts[id].isNullOrEmpty())
                     hub.drafts[id] = "Second message"
                 }
                 compose.runOnIdle {
                     view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                    view.dispatchKeyEvent(KeyEvent(0, 1, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 1))
                     view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
                 }
                 compose.runOnIdle {
