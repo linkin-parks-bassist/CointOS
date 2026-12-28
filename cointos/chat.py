@@ -285,7 +285,12 @@ def inbox(root, after, since):
                 'messages': [dict(row) for row in rows[:100]]}
 
 
-def history(root, address, after):
+def history(root, address, after, before=None):
+    """Newest 100 addressed events inside exclusive bounds, oldest first."""
+    if before is not None and not 0 <= before < 2**63:
+        raise ValueError('Invalid before cursor')
+    bounds = 'seq>?' if before is None else 'seq>? AND seq<?'
+    cursors = (after,) if before is None else (after, before)
     with contextlib.closing(dbs.reader(root)) as db:
         agent = target(db, address)
         origin = agent.get('origin') or agent['id']
@@ -295,7 +300,7 @@ def history(root, address, after):
         # The reply tracker binds each accepted Telegram update to its actual
         # identity. Never infer ownership from a bot name or a raw update.
         rows = db.execute(f"""SELECT id, seq, at, publisher, json_extract(payload,'$.to') AS recipient,
-            json_extract(payload,'$.text') AS text FROM events WHERE seq>? AND type='message.sent'
+            json_extract(payload,'$.text') AS text FROM events WHERE {bounds} AND type='message.sent'
             AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
             AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
             UNION ALL
@@ -304,8 +309,9 @@ def history(root, address, after):
             FROM events e JOIN objects t ON t.kind='telegram_reply_state'
                 AND t.id=? || ':' || json_extract(e.payload,'$.message.message_id')
                 AND json_extract(t.body,'$.event_id')=e.id
-            WHERE e.seq>? AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
-            ORDER BY seq DESC LIMIT 100""", (after, STREAM, *aliases, *aliases, ADDRESS, origin, origin, after)).fetchall()
+            WHERE {bounds} AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
+            ORDER BY seq DESC LIMIT 100""",
+            (*cursors, STREAM, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
         return [project_message(root, row) for row in reversed(rows)]
 
 

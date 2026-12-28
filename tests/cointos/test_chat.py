@@ -248,6 +248,9 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                             {'Origin': self.url, **self.headers})
             web_message, = (await self.frame(live))['messages']
             self.assertEqual(web_message['publisher'], incoming['publisher'])
+            history = '/dashboard/chat/messages?to=planner&before='
+            self.assertEqual(await self.get(history + str(reply['seq'])), [incoming])
+            self.assertEqual(await self.get(history + str(incoming['seq'])), [])
         async with self.http.get(url, headers=self.headers) as resumed:
             snapshot = await self.frame(resumed)
             self.assertTrue(snapshot['reset'])
@@ -309,3 +312,23 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row['recipient'] for row in messages], [old, revived['id']])
         agents = await self.get('/dashboard/chat/agents')
         self.assertEqual([a['id'] for a in agents if a['parent'] == 'librarian'], [old])
+
+    async def test_history_before(self):
+        state = self.app['service']
+        path = '/dashboard/chat/messages?to=planner'
+        async with self.http.get(self.url + path + '&before=100') as response:
+            self.assertEqual(response.status, 401)
+        with storage.transaction(state['root']) as db:
+            for i in range(205):
+                for sender in ('planner', 'librarian'):
+                    service.publish_tx(db, 'user.messages', 'message.sent',
+                                       {'to': 'user', 'text': f'{sender}-{i}'}, sender, f'{sender}-{i}')
+        newest = await self.get(path)
+        middle = await self.get(path + '&before=' + str(newest[0]['seq']))
+        first = await self.get(path + '&before=' + str(middle[0]['seq']))
+        self.assertEqual(list(map(len, (first, middle, newest))), [5, 100, 100])
+        self.assertEqual([m['text'] for m in first + middle + newest], [f'planner-{i}' for i in range(205)])
+        self.assertEqual(await self.get(path + '&before=' + str(first[0]['seq'])), [])
+        self.assertEqual(await self.get(path + f"&after={first[2]['seq']}&before={middle[0]['seq']}"), first[3:])
+        async with self.http.get(self.url + path + '&before=invalid', headers=self.headers) as response:
+            self.assertEqual(response.status, 400)

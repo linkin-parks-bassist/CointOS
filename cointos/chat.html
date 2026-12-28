@@ -42,7 +42,8 @@ ul{padding:0;margin:0;list-style:none}
 .job .avatar{background:#ffd8bc;color:#823321;border-radius:14px;width:38px;height:38px}
 .job .name{font-size:17px;font-weight:normal}
 summary{cursor:pointer;padding:18px 12px;border-top:1px solid #e8dcd4;margin-top:12px;font-size:16px}
-#feed{padding:20px max(14px,calc((100% - 760px)/2))}
+#feed button{display:block;margin:0 auto 12px;background:#f4e5de;color:#843c30}
+#feed{overflow-anchor:none;padding:20px max(14px,calc((100% - 760px)/2))}
 #feed details{margin-bottom:5px;background:#fffaf3;border-radius:10px;overflow-wrap:anywhere}
 #feed summary{display:flex;align-items:center;gap:6px;padding:7px 9px;border:0;margin:0;border-radius:10px;font-size:14px;white-space:nowrap}
 #feed summary::before{content:"▸";color:#97422d}
@@ -181,13 +182,52 @@ function messageRow(m) {
     summary.append(element('b', sender), '→', element('b', recipient),
       element('span', m.text.trimStart().split(/\r?\n/, 1)[0]), time);
     row.append(summary, element('div', m.text));
+    row.dataset.seq = m.seq;
     return row;
   }
   const bubble = element('article'); if (m.mine) bubble.className = 'mine';
   const time = date.toLocaleString([], {dateStyle:'short',timeStyle:'short'});
   const who = m.mine ? 'You' : m.to_chat ? label(m.publisher) : `${label(m.publisher)} → ${label(m.recipient)}`;
   bubble.append(element('div', m.text), element('small', `${who} · ${time}`));
+  bubble.dataset.seq = m.seq;
   return bubble;
+}
+// Each button owns the open interval immediately above its next row. A
+// detached button belongs to a previous selection, even on a rapid round trip.
+function historyButton(after) {
+  const button = element('button', 'Load older messages');
+  button.onclick = async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = 'Loading…';
+    try {
+      do {
+        const before = Number(button.nextElementSibling.dataset.seq);
+        const page = await request('messages?' + new URLSearchParams({to:selected, before, after}));
+        if (!button.isConnected) return;
+        const rows = page.filter(m => m.seq > after && m.seq < before);
+        const height = feed.scrollHeight;
+        const above = button.getBoundingClientRect().top <= feed.getBoundingClientRect().top || !after;
+        button.after(...rows.map(messageRow));
+        if (rows.length < 100) button.remove();
+        if (above) feed.scrollTop += feed.scrollHeight - height;
+      } while (after && button.isConnected);
+      button.textContent = 'Load older messages';
+    } catch (error) {
+      button.textContent = 'Retry loading older messages';
+      button.title = error.message;
+    } finally {button.disabled = false;}
+  };
+  return button;
+}
+function appendWindow(messages) {
+  // SSE sends ascending windows, including a fresh snapshot on reconnect.
+  // If a full window misses the old tail, fetch the intervening pages too.
+  const tail = Number(feed.lastElementChild?.dataset.seq || 0);
+  const more = messages.length === 100 && messages[0].seq > tail ? historyButton(tail) : null;
+  if (more) feed.append(more);
+  for (const m of messages) if (m.seq > tail) feed.append(messageRow(m));
+  if (more && tail) more.click();
 }
 function connect() {
   stream?.close();
@@ -212,9 +252,7 @@ function connect() {
     }
     if (!selected) return;
     const follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
-    if (update.reset) feed.replaceChildren();
-    for (const m of update.messages) feed.append(messageRow(m));
-    while (feed.childElementCount > 100) feed.firstElementChild.remove();
+    appendWindow(update.messages);
     if (follow) feed.scrollTop = feed.scrollHeight;
     $('#status').textContent = drafts.get(selected)?.status || (feed.childElementCount ? '' : 'No messages yet');
   };
