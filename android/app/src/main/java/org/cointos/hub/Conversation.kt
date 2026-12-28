@@ -44,7 +44,12 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
             return@Column
         }
         hub.sendErrors[agent.id]?.let { Notice(it, diagnose = hub::diagnose) }
-        if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Send unconfirmed. Retry without editing to avoid duplicates."
+        val failed = hub.failedDrafts[agent.id]
+        if (failed != null) {
+            val preview = failed.text.take(80).ifBlank { "Attachment" }
+            Notice("Previous send unconfirmed: $preview. Sending a new message replaces this retry.",
+                retry = { hub.send(agent.id, resolver, retryPrevious = true) })
+        } else if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Send unconfirmed. Retry without editing to avoid duplicates."
             else "Send unconfirmed. Editing sends a new message.")
         agent.warning(phase)?.let { Notice(it) }
         val error = hub.threadError
@@ -241,8 +246,8 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                     IconButton({ hub.picks.remove(id) }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
                 }
             }
-            // Toggling readOnly ends the IME session. Freeze the submitted draft instead.
-            TextField(draft, { if (hub.sending[id] != true) hub.drafts[id] = it },
+            // Keep the IME session active and echo every edit, even during a send.
+            TextField(draft, { hub.drafts[id] = it },
                 Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, maxLines = 4,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = true,
                     capitalization = KeyboardCapitalization.Sentences), singleLine = false,

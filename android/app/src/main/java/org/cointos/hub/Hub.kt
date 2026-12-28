@@ -200,35 +200,53 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         }
     }
 
-    fun retrying(to: String) = pending[to]?.text == encodeText(drafts[to].orEmpty(), picks[to]?.uploaded) && (to !in picks || picks[to]?.uploaded != null)
+    internal data class FailedDraft(val text: String, val pick: Pick?)
+    internal val failedDrafts = mutableStateMapOf<String, FailedDraft>()
+
+    fun retrying(to: String) = to !in failedDrafts && pending[to]?.text == encodeText(drafts[to].orEmpty(), picks[to]?.uploaded) && (to !in picks || picks[to]?.uploaded != null)
     fun uncertain(to: String) = pending.containsKey(to) && sending[to] != true
 
-    fun send(to: String, resolver: android.content.ContentResolver) {
-        val text = drafts[to].orEmpty()
-        val pick = picks[to]
+    fun send(to: String, resolver: android.content.ContentResolver, retryPrevious: Boolean = false) =
+        send(to, { server.upload(resolver, it.uri) }, retryPrevious, server::publish)
+
+    internal fun send(to: String, upload: (Pick) -> ChatFile, retryPrevious: Boolean = false, publish: (Submission) -> String) {
+        val previous = if (retryPrevious) failedDrafts[to] ?: return else null
+        val text = previous?.text ?: drafts[to].orEmpty()
+        var pick = if (previous != null) previous.pick else picks[to]
         if ((text.isBlank() && pick == null) || sending[to] == true) return
+        // Hand off the submitted snapshot now. A late receipt must never edit the IME's next draft.
+        if (previous == null) {
+            drafts.remove(to)
+            picks.remove(to)
+            if (failedDrafts.containsKey(to)) pending.remove(to)
+        }
+        failedDrafts.remove(to)
         sending[to] = true
         receipts.remove(to)
         sendErrors.remove(to)
         scope.launch {
             try {
                 val file = pick?.let {
-                    it.uploaded ?: request { server.upload(resolver, it.uri) }.also { file ->
-                        picks[to] = it.copy(uploaded = file)
+                    it.uploaded ?: request { upload(it) }.also { file ->
+                        pick = it.copy(uploaded = file)
                     }
                 }
                 val body = submission(to, encodeText(text, file), pending[to])
                 pending[to] = body
-                val event = request { server.publish(body) }
+                val event = request { publish(body) }
                 pending.remove(to)
-                drafts.remove(to)
-                picks.remove(to)
                 receipts[to] = event
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 sendErrors[to] = e.connectionHint()
-                // Keep the operation and draft together until an acknowledgement arrives.
+                if (drafts[to].isNullOrEmpty() && to !in picks) {
+                    drafts[to] = text
+                    pick?.let { picks[to] = it }
+                } else {
+                    // Offer a separate retry rather than replacing text under composition.
+                    failedDrafts[to] = FailedDraft(text, pick)
+                }
             } finally {
                 sending.remove(to)
             }
