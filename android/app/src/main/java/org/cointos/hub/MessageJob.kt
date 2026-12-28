@@ -5,6 +5,7 @@ import android.app.*
 import android.app.job.*
 import android.content.*
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
@@ -15,6 +16,8 @@ import org.json.JSONObject
 import java.io.IOException
 
 private const val JOB = 1203
+private const val RAPID_A = 1204
+private const val RAPID_B = 1205
 private const val CHANNEL = "direct_messages"
 private const val GROUP = "hub.messages"
 private const val MESSAGE = 31
@@ -34,6 +37,8 @@ internal fun Context.syncAlerts() {
     manager.createNotificationChannel(NotificationChannel(CHANNEL, "Direct messages", NotificationManager.IMPORTANCE_DEFAULT))
     if (preferences.getLong(ENABLED_AT, 0) == 0L || !canNotify()) {
         scheduler.cancel(JOB)
+        scheduler.cancel(RAPID_A)
+        scheduler.cancel(RAPID_B)
         clearAlerts()
         return
     }
@@ -42,6 +47,19 @@ internal fun Context.syncAlerts() {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
             .setPeriodic(15 * 60_000L).build())
     }
+    ensureNextCheck(scheduler)
+}
+
+// A running job is still pending. Alternate IDs so scheduling its successor
+// cannot cancel the run that is about to call jobFinished.
+private fun Context.ensureNextCheck(scheduler: JobScheduler, completing: Int = JOB) {
+    if (completing != RAPID_A && scheduler.getPendingJob(RAPID_A) != null) return
+    if (completing != RAPID_B && scheduler.getPendingJob(RAPID_B) != null) return
+    val next = if (completing == RAPID_A) RAPID_B else RAPID_A
+    val result = scheduler.schedule(JobInfo.Builder(next, ComponentName(this, MessageJob::class.java))
+        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        .setMinimumLatency(60_000L).setOverrideDeadline(120_000L).build())
+    if (result != JobScheduler.RESULT_SUCCESS) Log.w("HubInbox", "Periodic check will restore inbox polling")
 }
 
 class RestoreAlerts : BroadcastReceiver() {
@@ -161,27 +179,39 @@ internal suspend fun Context.checkInbox(fetch: suspend Server.(Long, Long) -> JS
         { postAlerts(server.origin, it) }, { prefs.edit { putLong(key, it) } })
 }
 
+internal suspend fun Context.runInboxJob(id: Int, fetch: suspend Server.(Long, Long) -> JSONObject = Server::inboxBatch) {
+    try {
+        // A deadline can override the network constraint.
+        if (getSystemService(ConnectivityManager::class.java)!!.activeNetwork != null) checkInbox(fetch)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("HubInbox", "Will retry next scheduled check: ${e.connectionHint()}")
+    }
+    currentCoroutineContext().ensureActive()
+    if (alertsEnabled()) ensureNextCheck(getSystemService(JobScheduler::class.java)!!, id)
+}
+
 class MessageJob : JobService() {
-    private var worker: Job? = null
+    private val workers = mutableMapOf<Int, Job>()
 
     override fun onStartJob(params: JobParameters): Boolean {
         if (!alertsEnabled()) return false
-        worker = CoroutineScope(Dispatchers.Main).launch {
+        workers[params.jobId] = CoroutineScope(Dispatchers.Main).launch {
             try {
-                checkInbox()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("HubInbox", "Will retry next scheduled check: ${e.connectionHint()}")
+                runInboxJob(params.jobId)
             } finally {
-                if (isActive) jobFinished(params, false)
+                if (isActive) {
+                    workers.remove(params.jobId)
+                    jobFinished(params, false)
+                }
             }
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        worker?.cancel()
-        return true
+        workers.remove(params.jobId)?.cancel()
+        return alertsEnabled()
     }
 }
