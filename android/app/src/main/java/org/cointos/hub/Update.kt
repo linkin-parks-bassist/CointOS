@@ -88,8 +88,7 @@ internal fun UpdateLine(hub: Hub, showState: Boolean = false) {
         if (percent == null) {
             offer = result.getOrNull()
             status = result.exceptionOrNull()?.let {
-                if (it is PairingRequired) "Pair this phone in Server to check for updates."
-                else "Couldn’t check for updates. ${it.connectionHint()}"
+                "Couldn’t check for updates. ${it.connectionHint()}"
             } ?: "You have the latest version."
             failed = false
         }

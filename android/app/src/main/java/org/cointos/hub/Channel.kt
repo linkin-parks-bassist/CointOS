@@ -1,11 +1,6 @@
 package org.cointos.hub
 
-import android.security.keystore.KeyProperties
-import android.security.keystore.KeyProtection
-import java.io.IOException
 import java.nio.ByteBuffer
-import java.security.KeyStore
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -18,24 +13,6 @@ import org.json.JSONObject
 
 private const val BLOCK = 65536
 private val binary = "application/octet-stream".toMediaType()
-private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-private val Server.alias get() = "cointos.hub:$origin"
-internal class PairingRequired : IOException()
-internal fun Server.paired() = store().containsAlias(alias)
-
-internal fun Server.enroll(value: String) {
-    val bytes = Base64.getUrlDecoder().decode(value.trim())
-    require(bytes.size == 32)
-    try {
-        val policy = KeyProtection.Builder(KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build()
-        store().setEntry(alias, KeyStore.SecretKeyEntry(SecretKeySpec(bytes, "AES")), policy)
-    } finally {
-        bytes.fill(0)
-    }
-}
-
 private fun index(i: Int) = ByteBuffer.allocate(4).putInt(i).array()
 
 internal fun BufferedSink.seal(key: SecretKey, aad: ByteArray, i: Int, bytes: ByteArray): ByteArray {
@@ -94,17 +71,19 @@ private class Envelope(val key: SecretKey, val challenge: ByteArray, val route: 
 internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payload: RequestBody?,
                                       started: (Call) -> Unit = {},
                                       read: (ResponseBody) -> T): T {
-    val key = store().getKey(alias, null) as? SecretKey ?: throw PairingRequired()
     val base = Request.Builder().url(endpoint("paired")).header("Origin", origin)
-    val challenge = client.newCall(base.build()).also(started).execute().use {
+    val hello = base.build().newBuilder().header("X-Hub-Channel", "session").build()
+    val (challenge, key) = client.newCall(hello).also(started).execute().use {
         if (it.code != 200) throw HttpFailure(it.code)
-        it.body!!.source().readByteArray(32)
+        val source = it.body!!.source()
+        val challenge = source.readByteArray(32)
+        val key = SecretKeySpec(source.readByteArray(32), "AES")
+        challenge to key
     }
     val envelope = Envelope(key, challenge, route, payload)
     val transport = if (route == "rates") client.newBuilder()
         .readTimeout(27, java.util.concurrent.TimeUnit.SECONDS).build() else client
     transport.newCall(base.post(envelope).build()).also(started).execute().use { response ->
-        if (response.code == 403) throw PairingRequired()
         if (response.code != 200) throw HttpFailure(response.code)
         return decryptResponse(response.body!!.source(), key, envelope.binding, read)
     }

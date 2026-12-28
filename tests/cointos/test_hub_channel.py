@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import struct
 from unittest.mock import patch
@@ -85,15 +84,17 @@ def test_paired_sse_push_resume_and_revocation(tmp_path):
     with storage.transaction(tmp_path) as db:
         storage.put(db, 'streams', 'agent.messages', {'id': 'agent.messages'})
         storage.put(db, 'identities', 'reader', dict(id='reader', state='active'))
-    key = channel.enroll(tmp_path)
-    cipher = AESGCM(base64.urlsafe_b64decode(key + '='))
+    key = bytes(range(32))
+    (tmp_path / channel.KEY).write_bytes(key)
     app = web.Application()
     app['service'] = state
     app.router.add_route('*', '/{path:.*}', service.handle)
     path = '/dashboard/chat/paired'
 
-    async def connect(client):
-        challenge = await (await client.get(path)).read()
+    async def connect(client, legacy=False):
+        hello = await (await client.get(path, headers={} if legacy else {'X-Hub-Channel': 'session'})).read()
+        challenge = hello[:32]
+        cipher = AESGCM(key if legacy else hello[32:])
         header = b'{"method":"GET","route":"stream?to=reader"}'
         first = channel.seal(cipher, b'header' + challenge, 0, header)
         binding = challenge + first[4:16]
@@ -132,7 +133,7 @@ def test_paired_sse_push_resume_and_revocation(tmp_path):
                 assert not update['reset'] and update['messages'][0]['text'] == 'live'
                 live.close()
                 publish('away')
-                resumed, frame = await connect(client)
+                resumed, frame = await connect(client, legacy=True)
                 update = await frame()
                 assert update['reset'] and [m['text'] for m in update['messages']] == ['live', 'away']
                 publish('after')
@@ -144,7 +145,7 @@ def test_paired_sse_push_resume_and_revocation(tmp_path):
     asyncio.run(run())
 
 
-def test_android_enrollment_and_transfer(tmp_path):
+def test_android_owner_session_and_transfer(tmp_path):
     storage.initialize(tmp_path)
     from cointos import backend_access, telemetry
     with storage.transaction(tmp_path) as db:
@@ -163,11 +164,6 @@ def test_android_enrollment_and_transfer(tmp_path):
     (folder / 'app-debug.apk').write_bytes(b'fixture')
     manifest = dict(versionCode=10, versionName='0.10', size=7, sha256='a' * 64)
     (folder / 'version.json').write_text(json.dumps(manifest))
-    code = channel.enroll(tmp_path)
-    assert len(code) == 43 and (tmp_path / channel.KEY).stat().st_mode & 0o777 == 0o600
-    with pytest.raises(FileExistsError):
-        channel.enroll(tmp_path)
-    cipher = AESGCM(base64.urlsafe_b64decode(code + '='))
     app = web.Application()
     app['service'] = dict(root=tmp_path, config={})
     app.router.add_route('*', '/{path:.*}', service.handle)
@@ -175,8 +171,11 @@ def test_android_enrollment_and_transfer(tmp_path):
 
     async def run():
         async with TestClient(TestServer(app)) as client:
-            async def exchange(route, data=None, tamper=False, revoked=False, expected=200):
-                challenge = await (await client.get(path)).read()
+            async def exchange(route, data=None, tamper=False, expected=200):
+                hello = await (await client.get(path, headers={'X-Hub-Channel': 'session'})).read()
+                assert len(hello) == 64
+                challenge = hello[:32]
+                cipher = AESGCM(hello[32:])
                 header = dict(method='POST' if data is not None else 'GET', route=route)
                 first = channel.seal(cipher, b'header' + challenge, 0, json.dumps(header).encode())
                 binding = challenge + first[4:16]
@@ -187,7 +186,7 @@ def test_android_enrollment_and_transfer(tmp_path):
                 if tamper:
                     payload = payload[:-1] + bytes([payload[-1] ^ 1])
                 response = await client.post(path, data=payload)
-                if tamper or revoked:
+                if tamper:
                     assert response.status == 403
                     return
                 assert response.status == 200
@@ -209,7 +208,13 @@ def test_android_enrollment_and_transfer(tmp_path):
                     i += 1
 
             with patch.object(chat, 'preview', return_value=True):
-                assert await exchange('authenticate') == b'[]'
+                # Cold launch starts multiple independent exchanges before any key exists.
+                reviews, version, apk, roster = await asyncio.gather(*(
+                    exchange(route) for route in ('authenticate', 'app/version', 'app/download', 'agents')))
+                assert reviews == b'[]' and json.loads(version) == manifest and apk == b'fixture'
+                assert json.loads(roster) and not (tmp_path / channel.KEY).exists()
+                # An obsolete legacy credential cannot redirect a new session or cause a write retry.
+                (tmp_path / channel.KEY).write_bytes(bytes(range(32)))
                 assert json.loads(await exchange('app/version')) == manifest
                 assert await exchange('app/download') == b'fixture'
                 with patch.object(service, 'runtime', return_value={
@@ -234,11 +239,11 @@ def test_android_enrollment_and_transfer(tmp_path):
                     change = dict(action='pause', id='operator')
                     assert json.loads(await exchange('settings?to=reader', json.dumps(change).encode()))['accepted']
                     apply.assert_awaited_once_with(app['service'], 'reader', change)
+                (tmp_path / channel.KEY).unlink()
                 data = b'private' * 12000
                 await exchange('attachments?name=private', data, tamper=True)
                 assert not list((tmp_path / 'chat-attachments').iterdir())
                 info = json.loads(await exchange('attachments?name=private', data))
                 assert await exchange(info['url'].removeprefix('/dashboard/chat/')) == data
-                (tmp_path / channel.KEY).unlink()
-                await exchange('authenticate', revoked=True)
+                assert not (tmp_path / channel.KEY).exists()
     asyncio.run(run())

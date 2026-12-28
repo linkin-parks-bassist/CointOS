@@ -145,7 +145,8 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                 folder.mkdir()
                 (folder / 'app-debug.apk').write_bytes(b'apk')
                 (folder / 'version.json').write_text('{"size":3}')
-                updates = ('/app/version', '/app/download')
+                updates = ('/app/version', '/app/download', '/paired')
+                headers['X-Hub-Channel'] = 'session'
                 for suffix in updates:
                     self.assertEqual((await client.get(path + suffix, headers=headers)).status, 403)
                 with patch.object(chat, 'tailscaled_peer', return_value=True):

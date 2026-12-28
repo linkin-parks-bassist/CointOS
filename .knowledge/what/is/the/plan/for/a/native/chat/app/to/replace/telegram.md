@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-27T23:35:53+00:00"
+revised_at: "2026-12-28T01:15:13+00:00"
 ---
 
 David wants to replace Telegram as his everyday client with a native-feeling phone and desktop app. Telegram stays usable in parallel throughout rollout.
@@ -22,5 +22,5 @@ Use an opaque logical address, stable client operation ID, sender derived from c
 ## Remaining phases and acceptance
 
 1. Extract the common interface. Add paging and durable resume beyond the visible window. Test replacement, expiry, concurrent devices and offline retries. Keep transcript streaming separately permissioned.
-2. Extend single-device pairing using an expiring single-use QR challenge and explicit host confirmation. Pin the host key and bind a revocable chat-only credential. Restrict ingress to approved Tailscale peers. Require HTTPS and reviewed end-to-end encryption from device to trusted host agent gateway before remote rollout. Use an audited authenticated protocol such as Noise IK with device keys in OS secure storage, fresh session keys and replay protection. The host sees plaintext for agent delivery. Test revocation, key rotation and a hostile relay. Never forward dashboard administration or expose public listeners.
+2. Preserve automatic owner access for David’s single host per [[how/to/pair/the/android/hub.md]]. Before any wider rollout, review authentication, end-to-end encryption and revocation against a hostile relay. The current channel trusts the host’s Serve TLS terminator. Keep general dashboard administration local and avoid public listeners.
 3. Extend the native Kotlin/Compose [[what/is/the/cointos/desktop/hub/design.md]] with schedule outcomes and content-free notifications. Keep message contents out of offline caches.

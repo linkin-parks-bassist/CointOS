@@ -1,15 +1,10 @@
-"""Paired Android traffic inside owner-only Tailscale Serve. See README for wire format."""
-import argparse
+"""Owner-authorized Android traffic inside owner-only Tailscale Serve. See README for wire format."""
 import asyncio
-import base64
 import contextlib
 import inspect
 import json
-import os
-from pathlib import Path
 import secrets
 import struct
-import sys
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qsl
@@ -24,30 +19,6 @@ BLOCK = 65536
 KEY = 'hub-device.key'
 ROUTES = {'agents', 'messages', 'overview', 'metrics', 'rates', 'gauges', 'authenticate', 'transcript', 'stream',
           'attachments', 'app/version', 'app/download', 'settings', 'scheduler'}
-
-
-def enroll(root):
-    """One device per profile. Explicit revocation required before replacing it."""
-    key = secrets.token_bytes(32)
-    with os.fdopen(os.open(root / KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
-        f.write(key)
-    return base64.urlsafe_b64encode(key).decode().rstrip('=')
-
-
-def main():
-    parser = argparse.ArgumentParser(description='Pair Android Hub from a trusted controller terminal')
-    parser.add_argument('operation', choices=['pair', 'revoke'])
-    parser.add_argument('--root', type=Path, default=Path.home() / '.local/state/cointos/cointel')
-    args = parser.parse_args()
-    if args.operation == 'revoke':
-        (args.root / KEY).unlink(missing_ok=True)
-        return
-    if not sys.stdout.isatty():
-        parser.error('pair from a trusted interactive terminal')
-    try:
-        print('Enter in Hub → Server. Keep this secret off chat and logs:\n' + enroll(args.root))
-    except FileExistsError:
-        parser.error('already paired; revoke before pairing another device')
 
 
 def seal(cipher, aad, index, data):
@@ -100,14 +71,21 @@ async def dispatch(service, handler, header, content):
     return await handler(inner, service, ['dashboard', 'chat', *route.split('/')], body, paired=True)
 
 
-async def stream_reply(request, service, key, cipher, aad, frames):
-    """Encrypt the same SSE frames as browser chat; recheck revocation before each push."""
+async def stream_reply(request, service, legacy_key, cipher, aad, frames):
+    def authorized():
+        if legacy_key is None:
+            return True
+        try:
+            return (service['root'] / KEY).read_bytes() == legacy_key
+        except FileNotFoundError:
+            return False
+
     response = web.StreamResponse(headers={**HEADERS, 'Content-Type': 'application/octet-stream'})
     index = 1
     async with contextlib.aclosing(frames):
         try:
             async for frame in frames:
-                if request.transport is None or (service['root'] / KEY).read_bytes() != key:
+                if request.transport is None or not authorized():
                     break
                 if not response.prepared:
                     await response.prepare(request)
@@ -120,7 +98,7 @@ async def stream_reply(request, service, key, cipher, aad, frames):
         except (ConnectionError, FileNotFoundError):
             pass
     if not response.prepared:
-        if (service['root'] / KEY).exists() and (service['root'] / KEY).read_bytes() == key:
+        if authorized():
             return await respond(request, cipher, aad, web.Response(status=503))
         raise web.HTTPForbidden()
     if request.transport is not None:
@@ -154,17 +132,21 @@ async def handle(request, service, handler):
         while len(challenges) >= 128:
             challenges.pop(next(iter(challenges)))
         challenge = secrets.token_bytes(32)
-        challenges[challenge] = time.monotonic() + 60
-        return web.Response(body=challenge, headers=HEADERS)
+        # Both legs pass chat.preview's owner-only Serve check. The header selects
+        # framing, not identity. Older installed clients still use their saved key.
+        session = secrets.token_bytes(32) if request.headers.get('X-Hub-Channel') == 'session' else None
+        challenges[challenge] = (time.monotonic() + 60, session)
+        return web.Response(body=challenge + (session or b''), headers=HEADERS)
     if request.method != 'POST':
         raise web.HTTPMethodNotAllowed(request.method, ['GET', 'POST'])
     stream = request.content
     try:
         challenge = await stream.readexactly(32)
-        if challenges.pop(challenge, 0) <= time.monotonic():
+        expires, session = challenges.pop(challenge, (0, None))
+        if expires <= time.monotonic():
             raise web.HTTPForbidden()
-        key = (service['root'] / KEY).read_bytes()
-        cipher = AESGCM(key)
+        legacy_key = None if session else (service['root'] / KEY).read_bytes()
+        cipher = AESGCM(session or legacy_key)
         nonce, raw = await read_record(stream, cipher, b'header' + challenge, 0)
         binding = challenge + nonce
         header = json.loads(raw)
@@ -182,11 +164,7 @@ async def handle(request, service, handler):
         task = asyncio.current_task()
         tasks.add(task)
         try:
-            return await stream_reply(request, service, key, cipher, b'reply' + binding, result)
+            return await stream_reply(request, service, legacy_key, cipher, b'reply' + binding, result)
         finally:
             tasks.discard(task)
     return await respond(request, cipher, b'reply' + binding, result)
-
-
-if __name__ == '__main__':
-    main()

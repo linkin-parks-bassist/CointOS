@@ -26,7 +26,6 @@ const val TLS_HINT = "TLS connection failed. Use the HTTPS hostname on the serve
 class HttpFailure(val status: Int) : IOException("HTTP $status")
 
 fun Throwable.connectionHint(): String = when (this) {
-    is PairingRequired -> "Pair this server in Settings with the key from the host terminal."
     is HttpFailure -> if (status == 403)
         "Access denied. Check whether Tailscale is signed in with a different account and verify the server hostname."
         else if (status == 404) "Unavailable on this server." else "The service is unavailable. Try again shortly."
