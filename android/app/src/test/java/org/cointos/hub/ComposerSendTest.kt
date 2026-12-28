@@ -58,4 +58,66 @@ class ComposerSendTest {
         assertEquals("Hello", drafts["a"])
         assertNull(failedDrafts["a"])
     }
+
+    private val original = Message("event-1", "a", "user", "First\nquestion", 0, false)
+
+    @Test fun attachReplaceAndCancelLeaveDraftUntouched() = exercise {
+        drafts["a"] = "  half\ntyped "
+        attachReply("a", original)
+        assertEquals(ReplyReference("event-1", "a", "First question"), replies["a"])
+        assertEquals("  half\ntyped ", drafts["a"])
+        assertNull(replies["b"])
+        attachReply("a", original.copy(id = "other"))
+        assertEquals("other", replies["a"]?.id)
+        cancelReply("a")
+        assertNull(replies["a"])
+        assertEquals("  half\ntyped ", drafts["a"])
+    }
+
+    @Test fun sendSnapshotsReferenceSeparatelyFromText() = exercise {
+        attachReply("a", original)
+        drafts["a"] = "Yes"
+        val sent = CompletableDeferred<Submission>()
+        send("a", { error("unexpected file") }) { sent.complete(it); it.id }
+        assertNull(replies["a"])
+        attachReply("a", original.copy(id = "next"))
+        settle()
+        assertEquals("next", replies["a"]?.id)
+        val payload = sent.await().payload()
+        assertEquals("event-1", payload.getString("reply_to"))
+        assertEquals("Yes", payload.getString("text"))
+    }
+
+    @Test fun retryPreviousPreservesBothReplyTargets() = exercise {
+        attachReply("a", original)
+        drafts["a"] = "First"
+        val sent = CompletableDeferred<Submission>()
+        send("a", { error("unexpected file") }) { sent.complete(it); throw IOException() }
+        attachReply("a", original.copy(id = "next"))
+        settle()
+        assertEquals("next", replies["a"]?.id)
+        assertEquals(original.reference(), failedDrafts["a"]?.reply)
+        val retry = CompletableDeferred<Submission>()
+        send("a", { error("unexpected file") }, retryPrevious = true) { retry.complete(it); it.id }
+        settle()
+        assertEquals(sent.await(), retry.await())
+        assertEquals("next", replies["a"]?.id)
+    }
+
+    @Test fun cancelAfterFailureRequiresNewSendId() = exercise {
+        attachReply("a", original)
+        drafts["a"] = "Yes"
+        val sent = CompletableDeferred<Submission>()
+        send("a", { error("unexpected file") }) { sent.complete(it); throw IOException() }
+        settle()
+        assertEquals(original.reference(), replies["a"])
+        assertTrue(retrying("a"))
+        cancelReply("a")
+        assertFalse(retrying("a"))
+        val next = CompletableDeferred<Submission>()
+        send("a", { error("unexpected file") }) { next.complete(it); it.id }
+        settle()
+        assertNotEquals(sent.await().id, next.await().id)
+        assertFalse(next.await().payload().has("reply_to"))
+    }
 }

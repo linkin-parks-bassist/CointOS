@@ -1,16 +1,11 @@
 package org.cointos.hub
 
-// Dragging a message to the right quotes it into the composer, like Telegram's swipe-to-reply.
+// Keep a preview even if the original leaves the live chat window while composing.
+data class ReplyReference(val id: String, val publisher: String, val snippet: String)
 
-internal fun replyQuote(text: String, limit: Int = 200): String {
-    val trimmed = text.trim()
-    if (trimmed.isEmpty()) return ""
-    val clipped = if (trimmed.length > limit) trimmed.take(limit).trimEnd() + "…" else trimmed
-    return clipped.lines().joinToString("\n") { "> $it" }
-}
-
-internal fun replyInto(draft: String, quote: String): String = when {
-    quote.isEmpty() -> draft
-    draft.isBlank() -> "$quote\n"
-    else -> "$quote\n$draft"
+internal fun Message.reference(): ReplyReference {
+    val line = text.trim().replace(Regex("\\s+"), " ").ifEmpty { files.firstOrNull()?.name ?: "Message" }
+    val snippet = if (line.codePointCount(0, line.length) <= 160) line
+        else line.substring(0, line.offsetByCodePoints(0, 160)) + "…"
+    return ReplyReference(id, from, snippet)
 }

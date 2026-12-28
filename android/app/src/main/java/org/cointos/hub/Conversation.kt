@@ -294,7 +294,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
     fun name(id: String) = hub.participant(id)
     fun replyHere() {
         val thread = hub.selected?.id ?: return
-        hub.drafts[thread] = replyInto(hub.drafts[thread].orEmpty(), replyQuote(m.text))
+        hub.attachReply(thread, m)
     }
     val mine = m.mine || (!m.directWith(hub.selected?.id) && m.from == hub.selected?.id)
     val shape = RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp)
@@ -309,7 +309,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
             .graphicsLayer { translationX = shift }
             .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
             .pointerInput(m.id) {
-                // Drag right past the claim distance to quote this message into the composer.
+                // Drag right past the claim distance to select the reply target.
                 val claim = 64.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
@@ -334,6 +334,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            m.reply?.let { ReplyPreview(hub, it, fg) }
             if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge.copy(fontSize = 14.sp), color = fg) }
             m.files.forEach { FileLink(hub.server, it) }
             Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
@@ -342,6 +343,19 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
                 if (accepted) Symbol(Glyph.Check, "Accepted by CointOS, delivery unconfirmed", fg, 15)
             }
         }
+    }
+}
+
+@Composable
+private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (() -> Unit)? = null) {
+    Row(Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .08f))
+        .padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f, fill = false).padding(vertical = 6.dp)) {
+            Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher), color = tint, style = type.labelMedium,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(reply.snippet, color = tint, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (cancel != null) IconButton(cancel) { Symbol(Glyph.Close, "Cancel reply") }
     }
 }
 
@@ -373,6 +387,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
         }
     }
     Column {
+        hub.replies[id]?.let { ReplyPreview(hub, it, colors.primary) { hub.cancelReply(id) } }
         if (voice.listening) VoiceBanner(hold, voice.level,
             finish = { sendAfterVoice = true; if (voice.listening) voice.toggle() },
             discard = { voice.cancel() },
