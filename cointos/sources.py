@@ -545,6 +545,21 @@ def telegram(config, cursor, now):
                     payload['staged_attachments'] = staged['staged']
                 if staged['errors']:
                     payload['attachment_errors'] = staged['errors']
+            if bound and config.get('transcribe_voice', True):
+                from . import telegram_voice
+                if telegram_voice.has_voice_or_audio(message):
+                    vt = telegram_voice.transcribe_message_audio(
+                        message,
+                        token,
+                        staged_attachments=payload.get('staged_attachments'),
+                        staging_root=config.get('staging_root'),
+                        timeout=float(config.get('transcribe_timeout', telegram_voice.DEFAULT_TIMEOUT)),
+                    )
+                    if vt is not None:
+                        staged_item = vt.pop('_staged_item', None)
+                        if staged_item is not None:
+                            payload.setdefault('staged_attachments', []).append(staged_item)
+                        payload['voice_transcription'] = vt
             output.append(observation(('telegram.message' if kind == 'message' else 'telegram.' + str(kind)) if bound else 'telegram.unbound_chat',
                 payload, item['update_id']))
         offset = item['update_id'] + 1

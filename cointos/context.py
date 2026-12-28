@@ -397,6 +397,62 @@ def _telegram_photo_marker(payload, message, event):
     return f'[photo attached ({dims}not downloaded): call {read_hint} for largest photo file_id, then telegram_download_file]'
 
 
+def _telegram_voice_marker(payload, message, event):
+    """Describe an attached Telegram voice/audio clip with local transcription underneath."""
+    vt = payload.get('voice_transcription') if isinstance(payload.get('voice_transcription'), dict) else None
+    kind = None
+    media = None
+    for candidate in ('voice', 'audio'):
+        m = message.get(candidate)
+        if isinstance(m, dict) and m.get('file_id'):
+            kind = candidate
+            media = m
+            break
+    if kind is None and vt is None:
+        return None
+    kind = kind or (vt.get('kind') if isinstance(vt, dict) else 'voice') or 'voice'
+    label = 'voice clip' if kind == 'voice' else 'audio clip'
+    duration = (media or {}).get('duration')
+    if not isinstance(duration, (int, float)) and isinstance(vt, dict):
+        duration = vt.get('duration')
+    dur_str = f'{int(round(duration))}s' if isinstance(duration, (int, float)) and duration > 0 else ''
+
+    staged_path = None
+    if isinstance(vt, dict) and isinstance(vt.get('path'), str) and vt['path'].strip():
+        staged_path = vt['path'].strip()
+    if staged_path is None:
+        staged = payload.get('staged_attachments')
+        if isinstance(staged, list):
+            for item in staged:
+                if isinstance(item, dict) and item.get('kind') == kind:
+                    raw_path = item.get('path')
+                    if isinstance(raw_path, str) and raw_path.strip():
+                        staged_path = raw_path.strip()
+                        break
+
+    if staged_path is not None:
+        meta = f' ({dur_str})' if dur_str else ''
+        header = f'[{label} attached{meta}: {staged_path}]'
+    else:
+        meta = f'{dur_str}, ' if dur_str else ''
+        ref = event.get('seq') or event.get('id')
+        read_hint = f'read_event(id={ref})' if isinstance(ref, int) else (f'read_event(id="{ref}")' if ref else 'read_event')
+        header = f'[{label} attached ({meta}not downloaded): call {read_hint} for {kind} file_id, then telegram_download_file]'
+
+    if not isinstance(vt, dict):
+        return header
+    status = vt.get('status')
+    if status == 'ok':
+        text = str(vt.get('text') or '').strip()
+        return header + '\nTranscription: ' + (text if text else '(no speech detected)')
+    if status == 'skipped':
+        return header + '\nTranscription skipped (opt-out)'
+    if status == 'failed':
+        err = str(vt.get('error') or 'local ASR error').strip()
+        return header + f'\nTranscription unavailable ({err})'
+    return header
+
+
 def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst=None, burst_seconds=None, truncate=None):
     payload = event.get('payload')
     voice = (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
@@ -410,11 +466,14 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         message = payload['message']
         sender = message.get('from') if isinstance(message.get('from'), dict) else {}
         photo_marker = _telegram_photo_marker(payload, message, event)
+        voice_marker = _telegram_voice_marker(payload, message, event)
         body = message.get('text')
         if body is None:
             body = message.get('caption')
-        if photo_marker is not None:
-            body = f'{photo_marker} {body}' if body else photo_marker
+        markers = [m for m in (photo_marker, voice_marker) if m is not None]
+        if markers:
+            prefix = '\n'.join(markers)
+            body = f'{prefix}\n{body}' if (body and '\n' in prefix) else (f'{prefix} {body}' if body else prefix)
         elif body is None:
             body = '[attachment]'
         description = ('Telegram message received from ' + str(sender.get('id')) + telegram_id(message)
