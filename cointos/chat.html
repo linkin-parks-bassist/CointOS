@@ -43,6 +43,15 @@ ul{padding:0;margin:0;list-style:none}
 .job .name{font-size:17px;font-weight:normal}
 summary{cursor:pointer;padding:18px 12px;border-top:1px solid #e8dcd4;margin-top:12px;font-size:16px}
 #feed{padding:20px max(14px,calc((100% - 760px)/2))}
+#feed details{margin-bottom:5px;background:#fffaf3;border-radius:10px;overflow-wrap:anywhere}
+#feed summary{display:flex;align-items:center;gap:6px;padding:7px 9px;border:0;margin:0;border-radius:10px;font-size:14px;white-space:nowrap}
+#feed summary::before{content:"▸";color:#97422d}
+#feed details[open] summary::before{content:"▾"}
+#feed summary span,#feed summary b{overflow:hidden;text-overflow:ellipsis}
+#feed summary b{max-width:22%;color:#582b4a}
+#feed summary span{flex:1;min-width:3ch}
+#feed time{font-size:13px}
+#feed details div{padding:6px 14px 12px;white-space:pre-wrap}
 article{width:fit-content;max-width:92%;margin-bottom:16px;background:#fffdf9;border-radius:20px 20px 20px 5px;padding:13px 17px;overflow-wrap:anywhere;box-shadow:0 2px 4px #50253d0c}
 article.mine{margin-left:auto;background:#582b4a;color:#fffaf3;border-radius:20px 20px 5px 20px}
 article div{white-space:pre-wrap}small{display:block;margin-top:7px;font-size:13px}article.mine small{color:#f4cdbd}
@@ -86,7 +95,7 @@ async function request(path, data) {
 }
 function draw() {
   const children = new Map(), ids = new Set(agents.filter(a => !a.archived).map(a => a.id));
-  const archive = $('#archive');
+  const archive = $('#archive'), finished = $('nav details');
   archive.replaceChildren();
   for (const agent of agents) {
     const key = agent.archived ? archive : ids.has(agent.parent) ? agent.parent : null;
@@ -141,11 +150,11 @@ function draw() {
   const tree = document.createDocumentFragment();
   branch(null, tree); $('#active').replaceChildren(tree); updateFold();
   const count = children.get(archive)?.length || 0;
-  $('details').hidden = !count; $('summary').textContent = `Finished agents (${count})`;
-  if ($('details').open) branch(archive, archive);
-  $('details').ontoggle = () => {
+  finished.hidden = !count; $('nav summary').textContent = `Finished agents (${count})`;
+  if (finished.open) branch(archive, archive);
+  finished.ontoggle = () => {
     archive.replaceChildren();
-    if ($('details').open) branch(archive, archive);
+    if (finished.open) branch(archive, archive);
   };
 }
 function select(agent) {
@@ -159,6 +168,27 @@ function select(agent) {
   $('#status').textContent = agent ? 'Loading…' : ''; draw(); connect();
 }
 $('#back').onclick = () => select(null);
+function messageRow(m) {
+  const date = new Date(m.at*1000);
+  const label = id => ['mailbox:dashboard-chat', 'user', 'dashboard'].includes(id) ? 'You' : displayName(agents.find(a => a.id === id) || {name:id});
+  const endpoint = id => id && !['user', 'dashboard'].includes(id) && !id.startsWith('mailbox:');
+  if (!m.mine && !m.to_chat && endpoint(m.publisher) && endpoint(m.recipient)) {
+    const row = element('details'), summary = element('summary');
+    const time = element('time', date.toLocaleTimeString([], {timeStyle:'short'}));
+    time.dateTime = date.toISOString(); time.title = date.toLocaleString();
+    const sender = label(m.publisher), recipient = label(m.recipient);
+    summary.title = `${sender} → ${recipient}`;
+    summary.append(element('b', sender), '→', element('b', recipient),
+      element('span', m.text.trimStart().split(/\r?\n/, 1)[0]), time);
+    row.append(summary, element('div', m.text));
+    return row;
+  }
+  const bubble = element('article'); if (m.mine) bubble.className = 'mine';
+  const time = date.toLocaleString([], {dateStyle:'short',timeStyle:'short'});
+  const who = m.mine ? 'You' : m.to_chat ? label(m.publisher) : `${label(m.publisher)} → ${label(m.recipient)}`;
+  bubble.append(element('div', m.text), element('small', `${who} · ${time}`));
+  return bubble;
+}
 function connect() {
   stream?.close();
   const source = stream = new EventSource('/dashboard/chat/stream' + (selected ? '?' + new URLSearchParams({to:selected}) : ''));
@@ -183,14 +213,7 @@ function connect() {
     if (!selected) return;
     const follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
     if (update.reset) feed.replaceChildren();
-    for (const m of update.messages) {
-      const bubble = element('article'); if (m.mine) bubble.className = 'mine';
-      const time = new Date(m.at*1000).toLocaleString([], {dateStyle:'short',timeStyle:'short'});
-      const label = id => ['mailbox:dashboard-chat', 'user', 'dashboard'].includes(id) ? 'You' : displayName(agents.find(a => a.id === id));
-      const who = m.mine ? 'You' : m.to_chat ? label(m.publisher) : `${label(m.publisher)} → ${label(m.recipient)}`;
-      bubble.append(element('div', m.text), element('small', `${who} · ${time}`));
-      feed.append(bubble);
-    }
+    for (const m of update.messages) feed.append(messageRow(m));
     while (feed.childElementCount > 100) feed.firstElementChild.remove();
     if (follow) feed.scrollTop = feed.scrollHeight;
     $('#status').textContent = drafts.get(selected)?.status || (feed.childElementCount ? '' : 'No messages yet');
