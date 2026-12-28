@@ -218,15 +218,17 @@ def test_dashboard_curves_hold_between_samples_and_settle_while_hidden():
     const assert=require('node:assert/strict');
     ''' + source + '''
     for (const ch of [live.decode,live.prefill]) {
-        ingestChannel(ch,{a:{at:1,tps:80}},80,true,1);
+        // As in ingest(), advance time before applying the event's rates.
         advanceChannel(ch,1);
+        ingestChannel(ch,{a:{at:1,tps:80}},80,true,80);
         advanceChannel(ch,9);
         assert(Math.abs(ch.ema - 80*(1-Math.exp(-8/SMOOTH))) < 1e-8);
         assert(ch.ema > 79 && ch.ema <= 80);
-        ingestChannel(ch,{a:{at:1,tps:0}},0,true,11);
+        advanceChannel(ch,11);
+        ingestChannel(ch,{a:{at:1,tps:0}},0,true,0);
         advanceChannel(ch,15);
         assert(ch.ema > 79);
-        ingestChannel(ch,{},0,false,15);
+        ingestChannel(ch,{},0,false,0);
         advanceChannel(ch,16);
         assert(ch.ema > 0 && ch.ema < 79);
         const line={setAttribute(k,v){this.path=v}};
