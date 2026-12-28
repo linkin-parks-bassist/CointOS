@@ -15,6 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -34,6 +36,13 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     var times by remember { mutableStateOf(prefs.getBoolean(key + "times", true)) }
     val initial = rememberSaveable { if (chatFirst) Section.Chat else Section.Overview }
     val section = hub.section ?: initial
+    val tabs = Section.entries.filterNot { agent.temporary && it == Section.Calendar }
+    fun open(tab: Section) {
+        hub.transcript = false
+        hub.section = tab
+    }
+    // Only the fixed header and tabs can start a swipe. Never observe list or composer touches.
+    val swipe = Modifier.sectionSwipe(section, tabs, LocalLayoutDirection.current == LayoutDirection.Rtl, ::open)
     val full = hub.transcript
     var sync by remember { mutableIntStateOf(0) }
     var options by remember { mutableStateOf(false) }
@@ -61,7 +70,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     }
     BackHandler { back() }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp, horizontal = 4.dp),
+        Row(swipe.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
@@ -98,9 +107,9 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                 }
             }
         }
-        PrimaryTabRow(section.ordinal, containerColor = colors.surface, divider = {}) {
-            Section.entries.filterNot { agent.temporary && it == Section.Calendar }.forEach { tab ->
-                Tab(section == tab, { hub.transcript = false; hub.section = tab }, text = {
+        PrimaryTabRow(tabs.indexOf(section), modifier = swipe, containerColor = colors.surface, divider = {}) {
+            tabs.forEach { tab ->
+                Tab(section == tab, { open(tab) }, text = {
                     Text(tab.name, style = type.labelLarge, maxLines = 1)
                 }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
             }
@@ -109,7 +118,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             when (page) {
                 Section.Chat -> Conversation(hub, agent, full, sync, times)
                 Section.Calendar -> Calendar(hub, agent)
-                Section.Overview -> OverviewPage(hub, agent, phase, { controls = true }) { hub.section = it }
+                Section.Overview -> OverviewPage(hub, agent, phase, { controls = true }, ::open)
             }
         }
     }
