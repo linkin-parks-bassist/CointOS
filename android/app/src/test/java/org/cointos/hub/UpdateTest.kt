@@ -77,4 +77,15 @@ class UpdateTest {
         assertEquals("abc", file.readText())
         assertEquals(100, progress)
     }
+
+    @Test fun backgroundChecksAnnounceOnlyWhatNeedsTheUser() {
+        assertNull(updateNotice(Upgrade.CURRENT, true, 30, 0))
+        assertNull(updateNotice(Upgrade.SILENT, true, 30, 0))
+        assertEquals("Tap to allow CointOS to install updates.", updateNotice(Upgrade.GRANT, false, 30, 0))
+        assertEquals("Build 30 is ready — tap to install.", updateNotice(Upgrade.MANUAL, true, 30, 0))
+        // The grant prompt outranks the confirmation prompt; a build is announced once.
+        assertEquals("Tap to allow CointOS to install updates.", updateNotice(Upgrade.MANUAL, false, 30, 0))
+        assertNull(updateNotice(Upgrade.MANUAL, true, 30, 30))
+        assertNull(updateNotice(Upgrade.MANUAL, true, 0, 0))
+    }
 }

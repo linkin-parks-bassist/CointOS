@@ -1,6 +1,9 @@
 package org.cointos.hub
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.job.*
 import android.content.*
@@ -77,6 +80,9 @@ internal class AppUpdate private constructor(val code: Int, val size: Long, priv
 
 private const val PERIODIC = 1201
 private const val NOW = 1202
+internal const val OPEN_SETTINGS = "org.cointos.hub.OPEN_SETTINGS"
+private const val UPDATES_CHANNEL = "updates"
+private const val UPDATE_ALERT = 34
 private val Context.updates get() = getSharedPreferences("updates", Context.MODE_PRIVATE)
 private val Context.scheduler get() = getSystemService(JobScheduler::class.java)!!
 private fun Context.grantIntent() = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -108,6 +114,30 @@ private fun Context.status(text: String) {
 
 internal enum class Upgrade { CURRENT, MANUAL, GRANT, SILENT }
 
+// What a background check tells the user about. Silent installs need no prompt,
+// and each build is announced once until it is installed or superseded.
+internal fun updateNotice(mode: Upgrade, allowed: Boolean, code: Int, notified: Int): String? {
+    if (code <= 0 || mode == Upgrade.CURRENT || notified == code) return null
+    return when {
+        !allowed -> "Tap to allow CointOS to install updates."
+        mode == Upgrade.MANUAL -> "Build $code is ready — tap to install."
+        else -> null
+    }
+}
+
+// Heads-up tap-through to the in-app update flow; the periodic job already found
+// the build, the user just has to act on it.
+private fun Context.notifyUpdate(text: String, code: Int) {
+    val manager = getSystemService(NotificationManager::class.java)!!
+    manager.createNotificationChannel(NotificationChannel(UPDATES_CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT))
+    if (updates.getInt("notified", 0) == code) return
+    updates.edit().putInt("notified", code).apply()
+    val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java).setAction(OPEN_SETTINGS),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    manager.notify(UPDATE_ALERT, Notification.Builder(this, UPDATES_CHANNEL).setSmallIcon(R.drawable.mark)
+        .setContentTitle("CointOS update").setContentText(text).setAutoCancel(true).setContentIntent(open).build())
+}
+
 internal fun upgradeMode(code: Int?, sdk: Int, allowed: Boolean, pending: Int): Upgrade = when {
     code == null -> Upgrade.CURRENT
     sdk < 31 || code == pending -> Upgrade.MANUAL
@@ -127,6 +157,7 @@ class InstallResult : BroadcastReceiver() {
                 runCatching { context.packageManager.packageInstaller.abandonSession(id) }
                 context.updates.edit().putInt("manual", code).apply()
                 context.status("Android requires confirmation for build $code.")
+                context.notifyUpdate("Android needs a tap to confirm build $code.", code)
             }
             else -> context.status("Android couldn’t install build $code. Hub will retry.")
         }
@@ -170,17 +201,21 @@ private suspend fun Context.checkBuild(manual: Boolean = false) = updateLock.wit
     val mode = upgradeMode(update?.code, Build.VERSION.SDK_INT, packageManager.canRequestPackageInstalls(),
         updates.getInt("manual", 0))
     if (update == null) {
-        updates.edit().remove("manual").apply()
+        updates.edit().remove("manual").remove("notified").apply()
         status("You have the latest version.")
         return@withLock
     }
     if (!manual && mode == Upgrade.MANUAL) {
         updates.edit().putInt("manual", update.code).apply()
         status("Android requires confirmation for build ${update.code}.")
+        notifyUpdate(updateNotice(mode, packageManager.canRequestPackageInstalls(), update.code,
+            updates.getInt("notified", 0)) ?: "Build ${update.code} is ready — tap to install.", update.code)
         return@withLock
     }
     if (!packageManager.canRequestPackageInstalls()) {
         status("Allow Hub to install updates from this source.")
+        notifyUpdate(updateNotice(Upgrade.GRANT, false, update.code, updates.getInt("notified", 0))
+            ?: "Tap to allow CointOS to install updates.", update.code)
         return@withLock
     }
     val installer = packageManager.packageInstaller

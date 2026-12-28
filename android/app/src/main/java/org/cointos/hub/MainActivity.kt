@@ -24,10 +24,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
     private var chatLink by mutableStateOf<Intent?>(null)
+    private var settingsLink by mutableStateOf(false)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == OPEN_CHAT) chatLink = intent
+        if (intent.action == OPEN_SETTINGS) settingsLink = true
     }
 
     override fun onStart() {
@@ -44,6 +46,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null && intent.action == OPEN_CHAT) chatLink = intent
+        if (savedInstanceState == null && intent.action == OPEN_SETTINGS) settingsLink = true
         setupUpdates()
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
@@ -64,7 +67,7 @@ class MainActivity : ComponentActivity() {
                             chatLink = null
                         }
                     }
-                    key(hub.server.origin) { Screen(hub, model::connect) }
+                    key(hub.server.origin) { Screen(hub, model::connect, settingsLink) { settingsLink = false } }
                 }
             }
         }
@@ -73,9 +76,13 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Screen(hub: Hub, connect: (Server) -> Unit) {
+private fun Screen(hub: Hub, connect: (Server) -> Unit, settingsRequested: Boolean, clearRequest: () -> Unit) {
     RateFeed(hub)
     var settings by rememberSaveable { mutableStateOf(false) }
+    if (settingsRequested) {
+        settings = true
+        clearRequest()
+    }
     if (settings) ServerDialog(hub.server, { hub.testConnection(it) }, { settings = false }) {
         settings = false
         if (it.origin == hub.server.origin && it.byIp == hub.server.byIp) hub.loadRoster()
