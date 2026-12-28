@@ -19,6 +19,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.*
@@ -36,8 +38,6 @@ fun fieldColors() = TextFieldDefaults.colors(
 fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps: Boolean) {
     val resolver = LocalContext.current.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
-    val timeline = rememberLazyListState()
-    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         if (full) {
             Transcript(hub, agent.id, syncId)
@@ -51,7 +51,7 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
         if (error != null && hub.threadTime != null) Notice("Messages may be stale. $error", hub::readThread, hub::diagnose)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                hub.messages.isNotEmpty() -> Timeline(hub, timeline, timestamps)
+                hub.messages.isNotEmpty() -> Timeline(hub, timestamps)
                 hub.reading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
                 else -> Placeholder(Glyph.Chat, "No messages")
@@ -59,7 +59,6 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
         }
         Composer(hub, agent.id) {
             hub.send(agent.id, resolver)
-            scope.launch { timeline.scrollToItem(0) }
         }
     }
 }
@@ -133,21 +132,33 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
 }
 
 @Composable
-private fun Timeline(hub: Hub, state: LazyListState, timestamps: Boolean) {
+private fun Timeline(hub: Hub, timestamps: Boolean) {
+    val state = rememberLazyListState()
     val messages = hub.messages.asReversed()
-    val scope = rememberCoroutineScope()
-    val away by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 160 } }
-    var newestSeen by remember { mutableStateOf(messages.first().id) }
+    val threshold = with(LocalDensity.current) { 56.dp.roundToPx() }
+    var away by rememberSaveable { mutableStateOf(false) }
+    var newestSeen by rememberSaveable { mutableStateOf(messages.first().id) }
     val first = messages.first().id
-    // LazyColumn anchors stable keys when rows arrive. Keep the live edge pinned
-    // only if we were already there before the new layout pass.
-    LaunchedEffect(first) {
-        if (!away) state.scrollToItem(0)
+    // Only scrolling can enter history. Key anchoring during layout isn't a scroll.
+    LaunchedEffect(state, threshold) {
+        snapshotFlow {
+            val near = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= threshold
+            when {
+                near -> false
+                state.isScrollInProgress -> true
+                else -> null
+            }
+        }.collect { if (it != null) away = it }
+    }
+    // Override stable-key anchoring for the next measure, including asynchronous
+    // send echoes. In history retain the visible key even when a burst arrives.
+    SideEffect {
+        if (!away && first != newestSeen) {
+            state.requestScrollToItem(0)
+            newestSeen = first
+        }
     }
     val unseen = if (away) messages.indexOfFirst { it.id == newestSeen } else 0
-    LaunchedEffect(away, messages.first().id) {
-        if (!away) newestSeen = messages.first().id
-    }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
             itemsIndexed(messages, key = { _, message -> "event:${message.id}" }) { i, message ->
@@ -165,7 +176,7 @@ private fun Timeline(hub: Hub, state: LazyListState, timestamps: Boolean) {
             }
         }
         if (away) {
-            val jump = { scope.launch { state.animateScrollToItem(0) }; Unit }
+            val jump = { state.requestScrollToItem(0) }
             val position = Modifier.align(Alignment.BottomEnd).padding(12.dp)
             if (unseen != 0) ExtendedFloatingActionButton(
                 text = { Text(if (unseen > 0) "$unseen" else "•") },
@@ -210,6 +221,8 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
+    val voice = rememberDictation { hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it) }
+    voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
     val resolver = LocalContext.current.contentResolver
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -234,7 +247,14 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
                 shape = RoundedCornerShape(24.dp), colors = fieldColors())
         }
-        FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && (draft.isNotBlank() || pick != null)) {
+        IconButton(voice::toggle, enabled = !sending && !voice.finishing) {
+            when {
+                voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                voice.listening -> Symbol(Glyph.Stop, "Stop dictation", colors.error)
+                else -> Symbol(Glyph.Mic, "Dictate message")
+            }
+        }
+        FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && !voice.listening && (draft.isNotBlank() || pick != null)) {
             when {
                 sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 retry -> Symbol(Glyph.Sync, "Retry message")

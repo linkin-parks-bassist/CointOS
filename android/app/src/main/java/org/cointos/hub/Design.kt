@@ -27,21 +27,21 @@ import java.time.format.FormatStyle
 val colors @Composable get() = MaterialTheme.colorScheme
 val type @Composable get() = MaterialTheme.typography
 
-val Night = darkColorScheme(
-    primary = Color(0xFFA3C5B6), onPrimary = Color(0xFF172B24),
-    primaryContainer = Color(0xFF2B4039), onPrimaryContainer = Color(0xFFDCEBE3),
-    secondary = Color(0xFFA6BAD3), onSecondary = Color(0xFF1B2938),
-    secondaryContainer = Color(0xFF303E4E), onSecondaryContainer = Color(0xFFDCE6F2),
-    tertiary = Color(0xFFD4BA8E), onTertiary = Color(0xFF34291A),
-    background = Color(0xFF15191C), onBackground = Color(0xFFEBEDEB),
-    surface = Color(0xFF15191C), onSurface = Color(0xFFEBEDEB),
-    surfaceContainerLowest = Color(0xFF101315), surfaceContainerLow = Color(0xFF1D2226),
-    surfaceContainer = Color(0xFF242A2E), surfaceContainerHigh = Color(0xFF2C3237),
-    surfaceContainerHighest = Color(0xFF343B40), onSurfaceVariant = Color(0xFFBEC5C7),
-    surfaceVariant = Color(0xFF343B40), surfaceTint = Color.Transparent,
-    outline = Color(0xFF909A9F), outlineVariant = Color(0xFF454E54),
-    error = Color(0xFFE1AAA7), onError = Color(0xFF361F20),
-    errorContainer = Color(0xFF482D30), onErrorContainer = Color(0xFFF4DBD9)
+val Matte = lightColorScheme(
+    primary = Color(0xFF215B49), onPrimary = Color.White,
+    primaryContainer = Color(0xFFD1EAE0), onPrimaryContainer = Color(0xFF153D30),
+    secondary = Color(0xFF304F70), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD9E6F4), onSecondaryContainer = Color(0xFF19344F),
+    tertiary = Color(0xFF704B17), onTertiary = Color.White,
+    background = Color(0xFFF7F8F6), onBackground = Color(0xFF192125),
+    surface = Color(0xFFF7F8F6), onSurface = Color(0xFF192125),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF0F3F1),
+    surfaceContainer = Color(0xFFE8EDEB), surfaceContainerHigh = Color(0xFFE1E7E5),
+    surfaceContainerHighest = Color(0xFFD9E0DE), onSurfaceVariant = Color(0xFF424F53),
+    surfaceVariant = Color(0xFFD9E0DE), surfaceTint = Color.Transparent,
+    outline = Color(0xFF536064), outlineVariant = Color(0xFFBECAC6),
+    error = Color(0xFF922F32), onError = Color.White,
+    errorContainer = Color(0xFFFFE1DF), onErrorContainer = Color(0xFF661F23)
 )
 
 private fun face(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, tracking: Float = 0f) =
@@ -82,6 +82,8 @@ enum class Glyph(val path: String) {
     Chat("M7 4H17Q21 4 21 8V14Q21 18 17 18H10L4 21V8Q4 4 7 4M9 10H16M9 13H13"),
     Attach("M20 11L11 20A6 6 0 0 1 3 12L12 3A4 4 0 0 1 18 9L9 18A2 2 0 0 1 6 15L15 6"),
     Send("M12 20V4M5 11l7-7 7 7"),
+    Mic("M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1 -6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v3M9 21h6"),
+    Stop("M5 5H19V19H5Z"),
     Latest("M12 4v16M5 13l7 7 7-7"),
     Skip("M5 12H19"),
     Check("M4 13l5 5L20 6"),

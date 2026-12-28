@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-28T03:46:58+00:00"
+revised_at: "2026-12-28T03:50:36+00:00"
 ---
 
 Native Android is the primary CointOS hub. Build it in Kotlin with Jetpack Compose. David should be able to trace a failed timer to a nested job, ask what happened and return to the schedule without losing his draft. The GTK4 prototype remains optional. Keep Telegram, the browser preview and the local dashboard usable in parallel.
 
 ## Phone navigation
 
-The Home tab shows “CointOS” as its sole 30sp bold title above the combined throughput graph and searchable list of persistent agents. Use flat charcoal surfaces with muted accents and high-contrast text throughout the Android app. Charts use solid lines with a uniform translucent fill. Long press for management or details. Temporary agents and finished work appear under the supervising agent. A dedicated Calendar on each persistent agent groups upcoming runs by device date, with purpose first and source recurrence below. Use public_purpose or profile hub-labels.json for descriptions. Never project private schedule instructions.
+The Home tab shows “CointOS” as its sole 30sp bold title above the combined throughput graph and searchable list of persistent agents. Use light, flat neutral surfaces with muted accents. ChatAppearanceTest checks the Android foreground and background pairs for a minimum 4.5:1 contrast ratio. Charts use solid lines with a uniform translucent fill. Long press for management or details. Temporary agents and finished work appear under the supervising agent. A dedicated Calendar on each persistent agent groups upcoming runs by device date, with purpose first and source recurrence below. Use public_purpose or profile hub-labels.json for descriptions. Never project private schedule instructions.
 
 Tap a row for Overview, Chat and Calendar. Swipe on the agent header or tab strip to move one visible tab without wrapping. Require horizontal intent, ≥25% pane travel, ≥2:1 horizontal to cumulative vertical motion and ≥500 dp/s release speed in the same direction. Never intercept gestures starting in the scrollable body. Reserve a trailing speech-bubble button beside the flexible name and status column instead of showing activity times. The button opens that agent’s messages directly, even from an already selected tablet pane, without changing the normal row preference. Overview presents role, status, recent traffic, delegation and management. Remember message-time and chat-first preferences per server and agent. Keep drafts in memory by stable address and the composer above the keyboard. Respect system font scale. Settings offers per-server preview privacy, updates and diagnostics, agent management and system health. Advanced → Expert exposes host scheduling limits, while the agent’s advanced menu holds reserved local slots. Foreground-only streaming plus catch-up avoids a background polling service and lock-screen message content. Keep Telegram for urgent notifications. Dashboard combines live rates on one time axis with independent scales, hardware gauges and scheduler controls.
 

@@ -30,10 +30,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupUpdates()
-        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         setContent {
-            MaterialTheme(colorScheme = Night, typography = HubType) {
+            MaterialTheme(colorScheme = Matte, typography = HubType) {
                 Surface(Modifier.fillMaxSize()) {
                     val model: HubModel = viewModel()
                     key(model.hub.server.origin) { Screen(model.hub, model::connect) }

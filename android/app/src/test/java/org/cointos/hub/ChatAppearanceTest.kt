@@ -1,0 +1,51 @@
+package org.cointos.hub
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import kotlin.math.pow
+import org.junit.Assert.*
+import org.junit.Test
+
+class ChatAppearanceTest {
+    @Test fun dictationPreservesCurrentDraftAndOnlyAddsNeededSpace() {
+        assertEquals("Good morning", appendSpeech("", "  Good morning "))
+        assertEquals("Plan 📝 for Monday", appendSpeech("Plan 📝", "for Monday"))
+        assertEquals("Notes:\n  first item", appendSpeech("Notes:\n  ", "first item"))
+        assertEquals("Keep this ", appendSpeech("Keep this ", "\t"))
+    }
+
+    private fun luminance(c: Color): Double {
+        fun linear(x: Float) = if (x <= .04045) x / 12.92 else ((x + .055) / 1.055).pow(2.4)
+        return .2126 * linear(c.red) + .7152 * linear(c.green) + .0722 * linear(c.blue)
+    }
+
+    private fun checkPair(fg: Color, bg: Color) {
+        val a = luminance(fg.compositeOver(bg))
+        val b = luminance(bg)
+        val ratio = (maxOf(a, b) + .05) / (minOf(a, b) + .05)
+        assertTrue("$fg on $bg: $ratio", ratio >= 4.5)
+    }
+
+    @Test fun lightSurfacesRetainAAForLabelsControlsAndTimestamps() = with(Matte) {
+        for (bg in listOf(surface, surfaceContainerLowest, surfaceContainerLow, surfaceContainer,
+            surfaceContainerHigh, surfaceContainerHighest)) {
+            assertTrue(luminance(bg) > .7)
+            for (ink in listOf(onSurface, onSurfaceVariant, primary, secondary, tertiary, error, outline))
+                checkPair(ink, bg)
+        }
+        checkPair(onBackground, background)
+        checkPair(onPrimary, primary)
+        checkPair(onSecondary, secondary)
+        checkPair(onTertiary, tertiary)
+        checkPair(onError, error)
+        checkPair(onPrimaryContainer, primaryContainer)
+        checkPair(onSecondaryContainer, secondaryContainer)
+        for (bg in listOf(primaryContainer, secondaryContainer, errorContainer)) {
+            for (ink in listOf(onSurface, onSurfaceVariant, primary, secondary, tertiary, error))
+                checkPair(ink, bg)
+        }
+        checkPair(onErrorContainer, errorContainer)
+        checkPair(onPrimaryContainer.copy(alpha = .78f), primaryContainer)
+        checkPair(onSurface.copy(alpha = .78f), surfaceContainer)
+    }
+}
