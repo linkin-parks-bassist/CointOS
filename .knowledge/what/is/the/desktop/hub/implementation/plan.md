@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-28T00:05:16+00:00"
+revised_at: "2026-12-28T00:06:54+00:00"
 ---
 
 [[what/is/the/cointos/desktop/hub/design.md]] defines the Android-first target. The native Kotlin/Compose v0.9 (versionCode 9) build in `android/` uses Android 8+ and the Gradle wrapper. From that directory run `ANDROID_HOME=$HOME/Android/Sdk ./gradlew testDebugUnitTest assembleDebug lintDebug` with SDK 36 and JDK 25 on halomit. Debug builds use the public `android/debug.keystore` across machines (signer SHA-256 `5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91`). Never use this key for releases. If the installed app has a different signer, uninstall it once first (this clears app data). Install `app/build/outputs/apk/debug/app-debug.apk` with `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk` on an authorized USB device. Connect Tailscale as the configured owner.
@@ -16,4 +16,4 @@ Both plots share one resumed scheduler push feed. Rates.kt advances the 1.2 s EM
 1. Verify the v0.9 update over v0.8 on David’s phone, including frame pacing under load, idle decay, gaps and background/resume. Verify Tailscale access, denied users, nested jobs, schedule times, archived targets, reply routing, rotation and lost acknowledgements. Compare with the local dashboard. Test the update offer with a higher-code, matching-signer APK, including interrupted downloads, permission settings, cancellation and successful installation.
 2. Extend the shared conversation interface for paging, offline retry and multi-device resume. Verify operator settings and reconnects on-device.
 3. Exercise large fonts, TalkBack and tablet layouts. Extend narrowly scoped projections for schedule outcomes and links to the jobs behind activity and health readings.
-4. Follow [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] for independent channel review, multi-device pairing and content-free notifications before wider rollout. Keep administration local and retain Telegram. New SQLite creation paths require David’s prior approval.
+4. Follow [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] for independent channel review, multi-device pairing and content-free notifications before wider rollout. Keep unpaired administration local and retain Telegram. New SQLite creation paths require David’s prior approval.
