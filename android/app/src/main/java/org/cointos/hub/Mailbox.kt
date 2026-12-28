@@ -51,7 +51,11 @@ private fun client(dns: Dns) = OkHttpClient.Builder().dns(dns)
 
 internal class AutomaticDns(private val resolver: Dns) : Dns {
     override fun lookup(hostname: String): List<InetAddress> = try {
-        resolver.lookup(hostname)
+        val answers = resolver.lookup(hostname)
+        // A phone can resolve both families before its IPv6 VPN route is usable.
+        if ("https://$hostname".equals(DEFAULT_SERVER, true))
+            answers.sortedByDescending { it.hostAddress == HALOMIT_IP }
+        else answers
     } catch (e: UnknownHostException) {
         if (!"https://$hostname".equals(DEFAULT_SERVER, true)) throw e
         halomitDns.lookup(hostname)
@@ -67,6 +71,9 @@ class Server private constructor(val origin: String, val host: String, val byIp:
     fun withIp(enabled: Boolean) = Server(origin, host, enabled && supportsIp)
 
     companion object {
+        fun restore(saved: String?, byIp: Boolean): Server =
+            (parse(saved.orEmpty()) ?: checkNotNull(parse(DEFAULT_SERVER))).withIp(byIp)
+
         fun parse(input: String): Server? {
             val uri = runCatching { URI(input.trim()) }.getOrNull() ?: return null
             val host = uri.host ?: return null
@@ -74,6 +81,10 @@ class Server private constructor(val origin: String, val host: String, val byIp:
                 uri.rawPath !in listOf("", "/") || uri.rawQuery != null || uri.rawFragment != null ||
                 uri.port !in -1..65535 || uri.port == 0 || uri.rawAuthority.endsWith(':')) return null
             val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
+            // Existing installs may have saved the numeric Serve address while
+            // troubleshooting DNS. It cannot authenticate the hostname certificate.
+            if (port.isEmpty() && (host == HALOMIT_IP || "https://$host".equals(DEFAULT_SERVER, true)))
+                return Server(DEFAULT_SERVER, DEFAULT_SERVER.removePrefix("https://"))
             return Server("https://$host$port", host)
         }
     }

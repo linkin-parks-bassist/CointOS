@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-28T01:15:01+00:00"
+revised_at: "2026-12-28T03:12:52+00:00"
 ---
 
 Connect Tailscale as the configured owner and open Android Hub 0.11 or later. Agents loads automatically at https://halomit.tail4e6fb2.ts.net. Settings → Server offers diagnosis, a custom HTTPS origin and a pinned address switch that retains the certificate hostname. Settings also shows the build and Check now. For a fresh install or an older unpaired app, open https://halomit.tail4e6fb2.ts.net/dashboard/chat/app/download on the phone and install once. Verify the APK independently because the debug signer is public. An older client with a matching legacy key can still fetch the upgrade.
+
+In the Android source, a saved https://100.93.247.50 on the standard port resolves to the default HTTPS origin so TLS verifies the certificate name. Automatic DNS prefers that IPv4 address when returned alongside IPv6 and uses it on lookup failure for the default server only. In the published build 11, use Restore default if a numeric URL was saved. The foreground review poll requests authenticate?receipts=1 every three seconds. Build 11 shows the same banner for all poll failures, whereas the source distinguishes access, network and response-format errors.
 
 The authority is the configured Tailscale login. Treat every device and client with that access as an operator capable of reviewing sudo commands, reading transcripts, controlling agents and changing scheduler settings. Remove lost devices from Tailscale. The APK conveys no credential. Browser chat has no direct operator routes, but any client under the same identity can speak the native protocol. Telegram remains separate.
 

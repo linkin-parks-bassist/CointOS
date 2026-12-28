@@ -9,8 +9,8 @@ import kotlinx.coroutines.*
 
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
-    var hub by mutableStateOf(Hub((Server.parse(prefs.getString("server", null).orEmpty())
-        ?: checkNotNull(Server.parse(DEFAULT_SERVER))).withIp(prefs.getBoolean("byIp", false)), viewModelScope).also {
+    var hub by mutableStateOf(Hub(Server.restore(prefs.getString("server", null),
+        prefs.getBoolean("byIp", false)), viewModelScope).also {
             it.previews = prefs.getBoolean(it.server.origin + "/previews", true)
         })
         private set

@@ -70,6 +70,15 @@ class DiagnosticsTest {
         }
     }
 
+    @Test fun dualStackPrefersKnownTailnetRouteWithoutDroppingOtherAnswers() {
+        val answers = listOf("fd7a:115c:a1e0::1", HALOMIT_IP).map { java.net.InetAddress.getByName(it) }
+        val dns = AutomaticDns(object : okhttp3.Dns {
+            override fun lookup(hostname: String) = answers
+        })
+        assertEquals(answers.reversed(), dns.lookup(server.host))
+        assertEquals(answers, dns.lookup("other.example"))
+    }
+
     @Test fun automaticFallbackOnlyForDefaultHostWhenDnsFails() {
         val blocked = AutomaticDns(object : okhttp3.Dns {
             override fun lookup(hostname: String): List<java.net.InetAddress> = throw UnknownHostException()

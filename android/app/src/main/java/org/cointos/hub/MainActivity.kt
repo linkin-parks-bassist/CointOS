@@ -116,6 +116,8 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 supportingText = when {
                     parsed == null -> ({ Text("Enter https://hostname or https://hostname:port without a path.") })
+                    parsed.supportsIp && input.contains(HALOMIT_IP) ->
+                        ({ Text("Using $DEFAULT_SERVER to verify the server certificate.") })
                     parsed.host.all { it.isDigit() || it == '.' } || ':' in parsed.host ->
                         ({ Text("Tailscale Serve requires the certificate hostname. Its IP will fail TLS.") })
                     else -> null

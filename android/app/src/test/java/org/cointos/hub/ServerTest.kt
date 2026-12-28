@@ -19,7 +19,23 @@ class ServerTest {
         assertEquals("https://node.example:8443", server.origin)
         for (route in listOf("agents", "messages?to=a%2Fb", "messages", "overview", "metrics"))
             assertEquals("https://node.example:8443/dashboard/chat/$route", server.endpoint(route).toString())
-        assertEquals("https://100.93.247.50", Server.parse("https://100.93.247.50:443")!!.origin)
+        assertEquals("https://100.93.247.51", Server.parse("https://100.93.247.51:443")!!.origin)
+    }
+
+    @Test fun freshOrLegacyPreferencesUseCertificateHostOnlyForKnownServeOrigin() {
+        for (saved in listOf(null, "", "invalid", DEFAULT_SERVER.uppercase(),
+            "https://$HALOMIT_IP", "https://$HALOMIT_IP:443/")) {
+            val server = Server.restore(saved, false)
+            assertEquals(DEFAULT_SERVER, server.origin)
+            assertEquals("halomit.tail4e6fb2.ts.net", server.endpoint("paired").host)
+            assertFalse(server.byIp)
+        }
+        assertTrue(Server.restore(DEFAULT_SERVER, true).byIp)
+        for (other in listOf("https://$HALOMIT_IP:8443", "https://other.example")) {
+            val custom = Server.restore(other, true)
+            assertEquals(other, custom.origin)
+            assertFalse(custom.byIp)
+        }
     }
 
     @Test fun rejectInvalidOrigins() {
