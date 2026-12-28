@@ -32,7 +32,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.net.URLEncoder
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,11 +52,13 @@ fun fieldColors() = TextFieldDefaults.colors(
 
 // Terminal-style tail shared by the chat timeline and the TUI transcript: follow the
 // inflow while the reader sits at the edge, pause as soon as they scroll up.
+internal fun atTail(index: Int, offset: Int, edge: Int) = index == 0 && offset <= edge
+
 @Composable
 private fun LazyListState.observeEdge(edge: Int, away: (Boolean) -> Unit) {
     LaunchedEffect(this, edge) {
         snapshotFlow {
-            val near = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= edge
+            val near = atTail(firstVisibleItemIndex, firstVisibleItemScrollOffset, edge)
             when {
                 near -> false
                 isScrollInProgress -> true
@@ -69,7 +75,7 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
     val phase = hub.summary?.phases?.get(agent.id)
     Column(Modifier.fillMaxSize()) {
         if (full) {
-            Transcript(hub, agent.id, syncId)
+            key(hub.server, agent.id) { Transcript(hub, agent.id, syncId) }
             return@Column
         }
         hub.sendErrors[agent.id]?.let { Notice(it, diagnose = hub::diagnose) }
@@ -97,69 +103,103 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
     }
 }
 
+// Chat SSE wakes us for addressed messages. Tool output and edits to the last
+// turn don't change the chat sequence, so also sync after a quiet interval.
+internal suspend fun followTranscript(
+    sequence: () -> Long?,
+    interval: Long = 2000,
+    sync: suspend () -> Unit
+) {
+    while (currentCoroutineContext().isActive) {
+        val seen = sequence()
+        sync()
+        // Start the timer only after the request finishes, even on slow links.
+        withTimeoutOrNull(interval) { snapshotFlow(sequence).first { it != seen } }
+    }
+}
+
 @Composable
 private fun Transcript(hub: Hub, address: String, syncId: Int) {
+    val owner = LocalLifecycleOwner.current
+    val server = hub.server
     var rows by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     var before by remember { mutableIntStateOf(0) }
-    var cursor by remember(syncId) { mutableStateOf<Int?>(null) }
+    var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
     var total by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var attempt by remember { mutableIntStateOf(0) }
-    var poll by remember { mutableIntStateOf(0) }
-    var away by remember { mutableStateOf(false) }
-    val list = rememberLazyListState()
+    // The transcript pages are memory-only, so don't restore a history offset
+    // without the corresponding rows after activity recreation.
+    val list = remember { LazyListState() }
     val edge = with(LocalDensity.current) { 56.dp.roundToPx() }
-    list.observeEdge(edge) { away = it }
-    LaunchedEffect(syncId, cursor, attempt, poll) {
-        loading = rows.isEmpty()
-        error = null
+    val away by remember(list, edge) {
+        derivedStateOf { !atTail(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, edge) }
+    }
+    val following = !away && !list.isScrollInProgress
+    suspend fun load(older: Int?) {
+        val startedAtTail = !away
+        loading = rows.isEmpty() || older != null
         try {
             val page = hub.request {
                 val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") +
-                    (cursor?.let { "&before=$it" } ?: "")
-                JSONObject(hub.server.request(route))
+                    (older?.let { "&before=$it" } ?: "")
+                JSONObject(server.request(route))
             }
-            if (cursor != null && page.getString("execution") != execution) {
+            if (older == null && (away || list.isScrollInProgress)) return
+            if (older != null && page.getString("execution") != execution) {
                 cursor = null
-                return@LaunchedEffect
+                error = "Execution changed. Tap Live to see the current transcript."
+                return
             }
+            val batch = parseTranscriptRows(page.getJSONArray("rows"))
             execution = page.getString("execution")
             before = page.getInt("before")
             total = page.optInt("total", 0)
-            val batch = parseTranscriptRows(page.getJSONArray("rows"))
-            rows = batch + if (cursor == null) emptyList() else rows
-            if (cursor == null && !away) list.scrollToItem(0)
+            error = null
+            if (older != null) {
+                // A short page may expose the history button even at the tail.
+                if (startedAtTail && !away && !list.isScrollInProgress && batch.isNotEmpty())
+                    list.requestScrollToItem(rows.size)
+                rows = batch + rows
+                cursor = null
+            } else if (batch != rows) {
+                rows = batch
+                list.requestScrollToItem(0)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             error = e.connectionHint()
+            cursor = null
         } finally {
-            if (isActive) loading = false
+            if (currentCoroutineContext().isActive) loading = false
         }
     }
-    // Live tail: the retained transcript grows in place, so re-reading the newest
-    // page every couple of seconds streams the inflow, thinking included.
-    LaunchedEffect(cursor, away) {
-        while (isActive && cursor == null) {
-            delay(2000)
-            if (!away) poll++
+    val older = cursor
+    LaunchedEffect(owner, syncId, attempt, older, following && older == null) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (older != null) load(older)
+            else if (following) followTranscript({ hub.messages.lastOrNull()?.seq }) { load(null) }
         }
     }
     Column(Modifier.fillMaxSize().background(TuiPage)) {
-        error?.let { Notice(it, { attempt++ }) }
+        error?.let { Notice(it, if (away) null else ({ attempt++ })) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (cursor == null && !away) Text("●", color = TuiGreen, style = type.labelSmall)
+            if (!away && error == null) Text("●", color = TuiGreen, style = type.labelSmall)
             Text(when {
-                cursor != null -> "earlier turns · tap Live to follow"
                 away -> "paused · scroll down to follow"
+                error != null -> "sync failed"
                 else -> "live · $total retained turns"
             }, style = type.labelSmall, fontFamily = FontFamily.Monospace, color = TuiDim)
             Spacer(Modifier.weight(1f))
-            if (cursor != null) TextButton({ cursor = null; away = false }) { Text("Live") }
+            if (away) TextButton({
+                cursor = null
+                list.requestScrollToItem(0)
+            }) { Text("Live") }
         }
         if (!loading && error == null && rows.isEmpty())
             Text("No retained turns", Modifier.padding(16.dp),
