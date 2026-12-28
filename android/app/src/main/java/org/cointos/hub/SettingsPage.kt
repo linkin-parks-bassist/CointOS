@@ -94,7 +94,7 @@ private fun MessageSettings() {
                 else context.syncAlerts()
             })
         }
-        Text("Hub checks for direct messages about every 15 minutes. Android may delay checks to save battery.",
+        Text("Hub requests a direct message check every 1–2 minutes. Android may delay checks to save battery.",
             style = type.bodyMedium, color = colors.onSurfaceVariant)
         if (enabled && !allowed) TextButton({
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
