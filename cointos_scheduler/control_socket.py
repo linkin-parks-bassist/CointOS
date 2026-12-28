@@ -403,9 +403,10 @@ def step(config, ident, body, state, *, on_chunk=None):
                       and info.get('resident_history') and info.get('snapshot_checkouts'))
     eager = config.get('snapshots') and not resident_guard
     need = info.get('resident_state_bytes')
-    existing = None
+    existing = info.get('owners') if isinstance(info.get('owners'), list) else None
     if type(need) is int and need > 0:
-        existing = call(config, 'residents').get('owners', [])
+        if existing is None:
+            existing = call(config, 'residents').get('owners', [])
         reserved_weights=reserved_weight_bytes(config,info)
         room=available_bytes()-reserved_weights-config.get('reserve_bytes',0)
         if owner(config, ident) not in existing and room < need:

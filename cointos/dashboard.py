@@ -633,7 +633,7 @@ async def stream(service, request):
         async with write_lock:
             await response.write(chunk)
 
-    host_interval = float((service.get('config') or {}).get('dashboard_host_interval', 0.5))
+    host_interval = float((service.get('config') or {}).get('dashboard_host_interval', 1.0))
     async def push_host():
         while not service.get('closing'):
             await asyncio.sleep(host_interval)
@@ -661,7 +661,10 @@ async def stream(service, request):
             try:
                 while not service.get('closing'):
                     await state_dirty.wait()
+                    await asyncio.sleep(0.25)
                     state_dirty.clear()
+                    if service.get('closing'):
+                        return
                     await send_raw(b'event: state\ndata: {}\n\n')
             except (ConnectionError, asyncio.CancelledError):
                 pass
@@ -2084,17 +2087,17 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
   }
 
-  function scheduleRefresh(delay = 60) {
+  function scheduleRefresh(delay = 500, fresh = false) {
     if (pollPaused || document.hidden || refreshTimer) return;
-    refreshTimer = setTimeout(() => { refreshTimer = null; refresh(); }, delay);
+    refreshTimer = setTimeout(() => { refreshTimer = null; refresh(fresh); }, delay);
   }
 
-  async function refresh() {
+  async function refresh(fresh = true) {
     if (pollPaused) return;
     if (inFlight) { refreshQueued = true; return; }
     inFlight = true;
     try {
-      const res = await fetch('/dashboard/data?fresh=1', { cache: 'no-store' });
+      const res = await fetch(fresh ? '/dashboard/data?fresh=1' : '/dashboard/data', { cache: 'no-store' });
       if (res.status === 401) { canControl = false; setConn('err', 'Not authorised'); return; }
       if (!res.ok) { setConn('err', 'Stale · HTTP ' + res.status); return; }
       const data = await res.json();

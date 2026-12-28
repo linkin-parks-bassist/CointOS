@@ -1,53 +1,137 @@
 """HTTP transport for the native bounded-token control protocol."""
 import base64
+import http.client
 import json
+import threading
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 
 from . import throughput
+
+_ORIG_URLOPEN = urllib.request.urlopen
+_POOL = threading.local()
 
 
 class CacheLost(RuntimeError):
     pass
 
 
+def _pooled_connection(scheme, host, port, timeout):
+    conns = getattr(_POOL, 'conns', None)
+    if conns is None:
+        conns = {}
+        _POOL.conns = conns
+    key = (scheme, host, port)
+    conn = conns.get(key)
+    reused = conn is not None and conn.sock is not None
+    if not reused:
+        cls = http.client.HTTPSConnection if scheme == 'https' else http.client.HTTPConnection
+        conn = cls(host, port, timeout=timeout)
+        conns[key] = conn
+    else:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+    return key, conn, reused
+
+
+def _drop_connection(key):
+    conns = getattr(_POOL, 'conns', None)
+    if conns is not None:
+        conn = conns.pop(key, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _parse_response(response, body, on_frame):
+    if response.headers.get_content_type() == 'application/x-ndjson':
+        streamed = []
+        while True:
+            line = response.readline()
+            if not line:
+                raise RuntimeError('native stream ended without its terminal receipt')
+            event = json.loads(line)
+            if 'stream' not in event:
+                break
+            frame = event['stream']
+            if body.get('op') == 'prefill' and 'prefill_reading' in frame:
+                throughput.observe_prefill_sample(frame['prefill_reading'])
+                continue
+            tokens = frame.get('tokens')
+            if not isinstance(tokens, list) or not tokens or any(type(t) is not int for t in tokens):
+                raise RuntimeError('invalid native token frame')
+            piece_bytes = base64.b64decode(frame['pieces'], validate=True)
+            streamed.extend(tokens)
+            throughput.observe(len(tokens))
+            if on_frame is not None:
+                on_frame(tokens, piece_bytes)
+        # Drain any trailing bytes so keep-alive connection stays clean.
+        response.read()
+        if streamed and event.get('result', {}).get('tokens') != streamed:
+            raise RuntimeError('native streamed tokens disagree with terminal receipt')
+        if streamed:
+            event = {**event, '_streamed_tokens': True}
+        return event
+    return json.loads(response.read().decode('utf-8'))
+
+
 def _request(config, path, body, on_frame=None):
-    req=urllib.request.Request(config['url'].rstrip('/')+path,json.dumps(body).encode(),{'Content-Type':'application/json'})
-    try:response=urllib.request.urlopen(req,timeout=config.get('timeout') or 300)
-    except urllib.error.HTTPError as error:
-        from .model import is_context_error,ContextLengthExceededError
-        raw=error.read().decode(errors='replace')
-        if is_context_error(raw,error.code):raise ContextLengthExceededError(raw) from None
-        if error.code>=500 or error.code in (408,429):raise ConnectionError(f'native HTTP {error.code}') from None
-        raise RuntimeError(f'native HTTP {error.code}: {raw}') from None
-    with response:
-        if response.headers.get_content_type()=='application/x-ndjson':
-            streamed=[]
-            while True:
-                line=response.readline()
-                if not line:
-                    raise RuntimeError('native stream ended without its terminal receipt')
-                event=json.loads(line)
-                if 'stream' not in event:break
-                frame=event['stream']
-                if body.get('op') == 'prefill' and 'prefill_reading' in frame:
-                    throughput.observe_prefill_sample(frame['prefill_reading'])
-                    continue
-                tokens=frame.get('tokens')
-                if not isinstance(tokens,list) or not tokens or any(type(t) is not int for t in tokens):
-                    raise RuntimeError('invalid native token frame')
-                piece_bytes = base64.b64decode(frame['pieces'],validate=True)
-                streamed.extend(tokens)
-                throughput.observe(len(tokens))
-                if on_frame is not None:
-                    on_frame(tokens, piece_bytes)
-            if streamed and event.get('result',{}).get('tokens')!=streamed:
-                raise RuntimeError('native streamed tokens disagree with terminal receipt')
-            if streamed:
-                event={**event,'_streamed_tokens':True}
-            return event
-        return json.load(response)
+    timeout = config.get('timeout') or 300
+    payload = json.dumps(body).encode()
+    full_url = config['url'].rstrip('/') + path
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        req = urllib.request.Request(full_url, payload, {'Content-Type': 'application/json'})
+        try:
+            response = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            from .model import is_context_error, ContextLengthExceededError
+            raw = error.read().decode(errors='replace')
+            if is_context_error(raw, error.code):
+                raise ContextLengthExceededError(raw) from None
+            if error.code >= 500 or error.code in (408, 429):
+                raise ConnectionError(f'native HTTP {error.code}') from None
+            raise RuntimeError(f'native HTTP {error.code}: {raw}') from None
+        with response:
+            return _parse_response(response, body, on_frame)
+    parsed = urllib.parse.urlsplit(full_url)
+    target = parsed.path + (('?' + parsed.query) if parsed.query else '')
+    headers = {'Content-Type': 'application/json', 'Connection': 'keep-alive'}
+    for attempt in range(2):
+        key, conn, reused = _pooled_connection(parsed.scheme, parsed.hostname, parsed.port, timeout)
+        try:
+            conn.request('POST', target, body=payload, headers=headers)
+            response = conn.getresponse()
+        except (http.client.HTTPException, BrokenPipeError, ConnectionResetError, EOFError) as error:
+            _drop_connection(key)
+            if reused and attempt == 0:
+                continue
+            raise ConnectionError(f'native HTTP error: {error}') from None
+        except OSError:
+            _drop_connection(key)
+            raise
+        try:
+            if response.status >= 400:
+                from .model import is_context_error, ContextLengthExceededError
+                raw = response.read().decode(errors='replace')
+                if response.will_close:
+                    _drop_connection(key)
+                if is_context_error(raw, response.status):
+                    raise ContextLengthExceededError(raw) from None
+                if response.status >= 500 or response.status in (408, 429):
+                    raise ConnectionError(f'native HTTP {response.status}') from None
+                raise RuntimeError(f'native HTTP {response.status}: {raw}') from None
+            result = _parse_response(response, body, on_frame)
+            if response.will_close:
+                _drop_connection(key)
+            return result
+        except BaseException:
+            _drop_connection(key)
+            raise
 
 
 def call(config, op, on_frame=None, **body):

@@ -2599,7 +2599,10 @@ async def throughput_stream(service, request):
         try:
             while not service.get('closing'):
                 await activity_changed.wait()
+                await asyncio.sleep(0.25)
                 activity_changed.clear()
+                if service.get('closing'):
+                    return
                 await send(b'event: activity\ndata: {}\n\n')
         except (ConnectionError, asyncio.CancelledError):
             pass

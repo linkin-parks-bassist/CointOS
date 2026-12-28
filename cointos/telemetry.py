@@ -16,7 +16,18 @@ def number(value, *, signed=False):
     return value if type(value) in (int, float) and math.isfinite(value) and (signed or value >= 0) else None
 
 
-def host(proc=Path('/proc'), sys=Path('/sys')):
+_DEFAULT_PROC = Path('/proc')
+_DEFAULT_SYS = Path('/sys')
+_HOST_CACHE = [0.0, None]
+_HOST_CACHE_TTL = 0.5
+
+
+def host(proc=_DEFAULT_PROC, sys=_DEFAULT_SYS):
+    use_cache = proc == _DEFAULT_PROC and sys == _DEFAULT_SYS
+    if use_cache:
+        now = time.monotonic()
+        if _HOST_CACHE[1] is not None and (now - _HOST_CACHE[0]) < _HOST_CACHE_TTL:
+            return dict(_HOST_CACHE[1])
     values = {}
     try:
         for line in (proc / 'meminfo').read_text().splitlines():
@@ -58,6 +69,9 @@ def host(proc=Path('/proc'), sys=Path('/sys')):
                         try:result['power_sensor_label']=(sensors/'power1_label').read_text().strip()
                         except OSError:result['power_sensor_label']='Hardware power'
         break
+    if use_cache:
+        _HOST_CACHE[0] = time.monotonic()
+        _HOST_CACHE[1] = dict(result)
     return result
 
 
