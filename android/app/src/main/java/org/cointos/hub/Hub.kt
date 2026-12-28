@@ -206,8 +206,9 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     fun retrying(to: String) = to !in failedDrafts && pending[to]?.text == encodeText(drafts[to].orEmpty(), picks[to]?.uploaded) && (to !in picks || picks[to]?.uploaded != null)
     fun uncertain(to: String) = pending.containsKey(to) && sending[to] != true
 
-    fun send(to: String, resolver: android.content.ContentResolver, retryPrevious: Boolean = false) =
-        send(to, { server.upload(resolver, it.uri) }, retryPrevious, server::publish)
+    fun send(to: String, resolver: android.content.ContentResolver, folder: java.io.File,
+             retryPrevious: Boolean = false) =
+        send(to, { server.upload(resolver, it, folder) }, retryPrevious, server::publish)
 
     internal fun send(to: String, upload: (Pick) -> ChatFile, retryPrevious: Boolean = false, publish: (Submission) -> String) {
         val previous = if (retryPrevious) failedDrafts[to] ?: return else null
@@ -236,6 +237,8 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
                 val event = request { publish(body) }
                 pending.remove(to)
                 receipts[to] = event
+                // The snapshot has served its purpose; the server copy is now authoritative.
+                pick?.snapshot?.file?.delete()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
