@@ -10,7 +10,9 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.edit
 import kotlinx.coroutines.*
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
 private const val JOB = 1203
 private const val CHANNEL = "direct_messages"
@@ -56,8 +58,34 @@ internal fun Context.markSeen(origin: String, agent: String, seq: Long) {
 internal data class Alert(val seq: Long, val agent: String, val name: String, val text: String, val time: Long)
 internal data class Inbox(val cursor: Long, val chats: Map<String, List<Alert>>)
 
-internal fun parseInbox(raw: String, after: Long, seen: (String) -> Long): Inbox {
-    val page = JSONObject(raw)
+// chat.inbox returns at most 100 rows with no hasMore flag. Bound each job even
+// if messages arrive faster than we can fetch them.
+private const val PAGE_SIZE = 100
+private const val MAX_PAGES = 5
+
+internal fun fetchInbox(after: Long, enabled: Long, request: (String) -> String): JSONObject {
+    var cursor = after
+    val messages = JSONArray()
+    for (index in 0 until MAX_PAGES) {
+        val raw = try {
+            request("inbox?after=$cursor&since=${if (cursor == 0L) enabled else 0}")
+        } catch (e: IOException) {
+            if (index == 0) throw e
+            break // Deliver complete pages; resume at the failed page next poll.
+        }
+        val page = JSONObject(raw)
+        val next = page.getLong("cursor")
+        if (index > 0 && next <= cursor) break
+        val rows = page.getJSONArray("messages")
+        for (i in 0 until rows.length()) messages.put(rows.getJSONObject(i))
+        val more = rows.length() == PAGE_SIZE && next > cursor
+        cursor = next
+        if (!more) break
+    }
+    return JSONObject().put("cursor", cursor).put("messages", messages)
+}
+
+internal fun parseInbox(page: JSONObject, after: Long, seen: (String) -> Long): Inbox {
     val cursor = page.getLong("cursor")
     val rows = page.getJSONArray("messages")
     val items = List(rows.length()) {
@@ -107,12 +135,15 @@ class MessageJob : JobService() {
         val after = prefs.getLong(key, 0)
         worker = CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw = withContext(Dispatchers.IO) {
-                    server.request("inbox?after=$after&since=${if (after == 0L) enabled else 0}")
+                val batch = withContext(Dispatchers.IO) {
+                    fetchInbox(after, enabled) {
+                        ensureActive()
+                        server.request(it)
+                    }
                 }
                 if (canNotify() && prefs.getLong(ENABLED_AT, 0) == enabled &&
                     prefs.getString("server", DEFAULT_SERVER) == server.origin) {
-                    val page = parseInbox(raw, after) { prefs.getLong("${server.origin}/seen/$it", 0) }
+                    val page = parseInbox(batch, after) { prefs.getLong("${server.origin}/seen/$it", 0) }
                     postAlerts(server.origin, page)
                     prefs.edit { putLong(key, page.cursor) }
                 }
