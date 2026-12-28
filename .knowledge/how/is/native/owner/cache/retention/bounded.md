@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-02T14:05:20+00:00"
+revised_at: "2026-12-28T02:03:48+00:00"
 ---
 
 The Halogen frontend keeps volatile per-owner token metadata and prompt/tail pins in an LRU cache. Default max_owners is 64; HALOGEN_CONTROL_MAX_OWNERS sets a positive owner count. Optional HALOGEN_CONTROL_MAX_TOKENS bounds len(tokens)+len(prompt_tokens), independently of the engine's GB prompt-cache setting. engine.py passes these environment settings through without new process/session limits.
@@ -12,5 +12,7 @@ Inside an OpenCode instance, child subagent sessions identified by X-OpenCode-Se
 The dispatch pool releases a paused tracked turn's native resident before releasing its admission slot. Otherwise the replacement consumes a slot while the paused owner's KV pins still consume engine capacity. This preserves the paused future and native token state so resume can rebuild the resident. The implementation is covered by test_paused_turn_releases_native_resident_before_admission in tests.scheduler.test_local_admission_cap. Live adoption requires loading the updated scheduler service; source changes alone do not update a running interpreter.
 
 Eviction releases both prompt and generated-tail handles. A failed release keeps pin bookkeeping for retry and discards obsolete token arrays; later victims are still attempted. Subsequent operations retry pending cleanup. Optional eviction errors increment info.cache_cleanup_errors instead of converting already accepted generation into an inference failure. Explicit release_residents errors remain visible for the scheduler's durable cleanup retry. Info also reports owner_cache_limit and owner_cache_token_limit. Outstanding failed releases can temporarily retain pin-only entries until the engine accepts cleanup.
+
+Local vision turns with images switch from native control to the frontend `/v1/chat/completions` path, which bypasses the control watcher. Commit `641081e9` makes `_forward_request_mode` request `return_progress: true`, strip prompt-progress frames from the downstream stream, and release an idle/inactive resident through the base control URL when no progress arrives for `local_request_stall_evict_seconds` (default 20 s). `tests/scheduler/test_local_request_stall.py` covers prompt-progress reset, stall release, frame stripping and unchanged non-stream forwarding.
 
 Evidence: halogen_control.py, service.py and generated test_halogen_owner_cache.py and test_subagent_cache_isolation.py cover LRU order, selected/in-flight owners, read-only queries, token budgets, namespace isolation, subagent owner separation and retirement, returning owners and partial release failure with an accepted decode. test_halogen_prompt_guard.py preserves KEEP/KEEPEND and prompt-tail reuse. The frontend was loaded at an idle engine boundary with persistent worker/session IDs preserved. Its info reports the default 64 limit. Two generated external code requests completed in 0.51/0.35 seconds; the warm call reused 44/64 input tokens, and its own cache was retired afterward. owner-cache-live.json retains this bounded check; thirteen-token outputs are not a general throughput benchmark.
