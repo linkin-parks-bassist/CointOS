@@ -1310,21 +1310,13 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
 
   const SMOOTH = 1.2;
-  function niceScale(v, minScale) {
-    const base = Math.max(minScale, v);
-    const mag = Math.pow(10, Math.floor(Math.log10(base)));
-    for (const m of [1, 1.5, 2, 2.5, 5, 10]) {
-      if (m * mag >= base) return m * mag;
-    }
-    return 10 * mag;
-  }
   function makeChannel(minScale) {
     return {lanes:{}, ema:0, reading:0, running:false, lastAt:0,
             history:[], cursor:null, lastNonzero:null, scale:minScale, minScale};
   }
   const live = {
     connected:false, known:false,
-    decode:makeChannel(100), prefill:makeChannel(500), prefillProg:{},
+    decode:makeChannel(30), prefill:makeChannel(250), prefillProg:{},
   };
   let rateEls = [], pfRateEls = [], rafId = 0, stream = null;
 
@@ -1357,9 +1349,11 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const w = 600, h = 76, left = now - WINDOW_SECONDS;
     let peak = 0;
     for (const [at,v] of ch.history) if (at >= left) peak = Math.max(peak,v);
+    const dt = Math.max(0, now - (ch.drawn ?? now));
     ch.drawn = now;
-    if (peak > ch.scale) ch.scale = niceScale(peak, ch.minScale);
-    const y = v => h - 70 * Math.min(v, ch.scale) / ch.scale;
+    const target = Math.max(ch.minScale, peak * 1.15);
+    ch.scale += (target - ch.scale) * (1 - Math.exp(-dt / 0.7));
+    const y = v => h - 70 * v / Math.max(peak, ch.scale);
     const x = t => w * (t-left) / WINDOW_SECONDS;
     // Project the same immutable samples at the current scroll and scale.
     let d = '';
