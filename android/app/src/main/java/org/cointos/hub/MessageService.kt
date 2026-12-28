@@ -41,12 +41,17 @@ class MessageService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val manager = getSystemService(NotificationManager::class.java)!!
-        manager.createNotificationChannel(NotificationChannel(CONNECTION, "Message connection", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(CONNECTION, "Message connection", NotificationManager.IMPORTANCE_MIN)
+            .apply { setShowBadge(false) })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
         startForeground(ONGOING, Notification.Builder(this, CONNECTION).setSmallIcon(R.drawable.mark)
-            .setContentTitle("CointOS Hub").setContentText("Checking for direct messages")
+            .setContentTitle("CointOS").setContentText("Checking for direct messages")
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open).build())
+        // David wants no persistent "checking" notification: detach it from the shade right
+        // after startForeground. The service keeps its foreground priority; real DM alerts
+        // arrive on their own channel (MessageJob.CHANNEL) and are untouched.
+        manager.cancel(ONGOING)
         worker?.cancel()
         if (!alertsEnabled()) {
             stopSelf(startId)

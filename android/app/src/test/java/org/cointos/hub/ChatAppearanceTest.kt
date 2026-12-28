@@ -24,10 +24,11 @@ class ChatAppearanceTest {
         assertEquals("Keep this ", appendSpeech("Keep this ", "\t"))
     }
 
-    @Test fun composerSuppressesAutocorrectionAndSuggestions() {
+    @Test fun composerLeavesAutocorrectionOn() {
+        // David reversed the build 24 decision: autocorrect and suggestions must stay on.
         val composer = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
             .substringAfter("keyboardOptions = KeyboardOptions(").substringBefore(")")
-        assertTrue(composer.contains("autoCorrectEnabled = false"))
+        assertFalse(composer.contains("autoCorrectEnabled = false"))
     }
 
     @Test fun messageBubblesUseTheSmallestAgreedFontSize() {

@@ -18,8 +18,8 @@ internal fun swipeTarget(tabs: List<Section>, current: Section, width: Int, dx: 
 }
 
 internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: Boolean, absorbVertical: Boolean = false,
-                                   open: (Section) -> Unit) =
-    pointerInput(current, tabs, rtl, absorbVertical) {
+                                   yieldRight: Boolean = false, open: (Section) -> Unit) =
+    pointerInput(current, tabs, rtl, absorbVertical, yieldRight) {
         awaitEachGesture {
             val down = awaitFirstDown(pass = PointerEventPass.Initial)
             val tracker = VelocityTracker()
@@ -40,6 +40,8 @@ internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: B
                         if (!absorbVertical) change.consume()
                         return@awaitEachGesture
                     }
+                    // On chat content a rightward drag belongs to swipe-to-reply on the message.
+                    if (yieldRight && delta.x > 0) return@awaitEachGesture
                     dragging = true
                 }
                 if (dragging) change.consume()

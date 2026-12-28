@@ -52,7 +52,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     // horizontal swipes but leaves vertical drags and taps to lists and the composer.
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val swipe = Modifier.sectionSwipe(section, tabs, rtl, open = ::open)
-    val contentSwipe = Modifier.sectionSwipe(section, tabs, rtl, absorbVertical = true, ::open)
+    val contentSwipe = Modifier.sectionSwipe(section, tabs, rtl, absorbVertical = true, yieldRight = true, ::open)
     val full = hub.transcript
     var sync by remember { mutableIntStateOf(0) }
     var options by remember { mutableStateOf(false) }

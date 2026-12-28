@@ -12,8 +12,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.abs
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -284,7 +286,12 @@ private fun Timeline(hub: Hub, timestamps: Boolean) {
 @Composable
 private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) {
     var show by remember { mutableStateOf(false) }
+    var shift by remember { mutableFloatStateOf(0f) }
     fun name(id: String) = hub.participant(id)
+    fun replyHere() {
+        val thread = hub.selected?.id ?: return
+        hub.drafts[thread] = replyInto(hub.drafts[thread].orEmpty(), replyQuote(m.text))
+    }
     val mine = m.mine || (!m.directWith(hub.selected?.id) && m.from == hub.selected?.id)
     val shape = RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp)
     val fg = if (mine) colors.onPrimaryContainer else colors.onSurface
@@ -295,7 +302,30 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
     }, confirmButton = { Action(Glyph.Close, "Close") { show = false } })
     Box(Modifier.fillMaxWidth().padding(top = if (grouped) 4.dp else 12.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
+            .graphicsLayer { translationX = shift }
             .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
+            .pointerInput(m.id) {
+                // Drag right past the claim distance to quote this message into the composer.
+                val claim = 64.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                    var claimed = false
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
+                            ?: break
+                        val dx = change.position.x - down.position.x
+                        val dy = change.position.y - down.position.y
+                        if (!claimed && dx > claim && dx > 2 * abs(dy)) claimed = true
+                        if (claimed) {
+                            shift = dx.coerceIn(0f, 96f)
+                            change.consume()
+                        }
+                        if (!change.pressed) break
+                    }
+                    shift = 0f
+                    if (claimed) replyHere()
+                }
+            }
             .clickable(onClickLabel = "Message details") { show = true }.padding(horizontal = 16.dp, vertical = 12.dp)) {
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
@@ -352,7 +382,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
             // Keep the IME session active and echo every edit, even during a send.
             TextField(draft, { hub.drafts[id] = it },
                 Modifier.fillMaxWidth().semantics { contentDescription = "Message" }, maxLines = 4,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = false,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text,
                     capitalization = KeyboardCapitalization.Sentences), singleLine = false,
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
                 shape = RoundedCornerShape(24.dp), colors = fieldColors())
