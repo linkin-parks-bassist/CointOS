@@ -62,6 +62,12 @@ class SchedulerUnitResourceTests(unittest.TestCase):
         self.assertLess(worker_max, maximum)
         self.assertLessEqual(worker_swap, swap_maximum)
 
+    def test_worker_limits_clear_measured_android_build_working_set(self):
+        # A Gradle/Kotlin build plus headless emulator peaks around 6.7-7.6 GiB;
+        # a 6 GiB soft limit livelocked reclaim/refault on 28 December 2026.
+        self.assertGreaterEqual(_bytes(service.WORKER_MEMORY_HIGH), 10 * 1024 ** 3)
+        self.assertGreaterEqual(_bytes(service.WORKER_MEMORY_MAX), 12 * 1024 ** 3)
+
     def test_worker_launch_uses_bounded_scope_and_falls_back_without_systemd(self):
         root = Path('/tmp/generated-root')
         with patch.object(service.shutil, 'which', return_value='/usr/bin/systemd-run'), \
