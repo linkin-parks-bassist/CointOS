@@ -58,12 +58,42 @@ def load_profile_endpoints(profile: str = 'cointel', config_path: Path | None = 
     }
 
 
+def _http_sse_first_throughput(url: str, *, token: str | None = None, timeout: float = 5.0) -> dict:
+    """Read the first throughput `data:` frame from `/dashboard/stream` and close immediately."""
+    headers = {'Accept': 'text/event-stream'}
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    req = urllib.request.Request(url, headers=headers)
+    deadline = time.monotonic() + timeout
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if resp.status != 200:
+            raise RuntimeError(f'HTTP {resp.status}')
+        event_name = 'message'
+        for _ in range(200):
+            if time.monotonic() > deadline:
+                break
+            raw = resp.readline()
+            if not raw:
+                break
+            line = raw.decode('utf-8', 'replace').rstrip('\r\n')
+            if not line:
+                event_name = 'message'
+                continue
+            if line.startswith('event:'):
+                event_name = line[6:].strip()
+            elif line.startswith('data: ') and event_name == 'message':
+                frame = json.loads(line[6:])
+                if isinstance(frame, dict) and 'tau_seconds' in frame:
+                    return frame
+    raise RuntimeError('no throughput SSE frame received before timeout')
+
+
 def _is_model_facing(sub: dict) -> bool:
     return (
         bool(sub.get('target'))
         and not sub.get('sink')
         and not sub.get('condition')
-        and sub.get('action') not in ('spawn', 'respawn')
+        and sub.get('action') not in ('spawn', 'respawn', 'emit')
     )
 
 
@@ -273,6 +303,44 @@ def run_probes(
     except Exception as exc:
         results.append(ProbeResult('controller.dashboard_data', False, str(exc)))
 
+    # 2b. Dashboard /dashboard/metrics and live SSE /dashboard/stream
+    try:
+        m_status, m_body = _http_json(f'{ctrl_url}/dashboard/metrics', token=ctrl_tok, timeout=timeout)
+        m_ok = (
+            m_status == 200
+            and isinstance(m_body, dict)
+            and isinstance(m_body.get('decode_tps'), (int, float))
+            and isinstance(m_body.get('prefill_tps'), (int, float))
+            and isinstance(m_body.get('host'), dict)
+        )
+        results.append(ProbeResult(
+            'dashboard.metrics',
+            m_ok,
+            f'HTTP {m_status} decode_tps={m_body.get("decode_tps")} prefill_tps={m_body.get("prefill_tps")}',
+        ))
+    except Exception as exc:
+        results.append(ProbeResult('dashboard.metrics', False, str(exc)))
+
+    try:
+        frame = _http_sse_first_throughput(f'{ctrl_url}/dashboard/stream', token=ctrl_tok, timeout=timeout)
+        s_ok = (
+            isinstance(frame.get('tau_seconds'), (int, float))
+            and frame['tau_seconds'] > 0
+            and isinstance(frame.get('now'), (int, float))
+            and isinstance(frame.get('decoding'), bool)
+            and isinstance(frame.get('prefilling'), bool)
+            and isinstance(frame.get('decode_tps'), (int, float))
+            and isinstance(frame.get('prefill_tps'), (int, float))
+        )
+        results.append(ProbeResult(
+            'dashboard.stream_live',
+            s_ok,
+            f'tau={frame.get("tau_seconds")}s decoding={frame.get("decoding")} prefilling={frame.get("prefilling")} '
+            f'decode_tps={frame.get("decode_tps")} prefill_tps={frame.get("prefill_tps")}',
+        ))
+    except Exception as exc:
+        results.append(ProbeResult('dashboard.stream_live', False, str(exc)))
+
     # 3. Scheduler /health, /capabilities, and /telemetry
     try:
         status, body = _http_json(f'{sched_url}/health', token=sched_tok, timeout=timeout)
@@ -314,6 +382,18 @@ def run_probes(
                 mem_ok = bool(mem.get('available')) and isinstance(headroom, (int, float)) and headroom >= 0
                 gib = f'{headroom / (1024 ** 3):.1f} GiB' if isinstance(headroom, (int, float)) else 'unknown'
                 results.append(ProbeResult('scheduler.memory_headroom', mem_ok, f'headroom={gib}'))
+            insts = telem.get('instances')
+            if isinstance(insts, dict):
+                active_holders = [
+                    owner for owner, info in insts.items()
+                    if isinstance(info, dict) and ((info.get('reading') or 0) > 0 or (info.get('decoding') or 0) > 0)
+                ]
+                results.append(ProbeResult(
+                    'scheduler.single_gpu_phase_authority',
+                    len(active_holders) <= 1,
+                    f'active_slice_holders={len(active_holders)}'
+                    + ('' if len(active_holders) <= 1 else f' ({active_holders})'),
+                ))
     except Exception as exc:
         results.append(ProbeResult('scheduler.telemetry', False, str(exc)))
 

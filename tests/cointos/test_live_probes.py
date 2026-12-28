@@ -20,9 +20,14 @@ class _StubHTTP:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 status, payload = parent.routes.get(self.path, (404, {'error': 'not found'}))
-                body = json.dumps(payload).encode('utf-8')
+                if isinstance(payload, bytes):
+                    body = payload
+                    ctype = 'text/event-stream'
+                else:
+                    body = json.dumps(payload).encode('utf-8')
+                    ctype = 'application/json'
                 self.send_response(status)
-                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Type', ctype)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -60,6 +65,11 @@ class LiveProbesTests(unittest.TestCase):
             dbs.put(db, 'subscriptions', 'messages.alpha', {
                 'id': 'messages.alpha', 'stream': 'agent.messages', 'target': 'alpha', 'enabled': True,
             })
+            # Deterministic derived-event cascade rule on the same stream must not count as a duplicate model subscription.
+            dbs.put(db, 'subscriptions', 'rule.alpha.emit', {
+                'id': 'rule.alpha.emit', 'stream': 'agent.messages', 'target': 'alpha', 'action': 'emit',
+                'result_stream': 'derived.stream', 'enabled': True,
+            })
             # Held delivery for paused identity is tolerated.
             db.execute(
                 "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -88,12 +98,28 @@ class LiveProbesTests(unittest.TestCase):
         sched = _StubHTTP({
             '/health': (200, {'ok': True}),
             '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
-            '/telemetry': (200, {'scheduler': {'chunk_tokens': 32}}),
+            '/telemetry': (200, {
+                'scheduler': {'chunk_tokens': 32},
+                'instances': {
+                    'alpha': {'reading': 0, 'decoding': 1, 'executing': 1},
+                    'beta': {'reading': 0, 'decoding': 0, 'executing': 0},
+                },
+            }),
             '/backends': (200, {'local': {'location': 'local', 'url': inf.url, 'available': True}}),
         })
         self.addCleanup(sched.close)
+        sse_frame = (
+            b'retry: 2000\n\n'
+            b'event: host\ndata: {"gpu_busy_percent": 10}\n\n'
+            b'data: ' + json.dumps({
+                'tau_seconds': 3.0, 'now': now, 'decoding': False, 'prefilling': False,
+                'decode_tps': 0.0, 'prefill_tps': 0.0, 'instances': {},
+            }).encode('utf-8') + b'\n\n'
+        )
         ctrl = _StubHTTP({
             '/health': (200, {'ok': True}),
+            '/dashboard/metrics': (200, {'decode_tps': 0.0, 'prefill_tps': 0.0, 'host': {'gpu_busy_percent': 10.0}}),
+            '/dashboard/stream': (200, sse_frame),
             '/dashboard/data': (200, {
                 'now': now,
                 'identities': [
@@ -118,6 +144,9 @@ class LiveProbesTests(unittest.TestCase):
         })
         self.assertTrue(all(r.ok for r in results), [(r.name, r.ok, r.detail) for r in results])
         names = {r.name for r in results}
+        self.assertIn('dashboard.metrics', names)
+        self.assertIn('dashboard.stream_live', names)
+        self.assertIn('scheduler.single_gpu_phase_authority', names)
         self.assertIn('inference.local', names)
         self.assertIn('db.single_model_subscription_per_stream', names)
         self.assertIn('db.no_deleted_identity_active_traces', names)
