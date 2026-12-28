@@ -260,6 +260,29 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             roster = (await self.frame(resumed))['agents']
             self.assertTrue(next(a for a in roster if a['id'] == job['id'])['archived'])
 
+    async def test_atomic_chat_reply(self):
+        self.app["service"]["config"]["dashboard_local_controls"] = True
+        path = '/dashboard/chat/messages'
+        origin = {'Origin': self.url}
+        headers = self.actor_headers('planner')
+        await self.post(path, {'id': 'initial', 'to': 'planner', 'text': 'Hello'}, origin)
+        await self.post('/tools/send_message', {'to': chat.ADDRESS, 'text': 'Which\noption?'}, headers)
+        original = (await self.get(path + '?to=planner'))[-1]
+        body = {'id': 'answer', 'to': 'planner', 'text': 'Second', 'reply_to': original['id']}
+        sent = await self.post(path, body, origin)
+        self.assertEqual(sent, await self.post(path, body, origin))
+        await self.post(path, dict(body, id='wrong-thread', to='librarian'), origin, status=400)
+        await self.post(path, dict(body, reply_to=None), origin, status=400)
+        inbox = await self.post('/tools/inbox', {}, headers)
+        event = next(e for e in inbox if e['id'] == sent['id'])
+        self.assertEqual(event['payload']['text'], 'Second')
+        self.assertEqual(event['payload']['reply_to'], original['id'])
+        self.assertIn('Which option?', context.brief(event, 'fixture'))
+        answer, = await self.get(path + '?to=planner&after=' + str(original['seq']))
+        self.assertEqual(answer['reply_to'], original['id'])
+        self.assertEqual(answer['reply_preview'], {'publisher': 'planner', 'snippet': 'Which option?'})
+        self.assertEqual(answer['text'], 'Second')
+
     async def test_tree_and_bidirectional_chat(self):
         first = await self.spawn()
         second = await self.spawn(first, 'second')

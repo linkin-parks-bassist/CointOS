@@ -1,11 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-28T16:04:41+00:00"
+revised_at: "2026-12-28T16:18:12+00:00"
 ---
 
 On Android, use the Send button and a multiline IME. Incoming messages and send echoes keep the timeline pinned within 56 dp of the bottom. Scrolling into history preserves the visible message and reveals a jump button with the unseen count.
 
-Send hands the text and attachment to Hub.send immediately so the editable field can accept the next word while the request is pending. Always echo IME edits. An acknowledgement never clears the next draft. On failure, restore the submission if the editor is empty. Otherwise offer a separate Retry for the previous submission until a new send replaces it. To check Gboard, type a partial word during a delayed local send and compare dumpsys input_method mCursorCandStart/End across the echo. The range must survive with mInputShown=true.
+Swipe right to select a message by event ID. The chip shows the sender and preview. Its X cancels the reply without changing text or attachments. POST messages sends the unchanged body alongside `reply_to`. The controller resolves the original in this thread across pages, so the recipient sees the sender and snippet. History and live updates return `reply_preview`, which Android caches with the reference.
+
+Send hands the text, attachment and reply target to Hub.send immediately so typing can continue while the request is pending. Echo IME edits without clearing the next draft on acknowledgement. Restore a failed submission only when the draft has no text, attachment or reply target. Otherwise offer Retry until a new send replaces it. Changing targets requires a fresh send ID. To check Gboard, type a partial word during a delayed local send and compare dumpsys input_method mCursorCandStart/End across the echo. The range must survive with mInputShown=true.
 
 With Android microphone permission granted, pressing the mic starts recording immediately. Release to send the transcript with the current draft through Hub.send. Slide down to discard or up to lock, then use the check mark to send a locked recording. A permission grant never starts recording after the finger lifts.
 

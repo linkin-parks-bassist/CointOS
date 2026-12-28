@@ -4689,10 +4689,10 @@ async def _chat(request, service, parts, body, *, paired=False):
         if not isinstance(body['text'], str) or not body['text'].strip():
             raise ValueError('Message text is required')
         with dbs.transaction(service['root']) as db:
-            event = _replayed_message(db, chat.ADDRESS, {key: body[key] for key in ('id', 'to', 'text')})
+            event = _replayed_message(db, chat.ADDRESS, body)
             if event is None:
                 payload = chat.prepare_message(db, body)
-                event = publish_tx(db, 'agent.messages', 'message.sent', payload, chat.ADDRESS, body['id'])
+                event = publish_tx(db, 'agent.messages', 'message.sent', payload, chat.ADDRESS, body['id'], body.get('reply_to'))
         if service.get('wake') is not None:
             service['wake'].set()
         _notify_event(service, event)

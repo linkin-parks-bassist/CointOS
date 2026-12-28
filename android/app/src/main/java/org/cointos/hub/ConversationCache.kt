@@ -58,6 +58,10 @@ internal class ConversationCache(private val read: (String) -> String?,
             val item = JSONObject().put("id", m.id).put("publisher", m.from).put("recipient", m.to)
                 .put("text", m.text).put("at", m.at / 1000.0).put("mine", m.mine)
                 .put("seq", m.seq).put("attachments", files)
+            m.reply?.let { reply ->
+                item.put("reply_to", reply.id).put("reply_preview", JSONObject()
+                    .put("publisher", reply.publisher).put("snippet", reply.snippet))
+            }
             budget -= item.toString().toByteArray().size + 1
             if (budget < 0) break // Never mark a truncated message as read.
             rows.add(item)

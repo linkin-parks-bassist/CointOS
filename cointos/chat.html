@@ -237,6 +237,7 @@ $('#back').onclick = () => select(null);
 function messageRow(m) {
   const date = new Date(m.at*1000);
   const label = id => ['mailbox:dashboard-chat', 'user', 'dashboard'].includes(id) ? 'You' : displayName(agents.find(a => a.id === id) || {name:id});
+  const preview = m.reply_preview && element('small', `${label(m.reply_preview.publisher)}: ${m.reply_preview.snippet}`);
   const endpoint = id => id && !['user', 'dashboard'].includes(id) && !id.startsWith('mailbox:');
   if (!m.mine && !m.to_chat && endpoint(m.publisher) && endpoint(m.recipient)) {
     const row = element('details'), summary = element('summary');
@@ -246,13 +247,16 @@ function messageRow(m) {
     summary.title = `${sender} → ${recipient}`;
     summary.append(element('b', sender), '→', element('b', recipient),
       element('span', m.text.trimStart().split(/\r?\n/, 1)[0]), time);
-    row.append(summary, element('div', m.text));
+    row.append(summary);
+    if (preview) row.append(preview);
+    row.append(element('div', m.text));
     row.dataset.seq = m.seq;
     return row;
   }
   const bubble = element('article'); if (m.mine) bubble.className = 'mine';
   const time = date.toLocaleString([], {dateStyle:'short',timeStyle:'short'});
   const who = m.mine ? 'You' : m.to_chat ? label(m.publisher) : `${label(m.publisher)} → ${label(m.recipient)}`;
+  if (preview) bubble.append(preview);
   bubble.append(element('div', m.text), element('small', `${who} · ${time}`));
   bubble.dataset.seq = m.seq;
   return bubble;

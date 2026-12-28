@@ -10,7 +10,7 @@ fun String.displayName(): String {
 }
 val Agent.displayName get() = title.displayName()
 data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean,
-                   val files: List<ChatFile> = emptyList(), val seq: Long = 0)
+                   val files: List<ChatFile> = emptyList(), val seq: Long = 0, val reply: ReplyReference? = null)
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
 
@@ -20,10 +20,12 @@ data class Timer(val id: String, val label: String, val due: Long?, val purpose:
 data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null, val locality: String? = null)
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
 fun Overview.calendar(agent: String) = timers.filter { it.ownerId == agent }.sortedBy { it.due ?: Long.MAX_VALUE }
-data class Submission(val to: String, val text: String, val id: String = UUID.randomUUID().toString())
+data class Submission(val to: String, val text: String, val id: String = UUID.randomUUID().toString(),
+                      val replyTo: String? = null)
 
-fun submission(to: String, text: String, pending: Submission?): Submission =
-    pending?.takeIf { it.to == to && it.text == text } ?: Submission(to, text)
+fun submission(to: String, text: String, pending: Submission?, replyTo: String? = null): Submission =
+    pending?.takeIf { it.to == to && it.text == text && it.replyTo == replyTo }
+        ?: Submission(to, text, replyTo = replyTo)
 
 internal fun ephemeraSection(parent: String, agents: Collection<Agent>, phases: Map<String, Phase>): List<Agent>? =
     agents.filter { agent ->

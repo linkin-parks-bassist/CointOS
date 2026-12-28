@@ -27,7 +27,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
-    val drafts by remember { derivedStateOf { hub.drafts.filterValues { it.isNotBlank() }.keys + hub.picks.keys } }
+    val drafts by remember { derivedStateOf { hub.drafts.filterValues { it.isNotBlank() }.keys + hub.picks.keys + hub.replies.keys } }
     val rows = remember(hub.agents, hub.filter, hub.query, drafts) {
         homeAgents(hub.agents, hub.filter, hub.query, drafts)
     }

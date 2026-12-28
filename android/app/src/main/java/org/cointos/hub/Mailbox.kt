@@ -177,7 +177,11 @@ internal fun JSONArray.messages() = rows().map {
     val files = it.optJSONArray("attachments")?.rows()?.map(::decodeFile).orEmpty()
     Message(it.getString("id"), it.getString("publisher"), it.getString("recipient"),
         decodeText(it.getString("text"), files), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"), files,
-        it.optLong("seq"))
+        it.optLong("seq"), it.optional("reply_to")?.let { id ->
+            val preview = it.optJSONObject("reply_preview")
+            ReplyReference(id, preview?.optString("publisher").orEmpty(),
+                preview?.optString("snippet") ?: "Original message unavailable")
+        })
 }
 
 // Shared SSE pump: hand each `data:` payload to the parser, react to removals.
@@ -235,8 +239,11 @@ internal fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T)
     }
 }
 
+internal fun Submission.payload() = JSONObject().put("id", id).put("to", to).put("text", text)
+    .put("reply_to", replyTo)
+
 fun Server.publish(body: Submission): String {
-    val result = JSONObject(request("messages", JSONObject().put("id", body.id).put("to", body.to).put("text", body.text)))
+    val result = JSONObject(request("messages", body.payload()))
     check(result.getBoolean("accepted"))
     return result.getString("id")
 }

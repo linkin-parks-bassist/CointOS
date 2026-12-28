@@ -293,27 +293,53 @@ def history(root, address, after, before=None):
     bounds = 'seq>?' if before is None else 'seq>? AND seq<?'
     cursors = (after,) if before is None else (after, before)
     with contextlib.closing(dbs.reader(root)) as db:
-        agent = target(db, address)
-        origin = agent.get('origin') or agent['id']
-        aliases = [row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='ephemera'
-                   AND json_extract(body,'$.origin')=?""", (origin,))] + [origin]
-        marks = ','.join('?' for _ in aliases)
-        # The reply tracker binds each accepted Telegram update to its actual
-        # identity. Never infer ownership from a bot name or a raw update.
-        rows = db.execute(f"""SELECT id, seq, at, publisher, json_extract(payload,'$.to') AS recipient,
-            json_extract(payload,'$.text') AS text FROM events WHERE {bounds} AND type='message.sent'
-            AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
-            AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
-            UNION ALL
-            SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
-                json_extract(e.payload,'$.message.caption'), '[Attachment]')
-            FROM events e JOIN objects t ON t.kind='telegram_reply_state'
-                AND t.id=? || ':' || json_extract(e.payload,'$.message.message_id')
-                AND json_extract(t.body,'$.event_id')=e.id
-            WHERE {bounds} AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
-            ORDER BY seq DESC LIMIT 100""",
-            (*cursors, STREAM, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
-        return [project_message(root, row) for row in reversed(rows)]
+        rows = _thread_rows(db, address, bounds, cursors)
+        messages = [project_message(root, row) for row in reversed(rows)]
+        previews = _reply_previews(db, address, {m['reply_to'] for m in messages if m['reply_to']})
+        for message in messages:
+            if message['reply_to'] in previews:
+                message['reply_preview'] = previews[message['reply_to']]
+        return messages
+
+
+def _thread_rows(db, address, bounds, cursors):
+    # Use exactly the same visibility rules for pages and out-of-window reply targets.
+    agent = target(db, address)
+    origin = agent.get('origin') or agent['id']
+    aliases = [row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='ephemera'
+               AND json_extract(body,'$.origin')=?""", (origin,))] + [origin]
+    marks = ','.join('?' for _ in aliases)
+    # The reply tracker binds each accepted Telegram update to its actual
+    # identity. Never infer ownership from a bot name or a raw update.
+    return db.execute(f"""SELECT e.id, e.seq, e.at, e.publisher, json_extract(payload,'$.to') AS recipient,
+        json_extract(payload,'$.text') AS text,
+        CASE WHEN json_type(payload,'$.reply_to')='text' THEN json_extract(payload,'$.reply_to') END AS reply_to
+        FROM events e WHERE {bounds} AND type='message.sent'
+        AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
+        AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
+        UNION ALL
+        SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
+            json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL
+        FROM events e JOIN objects t ON t.kind='telegram_reply_state'
+            AND t.id=? || ':' || json_extract(e.payload,'$.message.message_id')
+            AND json_extract(t.body,'$.event_id')=e.id
+        WHERE {bounds} AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
+        ORDER BY seq DESC LIMIT 100""",
+        (*cursors, STREAM, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
+
+
+def _reply_previews(db, address, ids):
+    if not ids:
+        return {}
+    marks = ','.join('?' for _ in ids)
+    rows = _thread_rows(db, address, f'e.id IN ({marks})', tuple(ids))
+    previews = {}
+    for row in rows:
+        text = re.sub('^' + ATTACHMENTS + '[0-9a-f]{32}$', '', row['text'], flags=re.MULTILINE)
+        line = ' '.join(text.split()) or '[Attachment]'
+        previews[row['id']] = {'publisher': row['publisher'],
+                               'snippet': line[:160] + ('…' if len(line) > 160 else '')}
+    return previews
 
 
 async def frames(service, router, address, *, include_roster=True):
@@ -378,4 +404,13 @@ def prepare_message(db, body):
             raise ValueError('Chat mailbox stream already in use')
         dbs.put(db, 'mailboxes', MAILBOX, {'id': MAILBOX})
         dbs.put(db, 'streams', STREAM, {'id': STREAM})
-    return {'to': recipient['id'], 'text': body['text'], 'reply_via': ADDRESS}
+    payload = {'to': recipient['id'], 'text': body['text'], 'reply_via': ADDRESS}
+    reply_to = body.get('reply_to')
+    if reply_to is not None:
+        if not isinstance(reply_to, str) or not reply_to:
+            raise ValueError('Invalid reply reference')
+        preview = _reply_previews(db, body['to'], {reply_to}).get(reply_to)
+        if not preview:
+            raise ValueError('Reply target is not in this conversation')
+        payload.update(reply_to=reply_to, reply_preview=preview)
+    return payload
