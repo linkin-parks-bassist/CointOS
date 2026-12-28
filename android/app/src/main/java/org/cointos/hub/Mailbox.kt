@@ -104,6 +104,24 @@ private val Server.http get() = when {
         else -> normalClient
     }
 
+// Cancel either leg of the paired exchange immediately on opt-out or job stop.
+internal suspend fun Server.inboxBatch(after: Long, enabled: Long) = coroutineScope {
+    suspendCancellableCoroutine<JSONObject> { result ->
+        val active = AtomicReference<okhttp3.Call>()
+        result.invokeOnCancellation { active.get()?.cancel() }
+        launch(Dispatchers.IO) {
+            result.resumeWith(runCatching {
+                fetchInbox(after, enabled) { route ->
+                    pairedExchange(http, route, null, started = {
+                        active.set(it)
+                        ensureActive()
+                    }) { it.string() }
+                }
+            })
+        }
+    }
+}
+
 internal fun <T> Server.exchange(route: String, body: okhttp3.RequestBody? = null,
                                 read: (okhttp3.ResponseBody) -> T): T =
     pairedExchange(http, route, body, read = read)

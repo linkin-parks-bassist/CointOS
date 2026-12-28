@@ -18,6 +18,7 @@ class HubModel(app: Application) : AndroidViewModel(app) {
 
     fun connect(server: Server) {
         prefs.edit().putString("server", server.origin).putBoolean("byIp", server.byIp).apply()
+        getApplication<Application>().syncAlerts()
         if (server.origin == hub.server.origin) {
             hub.changeRoute(server)
             return

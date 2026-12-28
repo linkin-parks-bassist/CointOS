@@ -72,4 +72,58 @@ class InboxTest {
         assertEquals(5555555555L, page.cursor)
         assertTrue(page.chats.isEmpty())
     }
+
+    @Test fun lateJobCannotRewindServiceCursorOrReplayAlerts() {
+        val first = parseInbox(raw, 10) { 11 }
+        val late = parseInbox(raw, 37) { 11 }
+        assertEquals(25L, first.cursor)
+        assertTrue(late.chats.isEmpty())
+        assertEquals(37L, late.cursor)
+    }
+
+    @Test fun overlappingJobAndServiceRecheckReadStateAtDelivery() {
+        for (newestFirst in listOf(true, false)) {
+            var cursor = 0L
+            val notices = mutableListOf<Long>()
+            val commits = mutableListOf<Long>()
+            val old = fetchInbox(0, 1) { burst(it, 200) }
+            val recent = fetchInbox(0, 1) { burst(it, 325) }
+            // An independent event head must not cover future synthetic messages.
+            old.put("cursor", 200)
+            fun deliver(page: JSONObject) = deliverInbox(page, cursor, { 99 }, {
+                notices.addAll(it.chats.values.flatten().map { item -> item.seq })
+            }, { cursor = it; commits += it })
+            if (newestFirst) deliver(recent) else deliver(old)
+            deliver(recent)
+            deliver(old)
+            assertEquals((100L..325L).toList(), notices)
+            assertEquals(if (newestFirst) listOf(372L) else listOf(200L, 372L), commits)
+        }
+    }
+
+    @Test fun failedNotificationDoesNotConsumePage() {
+        var cursor = 10L
+        assertThrows(IOException::class.java) {
+            deliverInbox(raw, cursor, { 11 }, { throw IOException() }, { cursor = it })
+        }
+        assertEquals(10L, cursor)
+        val notices = mutableListOf<Long>()
+        deliverInbox(raw, cursor, { 19 }, { notices += it.chats.values.flatten().map { row -> row.seq } }, { cursor = it })
+        assertEquals(listOf(21L), notices)
+        assertEquals(25L, cursor)
+    }
+
+    @Test fun wakeCadenceDrainsBacklogAndRecoversFromOutage() {
+        val schedule = InboxCadence()
+        assertEquals(0L, schedule.next(500))
+        assertEquals(1000L, schedule.next(1))
+        val backoff = listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L)
+        assertEquals(backoff, List(7) { schedule.next(0) })
+        repeat(10) { assertEquals(1000L, schedule.next(0, foreground = true)) }
+        assertEquals(backoff, List(7) { schedule.next(0) })
+        assertEquals(1000L, schedule.next(1))
+        assertEquals(listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L), List(7) { schedule.next(null) })
+        assertEquals(1000L, schedule.next(0))
+        assertEquals(1000L, schedule.next(null))
+    }
 }

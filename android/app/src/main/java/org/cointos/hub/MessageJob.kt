@@ -21,7 +21,7 @@ private const val MESSAGE = 31
 private const val SUMMARY = 32
 internal const val OPEN_CHAT = "org.cointos.hub.OPEN_CHAT"
 internal const val ENABLED_AT = "alerts.enabledAt"
-private val Context.preferences get() = getSharedPreferences("hub", Context.MODE_PRIVATE)
+internal val Context.preferences get() = getSharedPreferences("hub", Context.MODE_PRIVATE)
 private val Context.manager get() = getSystemService(NotificationManager::class.java)!!
 
 internal fun Context.canNotify() =
@@ -33,12 +33,20 @@ internal fun Context.syncAlerts() {
     val scheduler = getSystemService(JobScheduler::class.java)!!
     manager.createNotificationChannel(NotificationChannel(CHANNEL, "Direct messages", NotificationManager.IMPORTANCE_DEFAULT))
     if (preferences.getLong(ENABLED_AT, 0) == 0L || !canNotify()) {
+        stopService(Intent(this, MessageService::class.java))
         scheduler.cancel(JOB)
         clearAlerts()
-    } else if (scheduler.getPendingJob(JOB) == null) {
+        return
+    }
+    if (scheduler.getPendingJob(JOB) == null) {
         scheduler.schedule(JobInfo.Builder(JOB, ComponentName(this, MessageJob::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
             .setPeriodic(15 * 60_000L).build())
+    }
+    try {
+        startForegroundService(Intent(this, MessageService::class.java))
+    } catch (e: IllegalStateException) {
+        Log.w("HubInbox", "Android deferred live alerts; scheduled checks remain enabled")
     }
 }
 
@@ -95,7 +103,7 @@ internal fun parseInbox(page: JSONObject, after: Long, seen: (String) -> Long): 
         Alert(row.getLong("seq"), row.getString("agent"), row.getString("name").displayName(),
             row.getString("text").take(400), (row.getDouble("at") * 1000).toLong())
     }
-    return Inbox(cursor, items.filter { it.seq > maxOf(after, seen(it.agent)) && it.seq <= cursor }
+    return Inbox(maxOf(cursor, after), items.filter { it.seq > maxOf(after, seen(it.agent)) && it.seq <= cursor }
         .distinctBy { it.seq }.sortedBy { it.seq }.groupBy { it.agent })
 }
 
@@ -126,30 +134,40 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
     }
 }
 
+// Both callers resume on Main. Re-read the committed cursor and seen marks
+// AFTER I/O, then post and advance without suspension so a late reply is harmless.
+internal fun deliverInbox(batch: JSONObject, committed: Long, seen: (String) -> Long,
+                          post: (Inbox) -> Unit, advance: (Long) -> Unit) {
+    val inbox = parseInbox(batch, committed, seen)
+    if (inbox.chats.isNotEmpty()) post(inbox)
+    if (inbox.cursor > committed) advance(inbox.cursor)
+}
+
+internal fun Context.alertsEnabled() = preferences.getLong(ENABLED_AT, 0) != 0L && canNotify()
+
+private fun SharedPreferences.endpoint() = Server.restore(getString("server", null), getBoolean("byIp", false))
+
+internal suspend fun Context.checkInbox(): Int {
+    val prefs = preferences
+    val enabled = prefs.getLong(ENABLED_AT, 0)
+    if (enabled == 0L || !canNotify()) return 0
+    val server = prefs.endpoint()
+    val key = "${server.origin}/inbox/$enabled"
+    val batch = server.inboxBatch(prefs.getLong(key, 0), enabled)
+    if (!canNotify() || prefs.getLong(ENABLED_AT, 0) != enabled || prefs.endpoint().origin != server.origin) return 0
+    deliverInbox(batch, prefs.getLong(key, 0), { prefs.getLong("${server.origin}/seen/$it", 0) },
+        { postAlerts(server.origin, it) }, { prefs.edit { putLong(key, it) } })
+    return batch.getJSONArray("messages").length()
+}
+
 class MessageJob : JobService() {
     private var worker: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
-        val prefs = preferences
-        val enabled = prefs.getLong(ENABLED_AT, 0)
-        if (enabled == 0L || !canNotify()) return false
-        val server = Server.restore(prefs.getString("server", null), prefs.getBoolean("byIp", false))
-        val key = "${server.origin}/inbox/$enabled"
-        val after = prefs.getLong(key, 0)
+        if (!alertsEnabled()) return false
         worker = CoroutineScope(Dispatchers.Main).launch {
             try {
-                val batch = withContext(Dispatchers.IO) {
-                    fetchInbox(after, enabled) {
-                        ensureActive()
-                        server.request(it)
-                    }
-                }
-                if (canNotify() && prefs.getLong(ENABLED_AT, 0) == enabled &&
-                    prefs.getString("server", DEFAULT_SERVER) == server.origin) {
-                    val page = parseInbox(batch, after) { prefs.getLong("${server.origin}/seen/$it", 0) }
-                    postAlerts(server.origin, page)
-                    prefs.edit { putLong(key, page.cursor) }
-                }
+                checkInbox()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

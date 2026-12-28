@@ -94,7 +94,7 @@ private fun MessageSettings() {
                 else context.syncAlerts()
             })
         }
-        Text("Check for direct messages about every 15 minutes, even when Hub is closed. Android can delay checks. Keep Telegram on for urgent alerts.",
+        Text("Keep Hub connected for direct messages, even in the background. An ongoing notification shows when the service is running.",
             style = type.bodyMedium, color = colors.onSurfaceVariant)
         if (enabled && !allowed) TextButton({
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
