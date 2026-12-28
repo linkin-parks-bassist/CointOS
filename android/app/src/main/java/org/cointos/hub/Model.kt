@@ -9,7 +9,8 @@ fun String.displayName(): String {
     return replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 }
 val Agent.displayName get() = title.displayName()
-data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean, val files: List<ChatFile> = emptyList())
+data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean,
+                   val files: List<ChatFile> = emptyList(), val seq: Long = 0)
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
 

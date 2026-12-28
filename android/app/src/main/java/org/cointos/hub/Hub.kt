@@ -22,6 +22,7 @@ class HubModel(app: Application) : AndroidViewModel(app) {
             return
         }
         hub.close()
+        getApplication<Application>().clearAlerts()
         hub = Hub(server, viewModelScope).also { it.previews = prefs.getBoolean(server.origin + "/previews", true) }
     }
 }

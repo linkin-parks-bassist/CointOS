@@ -1,6 +1,13 @@
 package org.cointos.hub
 
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.core.content.edit
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,10 +47,7 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
                 prefs.edit().putBoolean(hub.server.origin + "/previews", enabled).apply()
             })
         }
-        Disclosure("Messages and notifications") {
-            Text("Chat updates while the app is open. Reopening a conversation catches up on the last 100 messages. Hub sends no background alerts. Keep Telegram notifications on for urgent requests.",
-                style = type.bodyMedium, color = colors.onSurfaceVariant)
-        }
+        MessageSettings()
         Text("On your computer", style = type.titleMedium, color = colors.primary)
         FilledTonalButton({ system = true }, Modifier.fillMaxWidth()) {
             Symbol(Glyph.Settings, size = 18)
@@ -62,6 +66,40 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MessageSettings() {
+    val context = LocalContext.current
+    val prefs = context.getSharedPreferences("hub", Context.MODE_PRIVATE)
+    var enabled by remember { mutableStateOf(prefs.getLong(ENABLED_AT, 0) != 0L) }
+    var allowed by remember { mutableStateOf(context.canNotify()) }
+    LifecycleResumeEffect(context) {
+        allowed = context.canNotify()
+        onPauseOrDispose { }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        allowed = context.canNotify()
+        context.syncAlerts()
+    }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Message notifications", Modifier.weight(1f), style = type.bodyLarge)
+            Switch(enabled, { checked ->
+                enabled = checked
+                prefs.edit { putLong(ENABLED_AT, if (checked) System.currentTimeMillis() else 0L) }
+                if (checked && !allowed && Build.VERSION.SDK_INT >= 33)
+                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else context.syncAlerts()
+            })
+        }
+        Text("Check for direct messages about every 15 minutes, even when Hub is closed. Android can delay checks. Keep Telegram on for urgent alerts.",
+            style = type.bodyMedium, color = colors.onSurfaceVariant)
+        if (enabled && !allowed) TextButton({
+            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }) { Text("Notifications blocked · Open Android settings") }
     }
 }
 

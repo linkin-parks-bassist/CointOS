@@ -17,7 +17,7 @@ from .chat import HEADERS
 
 BLOCK = 65536
 KEY = 'hub-device.key'
-ROUTES = {'agents', 'messages', 'overview', 'metrics', 'rates', 'gauges', 'authenticate', 'transcript', 'stream',
+ROUTES = {'agents', 'messages', 'inbox', 'overview', 'metrics', 'rates', 'gauges', 'authenticate', 'transcript', 'stream',
           'attachments', 'app/version', 'app/download', 'settings', 'scheduler'}
 
 

@@ -136,7 +136,8 @@ internal fun ChatFrame.merge(current: List<Message>) =
 private fun JSONArray.messages() = rows().map {
     val files = it.optJSONArray("attachments")?.rows()?.map(::decodeFile).orEmpty()
     Message(it.getString("id"), it.getString("publisher"), it.getString("recipient"),
-        decodeText(it.getString("text"), files), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"), files)
+        decodeText(it.getString("text"), files), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"), files,
+        it.optLong("seq"))
 }
 
 internal fun readChatEvents(source: okio.BufferedSource, emit: (ChatFrame) -> Unit) {

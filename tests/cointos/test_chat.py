@@ -197,6 +197,28 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         line = await asyncio.wait_for(stream.content.readuntil(b'\n\n'), 2)
         return json.loads(line.removeprefix(b'data: '))
 
+    async def test_paired_inbox_pages_only_incoming_chat(self):
+        state = self.app['service']
+        root = state['root']
+        baseline = chat.inbox(root, 0, 0)['cursor']
+        async with self.http.get(self.url + '/dashboard/chat/inbox?after=0', headers=self.headers) as result:
+            self.assertEqual(result.status, 404)
+        await self.post('/tools/send_message', {'to': 'librarian', 'text': 'peer'}, self.actor_headers('planner'))
+        await self.post('/tools/send_message', {'to': 'user', 'text': 'direct'}, self.actor_headers('planner'))
+        with storage.transaction(root) as db:
+            storage.put(db, 'streams', chat.STREAM, {'id': chat.STREAM})
+            for i in range(101):
+                service.publish_tx(db, chat.STREAM, 'message.sent',
+                                   {'to': chat.ADDRESS, 'text': str(i)}, 'librarian', f'inbox-{i}')
+        request = SimpleNamespace(method='GET', query={'after': str(baseline)})
+        page = json.loads((await service._chat(request, state, ['dashboard', 'chat', 'inbox'], {}, paired=True)).body)
+        self.assertEqual([row['text'] for row in page['messages']], ['direct', *map(str, range(99))])
+        self.assertEqual(page['messages'][0]['agent'], 'planner')
+        tail = chat.inbox(root, page['cursor'], 0)
+        self.assertEqual([row['text'] for row in tail['messages']], ['99', '100'])
+        self.assertEqual(chat.inbox(root, tail['cursor'], 0)['messages'], [])
+        self.assertEqual(chat.inbox(root, 0, tail['messages'][-1]['at'] + 1)['messages'], [])
+
     async def test_live_unified_thread_and_reconnect(self):
         state = self.app['service']
         with storage.transaction(state['root']) as db:

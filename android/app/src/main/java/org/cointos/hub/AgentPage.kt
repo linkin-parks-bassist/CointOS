@@ -36,6 +36,13 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     var times by remember { mutableStateOf(prefs.getBoolean(key + "times", true)) }
     val initial = rememberSaveable { if (chatFirst) Section.Chat else Section.Overview }
     val section = hub.section ?: initial
+    val context = LocalContext.current
+    LaunchedEffect(owner, section, hub.transcript, agent.id, hub.messages.lastOrNull()?.seq) {
+        if (section == Section.Chat && !hub.transcript) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val seq = hub.messages.lastOrNull()?.seq ?: return@repeatOnLifecycle
+            context.markSeen(server.origin, agent.id, seq)
+        }
+    }
     val tabs = Section.entries.filterNot { agent.temporary && it == Section.Calendar }
     fun open(tab: Section) {
         hub.transcript = false

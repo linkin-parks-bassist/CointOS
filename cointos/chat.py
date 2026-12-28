@@ -236,6 +236,24 @@ def project_message(root, row):
     return message
 
 
+def inbox(root, after, since):
+    """One bounded page across chats. Use the same event sequence as history."""
+    with contextlib.closing(dbs.reader(root)) as db:
+        db.execute('BEGIN')
+        head = db.execute('SELECT coalesce(max(seq),0) FROM events').fetchone()[0]
+        rows = db.execute("""SELECT e.seq, e.at, substr(json_extract(e.payload,'$.text'),1,400) AS text,
+                coalesce(json_extract(o.body,'$.origin'),o.id) AS agent,
+                coalesce(json_extract(o.body,'$.name'),o.id) AS name
+            FROM events e JOIN objects o ON o.id=e.publisher AND o.kind IN ('identities','ephemera')
+            WHERE e.seq>? AND e.at>=? AND e.type='message.sent'
+              AND e.stream IN ('user.messages', ?) AND json_extract(e.payload,'$.to') IN ('user',?)
+              AND json_type(e.payload,'$.text')='text'
+              AND coalesce(json_extract(o.body,'$.state'),'')!='deleted'
+            ORDER BY e.seq LIMIT 101""", (after, since, STREAM, ADDRESS)).fetchall()
+        return {'cursor': rows[99]['seq'] if len(rows) > 100 else head,
+                'messages': [dict(row) for row in rows[:100]]}
+
+
 def history(root, address, after):
     with contextlib.closing(dbs.reader(root)) as db:
         agent = target(db, address)

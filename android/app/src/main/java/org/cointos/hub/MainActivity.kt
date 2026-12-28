@@ -2,6 +2,7 @@ package org.cointos.hub
 
 import androidx.activity.SystemBarStyle
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -22,13 +23,22 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
+    private var chatLink by mutableStateOf<Intent?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == OPEN_CHAT) chatLink = intent
+    }
+
     override fun onResume() {
         super.onResume()
+        syncAlerts()
         checkUpdates()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent.action == OPEN_CHAT) chatLink = intent
         setupUpdates()
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
@@ -36,7 +46,20 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = Matte, typography = HubType) {
                 Surface(Modifier.fillMaxSize()) {
                     val model: HubModel = viewModel()
-                    key(model.hub.server.origin) { Screen(model.hub, model::connect) }
+                    val hub = model.hub
+                    LaunchedEffect(chatLink, hub) {
+                        val path = chatLink?.data?.pathSegments ?: return@LaunchedEffect
+                        if (path.size == 2 && path[0] == hub.server.origin) hub.loadRoster()
+                    }
+                    LaunchedEffect(chatLink, hub.index) {
+                        val path = chatLink?.data?.pathSegments ?: return@LaunchedEffect
+                        if (path.size != 2 || path[0] != hub.server.origin) chatLink = null
+                        else hub.index[path[1]]?.let {
+                            hub.select(it, chat = true)
+                            chatLink = null
+                        }
+                    }
+                    key(hub.server.origin) { Screen(hub, model::connect) }
                 }
             }
         }
