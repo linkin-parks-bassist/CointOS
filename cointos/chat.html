@@ -19,7 +19,7 @@ nav header strong{font-size:30px;letter-spacing:-1px}
 button,textarea,a{font:inherit;border:0;color:inherit;border-radius:16px;background:transparent}
 button,a{cursor:pointer;min-height:46px;padding:0 12px}
 button:disabled{opacity:.5;cursor:default}
-a,#back,#fold{background:#f4e5de;color:#843c30;display:grid;place-items:center}
+a,#back,#fold,#latest{background:#f4e5de;color:#843c30;display:grid;place-items:center}
 [hidden]{display:none!important}
 #back,#fold,small,.state,#notice,#status,summary,form button{font:500 14px/1.4 Arial,sans-serif}
 #back{flex-shrink:0}#title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
@@ -67,7 +67,7 @@ form button{background:#a43e24;color:white;font-weight:bold;padding:0 17px;font-
 <rect x="2" y="2" width="7" height="7" rx="2"/><rect x="13" y="2" width="7" height="7" rx="2"/><rect x="2" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>
 </svg></a><strong>Agents</strong><button id="fold" hidden>Collapse all</button>
 </header><div id="notice" role="status">Loading agents…</div><div id="tree"><ul id="active"></ul><details hidden><summary></summary><ul id="archive"></ul></details></div></nav>
-<main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong></header>
+<main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong><button id="latest" hidden>Latest ↓</button></header>
 <div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
 <form><textarea aria-label="Message" rows="1" enterkeyhint="send" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
 <script>
@@ -81,6 +81,64 @@ const $ = s => document.querySelector(s), feed = $('#feed'), input = $('textarea
 const drafts = new Map(), pending = new Set(), folded = new Set();
 let selected = '', agents = [], stream;
 let initialTarget = new URLSearchParams(location.search).get('to');
+const draftKey = 'cointos.chat.drafts', positionKey = 'cointos.chat.positions';
+// Read on each edit so another tab's unrelated conversations survive.
+function stored(key) {
+  try { return new Map(JSON.parse(localStorage.getItem(key))); }
+  catch { return new Map(); }
+}
+function remember(key, id, value, expected) {
+  const entries = stored(key);
+  if (expected !== undefined && entries.get(id) !== expected) return;
+  entries.delete(id);
+  if (value) entries.set(id, value);
+  try {
+    if (entries.size) localStorage.setItem(key, JSON.stringify([...entries].slice(-50)));
+    else localStorage.removeItem(key);
+  } catch { /* Storage blocked or full: keep the live tab usable. */ }
+}
+const latest = $('#latest');
+const nearEnd = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+let saveTimer, restoring;
+function savePosition() {
+  clearTimeout(saveTimer);
+  if (!selected || restoring || !feed.lastElementChild) return;
+  const top = feed.getBoundingClientRect().top;
+  let row = nearEnd() ? null : feed.firstElementChild;
+  while (row && (!row.dataset.seq || row.getBoundingClientRect().bottom <= top)) row = row.nextElementSibling;
+  remember(positionKey, selected, row && {seq:Number(row.dataset.seq), offset:row.getBoundingClientRect().top - top});
+}
+feed.onscroll = () => {
+  latest.hidden = nearEnd();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(savePosition, 150);
+};
+latest.onclick = () => {
+  restoring = null;
+  feed.scrollTop = feed.scrollHeight;
+  latest.hidden = true;
+  savePosition();
+};
+async function restorePosition() {
+  const mark = stored(positionKey).get(selected);
+  if (!Number.isSafeInteger(mark?.seq) || mark.seq <= 0 || !Number.isFinite(mark.offset)) {
+    feed.scrollTop = feed.scrollHeight;
+    return;
+  }
+  restoring = mark;
+  // The saved row may have fallen outside the latest SSE window.
+  const older = feed.querySelector('button');
+  while (older?.isConnected && Number(older.nextElementSibling.dataset.seq) > mark.seq) {
+    const loaded = await older.onclick();
+    if (restoring !== mark) return;
+    if (!loaded) break;
+  }
+  const row = feed.querySelector(`[data-seq="${mark.seq}"]`);
+  if (row) feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - mark.offset;
+  else feed.scrollTop = feed.scrollHeight;
+  restoring = null;
+  latest.hidden = nearEnd();
+}
 const displayName = a => (a?.name || a?.title || 'Agent').replace(/^event_[a-f0-9]+$/, 'Agent').replace(/^[a-z]/, c => c.toUpperCase());
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -159,11 +217,18 @@ function draw() {
   };
 }
 function select(agent) {
+  savePosition();
+  restoring = null;
+  latest.hidden = true;
   selected = agent?.id || '';
   history.replaceState(null, '', location.pathname + (selected ? '?' + new URLSearchParams({to:selected}) : ''));
   document.body.classList.toggle('open', !!agent);
   $('#title').textContent = agent ? displayName(agent) : 'Select an agent';
   feed.replaceChildren();
+  if (selected && !drafts.has(selected)) {
+    const text = stored(draftKey).get(selected);
+    if (typeof text === 'string') drafts.set(selected, {text});
+  }
   input.value = drafts.get(selected)?.text || '';
   input.disabled = !agent; input.readOnly = pending.has(selected); send.disabled = !agent || input.readOnly;
   $('#status').textContent = agent ? 'Loading…' : ''; draw(); connect();
@@ -213,6 +278,7 @@ function historyButton(after) {
         if (above) feed.scrollTop += feed.scrollHeight - height;
       } while (after && button.isConnected);
       button.textContent = 'Load older messages';
+      return true;
     } catch (error) {
       button.textContent = 'Retry loading older messages';
       button.title = error.message;
@@ -251,13 +317,18 @@ function connect() {
       $('#notice').textContent = agents.length ? '' : 'No agents yet';
     }
     if (!selected) return;
-    const follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    const first = !feed.childElementCount, follow = nearEnd();
     appendWindow(update.messages);
-    if (follow) feed.scrollTop = feed.scrollHeight;
     $('#status').textContent = drafts.get(selected)?.status || (feed.childElementCount ? '' : 'No messages yet');
+    if (first && feed.childElementCount) restorePosition();
+    else if (follow && !restoring) feed.scrollTop = feed.scrollHeight;
   };
 }
-input.oninput = () => drafts.set(selected, {text:input.value});
+input.oninput = () => {
+  if (input.value) drafts.set(selected, {text:input.value});
+  else drafts.delete(selected);
+  remember(draftKey, selected, input.value);
+};
 let shiftEnter = false;
 input.onkeydown = event => {
   shiftEnter = event.key === 'Enter' && event.shiftKey;
@@ -281,17 +352,18 @@ input.form.onsubmit = async event => {
   try {
     await request('messages', {to,text,id});
     drafts.delete(to);
+    remember(draftKey, to, null, text);
   } catch (err) {drafts.set(to, {text,id,status:err.message + ' Try sending again.'});}
   finally {
     pending.delete(to);
     if (to === selected) {
       input.value = drafts.get(to)?.text || ''; $('#status').textContent = drafts.get(to)?.status || '';
       send.disabled = input.readOnly = false;
-      feed.scrollTop = feed.scrollHeight;
+      latest.onclick();
     }
   }
 };
-window.onpagehide = () => stream?.close();
+window.onpagehide = () => {savePosition(); stream?.close();};
 window.onpageshow = connect;
 window.ononline = connect;
 document.onvisibilitychange = () => {
