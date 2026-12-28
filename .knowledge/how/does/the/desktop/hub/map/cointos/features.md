@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-27T10:47:44+00:00"
+revised_at: "2026-12-28T00:05:16+00:00"
 ---
 
-Target coverage for [[what/is/the/cointos/desktop/hub/design.md]]. Routes below come from `cointos/service.py` (handle and _chat), dashboard.py and chat.py. The live loopback page exposes Working now, Agents, Upcoming, Activity, Runtime totals and action dialogs. The Android preview uses /dashboard/chat/{agents,messages,overview,metrics}. The read-only overview selects identity id/actual_phase/desired_phase and enabled unfinished schedule id/label/next_due. The following dashboard and administration routes remain separate from phone access. See [[what/is/the/desktop/hub/implementation/plan.md]].
+The browser preview has no paired settings access. Android uses encrypted logical routes for chat, transcript, approvals, overview, graphs and administration. `hub_settings.py` projects model choices, workspace, grants, automatic check-ins, schedule controls and host settings. It calls existing lifecycle, delegation, model, wake, local admission, schedule and scheduler operations. See [[what/is/the/desktop/hub/implementation/plan.md]].
 
 ## Phone chart projection
 
@@ -13,7 +13,7 @@ GET `/dashboard/chat/metrics` takes no parameters and uses the same chat access 
 {"window_seconds":120,"bucket_seconds":1,"samples":[{"at":1798368451,"decode_tps":0.0,"prefill_tps":0.0}],"gauges":{"gpu_busy_percent":1.0,"gpu_temp_c":51.0,"gpu_power_w":70.088,"gpu_clock_mhz":808.0,"ram_used_bytes":100509638656,"ram_resident_bytes":126788456448,"ram_total_bytes":132565577728,"admission_headroom_bytes":7990652960}}
 ```
 
-While visible, poll about once per second and replace the point at the same integer Unix second (floor). Keep the rolling 120 seconds on the client. The server returns only the latest sample from the scheduler stream. Both numbers are aggregate tokens/s before the browser's 1.2-second exponential smoothing. Inactive phases yield zero. Sampling can miss brief bursts. Unavailable stream data yields `samples:[]` (gap). Standard chat errors have no guaranteed chart body.
+The one-shot metrics projection is for compatibility. Android 0.9 consumes paired `rates` relayed from scheduler /telemetry/stream. Phase transitions set inactive channels to zero; the phone smooths and scrolls both series at display time. Only hardware gauges use periodic requests.
 
 Gauges come from the latest dashboard telemetry snapshot. Each value can independently be null. GPU units are percent (0–100), °C, watts and MHz. Memory uses integer bytes. Display resident RAM (includes cache), falling back to used RAM (total minus available). Signed admission headroom comes from scheduler memory accounting; negative means a shortfall.
 
