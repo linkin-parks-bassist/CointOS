@@ -1,13 +1,15 @@
 ---
 status: green
-revised_at: "2026-12-23T12:57:05+00:00"
+revised_at: "2026-12-28T00:23:51+00:00"
 ---
 
 Runtime execution state remains authoritative in SQLite; responsiveness does not justify stale answers or invented success. GET /instances/ID/status reads an atomic durable snapshot independently of native export. It returns input lifecycle metadata rather than retained text/context/history, and omits imported native history from the instance projection. Explicit /requests and transcript/session-export reads retain content access. Native transcript/tool outcomes remain OpenCode's authority.
 
 store.request_metadata projects retained JSON in SQLite before Python parsing or HTTP serialization. Idle workers use the same read-only projection. With kernel database notifications and a native-process pidfd, they block until a real commit or process exit rather than re-reading on each maintenance tick. Unsupported environments retain bounded polling. Mutating admission/recovery loads authoritative records before writing. Measured status output fell from approximately 6.1 MB to 42 KB without deleting its 96 inputs. Generated status tests verify bounded output and one-snapshot state/revision consistency.
 
-Active-turn admission uses store.queued_injections: an indexed, read-only query selecting only that instance's queued inject/wakes_wait requests in admission order. Quiet checks never acquire a writer or materialize completed history. Only native acceptance commits the running/admitted_at receipt under a write transaction. The requests_admission_status expression index covers instance, state, request ID and admission time. Active native waits use commit notifications with a polling fallback. Recovery waits check on commits and retry with the one-second native form check when notifications are available. test_injection_read_contention verifies a quiet check completes while another writer is held, and that ordinary queued work, other identities and completed inputs are excluded while wakes_wait remains injectable.
+Worker admission uses store.queued_injections to read the owner's queued inject/wakes_wait inputs in order. Only native acceptance commits running/admitted_at. Active waits use commit notifications with a polling fallback. Recovery also checks native forms every second.
+
+At generation boundaries, injection.pending reuses the controller's read-only connection and requests_admission_status index to find queued or running injections for one owner. It excludes the active ID and returns only IDs and admission times in row order. Exhausting each statement releases the WAL and exposes new commits on the next check. Older matches preserve the notice without interrupting generation. See test_injection_read_contention.
 
 HTTP input admission moves its durable writer wait off-loop while retaining loop-affine worker/watch finalization: [[how/does/input/admission/remain/responsive/during/sqlite/contention.md]]. Other synchronous commands and finalization can still encounter contention.
 
