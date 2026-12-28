@@ -350,15 +350,10 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
-    var sendAfterVoice by rememberSaveable { mutableStateOf(false) }
     val voice = rememberDictation(hub.server) {
         hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it)
-        if (sendAfterVoice) {
-            sendAfterVoice = false
-            send()
-        }
+        send()
     }
-    var hold by remember { mutableStateOf(HoldPhase.Idle) }
     voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
     val context = LocalContext.current
@@ -373,10 +368,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
         }
     }
     Column {
-        if (voice.listening) VoiceBanner(hold, voice.level,
-            finish = { sendAfterVoice = true; if (voice.listening) voice.toggle() },
-            discard = { voice.cancel() },
-            service = { voice.cancel(); voice.choose() })
+        if (voice.listening && !voice.finishing) VoiceBanner(voice.phase, voice::finish, voice::cancel)
         Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
@@ -396,43 +388,39 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
                 shape = RoundedCornerShape(24.dp), colors = fieldColors())
         }
-        Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice.finishing) {
+        Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                if (sending || voice.finishing) return@awaitEachGesture
-                if (voice.listening) { voice.toggle(); return@awaitEachGesture }
-                voice.toggle()
+                val down = awaitFirstDown()
+                if (sending || voice.listening) return@awaitEachGesture
+                down.consume()
+                voice.press()
+                if (!voice.listening) return@awaitEachGesture
                 val lock = 90.dp.toPx()
                 val cancel = 70.dp.toPx()
-                var phase = HoldPhase.Idle
-                while (true) {
-                    val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
-                        ?: break
-                    if (change.pressed) {
-                        // Recording only begins once the provider and permission are settled; drags before that are ignored.
-                        if (voice.listening) phase = holdPhase(phase, down.position.y - change.position.y, lock, cancel)
-                        hold = phase
-                    } else {
-                        when {
-                            !voice.listening && !voice.finishing -> Unit // Provider dialog opened or the start failed.
-                            phase == HoldPhase.Cancelling -> voice.cancel()
-                            phase == HoldPhase.Locked -> Unit // Hands-free: the banner buttons finish or discard.
-                            holdArmed(SystemClock.uptimeMillis() - down.uptimeMillis) -> {
-                                sendAfterVoice = true
-                                voice.toggle()
-                            }
-                            else -> Unit // A quick tap keeps recording; a second tap finishes without sending.
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                        if (change == null || change.isConsumed) {
+                            voice.cancel()
+                            break
                         }
-                        hold = HoldPhase.Idle
-                        break
+                        change.consume()
+                        voice.drag(down.position.y - change.position.y, lock, cancel)
+                        if (!change.pressed) {
+                            voice.release()
+                            break
+                        }
                     }
+                } catch (e: CancellationException) {
+                    voice.cancel()
+                    throw e
                 }
             }
         }, contentAlignment = Alignment.Center) {
             when {
                 voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                voice.listening -> Symbol(Glyph.Stop, "Stop dictation", colors.error)
-                else -> Symbol(Glyph.Mic, "Dictate message")
+                voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
+                else -> Symbol(Glyph.Mic, "Hold to record, release to send")
             }
         }
         FilledIconButton(send, Modifier.size(52.dp), enabled = !sending && !voice.listening && (draft.isNotBlank() || pick != null)) {
@@ -447,7 +435,7 @@ private fun Composer(hub: Hub, id: String, send: () -> Unit) {
 }
 
 @Composable
-private fun VoiceBanner(phase: HoldPhase, level: Float, finish: () -> Unit, discard: () -> Unit, service: () -> Unit) {
+private fun VoiceBanner(phase: HoldPhase, finish: () -> Unit, discard: () -> Unit) {
     val start = remember { SystemClock.elapsedRealtime() }
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -463,7 +451,6 @@ private fun VoiceBanner(phase: HoldPhase, level: Float, finish: () -> Unit, disc
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            LinearProgressIndicator(progress = { level }, modifier = Modifier.fillMaxWidth().height(4.dp))
             Text(when (phase) {
                 HoldPhase.Cancelling -> "Release to cancel"
                 HoldPhase.Locked -> "Hands-free · ${seconds}s · tap ✓ to send"
@@ -474,7 +461,6 @@ private fun VoiceBanner(phase: HoldPhase, level: Float, finish: () -> Unit, disc
         Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
         Action(Glyph.Check, "Finish and send", action = finish)
         Action(Glyph.Close, "Discard recording", action = discard)
-        TextButton(service) { Text("Service") }
     }
 }
 
