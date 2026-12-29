@@ -18,15 +18,27 @@ from .viewer_window import _live
 ROOT = Path.home() / '.local/state/cointos/cointel'
 
 
-def candidates(sessions, identities, root=ROOT):
-    """Only explicitly bound interactive sessions and registered identity viewers."""
+def candidates(sessions, identities, root=ROOT, *, jobs=(), opencode_only=False):
+    """Only explicitly bound interactive sessions and registered viewers."""
+    for job in jobs:
+        if (job.get('driver') == 'external' or job.get('successor')
+                or job.get('state') not in ('idle', 'queued', 'running', 'waiting')):
+            continue
+        origin = job.get('origin') or job['id']
+        registry = root / 'viewers' / (hashlib.sha256(origin.encode()).hexdigest() + '.json')
+        try:
+            record = json.loads(registry.read_text())
+            if record.get('kind') == 'tui' and _live(record):
+                yield record['pid'], 'job:' + job['id'], True
+        except (OSError, KeyError, ValueError):
+            continue
     for identity in identities:
         ident = identity['id']
         registry = root / 'viewers' / (hashlib.sha256(ident.encode()).hexdigest() + '.json')
         try:
             record = json.loads(registry.read_text())
             pid = record['pid']
-            if _live(record):
+            if _live(record) and (not opencode_only or record.get('kind') == 'tui'):
                 yield pid, ident, False
         except (OSError, KeyError, ValueError, IndexError):
             continue
@@ -61,15 +73,16 @@ def focused(api, *, opencode_only=False):
             sessions = api('external_sessions')
             if opencode_only:
                 sessions = [s for s in sessions if s['client'] == 'opencode']
-            rows = list(candidates(sessions, [] if opencode_only else api('identities')))
+            rows = list(candidates(sessions, api('identities'), jobs=api('ephemera'),
+                                   opencode_only=opencode_only))
             output, error = process.communicate(json.dumps(rows), timeout=3)
         finally:
             if process.poll() is None:
                 process.kill()
     if process.returncode:
-        raise ValueError(error.strip() or 'No focused agent terminal')
+        raise ValueError((error.strip() or 'No focused agent terminal').splitlines()[-1])
     target, external = json.loads(output)
-    if opencode_only and not (external and target.startswith('opencode_ses_')):
+    if opencode_only and external and not target.startswith(('opencode_ses_', 'job:')):
         raise ValueError('Not an OpenCode session')
     if external and target.startswith('codex:'):
         _, pid, prefix = target.split(':')
@@ -114,7 +127,11 @@ class Voice:
         self.target = target
         self.indicator = None
         self.label = target
-        if external:
+        job = None
+        if external and target.startswith('job:'):
+            job = self.api('ephemera/' + target[4:])
+            self.label = job.get('name') or job.get('title') or job['id']
+        elif external:
             try:
                 self.label = next((row.get('name') for row in self.api('external_sessions')
                                    if row['id'] == target), None) or ''
@@ -130,7 +147,9 @@ class Voice:
         self.stream = voice_stream(target, external)
         self.api('streams', {'id': self.stream, 'delivery_mode': 'inject'})
         sub = {'id': self.stream, 'stream': self.stream, 'target': target, 'enabled': True}
-        if external:
+        if job:
+            sub.update(target=job['parent'], execution=job['id'])
+        elif external:
             sub.update(target='__interactive__', execution=target)
         try:
             self.api('subscriptions', sub)

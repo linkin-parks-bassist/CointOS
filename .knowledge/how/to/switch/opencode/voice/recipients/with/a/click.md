@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-19T03:42:27+00:00"
+revised_at: "2026-12-29T10:39:05+00:00"
 ---
 
-Start Ctrl+Scroll Lock in an OpenCode terminal. A left click that focuses another registered OpenCode terminal redirects subsequent speech. Check the overlay name. Same-session clicks, failed matches and other applications keep the recipient. Keyboard focus changes alone never trigger the check. Hold-to-talk, direct agent toggles and recordings started in Codex stay pinned.
+Start Ctrl+Scroll Lock in an OpenCode terminal. A left click that focuses another registered OpenCode terminal redirects subsequent speech. This includes standalone sessions and the OpenCode TUIs for persistent identities and managed jobs. Check the overlay name. Same-session clicks, failed matches and other applications keep the recipient. Keyboard focus changes alone never trigger the check. Hold-to-talk, direct agent toggles and recordings started in Codex stay pinned.
 
 The system input helper sends a nonblocking one-byte signal to `$XDG_RUNTIME_DIR/dictate/voice-click.sock` on a left press without coordinates or text. Only a focused OpenCode toggle listens. The user daemon owns switching rules, so changing these rules does not require reinstalling the system helper. After 60 ms for compositor focus, `voice_focus.py --opencode` probes the active terminal with OpenCode candidates only, checks that it is still active and excludes Codex binding. The click is inferred from the active terminal after the press; it is not a window ID.
 

@@ -1,3 +1,4 @@
+import time
 import asyncio
 from http.client import IncompleteRead
 from pathlib import Path
@@ -83,6 +84,62 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                         await service.tool(svc, dict(actor, execution='codex_second'), 'read_event', ref)
                     self.assertNotEqual(output.stream, dedicated.stream)
                     self.assertEqual((await asyncio.to_thread(voice.Voice, 'agent')).stream, dedicated.stream)
+
+
+    async def test_job_viewer_routes_to_current_execution_only(self):
+        import hashlib
+        import json
+        import os
+        from cointos.viewer_window import _start
+        with tempfile.TemporaryDirectory() as directory:
+            root = storage.initialize(Path(directory) / 'state')
+            token = Path(directory) / 'scheduler'
+            token.write_text('fixture')
+            app = service.application(root, {'scheduler_url':'http://127.0.0.1:1',
+                'scheduler_token_file':str(token), 'poll_seconds':999}, 'http://127.0.0.1:4222')
+            received = asyncio.Queue()
+
+            async def runtime_fixture(svc, action, body=None):
+                if action.endswith('/inputs'):
+                    received.put_nowait((action, body))
+                    return {}
+                return dict(revision=1, phase='running', requests=[], instance={'id':'child'})
+
+            self.enterContext(patch.object(service, 'runtime', runtime_fixture))
+            job = dict(created_at=time.time(), id='child', origin='original', parent='agent', state='running', name='Scout')
+            with storage.transaction(root) as db:
+                storage.put(db, 'identities', 'agent', {'id':'agent','state':'paused','instance':'parent'})
+                storage.put(db, 'ephemera', 'child', job)
+            folder = root / 'ephemera' / 'original'
+            folder.mkdir(parents=True)
+            (folder / 'agent.json').write_text('{}')
+            self.enterContext(patch.object(service.knowledge, 'startup', return_value='fixture'))
+            viewers = root / 'viewers'
+            viewers.mkdir(exist_ok=True)
+            path = viewers / (hashlib.sha256(b'original').hexdigest() + '.json')
+            pid = os.getpid()
+            record = dict(pid=pid, start=_start(pid), kind='tui')
+            jobs = [dict(job, id='original', successor='child'), job, dict(job, id='old', state='stopped')]
+            for change in [dict(start='stale'), dict(kind='monitor'), {}]:
+                path.write_text(json.dumps({**record, **change}))
+                rows = list(voice.candidates([], [], root, jobs=jobs, opencode_only=True))
+                self.assertEqual(rows, [] if change else [(pid, 'job:child', True)])
+            async with TestClient(TestServer(app)) as client:
+                endpoint = (str(client.make_url('/')).rstrip('/'), app['service']['token'])
+                with patch.object(voice, '_events_endpoint', return_value=endpoint), patch.object(
+                        voice, 'focused', return_value=rows[0][1:]):
+                    output = await asyncio.to_thread(voice.Voice, 'focused')
+                    self.assertEqual(output.label, 'Scout')
+                    output.type('fixture words')
+                    await asyncio.to_thread(output.flush)
+                    action, delivery = await asyncio.wait_for(received.get(), 2)
+                    self.assertEqual(action, 'instances/child/inputs')
+                    self.assertIn('fixture words', delivery['text'])
+                    subs = await asyncio.to_thread(output.api, 'subscriptions')
+                    sub, = [s for s in subs if s['stream'] == output.stream]
+                    self.assertEqual((sub['target'], sub['execution']), ('agent', 'child'))
+                    with storage.transaction(root) as db:
+                        self.assertEqual(service._delivery_recipient(db, {'target':'agent'}, sub), 'child')
 
 
 class TerminalLookup(unittest.TestCase):

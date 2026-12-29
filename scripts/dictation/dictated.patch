@@ -75,7 +75,7 @@
 +            self.route = None
 +            self.buffered = []
 +            if (source == "voice-toggle" and getattr(kb, "binding", None) == "focused"
-+                    and kb.target.startswith("opencode_ses_")):
++                    and not kb.target.startswith("codex_")):
 +                kb.follow_clicks(RUN / "voice-click.sock", self.stop_evt, self.changes)
 +        else:
 +            self.vad = engine.vad()
