@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-18T05:42:21+00:00"
+revised_at: "2026-12-29T11:14:21+00:00"
 ---
 
 Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `create_stream`, `configure_source`, `list_sources` and `remove_source` through CointOS MCP. Stream creation alone starts no producer or wake. Set `burst_seconds: 10` on `create_stream` to suppress repeated headers for adjacent events as described in [[how/does/event/history/enter/agent/context.md]]. Zero keeps every header. To send the full rendered body, pass `truncate: false` on `create_stream`. Reapply with `true` to restore clipping. For a folder task call:
@@ -13,7 +13,7 @@ Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `
 
 Use unique resource IDs. Save durable handling instructions in the owning project or personal tree. The creator may subscribe to owned streams without changing execution configuration or subscription ceilings. `emit_event` publishes into existing granted streams. Subscription type/equals filters and delivery_mode use ordinary delivery policy; condition/result_stream configure evaluators under [[how/do/agentic/event/triggers/work.md]].
 
-`configure_source` supports filesystem(path,glob,file,initial), timer(one of at/daily/every_seconds/cron plus timezone/missed/message), startup(message), and plugin(plugin,parameters). Existing paths determine file versus directory automatically; file:true hints at an absent file. Plugins require controller-registered modules, defaults and configurable parameters; agents cannot replace authority fields or import arbitrary modules. Telegram ingress requires separately authorized exclusive bot configuration.
+`configure_source` supports filesystem(path,glob,file,initial), timer(one of at/daily/every_seconds/cron plus timezone/missed/message/when), metric(when,trigger,for_seconds,cooldown_seconds,message), startup(message), and plugin(plugin,parameters). Existing paths determine file versus directory automatically; file:true hints at an absent file. Plugins require controller-registered modules, defaults and configurable parameters; agents cannot replace authority fields or import arbitrary modules. Telegram ingress requires separately authorized exclusive bot configuration.
 
 Persistent identities own resources and their ephemera inherit grants. Managed interactive children and external sessions need no identity row: resources belong to their stable job/session origin, protecting sources from siblings. Subscriptions use synthetic owner plus execution. External-session subscriptions are disabled on disconnect; sources remain configured until [[how/do/idle/ephemera/expire.md]] applies. Re-registering the same session restores resource ownership; subscribe again to resume delivery. Registration notices, fresh scratch orientations and session_info explain this workflow and locate public knowledge. Refresh tools/list after controller upgrades.
 
