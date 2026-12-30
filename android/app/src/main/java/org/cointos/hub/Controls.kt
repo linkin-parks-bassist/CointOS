@@ -65,7 +65,10 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(title, style = type.titleLarge)
+            Column {
+                Text(title, style = type.titleLarge)
+                if (agent != null) AgentModel(hub.summary?.phases?.get(agent.id))
+            }
             notice?.let { Text(it, style = type.bodyMedium, color = colors.secondary) }
             if (syncing && !busy) Text("Syncing settings…", style = type.bodyMedium)
             val data = config

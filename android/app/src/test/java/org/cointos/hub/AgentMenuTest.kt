@@ -83,11 +83,11 @@ class AgentMenuTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun homeAndAgentHeaderShowDelegatedWorkAndContextHolds() {
+    @Test fun directoryRowAndPersistentHeaderShowModelAlongsideDelegatedWorkAndContextHolds() {
         val scope = MainScope()
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
         val first = parseOverview(JSONObject("""{"identities":[
-            {"id":"planner","actual_phase":"idle","active_children":3},
+            {"id":"planner","actual_phase":"idle","active_children":3,"backend":"openai/gpt-6.3-astra"},
             {"id":"replacement","address":"helper","actual_phase":"running"},
             {"id":"helper","address":null,"actual_phase":"stopped"}],"schedules":[]}"""))
         assertEquals("running", first.phases["helper"]?.actual)
@@ -117,6 +117,13 @@ class AgentMenuTest {
                 } }
             }
             both("Running · 3 jobs")
+            both("openai/gpt-6.3-astra")
+            compose.runOnIdle {
+                hub.summary = sample(""""actual_phase":"running","backend":"local-ollama","local_model":"Qwen4-35B"""")
+            }
+            both("Qwen4-35B")
+            compose.onNodeWithText("local-ollama").assertDoesNotExist()
+            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.onNodeWithText("Idle").assertDoesNotExist()
             for ((fields, label) in listOf(
                 """"actual_phase":"waiting","active_children":1""" to "Running · 1 job",
@@ -127,6 +134,7 @@ class AgentMenuTest {
             )) {
                 compose.runOnIdle { hub.summary = sample(fields) }
                 both(label)
+                compose.onNodeWithText("Qwen4-35B").assertDoesNotExist()
             }
         } finally { scope.cancel() }
     }

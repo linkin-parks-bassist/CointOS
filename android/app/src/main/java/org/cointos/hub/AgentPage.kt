@@ -100,10 +100,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     StatusDot(indicator.state)
                     Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
                 }
-                if (agent.temporary) phase?.modelLabel?.let {
-                    Text(it, style = type.bodySmall, color = colors.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+                AgentModel(phase)
             }
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
@@ -226,7 +223,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
             Text("Related agents", style = type.titleMedium, color = colors.primary)
         }
         if (parent != null) item {
-            Destination(Glyph.Branch, parent.displayName, "Supervising agent") { hub.select(parent) }
+            Destination(Glyph.Branch, parent.displayName, "Supervising agent", phase = phases[parent.id]) { hub.select(parent) }
         }
         ephemera?.let { children ->
             item { Text("Working for this agent", style = type.labelLarge) }
@@ -236,7 +233,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
                 val direction = latest?.let { "${hub.participant(it.from)} → ${hub.participant(it.to)}" }
                 Destination(Glyph.Branch, related.displayName,
                     listOfNotNull(related.purpose, listOfNotNull(status, direction).joinToString(" · ")).joinToString("\n"),
-                    Modifier.animateItem()) {
+                    Modifier.animateItem(), phases[related.id]) {
                     hub.select(related)
                 }
             }
@@ -245,7 +242,16 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
 }
 
 @Composable
-private fun Destination(icon: Glyph, heading: String, detail: String, modifier: Modifier = Modifier, action: () -> Unit) {
+internal fun AgentModel(phase: Phase?) {
+    phase?.modelLabel?.let {
+        Text(it, style = type.bodySmall, color = colors.onSurfaceVariant,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun Destination(icon: Glyph, heading: String, detail: String, modifier: Modifier = Modifier,
+                        phase: Phase? = null, action: () -> Unit) {
     Row(modifier.fillMaxWidth().paperCard()
         .clickable(onClick = action).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -254,6 +260,7 @@ private fun Destination(icon: Glyph, heading: String, detail: String, modifier: 
             Text(heading, style = type.titleMedium)
             Text(detail, style = type.bodyMedium, color = colors.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
+            AgentModel(phase)
         }
         Symbol(Glyph.Chevron, tint = colors.outline, size = 18)
     }

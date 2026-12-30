@@ -103,6 +103,7 @@ private fun ForwardDialog(hub: Hub, message: Message, showDraft: () -> Unit, dis
                     Column(Modifier.fillMaxWidth().clickable(enabled = !loading) { choose(agent) }.padding(vertical = 12.dp)) {
                         Text(agent.displayName)
                         Text(agent.id, style = type.labelSmall)
+                        AgentModel(hub.summary?.phases?.get(agent.id))
                     }
                 }
             }

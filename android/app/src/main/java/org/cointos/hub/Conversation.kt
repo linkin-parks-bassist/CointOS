@@ -838,6 +838,7 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
                 Avatar(agent, 40)
                 Column(Modifier.weight(1f)) {
                     SelectionContainer { Text(agent.displayName, style = type.titleMedium) }
+                    AgentModel(phase)
                 }
                 StatusDot(agent.state, "State")
                 phaseCaption(agent.state)?.let { Text(it, Modifier.widthIn(max = 90.dp), style = type.labelLarge) }
@@ -860,6 +861,7 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
                         Symbol(Glyph.Branch, "Parent chain")
                         Column(Modifier.weight(1f)) {
                             Text(parent?.displayName ?: "Previous supervisor", style = type.titleSmall)
+                            AgentModel(hub.summary?.phases?.get(id))
                         }
                         if (parent != null) Symbol(Glyph.Chevron, "Open parent")
                     }

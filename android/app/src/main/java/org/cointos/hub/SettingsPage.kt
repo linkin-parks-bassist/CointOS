@@ -63,7 +63,10 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
                     Row(Modifier.fillMaxWidth().clickable { agent = item }.padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(item, 34)
-                        Text(item.displayName, Modifier.weight(1f), style = type.titleMedium)
+                        Column(Modifier.weight(1f)) {
+                            Text(item.displayName, style = type.titleMedium)
+                            AgentModel(hub.summary?.phases?.get(item.id))
+                        }
                         Symbol(Glyph.Chevron, size = 18)
                     }
                 }
