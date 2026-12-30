@@ -1,0 +1,74 @@
+dictate: WebRTC capture active
+dictate.fixture.mic:capture_FL
+  |-> pw-record:input_FL
+  |-> dictate.aec.3865.mic:input_FL
+dictate.fixture.mic:capture_FR
+  |-> pw-record:input_FR
+  |-> dictate.aec.3865.mic:input_FR
+dictate.fixture.mic:input_FL
+  |<- pw-play:output_FL
+dictate.fixture.mic:input_FR
+  |<- pw-play:output_FL
+dictate.fixture.speaker:monitor_FL
+  |-> dictate.aec.3865.ref:input_FL
+dictate.fixture.speaker:monitor_FR
+  |-> dictate.aec.3865.ref:input_FR
+dictate.fixture.speaker:playback_FL
+  |<- pw-play:output_FR
+dictate.fixture.speaker:playback_FR
+  |<- pw-play:output_FR
+pw-record:input_FL
+  |<- dictate.fixture.mic:capture_FL
+pw-record:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.3865.mic:input_FL
+  |<- dictate.fixture.mic:capture_FL
+dictate.aec.3865.mic:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.3865:capture_MONO
+  |-> dictate:input_MONO
+dictate.aec.3865.ref:input_FL
+  |<- dictate.fixture.speaker:monitor_FL
+dictate.aec.3865.ref:input_FR
+  |<- dictate.fixture.speaker:monitor_FR
+dictate:input_MONO
+  |<- dictate.aec.3865:capture_MONO
+pw-play:output_FL
+  |-> dictate.fixture.mic:input_FL
+  |-> dictate.fixture.mic:input_FR
+pw-play:output_FR
+  |-> dictate.fixture.speaker:playback_FL
+  |-> dictate.fixture.speaker:playback_FR
+
+first packet ms [7.810716051608324, 53.176647052168846]
+dictated: Parakeet loaded in 2.9s (8 threads)
+offsets [np.int64(34005), np.int64(33790)]
+relative packet arrival ms median/p95 [58.67310602 61.36126265]
+0 | [11, 0, 0] | Please move the meeting to Thursday afternoon instead of Friday morning. | Please move the meeting to Thursday afternoon, instead of Friday morning. | Please move the meeting to Thursday afternoon, instead of Friday morning.
+1 | [12, 4, 8] | The battery was nearly empty when the train arrived at the station. | The cosmetry was nearly illumined when my train arrived at the station hearing. | was not very lively eluded when my train arrived at our station hearing.
+2 | [10, 1, 3] | Do not publish the changes until the review is complete. | Do not publish the changes until the menu is complete. | Publish the pages until the review is complete.
+3 | [9, 9, 9] | Which of these reports contains the latest temperature readings? | The cross of Malay Lights are rising without blood cheering. | We turn around with a bit cheering.
+4 | [11, 0, 0] | I left my keys beside the coffee machine in the kitchen. | I left my keys beside the coffee machine in the kitchen. | I left my keys beside the coffee machine in the kitchen.
+5 | [10, 0, 1] | Compare the blue curve with the average from last week. | Compare the blue curve with the average from last week. | Compare the view curve with the average from last week.
+6 | [10, 0, 0] | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door.
+7 | [10, 10, 10] | Send the revised schedule to everyone on the waiting list. | The send the replies I heavy to everyone after waiting this mouth below it. | A temporary night check waiting this power.
+8 | [10, 6, 4] | We need a smaller box for the spare camera lenses. | We need a smaller monster to scare canvas. | We need a smaller hub to describe camera lenses.
+9 | [9, 10, 13] | The first attempt failed because the network was unavailable. | Across the family rise the moon horizon The crowd below is cheering | The cross and high rise for you are rising, with the crowd below it cheering.
+10 | [9, 0, 0] | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper?
+11 | [11, 0, 0] | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge.
+words/raw/filtered by even and odd clip [[61  7  7]
+ [61 33 41]] total [122  40  48]
+12 | [11, 0, 0] | Please move the meeting to Thursday afternoon instead of Friday morning. | Please move the meeting to Thursday afternoon, instead of Friday morning. | Please move the meeting to Thursday afternoon, instead of Friday morning.
+13 | [12, 3, 3] | The battery was nearly empty when the train arrived at the station. | The commentary was nearly eluded when the train arrived at the station hearing. | A battery was nearly eluded when the train arrived at the station hearing.
+14 | [10, 1, 10] | Do not publish the changes until the review is complete. | Do not publish the changes until the video is complete. |
+15 | [9, 7, 9] | Which of these reports contains the latest temperature readings? | Which of the light is contained by this temperature? |
+16 | [11, 0, 0] | I left my keys beside the coffee machine in the kitchen. | I left my keys beside the coffee machine in the kitchen. | I left my keys beside the coffee machine in the kitchen.
+17 | [10, 0, 1] | Compare the blue curve with the average from last week. | Compare the blue curve with the average from last week. | Compare the view curve with the average from last week.
+18 | [10, 0, 0] | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door.
+19 | [10, 11, 10] | Send the revised schedule to everyone on the waiting list. | The sender replies I have you to everyone awaiting this bow below it. | Enterlight kept awaiting this mouth.
+20 | [10, 3, 8] | We need a smaller box for the spare camera lenses. | We need a smaller monster to spare camera lenses. | We need a smaller hub to spread this parent camp with languages.
+21 | [9, 8, 9] | The first attempt failed because the network was unavailable. | The first time it rises with a round beloved cheering. |
+22 | [9, 0, 0] | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper?
+23 | [11, 0, 0] | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge.
+words/raw/filtered by even and odd clip [[61  4 18]
+ [61 29 32]] total [122  33  50]

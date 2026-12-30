@@ -1,0 +1,74 @@
+dictate: WebRTC capture active
+dictate.fixture.mic:capture_FL
+  |-> pw-record:input_FL
+  |-> dictate.aec.4369.mic:input_FL
+dictate.fixture.mic:capture_FR
+  |-> pw-record:input_FR
+  |-> dictate.aec.4369.mic:input_FR
+dictate.fixture.mic:input_FL
+  |<- pw-play:output_FL
+dictate.fixture.mic:input_FR
+  |<- pw-play:output_FL
+dictate.fixture.speaker:monitor_FL
+  |-> dictate.aec.4369.ref:input_FL
+dictate.fixture.speaker:monitor_FR
+  |-> dictate.aec.4369.ref:input_FR
+dictate.fixture.speaker:playback_FL
+  |<- pw-play:output_FR
+dictate.fixture.speaker:playback_FR
+  |<- pw-play:output_FR
+pw-record:input_FL
+  |<- dictate.fixture.mic:capture_FL
+pw-record:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.4369.mic:input_FL
+  |<- dictate.fixture.mic:capture_FL
+dictate.aec.4369.mic:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.4369:capture_MONO
+  |-> dictate:input_MONO
+dictate.aec.4369.ref:input_FL
+  |<- dictate.fixture.speaker:monitor_FL
+dictate.aec.4369.ref:input_FR
+  |<- dictate.fixture.speaker:monitor_FR
+dictate:input_MONO
+  |<- dictate.aec.4369:capture_MONO
+pw-play:output_FL
+  |-> dictate.fixture.mic:input_FL
+  |-> dictate.fixture.mic:input_FR
+pw-play:output_FR
+  |-> dictate.fixture.speaker:playback_FL
+  |-> dictate.fixture.speaker:playback_FR
+
+first packet ms [7.767606060951948, 61.10072403680533]
+dictated: Parakeet loaded in 1.8s (8 threads)
+offsets [np.int64(36438), np.int64(36138)]
+relative packet arrival ms median/p95 [38.623787   48.04531514]
+0 | [17, 0, 0] | MISTER QUILTER IS THE APOSTLE OF THE MIDDLE CLASSES AND WE ARE GLAD TO WELCOME HIS GOSPEL | mister Quilter is the apostle of the middle classes, and we are glad to welcome his gospel. | mister Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.
+1 | [11, 1, 1] | NOR IS MISTER QUILTER'S MANNER LESS INTERESTING THAN HIS MATTER | nor is mister Quilter's manner less interesting than his manner. | nor is mister Quilter's manner less interesting than his manner.
+2 | [32, 0, 0] | HE TELLS US THAT AT THIS FESTIVE SEASON OF THE YEAR WITH CHRISTMAS AND ROAST BEEF LOOMING BEFORE US SIMILES DRAWN FROM EATING AND ITS RESULTS OCCUR MOST READILY TO THE MIND | he tells us that at this festive season of the year, with Christmas and roast beef looming before us, similes drawn from eating and its results occur most readily to the mind. | he tells us that at this festive season of the year, with Christmas and roast beef looming before us, similes drawn from eating and its results occur most readily to the mind.
+3 | [25, 0, 0] | HE HAS GRAVE DOUBTS WHETHER SIR FREDERICK LEIGHTON'S WORK IS REALLY GREEK AFTER ALL AND CAN DISCOVER IN IT BUT LITTLE OF ROCKY ITHACA | He has grave doubts whether Sir Frederick Leighton's work is really Greek after all, and can discover in it but little of rocky Ithaca. | He has grave doubts whether Sir Frederick Leighton's work is really Greek after all, and can discover in it but little of rocky Ithaca.
+4 | [71, 3, 3] | LINNELL'S PICTURES ARE A SORT OF UP GUARDS AND AT EM PAINTINGS AND MASON'S EXQUISITE IDYLLS ARE AS NATIONAL AS A JINGO POEM MISTER BIRKET FOSTER'S LANDSCAPES SMILE AT ONE MUCH IN THE SAME WAY THAT MISTER CARKER USED TO FLASH HIS TEETH AND MISTER JOHN COLLIER GIVES HIS SITTER A CHEERFUL SLAP ON THE BACK BEFORE HE SAYS LIKE A SHAMPOOER IN A TURKISH BATH NEXT MAN | Linnell's pictures are a sort of up guards and atom paintings, and Mason's exquisite idylls are as national as a jingo poem. mister Burkitt Foster's landscapes smile at one much in the same way that mister Carker used to flash his teeth. and mister John Collier gives his sitter a cheerful slap on the back, before he says, like a shampooer in a Turkish bath, Next, man | Linnell's pictures are a sort of up guards and atom paintings, and Mason's exquisite idylls are as national as a jingo poem. mister Burkitt Foster's landscapes smile at one much in the same way that mister Carker used to flash his teeth. and mister John Collier gives his sitter a cheerful slap on the back, before he says, like a shampooer in a Turkish bath, Next, man
+5 | [18, 0, 0] | IT IS OBVIOUSLY UNNECESSARY FOR US TO POINT OUT HOW LUMINOUS THESE CRITICISMS ARE HOW DELICATE IN EXPRESSION | it is obviously unnecessary for us to point out how luminous these criticisms are, how delicate in expression, | it is obviously unnecessary for us to point out how luminous these criticisms are, how delicate in expression.
+6 | [12, 0, 0] | ON THE GENERAL PRINCIPLES OF ART MISTER QUILTER WRITES WITH EQUAL LUCIDITY | On the general principles of art mister Quilter writes with equal lucidity. | On the general principles of art, mister Quilter writes with equal lucidity
+7 | [19, 0, 0] | PAINTING HE TELLS US IS OF A DIFFERENT QUALITY TO MATHEMATICS AND FINISH IN ART IS ADDING MORE FACT | Painting, he tells us, is of a different quality to mathematics and finish in art is adding more fact. | Painting, he tells us, is of a different quality to mathematics and finish in art is adding more fact.
+8 | [11, 0, 0] | AS FOR ETCHINGS THEY ARE OF TWO KINDS BRITISH AND FOREIGN | As for etchings, they are of two kinds British and foreign. | As for etchings, they are of two kinds British and foreign.
+9 | [43, 3, 3] | HE LAMENTS MOST BITTERLY THE DIVORCE THAT HAS BEEN MADE BETWEEN DECORATIVE ART AND WHAT WE USUALLY CALL PICTURES MAKES THE CUSTOMARY APPEAL TO THE LAST JUDGMENT AND REMINDS US THAT IN THE GREAT DAYS OF ART MICHAEL ANGELO WAS THE FURNISHING UPHOLSTERER | he laments most bitterly the divorce that has been made between decorative art and what we usually call pictures, makes a customary appeal to the last judgment, and reminds us that in the great days of art Michelangelo was the furnishing upholsterer, | he laments most bitterly the divorce that has been made between decorative art and what we usually call pictures, makes a customary appeal to the last judgment, and reminds us that in the great days of art Michelangelo was the furnishing upholsterer,
+10 | [15, 1, 1] | NEAR THE FIRE AND THE ORNAMENTS FRED BROUGHT HOME FROM INDIA ON THE MANTEL BOARD | near the fire, and the ornaments Fred brought home from India on the mental board. | near the fire, and the ornaments Fred brought home from India on the mental board.
+11 | [34, 1, 1] | IN FACT HE IS QUITE SEVERE ON MISTER RUSKIN FOR NOT RECOGNISING THAT A PICTURE SHOULD DENOTE THE FRAILTY OF MAN AND REMARKS WITH PLEASING COURTESY AND FELICITOUS GRACE THAT MANY PHASES OF FEELING | in fact, he is quite severe on mister Ruskin for not recognizing that a picture should denote the frailty of man. and remarks, with pleasing courtesy and felicitous grace, that, many phases of feeling | In fact, he is quite severe on mister Ruskin for not recognizing that a picture should denote the frailty of man. and remarks, with pleasing courtesy and felicitous grace, that, many phases of feeling
+words/raw/filtered by even and odd clip [[158   4   4]
+ [150   5   5]] total [308   9   9]
+12 | [17, 2, 2] | MISTER QUILTER IS THE APOSTLE OF THE MIDDLE CLASSES AND WE ARE GLAD TO WELCOME HIS GOSPEL | Mr. Quilter is the apostle of the middle classes and they are glad to welcome his gospel. | Quilter is the apostle of the middle classes, and we are glad to welcome his gospel. Great.
+13 | [11, 10, 10] | NOR IS MISTER QUILTER'S MANNER LESS INTERESTING THAN HIS MATTER | Mr Collier has missed his chance. | Mr Norton has removed his channel.
+14 | [32, 0, 4] | HE TELLS US THAT AT THIS FESTIVE SEASON OF THE YEAR WITH CHRISTMAS AND ROAST BEEF LOOMING BEFORE US SIMILES DRAWN FROM EATING AND ITS RESULTS OCCUR MOST READILY TO THE MIND | He tells us that at this festive season of the year, with Christmas and roast beef looming before us, similes drawn from eating and its results occur most readily to the mind. | He tells us that at this festive season of the year, with Christmas and roast beef looming before us, similar is drawn from eating. Results occur most readily to the mind.
+15 | [25, 12, 6] | HE HAS GRAVE DOUBTS WHETHER SIR FREDERICK LEIGHTON'S WORK IS REALLY GREEK AFTER ALL AND CAN DISCOVER IN IT BUT LITTLE OF ROCKY ITHACA | He is grave doubts like Sir Frederick Layton's words princess after all and can discover in it but the shaggy water Ithaca winged dove. | Because he has three doubts whether Sir Frederick Layton's work is Greek after all. You can discover in it but little of lucky Ithaca.
+16 | [71, 73, 56] | LINNELL'S PICTURES ARE A SORT OF UP GUARDS AND AT EM PAINTINGS AND MASON'S EXQUISITE IDYLLS ARE AS NATIONAL AS A JINGO POEM MISTER BIRKET FOSTER'S LANDSCAPES SMILE AT ONE MUCH IN THE SAME WAY THAT MISTER CARKER USED TO FLASH HIS TEETH AND MISTER JOHN COLLIER GIVES HIS SITTER A CHEERFUL SLAP ON THE BACK BEFORE HE SAYS LIKE A SHAMPOOER IN A TURKISH BATH NEXT MAN | He has gone for good answered Paul Garland Adam managed to squeeze into the room beside the dragon and had witnessed the occurrences with much interest. He has gone and gone for good, answered Polychrome, who had managed to squeeze into the room beside the dragon, and had witnessed the occurrences with much interest. He has gone and gone for good before he answered Polychrome, who had managed to squeeze into the room beside the dragon, | And tell us the size of the grave national occurrences with much interest. Foster explains Gibbs smile at much instead of music. Gives his sitter a cheerful collapse before he says. Next time
+17 | [18, 3, 0] | IT IS OBVIOUSLY UNNECESSARY FOR US TO POINT OUT HOW LUMINOUS THESE CRITICISMS ARE HOW DELICATE IN EXPRESSION | It is obviously unnecessary for us to point out how luminous these criticisms are, how delicate in expression as easily as. | It is obviously unnecessary for us to point out how luminous these criticisms are, how delicate in expression.
+18 | [12, 7, 3] | ON THE GENERAL PRINCIPLES OF ART MISTER QUILTER WRITES WITH EQUAL LUCIDITY | The little girl principles of artists and writers with equal lucidity. | The general principles of art writes with equal lucidity.
+19 | [19, 24, 18] | PAINTING HE TELLS US IS OF A DIFFERENT QUALITY TO MATHEMATICS AND FINISH IN ART IS ADDING MORE FACT | The king is but disgrace and your friends are asking for you. The king is but disgrace and your friends are asking for you. | Sounds crazy. Adding more fat cane is what
+20 | [11, 0, 0] | AS FOR ETCHINGS THEY ARE OF TWO KINDS BRITISH AND FOREIGN | As for etchings, they are of two kinds, British and foreign. | As for etchings, they are of two kinds, British and foreign.
+21 | [43, 25, 19] | HE LAMENTS MOST BITTERLY THE DIVORCE THAT HAS BEEN MADE BETWEEN DECORATIVE ART AND WHAT WE USUALLY CALL PICTURES MAKES THE CUSTOMARY APPEAL TO THE LAST JUDGMENT AND REMINDS US THAT IN THE GREAT DAYS OF ART MICHAEL ANGELO WAS THE FURNISHING UPHOLSTERER | I also offer most of the divorce that has been made between what we usually call pictures in the Last Judgment and reminds us to help David. Michelangelo was the first running to escape. | I also offered most bitterly the divorce that has been made between what we usually call pictures of the last judgment and reminds us in the great days of art Michelangelo was the friend also offered to escape
+22 | [15, 9, 10] | NEAR THE FIRE AND THE ORNAMENTS FRED BROUGHT HOME FROM INDIA ON THE MANTEL BOARD | He eats and sleeps very steadily home from India on the map. | He eats and sleeps very steadily from India on the map.
+23 | [34, 2, 2] | IN FACT HE IS QUITE SEVERE ON MISTER RUSKIN FOR NOT RECOGNISING THAT A PICTURE SHOULD DENOTE THE FRAILTY OF MAN AND REMARKS WITH PLEASING COURTESY AND FELICITOUS GRACE THAT MANY PHASES OF FEELING | In fact, he is quite severe on Mr. Ruskin for not recognizing that a picture should denote the frailty of man and remarks, with pleasing courtesy and felicitous grace, that many phases of feeling. | In fact, he is quite severe on Mr. Ruskin for not recognizing that a picture should denote the frailty of man and remarks with pleasing courtesy and felicitous grace that many phases of feeling.
+words/raw/filtered by even and odd clip [[158  91  75]
+ [150  76  55]] total [308 167 130]

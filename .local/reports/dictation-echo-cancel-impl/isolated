@@ -1,0 +1,22 @@
+#!/bin/bash
+set -eu
+if [[ ${1:-} != --inside ]]; then exec dbus-run-session -- "$0" --inside "$@"; fi
+shift
+r=$(mktemp -d -p /tmp)
+export GIO_USE_VFS=local XDG_RUNTIME_DIR=$r PIPEWIRE_RUNTIME_DIR=$r XDG_CONFIG_HOME=$r XDG_STATE_HOME=$r WIREPLUMBER_CONFIG_DIR=$r/wireplumber
+unset PIPEWIRE_REMOTE
+export PYTHONPATH=$(realpath "$(dirname "$0")/../../.."):${PYTHONPATH:-} DICTATE_AEC=1
+cp -r /usr/share/wireplumber "$r/"
+sed -i '/_monitor.enable()/d' "$r/wireplumber/main.lua.d/90-enable-all.lua"
+sed -i '/name = bluetooth.lua/d' "$r/wireplumber/wireplumber.conf"
+pipewire >"$r/pw.log" 2>&1 & pw=$!
+trap 'kill ${wp:-} "$pw" 2>/dev/null || :; wait; rm -rf "$r"' EXIT
+sleep .2
+wireplumber >"$r/wp.log" 2>&1 & wp=$!
+sleep .4
+for pair in 'mic Audio/Source/Virtual' 'speaker Audio/Sink'; do
+  read -r name class <<<"$pair"
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink device.api=alsa node.name=dictate.fixture.$name media.class=$class object.linger=true audio.position=[ FL FR ] }"
+done
+sleep .3
+"$@"

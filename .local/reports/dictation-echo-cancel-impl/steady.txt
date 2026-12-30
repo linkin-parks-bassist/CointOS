@@ -1,0 +1,74 @@
+dictate: WebRTC capture active
+dictate.fixture.mic:capture_FL
+  |-> pw-record:input_FL
+  |-> dictate.aec.5248.mic:input_FL
+dictate.fixture.mic:capture_FR
+  |-> pw-record:input_FR
+  |-> dictate.aec.5248.mic:input_FR
+dictate.fixture.mic:input_FL
+  |<- pw-play:output_FL
+dictate.fixture.mic:input_FR
+  |<- pw-play:output_FL
+dictate.fixture.speaker:monitor_FL
+  |-> dictate.aec.5248.ref:input_FL
+dictate.fixture.speaker:monitor_FR
+  |-> dictate.aec.5248.ref:input_FR
+dictate.fixture.speaker:playback_FL
+  |<- pw-play:output_FR
+dictate.fixture.speaker:playback_FR
+  |<- pw-play:output_FR
+pw-record:input_FL
+  |<- dictate.fixture.mic:capture_FL
+pw-record:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.5248.mic:input_FL
+  |<- dictate.fixture.mic:capture_FL
+dictate.aec.5248.mic:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.5248:capture_MONO
+  |-> dictate:input_MONO
+dictate.aec.5248.ref:input_FL
+  |<- dictate.fixture.speaker:monitor_FL
+dictate.aec.5248.ref:input_FR
+  |<- dictate.fixture.speaker:monitor_FR
+dictate:input_MONO
+  |<- dictate.aec.5248:capture_MONO
+pw-play:output_FL
+  |-> dictate.fixture.mic:input_FL
+  |-> dictate.fixture.mic:input_FR
+pw-play:output_FR
+  |-> dictate.fixture.speaker:playback_FL
+  |-> dictate.fixture.speaker:playback_FR
+
+first packet ms [7.755934027954936, 55.754443048499525]
+dictated: Parakeet loaded in 1.2s (8 threads)
+offsets [np.int64(33920), np.int64(33535)]
+relative packet arrival ms median/p95 [26.65531402 26.7055246 ]
+0 | [0, 6, 0] |  | He doesn't work at all. |
+1 | [0, 30, 0] |  | In fact, there is nothing he can do in these dominions as well as our gnomes, whose numbers are so great that it worries us to keep them all busy. |
+2 | [0, 4, 0] |  | Not exactly, returned Calico. |
+3 | [0, 5, 0] |  | Where is my brother now? |
+4 | [0, 6, 0] |  | inquired Shaggy. in the metal forest. |
+5 | [0, 3, 0] |  | Where is that? |
+6 | [0, 17, 0] |  | The Metal Forest is in the Great Domed Cavern, the largest in all our dominions, replied Calico. |
+7 | [0, 2, 0] |  | Calgo hesitated. |
+8 | [0, 16, 0] |  | However, if we look sharp, we may be able to discover one of these secret ways. |
+9 | [0, 9, 0] |  | Oh no, I'm quite sure he didn't. |
+10 | [0, 6, 0] |  | That's funny, remarked Betsy thoughtfully. |
+11 | [0, 15, 0] |  | I don't believe Anne knew any magic, or she'd have worked it before. |
+words/raw/filtered by even and odd clip [[ 0 55  0]
+ [ 0 64  0]] total [  0 119   0]
+12 | [6, 11, 2] | I DO NOT KNOW CONFESSED SHAGGY | He was doing a row of sliding borders of the colour. | I do not know. Compress shake.
+13 | [3, 8, 1] | TRUE AGREED KALIKO | consciousness through a green calico in the 20s. | True, agreed Tellico.
+14 | [22, 6, 6] | KALIKO WENT TO THE BIG GONG AND POUNDED ON IT JUST AS RUGGEDO USED TO DO BUT NO ONE ANSWERED THE SUMMONS | Needed underscores. Calico went to the big gong, there pounded on it just as Orgador used to do it. But no one answered the summons. | Calico went with a big gong and pounded on it just as we could do. But no one answered the summons.
+15 | [39, 18, 6] | HAVING RETURNED TO THE ROYAL CAVERN KALIKO FIRST POUNDED THE GONG AND THEN SAT IN THE THRONE WEARING RUGGEDO'S DISCARDED RUBY CROWN AND HOLDING IN HIS HAND THE SCEPTRE WHICH RUGGEDO HAD SO OFTEN THROWN AT HIS HEAD | This last night. Having returned to the royal cavern, Galico occupied the colours, first pounded the gong, sat on earth wearing Dargado's decarded ruby crown, holding in his hand a scepter which Dargado had so often thrown at his head. | having returned to the royal cavern, first pounded the gong, and then sat on the throne, wearing Muggedo's discarded ruby crown, holding in his hand the scepter which Maggado had so often thrown at his head.
+16 | [9, 11, 0] | A MAN SAID TO THE UNIVERSE SIR I EXIST | The matter is of a man universe and brand is the one seat. | A man said to the universe, Sir, I exist.
+17 | [17, 10, 11] | SWEAT COVERED BRION'S BODY TRICKLING INTO THE TIGHT LOINCLOTH THAT WAS THE ONLY GARMENT HE WORE | Aside, sweat covered Brian's body. Trickling into the tight glue clothes of war put that away. | covered Bremen's body. trickling into the people classes.
+18 | [31, 13, 6] | THE CUT ON HIS CHEST STILL DRIPPING BLOOD THE ACHE OF HIS OVERSTRAINED EYES EVEN THE SOARING ARENA AROUND HIM WITH THE THOUSANDS OF SPECTATORS WERE TRIVIALITIES NOT WORTH THINKING ABOUT | There was silence to the ache of his overstrained eyes. Breathing the soaring arena around him with thousands of spectators need worth thinking about. | cut on his chest, still giving blood. The egg of his four string die. The soaring arena around him with the thousands of spectators were trivialities not worth thinking about.
+19 | [15, 9, 9] | HIS INSTANT OF PANIC WAS FOLLOWED BY A SMALL SHARP BLOW HIGH ON HIS CHEST | A red haired mouth panic was followed by a snarl shrieking exhausted high in his gesture. | Panic was followed by a small Higher.
+20 | [10, 14, 6] | ONE MINUTE A VOICE SAID AND THE TIME BUZZER SOUNDED | There could be one minute in this last final round of fences. He was in reverie. | Mm-hmm. The time buzzer sounded.
+21 | [18, 7, 6] | A MINUTE IS NOT A VERY LARGE MEASURE OF TIME AND HIS BODY NEEDED EVERY FRACTION OF IT | Sliding along is not a very elaborate measure of time, and has binding means every fraction of it undisturbed. | It's not a very large measure of time and is buttoned every fraction of it.
+22 | [10, 6, 8] | THE BUZZER'S WHIRR TRIGGERED HIS MUSCLES INTO COMPLETE RELAXATION | The buzzer triggered the documentaries for relaxation. | The buzzer
+23 | [12, 12, 9] | ONLY HIS HEART AND LUNGS WORKED ON AT A STRONG MEASURED RATE | Particularly soons were occupied. | Maria's heart worked on.
+words/raw/filtered by even and odd clip [[ 88  61  28]
+ [104  64  42]] total [192 125  70]
