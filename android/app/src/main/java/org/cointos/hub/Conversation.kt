@@ -23,7 +23,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.ui.input.key.*
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnectionWrapper
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -393,7 +397,7 @@ internal val composerKeyboardOptions = KeyboardOptions(
     keyboardType = KeyboardType.Text,
     capitalization = KeyboardCapitalization.Sentences,
     autoCorrectEnabled = true,
-    imeAction = ImeAction.Send,
+    imeAction = ImeAction.Default,
 )
 
 @Composable
@@ -409,6 +413,38 @@ private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (
     }
 }
 
+// Compose buffers commitText until the outer batch ends, but dispatches editor
+// actions immediately. Let the correction reach the draft before Hub snapshots it.
+@OptIn(ExperimentalComposeUiApi::class)
+private val composerInput = PlatformTextInputInterceptor { request, session ->
+    session.startInputMethod { info ->
+        object : InputConnectionWrapper(request.createInputConnection(info), false) {
+            private var depth = 0
+            private var pendingSend = false
+
+            override fun beginBatchEdit(): Boolean =
+                super.beginBatchEdit().also { if (it) depth++ }
+
+            override fun performEditorAction(actionCode: Int): Boolean {
+                if (depth == 0 || actionCode != EditorInfo.IME_ACTION_SEND)
+                    return super.performEditorAction(actionCode)
+                pendingSend = true
+                return true
+            }
+
+            override fun endBatchEdit(): Boolean {
+                val result = super.endBatchEdit()
+                if (depth > 0 && --depth == 0 && pendingSend) {
+                    pendingSend = false
+                    super.performEditorAction(EditorInfo.IME_ACTION_SEND)
+                }
+                return result
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
@@ -420,7 +456,9 @@ internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
     }
     voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
-    val canSend = !sending && !voice.listening && (draft.isNotBlank() || pick != null)
+    // The last IME edit can precede recomposition, so check the live draft on Send.
+    fun canSend() = hub.sending[id] != true && !voice.listening &&
+        (!hub.drafts[id].isNullOrBlank() || hub.picks[id] != null)
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
@@ -447,17 +485,15 @@ internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 }
             }
             // Keep the IME session active and echo every edit, even during a send.
-            TextField(draft, { hub.drafts[id] = it },
-                Modifier.fillMaxWidth().semantics { contentDescription = "Message" }
-                    .onPreviewKeyEvent { event ->
-                        if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-                        if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && canSend) send()
-                        true
-                    }, maxLines = 4,
-                keyboardOptions = composerKeyboardOptions, singleLine = false,
-                keyboardActions = KeyboardActions(onSend = { if (canSend) send() }),
-                placeholder = { Text("Message", color = colors.onSurfaceVariant) },
-                shape = RoundedCornerShape(24.dp), colors = fieldColors())
+            InterceptPlatformTextInput(composerInput) {
+                TextField(draft, { hub.drafts[id] = it },
+                    Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
+                    maxLines = 4,
+                    keyboardOptions = composerKeyboardOptions, singleLine = false,
+                    keyboardActions = KeyboardActions(onSend = { if (canSend()) send() }),
+                    placeholder = { Text("Message", color = colors.onSurfaceVariant) },
+                    shape = RoundedCornerShape(24.dp), colors = fieldColors())
+            }
         }
         Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
             awaitEachGesture {
@@ -494,7 +530,7 @@ internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
                 else -> Symbol(Glyph.Mic, "Voice message")
             }
         }
-        FilledIconButton(send, Modifier.size(52.dp), enabled = canSend) {
+        FilledIconButton(send, Modifier.size(52.dp), enabled = canSend()) {
             when {
                 sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 retry -> Symbol(Glyph.Sync, "Retry message")
