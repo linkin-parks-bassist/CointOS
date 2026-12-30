@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.BubbleTimestampTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:00:37.654Z" hostname="halomit" time="5.514">
+  <properties/>
+  <testcase name="acceptanceLeavesEveryOtherNodeInPlace" classname="org.cointos.hub.BubbleTimestampTest" time="5.311"/>
+  <testcase name="timeSharesTheFinalLineWhenItFitsIncludingTheReceipt" classname="org.cointos.hub.BubbleTimestampTest" time="0.202"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
