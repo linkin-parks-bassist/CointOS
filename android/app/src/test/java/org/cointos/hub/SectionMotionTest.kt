@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -113,6 +114,12 @@ class SectionMotionTest {
                 compose.waitForIdle()
                 val surface = compose.onNodeWithTag("Composer surface").fetchSemanticsNode().boundsInRoot
                 val send = compose.onNodeWithContentDescription("Send message").fetchSemanticsNode().boundsInRoot
+                for (control in listOf(compose.onNodeWithContentDescription("Attach file"),
+                    compose.onNodeWithTag("Composer mic"), compose.onNodeWithContentDescription("Send message"))) {
+                    val target = control.fetchSemanticsNode().touchBoundsInRoot
+                    val minimum = with(compose.density) { 48.dp.toPx() }
+                    assertTrue("Touch target: $target", target.width >= minimum && target.height >= minimum)
+                }
                 System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
                     val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                     view.draw(Canvas(image))
@@ -123,8 +130,10 @@ class SectionMotionTest {
                 return surface
             }
             val single = frame("single", "One line")
+            compose.onNodeWithTag("Composer surface").assertHeightIsEqualTo(48.dp)
             val draft = "First line\nSecond line\nThird line\nFourth line"
             val multi = frame("multi", draft)
+            assertTrue("Compact four-line field", multi.height <= with(compose.density) { 108.dp.toPx() })
             assertTrue(multi.height > single.height)
             compose.runOnIdle { hub.picks["sample"] = Pick(android.net.Uri.EMPTY, name = "photo.jpg") }
             assertTrue(frame("attachment", draft).height > multi.height)
@@ -184,16 +193,23 @@ class SectionMotionTest {
             fun position() = bubble.fetchSemanticsNode().positionInRoot
             val rest = position()
             bubble.performTouchInput { down(center) }
+            fun composerHeight() = compose.onNodeWithTag("Composer surface").fetchSemanticsNode().boundsInRoot.height
+            var previousHeight = composerHeight()
             var previous = rest
             repeat(5) {
                 root.performTouchInput { moveBy(Offset(34f, 0f), 16) }
                 compose.waitForIdle()
                 val next = position()
                 assertTrue("Bubble should follow: $previous to $next", next.x > previous.x)
-                assertTrue("Quote should expand: $previous to $next", next.y < previous.y)
+                // The first 2 dp of quote growth fit above the field beside the taller Send button.
+                val height = composerHeight()
+                assertTrue("Quote should expand: $previousHeight to $height", height > previousHeight)
+                previousHeight = height
+                assertTrue(next.y <= previous.y)
                 assertNull(hub.replies[agent.id])
                 previous = next
             }
+            assertTrue(position().y < rest.y)
             // Reverse from above the claim distance: no stale preview may enter the draft.
             root.performTouchInput { moveBy(Offset(-100f, 0f), 16); up() }
             compose.waitForIdle()

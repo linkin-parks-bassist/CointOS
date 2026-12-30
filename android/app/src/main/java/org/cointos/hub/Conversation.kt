@@ -38,6 +38,10 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -676,7 +680,7 @@ private val composerInput = PlatformTextInputInterceptor { request, session ->
 
 private val TypingRowCentre = HorizontalAlignmentLine { a, b -> minOf(a, b) }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() }, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
@@ -727,19 +731,28 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                         }
                         // Keep the IME session active and echo every edit, even during a send.
                         InterceptPlatformTextInput(composerInput) {
-                            TextField(draft, { hub.drafts[id] = it },
+                            val interactions = remember { MutableInteractionSource() }
+                            BasicTextField(draft, { hub.drafts[id] = it },
                                 Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
+                                textStyle = type.bodyMedium.copy(color = colors.onSurface),
+                                cursorBrush = SolidColor(colors.primary),
+                                interactionSource = interactions,
                                 maxLines = 4,
                                 keyboardOptions = composerKeyboardOptions, singleLine = false,
-                                keyboardActions = KeyboardActions(onSend = { if (canSend()) send() }),
-                                textStyle = type.bodyMedium,
-                                placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
-                                shape = RectangleShape, colors = fieldColors().copy(
-                                    focusedIndicatorColor = Color.Transparent,
-                                    errorIndicatorColor = Color.Transparent))
+                                keyboardActions = KeyboardActions(onSend = { if (canSend()) send() })
+                            ) { editor ->
+                                TextFieldDefaults.DecorationBox(
+                                    value = draft, innerTextField = editor, enabled = true, singleLine = false,
+                                    visualTransformation = VisualTransformation.None, interactionSource = interactions,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
+                                    placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
+                                    shape = RectangleShape, colors = fieldColors().copy(
+                                        focusedIndicatorColor = Color.Transparent,
+                                        errorIndicatorColor = Color.Transparent))
+                            }
                         }
                     }
-                    Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
+                    Box(Modifier.size(48.dp).testTag("Composer mic").clip(CircleShape).pointerInput(sending, voice) {
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             if (sending || voice.listening) return@awaitEachGesture

@@ -1,7 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-30T13:16:55+00:00"
+revised_at: "2026-12-30T13:30:42+00:00"
 ---
+
+The message field uses 4 dp horizontal and 12 dp vertical padding. Attach and Voice retain 48 dp targets while Send measures 52 dp.
 
 Enter inserts a newline on Android, including on hardware keyboards. Tap Send to submit. The four-line composer reports the same editor fields as Telegram’s message box: inputType `TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_CAP_SENTENCES | TYPE_TEXT_FLAG_MULTI_LINE` (0x24001, without `TYPE_TEXT_FLAG_AUTO_CORRECT`) and imeOptions `IME_ACTION_DONE | IME_FLAG_NO_ENTER_ACTION | IME_FLAG_NO_EXTRACT_UI` (0x50000006). HeliBoard 4.2 reads these as `shouldAutoCorrect shouldShowSuggestions`; Gboard and HeliBoard correct words on Space, and Enter inserts a newline. If a keyboard explicitly requests Send within an edit batch, the composer waits until the outer batch closes so Hub reads the committed correction. The keyboard supplies word completions because Hub does not provide its own completion list. Whether suggestions appear or corrections take effect depends on the keyboard and its settings. The composer removes IME double-space periods: when the keyboard deletes a trailing space and commits `. `, it restores the single space instead, while intentional periods stay. Incoming messages and send echoes keep the timeline pinned within 56 dp of the bottom. Scrolling into history preserves the visible message and reveals a jump button with the unseen count.
 
