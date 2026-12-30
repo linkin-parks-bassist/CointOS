@@ -953,7 +953,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
 
     async def test_ephemeral_cannot_post_unsolicited_to_dashboard_chat(self):
         self.app['service']['config']['dashboard_local_controls'] = True
-        child = await self.spawn('planner', 'Background task')
+        child = await self.spawn(None, 'Background task')
         # Unsolicited send_message from ephemeral child to mailbox:dashboard-chat is refused.
         resp = await self.post(
             '/tools/send_message',
