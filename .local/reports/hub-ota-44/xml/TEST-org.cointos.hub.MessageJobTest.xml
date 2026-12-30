@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.MessageJobTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:49:15.772Z" hostname="halomit" time="1.68">
+  <properties/>
+  <testcase name="offlineDeadlineDefersReadButPermissionLossStopsChecks" classname="org.cointos.hub.MessageJobTest" time="0.205"/>
+  <testcase name="senderIconsFollowStableIdsNotDisplayNames" classname="org.cointos.hub.MessageJobTest" time="0.124"/>
+  <testcase name="screenOffJobsRearmOneIdleWakeupUntilOptOut" classname="org.cointos.hub.MessageJobTest" time="0.052"/>
+  <testcase name="upgradesDefaultChannelAndAlertsPerConversationAcrossPolls" classname="org.cointos.hub.MessageJobTest" time="0.052"/>
+  <testcase name="scheduledChecksOnlyPostDismissibleMessages" classname="org.cointos.hub.MessageJobTest" time="0.067"/>
+  <testcase name="blockedLegacyChannelStaysBlocked" classname="org.cointos.hub.MessageJobTest" time="0.045"/>
+  <testcase name="olderAndroidUsesRegularChecksOnly" classname="org.cointos.hub.MessageJobTest" time="1.129"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Intent = Intent { act=android.intent.action.SCREEN_OFF }; Matching wrappers: []
+Intent = Intent { act=android.os.action.DEVICE_IDLE_MODE_CHANGED }; Matching wrappers: []
+]]></system-err>
+</testsuite>
