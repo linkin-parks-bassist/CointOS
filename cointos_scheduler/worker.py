@@ -859,16 +859,30 @@ def observe(root, ident, url, password, session=None):
 
 
 def prepare_native_context(directory, request, backend):
-    """Publish prepared instructions and bounded event history before admitting a direct-provider prompt."""
+    """Publish prepared instructions before admitting a direct-provider prompt."""
     if backend.get('mode') != 'opencode' or request.get('context') is None:
         return
     from . import context
     packet = context.validate(request['context'])
-    store.atomic_json(Path(directory) / 'native-context.json', {
-        'version': 1,
-        'instructions': packet.get('instructions', ''),
-        'history': packet.get('history', []),
-    })
+    store.atomic_json(Path(directory) / 'native-context.json',
+                      {'version': 1, 'instructions': packet.get('instructions', '')})
+
+
+def seed_native_history(server_url, password, instance, request, backend):
+    """Import bounded context.history as native user/assistant messages on an empty direct-provider session."""
+    if backend.get('mode') != 'opencode' or request.get('context') is None:
+        return False
+    from . import context
+    packet = context.validate(request['context'])
+    items = packet.get('history') or []
+    if not items:
+        return False
+    existing = history(server_url, password, instance['session'])
+    if existing:
+        return False
+    projected = retained_history.projection({'format': 'openai-text.v1', 'messages': items}, instance)
+    native(server_url, password, 'experimental/session/import', projected, timeout=DEFAULT_CONTROL_TIMEOUT)
+    return True
 
 
 def admit_and_inject(root, ident, url, password, session, active_injected):
@@ -1340,6 +1354,8 @@ def work(root, ident):
                                 store.emit(db, ident, 'output', {'request': request['id'], 'output': value})
 
                     prepare_native_context(root / 'instances' / ident, request, config['backends'][instance['backend']])
+                    if not request.get('recovery'):
+                        seed_native_history(server_url, password, instance, request, config['backends'][instance['backend']])
                     active_injected = []
                     last_error = None
                     router_exhausted = False
