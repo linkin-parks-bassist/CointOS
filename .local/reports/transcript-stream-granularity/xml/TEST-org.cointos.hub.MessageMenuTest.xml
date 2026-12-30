@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.MessageMenuTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:15:27.685Z" hostname="halomit" time="3.912">
+  <properties/>
+  <testcase name="cancellingListMotionDoesNotRearmTheCurrentTouch" classname="org.cointos.hub.MessageMenuTest" time="0.188"/>
+  <testcase name="holdOnFileForwardsFreshCopiesIntoDestinationDraft" classname="org.cointos.hub.MessageMenuTest" time="0.511"/>
+  <testcase name="sentQuoteUsesLessSpaceBeforeBody" classname="org.cointos.hub.MessageMenuTest" time="0.261"/>
+  <testcase name="stationaryHoldOpensMenuBeforeRelease" classname="org.cointos.hub.MessageMenuTest" time="0.523"/>
+  <testcase name="pausedDragCannotOpenMenuUntilANewPress" classname="org.cointos.hub.MessageMenuTest" time="0.647"/>
+  <testcase name="directoryDragDoesNotOpenAgentOptionsButNextHoldDoes" classname="org.cointos.hub.MessageMenuTest" time="0.485"/>
+  <testcase name="bothDirectionsOfferAllActionsAndReplyToOwnEvent" classname="org.cointos.hub.MessageMenuTest" time="1.294"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
