@@ -254,7 +254,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(web.HTTPForbidden):
             chat.restrict(SimpleNamespace(remote='127.0.0.1', host='other.invalid', method='GET'))
 
-    def publish(self, data, code=17):
+    def publish(self, data, code=17, force=False):
         root = self.app['service']['root']
         with tempfile.TemporaryDirectory() as directory:
             build = Path(directory)
@@ -264,7 +264,10 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             script = build / 'scripts/publish-hub-apk.sh'
             script.parent.mkdir()
             shutil.copy(Path(__file__).resolve().parents[2] / 'scripts' / script.name, script)
-            subprocess.run([script, root, str(code), f'1.{code}'], check=True, capture_output=True)
+            argv = [script, root, str(code), f'1.{code}']
+            if force:
+                argv.insert(1, '--force')
+            subprocess.run(argv, check=True, capture_output=True)
 
     @pytest.mark.slow  # Runs the actual shell publisher twice.
     async def test_hub_app(self):
@@ -292,6 +295,18 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.publish(b'new', 18)
         async with self.http.get(url + 'version') as response:
             self.assertEqual((await response.json())['versionCode'], 18)
+        # OTA compares versionCode only, so the publisher refuses an equal or older code and names both.
+        for stale in (18, 17):
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.publish(b'stale', stale)
+            error = caught.exception.stderr.decode()
+            self.assertIn(f'refusing to publish versionCode {stale}', error)
+            self.assertIn('already has versionCode 18', error)
+        async with self.http.get(url + 'version') as response:
+            self.assertEqual((await response.json())['versionCode'], 18)
+        self.publish(b'forced', 17, force=True)
+        async with self.http.get(url + 'version') as response:
+            self.assertEqual((await response.json())['versionCode'], 17)
 
     async def test_chart_projection(self):
         state = self.app['service']
