@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.VoiceHoldTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:33:53.189Z" hostname="halomit" time="0.071">
+  <properties/>
+  <testcase name="pressAndReleaseAlonePublishExactlyOnce" classname="org.cointos.hub.VoiceHoldTest" time="0.009"/>
+  <testcase name="blankSpeechIsSilentAndNextHoldCanSend" classname="org.cointos.hub.VoiceHoldTest" time="0.004"/>
+  <testcase name="slideUpDiscardsImmediatelyEvenIfFingerReturnsBeforeRelease" classname="org.cointos.hub.VoiceHoldTest" time="0.057"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
