@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ModelTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:52:24.690Z" hostname="halomit" time="0.001">
+  <properties/>
+  <testcase name="nestedAndDetachedAddressesAppearOnce" classname="org.cointos.hub.ModelTest" time="0.0"/>
+  <testcase name="overviewOmitsEphemeraSectionUnlessDirectChildrenAreActive" classname="org.cointos.hub.ModelTest" time="0.0"/>
+  <testcase name="chatFeedKeepsOnlyUserTrafficWithTheSelectedAgent" classname="org.cointos.hub.ModelTest" time="0.0"/>
+  <testcase name="retryOnlyUnchangedMessage" classname="org.cointos.hub.ModelTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
