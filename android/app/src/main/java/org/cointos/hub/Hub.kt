@@ -10,7 +10,8 @@ import kotlinx.coroutines.flow.Flow
 
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
-    private fun session(server: Server) = Hub(server, viewModelScope, getApplication<Application>().conversationCache(server.origin))
+    private fun session(server: Server) = Hub(server, viewModelScope,
+        getApplication<Application>().conversationCache(server.origin), voiceContext = getApplication<Application>())
     var hub by mutableStateOf(session(Server.restore(prefs.getString("server", null),
         prefs.getBoolean("byIp", false))).also {
             it.previews = prefs.getBoolean(it.server.origin + "/previews", true)
@@ -36,6 +37,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     private val cache: ConversationCache? = null,
     private val rosterSource: (Server) -> List<Agent> = Server::roster,
     private val summarySource: (Server) -> Overview = Server::overview,
+    voiceContext: Context? = null,
     private val liveSource: (Server, String) -> Flow<ChatFrame> = { endpoint, target -> endpoint.liveChat(target) }) {
     var previews by mutableStateOf(true)
     var server by mutableStateOf(initial)
@@ -228,6 +230,18 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     }
 
     val replies = mutableStateMapOf<String, ReplyReference>()
+    internal val voiceScope get() = scope
+    private val voiceQueue = VoiceDrafts(scope, initial.origin, voiceContext, { body -> request { server.publish(body) } }, { part ->
+        val app = checkNotNull(voiceContext)
+        request { server.upload(app.contentResolver, part, app.cacheDir) }
+    }) { to, event -> receipts[to] = event }
+    internal val voiceDrafts get() = voiceQueue.waiting
+
+    internal fun queueVoice(to: String, words: String) {
+        val text = appendSpeech(drafts.remove(to).orEmpty(), words)
+        voiceQueue.enqueue(Submission(to, text, replyTo = replies.remove(to)?.id), picks.remove(to))
+    }
+
     fun attachReply(to: String, message: Message) { replies[to] = message.reference() }
     fun cancelReply(to: String) { replies.remove(to) }
 

@@ -43,6 +43,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -700,12 +703,21 @@ private val TypingRowCentre = HorizontalAlignmentLine { a, b -> minOf(a, b) }
 @Composable
 internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() },
                       dictation: Dictation? = null, send: () -> Unit) {
-    val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = !hub.connection.offline && hub.retrying(id)
-    val voice = dictation ?: rememberDictation(hub) {
-        hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it)
-        send()
+    val voice = dictation ?: rememberDictation(hub, id)
+    val draft = hub.drafts[id].orEmpty()
+    // Keep the IME editing only the real draft. Selection in provisional words
+    // maps to its end, so corrections cannot commit a stale ASR hypothesis.
+    val preview = remember(voice.partial) {
+        val words = voice.partial
+        if (words.isBlank()) VisualTransformation.None else VisualTransformation { original ->
+            val shown = appendSpeech(original.text, words)
+            TransformedText(AnnotatedString(shown), object : OffsetMapping {
+                override fun originalToTransformed(offset: Int) = if (offset == original.length) shown.length else offset
+                override fun transformedToOriginal(offset: Int) = offset.coerceAtMost(original.length)
+            })
+        }
     }
     val pick = hub.picks[id]
     // The last IME edit can precede recomposition, so check the live draft on Send.
@@ -724,6 +736,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
         }
     }
     Column {
+        hub.voiceDrafts[id]?.let { Notice("Voice draft: ${it.take(100)}") }
         if (voice.listening && !voice.finishing) VoiceHoldHint(voice)
         Row(Modifier.fillMaxWidth().paperBar(topRule = true).padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -752,6 +765,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                             BasicTextField(draft, { hub.drafts[id] = it },
                                 Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
                                 textStyle = type.bodyMedium.copy(color = colors.onSurface),
+                                visualTransformation = preview,
                                 cursorBrush = SolidColor(colors.primary),
                                 interactionSource = interactions,
                                 maxLines = 4,
@@ -760,7 +774,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                             ) { editor ->
                                 TextFieldDefaults.DecorationBox(
                                     value = draft, innerTextField = editor, enabled = true, singleLine = false,
-                                    visualTransformation = VisualTransformation.None, interactionSource = interactions,
+                                    visualTransformation = preview, interactionSource = interactions,
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
                                     placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
                                     shape = RectangleShape, colors = fieldColors().copy(

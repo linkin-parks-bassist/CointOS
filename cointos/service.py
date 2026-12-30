@@ -4652,6 +4652,9 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
 
 async def _chat(request, service, parts, body, *, paired=False):
     if paired and request.method == 'POST' and parts[2:] == ['dictate']:
+        if 'live' in request.query:
+            from . import hub_speech
+            return await hub_speech.dictate(request, service.setdefault('hub_speech', {}))
         return await chat.dictate(request)
     if paired and request.method == 'GET' and parts[2:] == ['inbox']:
         page = await asyncio.to_thread(chat.inbox, service['root'], int(request.query['after']),
@@ -5691,6 +5694,9 @@ def application(root, config, url):
         start_push()
     async def cleanup(app):
         service['closing'] = True
+        if streams := service.get('hub_speech'):
+            from . import hub_speech
+            await hub_speech.shutdown(streams)
         cp_wake = service.get('context_pressure_wake')
         if cp_wake is not None:
             cp_wake.set()

@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T14:32:29+00:00"
+revised_at: "2026-12-30T14:51:09+00:00"
 ---
 
 The message field uses 4 dp horizontal and 12 dp vertical padding. Attach and Voice retain 48 dp targets while Send measures 52 dp.
@@ -13,6 +13,6 @@ Send hands the text, attachment and reply target to Hub.send immediately so typi
 
 To run the regression loop from the repository root, start `ADB_LIBUSB=1 ~/Android/Sdk/emulator/emulator @HubOTA34 -read-only -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -port 5580`. After boot, run `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 android/ime-test/run.sh` in another terminal. Use a dedicated emulator with English Gboard's default layout and autocorrection at 1080×1920, with no other active ADB work. The script builds an isolated app ID with the production composer and a local delayed publisher. It checks dumpsys input_method for mInputShown=true and mCursorCandStart/End 0..5 across the receipt, verifies Gboard corrects Wrold on Space, exercises a deterministic batched correction and Send through the view's InputConnection, and checks both Return keys. Screenshots, view XML and IME excerpts go to `.local/reports/hub-autocorrect/`. For HeliBoard 4.2, install its F-Droid APK, select `helium314.keyboard/.latin.LatinIME` on the same AVD, and check dumpsys inputType 0x24001 / imeOptions 0x50000006, `shouldAutoCorrect shouldShowSuggestions`, word correction on Space, double-space leaving no period, intentional `word.` staying single-dot, and Return inserting a newline. Stop the read-only emulator after testing.
 
-With microphone permission, pressing the mic records immediately. Release sends the transcript with the draft via Hub.send unless a slide crosses a threshold. Sliding up 90 dp locks recording until the user taps Finish and send or Discard recording. Sliding left 70 dp discards immediately, even if the thumb returns before lift. Late permission grants never start recording.
+Press to record with permission; a late grant never starts capture. Slide up 90 dp to lock until Finish or Discard. Sliding left 70 dp immediately discards uncommitted speech. Speech previews leave typing editable. A pause of about 0.8 s sends a phrase without stopping capture. Release or Finish flushes the remainder. Blank results preserve the draft. Discard cannot retract earlier messages.
 
-The recorder writes 16 kHz mono signed little-endian PCM16 to a private temporary file until finished or discarded. Paired POST dictate streams that file into a temporary WAV on the selected server with a 30-minute upload ceiling. The local dictation socket has 120 seconds to transcribe, while the phone allows 150 seconds for the response. Both sides delete their temporary files after the request. Blank transcripts silently preserve the draft. Voice errors use short toasts.
+Hub.queueVoice takes the draft, attachments and reply for the first phrase. VoiceDrafts stores ordinary submissions in private SharedPreferences by server origin. One coroutine per recipient retries in order with stable IDs until acknowledged, including after reopening the app. [[what/are/the/hub/voice/recording/limits.md]] owns capture and replay.
