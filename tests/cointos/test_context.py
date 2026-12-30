@@ -571,7 +571,7 @@ def test_reset_context_tool_takes_no_args_and_emits_empty_handoff_refreshed_even
     assert 'Resume from this handoff' not in rendered
 
 
-def test_packet_appends_two_step_reply_first_directive_only_when_unhandled(tmp_path):
+def test_packet_does_not_leak_reply_tracker_banner(tmp_path):
     from cointos import reply_tracking, storage
 
     root = storage.initialize(tmp_path / 'state')
@@ -593,14 +593,4 @@ def test_packet_appends_two_step_reply_first_directive_only_when_unhandled(tmp_p
         folder, {'id': 'coin', 'event_history': {'max_events': 20, 'trim_events': 10}},
         [ev], wake, delivered_ids={'evt_u1'}, job_root=root, flag_identity='coin',
     )
-    assert '[ACTION REQUIRED — REPLY FIRST]' in pkt['text']
-    assert '["evt_u1"]' in pkt['text']
-    assert 'Then: delegate multi-step work via spawn_ephemeral; the turn-end maintenance pass records durable facts.' in pkt['text']
-    assert 'knowledgetrees.read/rewrite/add' not in pkt['text']
-    with storage.transaction(root) as db:
-        reply_tracking.mark_handled(db, 'coin', ['evt_u1'])
-    pkt2 = context.packet(
-        folder, {'id': 'coin', 'event_history': {'max_events': 20, 'trim_events': 10}},
-        [ev], wake, delivered_ids={'evt_u1'}, job_root=root, flag_identity='coin',
-    )
-    assert '[ACTION REQUIRED — REPLY FIRST]' not in pkt2['text']
+    assert '[ACTION REQUIRED — REPLY FIRST]' not in pkt['text']
