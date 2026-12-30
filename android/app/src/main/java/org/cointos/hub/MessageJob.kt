@@ -155,8 +155,8 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
         return NotificationCompat.Builder(this, channel).setSmallIcon(R.drawable.mark)
             .setContentIntent(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
             .addExtras(android.os.Bundle().apply { putLong("inbox.seq", item.seq) })
-            .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setGroup(GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+            .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setAutoCancel(true).setWhen(item.time)
     }
     val latest = inbox.chats.values.maxBy { it.last().seq }.last()
