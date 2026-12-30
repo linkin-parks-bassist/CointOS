@@ -19,7 +19,7 @@ import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun MessageMenu(hub: Hub, message: Message, expanded: Boolean, dismiss: () -> Unit,
-                         extra: @Composable () -> Unit = {}) {
+                         extra: @Composable () -> Unit = {}, showDraft: () -> Unit = {}) {
     val context = LocalContext.current
     var details by remember { mutableStateOf(false) }
     var forward by remember { mutableStateOf(false) }
@@ -30,7 +30,7 @@ internal fun MessageMenu(hub: Hub, message: Message, expanded: Boolean, dismiss:
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Message", text))
             dismiss()
         })
-        DropdownMenuItem({ Text("Reply") }, { dismiss(); hub.selected?.let { hub.attachReply(it.id, message) } })
+        DropdownMenuItem({ Text("Reply") }, { dismiss(); hub.selected?.let { hub.attachReply(it.id, message); showDraft() } })
         DropdownMenuItem({ Text("Forward") }, { dismiss(); forward = true })
         DropdownMenuItem({ Text("Details") }, { dismiss(); details = true })
     }
@@ -44,11 +44,11 @@ internal fun MessageMenu(hub: Hub, message: Message, expanded: Boolean, dismiss:
                 message.files.forEach { Text("${it.name} · ${it.size} bytes") }
             }
         }, confirmButton = { TextButton({ details = false }) { Text("Close") } })
-    if (forward) ForwardDialog(hub, message) { forward = false }
+    if (forward) ForwardDialog(hub, message, showDraft) { forward = false }
 }
 
 @Composable
-private fun ForwardDialog(hub: Hub, message: Message, dismiss: () -> Unit) {
+private fun ForwardDialog(hub: Hub, message: Message, showDraft: () -> Unit, dismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
@@ -76,6 +76,7 @@ private fun ForwardDialog(hub: Hub, message: Message, dismiss: () -> Unit) {
                 }
                 dismiss()
                 hub.select(agent, chat = true)
+                showDraft()
             } catch (e: Exception) {
                 copies.forEach { it.snapshot?.file?.delete() }
                 if (e is CancellationException) throw e

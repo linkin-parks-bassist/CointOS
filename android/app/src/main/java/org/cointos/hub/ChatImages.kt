@@ -3,6 +3,7 @@ package org.cointos.hub
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.util.LruCache
@@ -110,7 +111,21 @@ internal fun decodeSampled(source: File, maxDimension: Int, maxPixels: Long,
     if (bounds.outMimeType != null && decodedMime != actualMime) return null
     val sample = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension, maxPixels)
     val bitmap = try {
-        decodeWithBitmapFactory(source, sample)
+        // A power-of-two step can halve both edges for a photo just over the limit.
+        // ImageDecoder applies EXIF itself and can target the exact bounded size.
+        if (sample > 1 && android.os.Build.VERSION.SDK_INT >= 28) {
+            val bytes = source.inputStream().channel.use {
+                it.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, it.size())
+            }
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(bytes)) { decoder, info, _ ->
+                val (w, h) = info.size.let { it.width to it.height }
+                require(validSourceSize(w, h))
+                val scale = minOf(1.0, maxDimension.toDouble() / maxOf(w, h),
+                    kotlin.math.sqrt(maxPixels.toDouble() / w / h))
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
+            }
+        } else decodeWithBitmapFactory(source, sample)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -184,8 +199,8 @@ internal suspend fun loadChatBitmap(
     server: Server,
     eventId: String,
     file: ChatFile,
-    maxDimension: Int = THUMBNAIL_MAX_DIMENSION,
-    maxPixels: Long = THUMBNAIL_MAX_PIXELS,
+    maxDimension: Int = FULL_MAX_DIMENSION,
+    maxPixels: Long = FULL_MAX_PIXELS,
     cache: BitmapMemoryCache = chatImageCache,
 ): Bitmap? {
     val key = imageCacheKey(server, eventId, file, maxDimension)

@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -25,7 +26,8 @@ import java.io.File
 import kotlinx.coroutines.*
 
 @Composable
-private fun MediaOptions(hub: Hub, file: ChatFile, message: Message?, expanded: Boolean, expand: (Boolean) -> Unit) {
+private fun MediaOptions(hub: Hub, file: ChatFile, message: Message, expanded: Boolean,
+                         closeViewer: (() -> Unit)? = null, expand: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -33,7 +35,7 @@ private fun MediaOptions(hub: Hub, file: ChatFile, message: Message?, expanded: 
         file.mime.takeIf { it.isNotBlank() } ?: "*/*")) { uri ->
         if (uri != null) {
             saving = true
-            scope.launch {
+            scope.launch(Dispatchers.Main.immediate) {
                 try {
                     withContext(Dispatchers.IO) {
                         val source = hub.server.cachedAttachment(context.applicationContext, file)
@@ -53,7 +55,7 @@ private fun MediaOptions(hub: Hub, file: ChatFile, message: Message?, expanded: 
         }
     }
     Box {
-        IconButton({ expand(true) }, Modifier.background(Color.Black.copy(alpha = .55f), CircleShape)) {
+        if (closeViewer != null) IconButton({ expand(true) }, Modifier.rotate(90f).background(Color.Black.copy(alpha = .55f), CircleShape)) {
             Symbol(Glyph.More, "Options for ${file.name}", Color.White)
         }
         val save: @Composable () -> Unit = {
@@ -62,8 +64,7 @@ private fun MediaOptions(hub: Hub, file: ChatFile, message: Message?, expanded: 
                 saver.launch(file.name)
             })
         }
-        if (message != null) MessageMenu(hub, message, expanded, { expand(false) }, save)
-        else DropdownMenu(expanded, { expand(false) }) { save() }
+        MessageMenu(hub, message, expanded, { expand(false) }, save) { closeViewer?.invoke() }
     }
 }
 
@@ -140,7 +141,8 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile) {
                     playing = false
                     failed = true
                 } else {
-                    item.bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                    item.bitmap?.let { Image(it, null, Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit, filterQuality = FilterQuality.High) }
                     Box(gestures)
                 }
                 if (video && !playing) Button({ playing = true }, Modifier.align(Alignment.BottomStart).padding(6.dp)) {
@@ -156,20 +158,17 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile) {
             if (item.movie != null) Movie(item.movie, Modifier.matchParentSize().combinedClickable(
                 onLongClick = { menu = true }, onClick = {})) { full = false; failed = true }
             else {
-                val large by produceState(item.bitmap) {
-                    try {
-                        loadChatBitmap(context, hub.server, messageId, file, FULL_MAX_DIMENSION, FULL_MAX_PIXELS)
-                            ?.let { value = it.asImageBitmap() }
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { /* Keep the preview if the original is no longer available. */ }
-                }
-                large?.let { Image(it, "Full image ${file.name}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                // Inline and full-screen views share one viewer-resolution decode.
+                item.bitmap?.let { Image(it, "Full image ${file.name}", Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit, filterQuality = FilterQuality.High) }
                 Box(Modifier.matchParentSize().combinedClickable(onLongClick = { menu = true }, onClick = {}))
             }
             IconButton({ full = false }, Modifier.align(Alignment.TopStart)) {
                 Symbol(Glyph.Close, "Close ${kind.lowercase()}", Color.White)
             }
-            Box(Modifier.align(Alignment.TopEnd)) { MediaOptions(hub, file, null, menu) { menu = it } }
+            Box(Modifier.align(Alignment.TopEnd)) {
+                MediaOptions(hub, file, message, menu, closeViewer = { full = false }) { menu = it }
+            }
         }
     }
 }

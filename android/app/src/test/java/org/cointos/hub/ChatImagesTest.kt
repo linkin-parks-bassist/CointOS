@@ -31,6 +31,19 @@ class ChatImagesTest {
     private val digest = MessageDigest.getInstance("SHA-256").digest(png)
         .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
+    @Test fun portraitJustOverViewerLimitDoesNotLoseHalfItsResolution() {
+        val file = File(RuntimeEnvironment.getApplication().cacheDir, "portrait.png")
+        file.outputStream().use {
+            val bitmap = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.CYAN)
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        val result = checkNotNull(decodeSampled(file, FULL_MAX_DIMENSION, FULL_MAX_PIXELS, "image/png"))
+        assertEquals(921, result.width)
+        assertEquals(2048, result.height)
+        assertEquals(Color.CYAN, result.getPixel(900, 2000))
+    }
+
     @Test fun memoryCacheIsBoundedByBitmapBytes() {
         val cache = BitmapMemoryCache(capacityBytes = 600)
         val first = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
