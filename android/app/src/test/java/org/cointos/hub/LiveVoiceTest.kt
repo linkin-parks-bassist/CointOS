@@ -106,7 +106,7 @@ class LiveVoiceTest {
                 } } }
             }
             compose.onNodeWithTag("Composer mic").performTouchInput { down(center); moveBy(Offset(0f, -300f)); up() }
-            compose.onNodeWithText("Locked").assertIsDisplayed()
+            compose.onNodeWithText("Tap the mic to stop").assertIsDisplayed()
             awaitAudio(6000) { voice.partial.isNotBlank() }
             capture("first")
             awaitAudio(6000) { voice.partial.contains("calendar", true) }
@@ -117,7 +117,7 @@ class LiveVoiceTest {
             assertTrue(sent.first().contains("calendar", true))
             capture("next")
             awaitAudio(5000) { finished.isCompleted }
-            compose.onNodeWithContentDescription("Finish and send").performClick()
+            compose.onNodeWithContentDescription("Stop and send").performClick()
             awaitAudio(6000) { !voice.listening }
             println("finals=$sent")
             assertEquals(2, sent.size)

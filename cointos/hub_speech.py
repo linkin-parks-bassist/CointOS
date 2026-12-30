@@ -11,7 +11,7 @@ from .chat import HEADERS
 from .telegram_voice import transcribe_audio
 
 FRAME = 1024  # 512 mono PCM16 samples, 32 ms
-PAUSE = 22  # plus Silero's 100 ms hangover
+PAUSE = 37  # plus Silero's 100 ms hangover
 SECOND = 32000
 
 

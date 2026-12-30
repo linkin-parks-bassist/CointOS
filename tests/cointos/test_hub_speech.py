@@ -39,9 +39,15 @@ def test_pause_commits_once_then_release_flushes_only_remaining_speech():
         assert first == dict(partial='8', finals=[], committed=0)
         with pytest.raises(web.HTTPConflict):
             await send_at_wrong_offset(state)
-        assert (await send([0] * 16))['finals'] == []
-        assert await send([0, 1, 1]) == dict(partial='2', finals=['8'], committed=30 * speech.FRAME)
-        assert await send([1, 1, 1], True) == dict(partial='', finals=['5'], committed=35 * speech.FRAME)
+        # Feed the remaining quiet frames in bounded chunks; the pause fires
+        # mid-stream and commits the eight speech frames.
+        for _ in range((speech.PAUSE - 5) // 10):
+            assert (await send([0] * 10))['finals'] == []
+        # The pause fires on the 37th quiet frame; the two speech frames that
+        # arrive in the same request stay uncommitted for the next sentence.
+        assert await send([0] * ((speech.PAUSE - 5) % 10) + [0, 1, 1]) == dict(
+            partial='2', finals=['8'], committed=45 * speech.FRAME)
+        assert await send([1, 1, 1], True) == dict(partial='', finals=['5'], committed=51 * speech.FRAME)
         assert not state['hub_speech']
 
     async def send_at_wrong_offset(state):

@@ -134,6 +134,7 @@ enum class Glyph(val path: String) {
     Attach("M20 11L11 20A6 6 0 0 1 3 12L12 3A4 4 0 0 1 18 9L9 18A2 2 0 0 1 6 15L15 6"),
     Send("M12 20V4M5 11l7-7 7 7"),
     Mic("M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1 -6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v3M9 21h6"),
+    Lock("M7 11V7a5 5 0 0 1 10 0v4M5 11h14v9H5z"),
     Stop("M5 5H19V19H5Z"),
     Latest("M12 4v16M5 13l7 7 7-7"),
     Skip("M5 12H19"),

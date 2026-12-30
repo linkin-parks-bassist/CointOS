@@ -903,7 +903,9 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                             }
                         }
                     }
-                    Box(Modifier.size(48.dp).testTag("Composer mic").clip(CircleShape).pointerInput(sending, voice) {
+                    Box(Modifier.size(48.dp).testTag("Composer mic").clip(CircleShape)
+                        .then(if (voice.phase == HoldPhase.Locked) Modifier.clickable { voice.stopLocked() } else Modifier)
+                        .pointerInput(sending, voice) {
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             if (sending || voice.listening) return@awaitEachGesture
@@ -938,6 +940,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                         when {
                             voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                             voice.phase == HoldPhase.Discarded -> Symbol(Glyph.Close, "Discarded", colors.error)
+                            voice.phase == HoldPhase.Locked -> Symbol(Glyph.Lock, "Stop and send", colors.error)
                             voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
                             else -> Symbol(Glyph.Mic, "Voice message")
                         }
@@ -979,9 +982,8 @@ private fun VoiceHoldHint(voice: Dictation) {
             Symbol(Glyph.Mic, "Recording", colors.error)
             Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
             if (voice.phase == HoldPhase.Locked) {
-                Text("Locked", Modifier.weight(1f), style = type.labelLarge)
-                Action(Glyph.Check, "Finish and send", action = voice::finish)
-                Action(Glyph.Close, "Discard recording", action = voice::cancel)
+                Symbol(Glyph.Lock, "Locked", colors.error)
+                Text("Tap the mic to stop", Modifier.weight(1f), style = type.labelLarge)
             } else {
                 Text("Release to send · ↑ Lock · ← Cancel", Modifier.weight(1f), style = type.labelLarge)
             }
@@ -999,7 +1001,6 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
                 Avatar(agent, 40)
                 Column(Modifier.weight(1f)) {
                     SelectionContainer { Text(agent.displayName, style = type.titleMedium) }
-                    AgentModel(phase)
                 }
                 StatusDot(agent.state, "State")
                 phaseCaption(agent.state)?.let { Text(it, Modifier.widthIn(max = 90.dp), style = type.labelLarge) }

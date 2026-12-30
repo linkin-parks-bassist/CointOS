@@ -147,6 +147,11 @@ internal class Dictation(
         released.complete(Unit)
     }
 
+    // Locked mode: tapping the mic stops capture and sends what was said.
+    fun stopLocked() {
+        if (phase == HoldPhase.Locked) finish()
+    }
+
     fun cancel() {
         job?.cancel()
         partial = ""
