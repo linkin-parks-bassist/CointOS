@@ -356,10 +356,12 @@ def kill_children(children: list[int]) -> None:
             pass
 
 
-def lock_spans(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> tuple[list[int], int]:
+def spawn_lock_workers(
+    spans: list[tuple[Path, int, int]], chunk_bytes: int
+) -> tuple[dict[int, list[tuple[Path, int, int]]], int]:
     chunks = plan_chunks(spans, chunk_bytes)
     r_fd, w_fd = os.pipe()
-    children: list[int] = []
+    workers: dict[int, list[tuple[Path, int, int]]] = {}
     try:
         for segments in chunks:
             pid = os.fork()
@@ -367,19 +369,19 @@ def lock_spans(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> tuple[li
                 os.close(r_fd)
                 worker(segments, w_fd)
                 os._exit(0)
-            children.append(pid)
+            workers[pid] = segments
         os.close(w_fd)
         ready = b""
-        while ready.count(b"\n") < len(children):
+        while ready.count(b"\n") < len(workers):
             data = os.read(r_fd, 4096)
             if not data:
                 break
             ready += data
         os.close(r_fd)
-        if ready.count(b"\n") != len(children):
-            raise RuntimeError(f"only {ready.count(b'\\n')} of {len(children)} workers ready")
+        if ready.count(b"\n") != len(workers):
+            raise RuntimeError(f"only {ready.count(b'\\n')} of {len(workers)} workers ready")
         total = sum(int(line.split()[1]) for line in ready.splitlines())
-        return children, total
+        return workers, total
     except BaseException:
         try:
             os.close(w_fd)
@@ -389,8 +391,25 @@ def lock_spans(spans: list[tuple[Path, int, int]], chunk_bytes: int) -> tuple[li
             os.close(r_fd)
         except OSError:
             pass
-        kill_children(children)
+        kill_children(list(workers))
         raise
+
+
+def replace_lock_worker(
+    workers: dict[int, list[tuple[Path, int, int]]],
+    lost: int,
+    chunk_bytes: int,
+    spawn=spawn_lock_workers,
+    kill=kill_children,
+) -> dict[int, list[tuple[Path, int, int]]]:
+    """Replace only one worker, keeping every healthy worker's locks held."""
+    segments = workers[lost]
+    new_workers, _ = spawn(segments, chunk_bytes)
+    kill([lost])
+    updated = dict(workers)
+    updated.pop(lost, None)
+    updated.update(new_workers)
+    return updated
 
 
 def main() -> int:
@@ -410,32 +429,40 @@ def main() -> int:
           f"refresh={REFRESH_SECONDS:.0f}s", flush=True)
     while True:
         engine_pid = wait_for_loaded_engine()
-        children: list[int] = []
+        workers: dict[int, list[tuple[Path, int, int]]] = {}
         locked: dict[Path, list[tuple[int, int]]] = {}
         locked_bytes = 0
         try:
             spans = collect_spans(MAX_LOCK_BYTES)
             if not spans:
                 raise RuntimeError(f"no resident weight pages in {MODELS}")
-            children, locked_bytes = lock_spans(spans, chunk_bytes)
+            workers, locked_bytes = spawn_lock_workers(spans, chunk_bytes)
             add_locked(locked, spans)
             print(f"weight-lock: locked {locked_bytes / 1024**3:.2f} GiB "
-                  f"across {len(children)} worker(s) for {ENGINE_COMM}", flush=True)
+                  f"across {len(workers)} worker(s) for {ENGINE_COMM}", flush=True)
             next_refresh = time.monotonic() + REFRESH_SECONDS if REFRESH_SECONDS > 0 else None
         except Exception as error:
             print(f"weight-lock: setup failed: {error}", flush=True)
-            kill_children(children)
+            kill_children(list(workers))
             time.sleep(5)
             continue
         try:
             while True:
                 time.sleep(1)
-                if any(os.waitpid(pid, os.WNOHANG) != (0, 0) for pid in children):
+                if any(os.waitpid(pid, os.WNOHANG) != (0, 0) for pid in workers):
                     raise RuntimeError("a lock worker exited")
-                lost = next((pid for pid in children if worker_lost_residency(pid)), None)
+                lost = next((pid for pid in workers if worker_lost_residency(pid)), None)
                 if lost is not None:
-                    raise RuntimeError(
-                        f"lock worker {lost} lost resident locked pages; relocking weights")
+                    try:
+                        workers = replace_lock_worker(workers, lost, chunk_bytes)
+                    except Exception as error:
+                        raise RuntimeError(
+                            f"lock worker {lost} lost resident locked pages; "
+                            f"replacement failed: {error}")
+                    print(f"weight-lock: replaced lock worker {lost} after it lost resident "
+                          f"locked pages; {locked_bytes / 1024**3:.2f} GiB still locked "
+                          f"across {len(workers)} worker(s)", flush=True)
+                    continue
                 if not engine_alive(engine_pid, ENGINE_COMM):
                     raise RuntimeError(f"{ENGINE_COMM} {engine_pid} exited; releasing weights")
                 if next_refresh is None or time.monotonic() < next_refresh:
@@ -449,18 +476,18 @@ def main() -> int:
                     new_bytes = sum(end - start for _, start, end in new_spans)
                     if new_bytes < MIN_TOPUP_BYTES:
                         continue
-                    new_children, new_locked = lock_spans(new_spans, chunk_bytes)
-                    children.extend(new_children)
+                    new_workers, new_locked = spawn_lock_workers(new_spans, chunk_bytes)
+                    workers.update(new_workers)
                     add_locked(locked, new_spans)
                     locked_bytes += new_locked
                     print(f"weight-lock: topped up {new_locked / 1024**3:.2f} GiB; "
-                          f"total {locked_bytes / 1024**3:.2f} GiB across {len(children)} worker(s)",
+                          f"total {locked_bytes / 1024**3:.2f} GiB across {len(workers)} worker(s)",
                           flush=True)
                 except Exception as error:
                     print(f"weight-lock: refresh failed: {error}", flush=True)
         except Exception as error:
             print(f"weight-lock: {error}; restarting workers", flush=True)
-            kill_children(children)
+            kill_children(list(workers))
             time.sleep(2)
 
 

@@ -88,6 +88,42 @@ class WeightLockPlanning(unittest.TestCase):
             (entry / 'status').unlink()
             self.assertFalse(weight_lock.worker_lost_residency(20, proc))
 
+    def test_replace_lock_worker_keeps_other_workers_locked(self):
+        weight_lock = load_weight_lock()
+        workers = {10: [('a', 0, 5)], 11: [('a', 5, 10)], 12: [('a', 10, 15)]}
+        killed = []
+        spawned = []
+
+        def spawn(segments, chunk_bytes):
+            spawned.append((segments, chunk_bytes))
+            return {20: segments}, 5
+
+        updated = weight_lock.replace_lock_worker(
+            workers, 11, 5, spawn=spawn, kill=lambda pids: killed.extend(pids)
+        )
+        self.assertEqual(killed, [11])
+        self.assertEqual(spawned, [([('a', 5, 10)], 5)])
+        self.assertEqual(set(updated), {10, 12, 20})
+        self.assertEqual(updated[10], [('a', 0, 5)])
+        self.assertEqual(updated[12], [('a', 10, 15)])
+        self.assertEqual(updated[20], [('a', 5, 10)])
+        self.assertEqual(workers[11], [('a', 5, 10)])
+
+    def test_replace_lock_worker_keeps_old_worker_when_spawn_fails(self):
+        weight_lock = load_weight_lock()
+        workers = {10: [('a', 0, 5)], 11: [('a', 5, 10)]}
+        killed = []
+
+        def spawn(segments, chunk_bytes):
+            raise RuntimeError('mlock failed')
+
+        with self.assertRaises(RuntimeError):
+            weight_lock.replace_lock_worker(
+                workers, 11, 5, spawn=spawn, kill=lambda pids: killed.extend(pids)
+            )
+        self.assertEqual(killed, [])
+        self.assertEqual(set(workers), {10, 11})
+
     def test_collect_spans_default_halogen_shape(self):
         weight_lock = load_weight_lock()
         weight_lock.SPARSE = False
