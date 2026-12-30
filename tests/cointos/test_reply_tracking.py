@@ -1,5 +1,6 @@
 """Focused tests for backend-agnostic reply tracking with zero Telegram sources configured."""
 import contextlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -361,6 +362,40 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         )
         for name in ('attachment_route', 'attachment_route_stop', 'attachment_status'):
             self.assertIn('Telegram-specific', tools_by_name[name]['description'])
+
+    async def test_fresh_pending_delivery_projects_before_stream_directive(self):
+        with dbs.transaction(self.root) as db:
+            chat.ensure_mailbox(db)
+        ev = self._publish_hub('Fresh mailbox delivery', at=1000.0, op_id='hub-fresh-1')
+        with dbs.transaction(self.root) as db:
+            row = dict(db.execute('SELECT * FROM deliveries WHERE event=?', (ev['id'],)).fetchone())
+        folder = self.root / 'identities' / 'hub_agent'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'agent.json').write_text(json.dumps({}))
+        posted = []
+
+        async def fake_runtime(_svc, path, body=None):
+            if path.endswith('/status'):
+                return {
+                    'revision': 1, 'phase': 'idle', 'requests': [],
+                    'instance': {'id': 'exec_hub_1', 'state': 'idle', 'awaiting_event': False},
+                }
+            if path.endswith('/inputs') and body is not None:
+                posted.append(body)
+                return {'request': {'id': body['id']}}
+            return {}
+
+        with mock.patch.object(service, 'runtime', side_effect=fake_runtime), \
+             mock.patch.object(event_context, 'configuration', return_value=({'instructions': 'inst'}, 'inst')):
+            await service.deliver(self.svc, row)
+
+        self.assertEqual(len(posted), 1)
+        self.assertIn('[ACTION REQUIRED — REPLY FIRST]', posted[0]['text'])
+        self.assertIn(ev['id'], posted[0]['text'])
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            saved = db.execute('SELECT status,error FROM deliveries WHERE id=?', (row['id'],)).fetchone()
+        self.assertEqual(saved['status'], 'accepted')
+        self.assertIsNone(saved['error'])
 
     def test_stream_declared_delivery_directive_renders_for_mailbox_and_telegram(self):
         with dbs.transaction(self.root) as db:

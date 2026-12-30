@@ -1468,8 +1468,9 @@ async def _deliver(service, row):
         if ephemeral:projection['context']['preserve_native_history']=True
         request.update(projection)
         with contextlib.closing(dbs.reader(service['root'])) as db:
+            stream_config = dbs.get(db, 'streams', event['stream']) or {'id': event['stream']}
             directive = delivery_directive(
-                stream, event, db=db, persistent=not ephemeral,
+                stream_config, event, db=db, persistent=not ephemeral,
                 state=service.setdefault('delivery_directive_at', {}),
                 recipient=identity['id'],
             )
@@ -1500,8 +1501,8 @@ async def _deliver(service, row):
             config, _ = await asyncio.to_thread(event_context.configuration, folder, service['config'].get('global_tree'))
         if 'mode' not in request:
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                stream = dbs.require(db, 'streams', event['stream'])
-            request['mode'] = event_context.delivery_mode(config, stream, subscription)
+                stream_config = dbs.require(db, 'streams', event['stream'])
+            request['mode'] = event_context.delivery_mode(config, stream_config, subscription)
         status=observed if observed is not None and (not ephemeral or observed['instance'].get('id')==recipient) else await execution_state.snapshot(service,recipient,runtime)
         awaiting=bool(status['instance'].get('awaiting_event'))
         if awaiting:request['mode']='inject'
