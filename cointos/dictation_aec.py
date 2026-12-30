@@ -12,29 +12,35 @@ from contextlib import contextmanager
 
 def graph(*, active=False):
     # PipeWire 1.0.5 can append a second JSON update when a player exits
-    # during the snapshot. The first document is a complete snapshot; ignore
-    # any appended document instead of treating a client exit as rerouting.
-    # A truncated first document is retried.
+    # during the snapshot, and a snapshot can transiently contain an object
+    # without its usual fields. The first complete, well-formed document is
+    # used; truncated or malformed snapshots are retried.
     decoder = json.JSONDecoder()
-    for attempt in range(4):
+    objects = None
+    for attempt in range(6):
         try:
             text = sp.check_output(['pw-dump'], timeout=.7).decode('utf-8', 'replace').lstrip()
-            objects = decoder.raw_decode(text)[0]
-            break
+            candidate = decoder.raw_decode(text)[0]
+            if isinstance(candidate, list) and all(
+                    isinstance(o, dict) and 'type' in o for o in candidate):
+                objects = candidate
+                break
         except json.JSONDecodeError:
-            if attempt == 3:
-                raise
-            time.sleep(.02)
+            pass
+        if attempt == 5:
+            raise ValueError('pw-dump did not return a complete snapshot')
+        time.sleep(.02)
     defaults = {m['key']: m['value']['name'] for obj in objects
                 if obj.get('props', {}).get('metadata.name') == 'default'
                 for m in obj.get('metadata', []) if m['key'] in
                 ('default.audio.source', 'default.audio.sink')}
     nodes = {obj['id']: obj['info']['props'] for obj in objects
-             if obj['type'] == 'PipeWire:Interface:Node'}
+             if obj.get('type') == 'PipeWire:Interface:Node'}
     names = {i: p.get('node.name') for i, p in nodes.items()}
-    links = {(names.get(obj['info']['output-node-id']), names.get(obj['info']['input-node-id']))
-             for obj in objects if obj['type'] == 'PipeWire:Interface:Link'
-             and (obj['info']['state'] == 'active' or (not active and obj['info']['state'] == 'paused'))}
+    links = {(names.get(obj['info'].get('output-node-id')), names.get(obj['info'].get('input-node-id')))
+             for obj in objects if obj.get('type') == 'PipeWire:Interface:Link'
+             and (obj['info'].get('state') == 'active'
+                  or (not active and obj['info'].get('state') == 'paused'))}
     route = []
     for kind in ('source', 'sink'):
         name = defaults['default.audio.' + kind]
