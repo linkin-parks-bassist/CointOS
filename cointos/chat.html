@@ -60,6 +60,10 @@ summary{cursor:pointer;padding:18px 12px;border-top:1px solid #e8dcd4;margin-top
 article{width:fit-content;max-width:92%;margin-bottom:16px;background:#fffdf9;border-radius:20px 20px 20px 5px;padding:13px 17px;overflow-wrap:anywhere;box-shadow:0 2px 4px #50253d0c}
 article.mine{margin-left:auto;background:#582b4a;color:#fffaf3;border-radius:20px 20px 5px 20px}
 article div{white-space:pre-wrap}small{display:block;margin-top:7px;font-size:13px}article.mine small{color:#f4cdbd}
+article{display:flow-root}
+article>div{display:inline}
+article>div+small{float:right;margin:4px 0 0 12px;max-width:calc(100% - 12px);color:#927a80}
+article.mine>div+small{color:#c9aebd}
 article:has(div .media){width:min(454px,92%)}
 .media{position:relative;display:block;width:min(100%,420px);margin:0 0 8px}
 .media :is(img,video){display:block;width:100%;height:auto;border-radius:12px}
