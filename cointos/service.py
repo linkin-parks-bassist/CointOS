@@ -207,8 +207,8 @@ def field(value, path):
     return value
 
 
-def delivery_directive(stream_config, event, *, db=None, persistent=True):
-    """Render any delivery_directive declared by the event's stream (or originating mailbox stream)."""
+def delivery_directive(stream_config, event, *, db=None, persistent=True, state=None, recipient=None, now=None):
+    """Render any delivery_directive declared by the event's stream (or originating mailbox stream), gated by cooldown."""
     if not persistent or not isinstance(event, dict):
         return None
     source_cfg = stream_config if isinstance(stream_config, dict) else {}
@@ -222,6 +222,14 @@ def delivery_directive(stream_config, event, *, db=None, persistent=True):
                 template = mb.get('delivery_directive')
     if not isinstance(template, str) or not template.strip():
         return None
+    cooldown = source_cfg.get('delivery_directive_cooldown_seconds')
+    if isinstance(cooldown, (int, float)) and not isinstance(cooldown, bool) and cooldown > 0 and isinstance(state, dict):
+        ts = float(time.monotonic() if now is None else now)
+        key = (recipient or '', source_cfg.get('id') or event.get('stream') or '')
+        last = state.get(key)
+        if last is not None and (ts - last) < float(cooldown):
+            return None
+        state[key] = ts
     id_field = source_cfg.get('delivery_directive_id_field')
     if isinstance(id_field, str) and id_field:
         msg_id = field(event, id_field)
@@ -1460,7 +1468,11 @@ async def _deliver(service, row):
         if ephemeral:projection['context']['preserve_native_history']=True
         request.update(projection)
         with contextlib.closing(dbs.reader(service['root'])) as db:
-            directive = delivery_directive(stream, event, db=db, persistent=not ephemeral)
+            directive = delivery_directive(
+                stream, event, db=db, persistent=not ephemeral,
+                state=service.setdefault('delivery_directive_at', {}),
+                recipient=identity['id'],
+            )
         if directive and isinstance(request.get('text'), str) and directive not in request['text']:
             request['text'] = request['text'] + '\n\n' + directive
     if subscription.get('condition'):

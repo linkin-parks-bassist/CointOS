@@ -386,12 +386,19 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         with contextlib.closing(dbs.reader(self.root)) as db:
             agent_stream = dbs.get(db, 'streams', 'agent.messages') or {'id': 'agent.messages'}
             tg_stream = dbs.get(db, 'streams', 'telegram.hub_agent.inbox')
-            hub_line = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=True)
-            tg_line = service.delivery_directive(tg_stream, tg_ev, db=db, persistent=True)
-            peer_line = service.delivery_directive(agent_stream, peer_ev, db=db, persistent=True)
-            child_line = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=False)
+            gate_state = {}
+            hub_line = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=True, state=gate_state, recipient='hub_agent', now=1000.0)
+            # Mid-burst follow-up within 300s cooldown rides silently.
+            hub_burst = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=True, state=gate_state, recipient='hub_agent', now=1060.0)
+            # After 300s cooldown elapses, the reminder fires again.
+            hub_after = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=True, state=gate_state, recipient='hub_agent', now=1301.0)
+            tg_line = service.delivery_directive(tg_stream, tg_ev, db=db, persistent=True, state=gate_state, recipient='hub_agent', now=1000.0)
+            peer_line = service.delivery_directive(agent_stream, peer_ev, db=db, persistent=True, state=gate_state, recipient='hub_agent', now=1000.0)
+            child_line = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=False, state=gate_state, recipient='hub_agent', now=1000.0)
         self.assertIn('[ACTION REQUIRED — REPLY FIRST]', hub_line)
         self.assertIn('"message_ids": ["evt_hub_1"]', hub_line)
+        self.assertIsNone(hub_burst)
+        self.assertIn('[ACTION REQUIRED — REPLY FIRST]', hub_after)
         self.assertIn('[ACTION REQUIRED — REPLY FIRST]', tg_line)
         self.assertIn('"message_ids": [888]', tg_line)
         self.assertIsNone(peer_line)

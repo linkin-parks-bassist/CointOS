@@ -603,12 +603,19 @@ REPLY_FIRST_DIRECTIVE = (
 )
 
 
+REPLY_FIRST_COOLDOWN_SECONDS = 300.0
+
+
 def ensure_mailbox(db):
     if not dbs.get(db, 'mailboxes', MAILBOX):
         if dbs.get(db, 'streams', STREAM):
             raise ValueError('Chat mailbox stream already in use')
         dbs.put(db, 'mailboxes', MAILBOX, {'id': MAILBOX})
-        dbs.put(db, 'streams', STREAM, {'id': STREAM, 'delivery_directive': REPLY_FIRST_DIRECTIVE})
+        dbs.put(db, 'streams', STREAM, {
+            'id': STREAM,
+            'delivery_directive': REPLY_FIRST_DIRECTIVE,
+            'delivery_directive_cooldown_seconds': REPLY_FIRST_COOLDOWN_SECONDS,
+        })
 
 
 def prepare_message(db, body):
