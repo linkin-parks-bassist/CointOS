@@ -545,7 +545,7 @@ def test_reset_context_tool_takes_no_args_and_emits_empty_handoff_refreshed_even
 
     from unittest import mock
     async def fake_runtime(s, action, body=None):
-        return {'execution': 'exec_1', 'phase': 'running', 'runtime_revision': 1, 'instance': {'state': 'active'}}
+        return {'instance': {'id': 'exec_1', 'state': 'running'}, 'phase': 'running', 'revision': 1, 'requests': []}
 
     with mock.patch.object(cointos_service, 'runtime', side_effect=fake_runtime):
         # Passing handoff is rejected as a validation error.
