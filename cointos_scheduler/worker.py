@@ -591,6 +591,27 @@ def reconcile_native_request(messages, request):
     return 'missing', []
 
 
+def viewer_messages(url, password, session, limit=100):
+    """Read chronological native messages including the assistant still executing."""
+    path = 'session/' + session + '/message?limit=' + str(limit)
+    query = '&order=asc'
+    messages = []
+    while True:
+        page = native(url, password, path + query, timeout=3)
+        batch = page['data']
+        if not batch:
+            return messages
+        messages.extend(batch)
+        cursor = (page.get('cursor') or {}).get('next')
+        if len(batch) < limit or not cursor:
+            return messages
+        # OpenCode encodes order in the cursor and rejects an explicit order here.
+        following = '&cursor=' + urllib.parse.quote(cursor, safe='')
+        if query == following:
+            raise ValueError('Native transcript cursor did not advance')
+        query = following
+
+
 def persist_transcript(root, ident, server_url, password, session):
     try:
         data = native(server_url, password, 'experimental/session/' + session + '/export')
@@ -603,7 +624,7 @@ def persist_transcript(root, ident, server_url, password, session):
         return None
 
 
-def export_retained(root, instance, config, url, credential):
+def export_retained(root, instance, config, url, credential, *, live=False):
     """Read canonical stopped native state without creating a transcript snapshot."""
     directory = Path(root) / 'instances' / instance['id']
     with (directory / 'owner.lock').open('a+') as owner:
@@ -611,6 +632,9 @@ def export_retained(root, instance, config, url, credential):
         process, server_url, _ = launch(directory, instance, config, url, credential)
         try:
             password = (directory / 'password').read_text()
+            if live:
+                messages = viewer_messages(server_url, password, instance['session'])
+                return {'format': 'opencode.projected.v1', 'data': {'messages': messages}}
             data = native(server_url, password, 'experimental/session/' + instance['session'] + '/export')
             return {'format': 'opencode.projected.v1', 'data': data['data']}
         finally:

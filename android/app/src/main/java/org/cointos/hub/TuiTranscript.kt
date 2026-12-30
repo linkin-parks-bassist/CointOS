@@ -2,6 +2,7 @@ package org.cointos.hub
 
 import androidx.compose.ui.graphics.Color
 import org.json.JSONArray
+import org.json.JSONObject
 
 // Terminal keeps distinct syntax colours on the site's dark transcript surface.
 internal val TuiPage = Site.Ink
@@ -28,7 +29,7 @@ internal fun tuiKind(label: String): TuiKind = when {
     else -> TuiKind.Tool // Tool headers arrive as "name · status".
 }
 
-internal data class TurnLine(val key: String, val kind: TuiKind, val text: String, val open: Boolean? = null)
+internal data class TurnLine(val key: String, val kind: TuiKind, val text: String, val header: Boolean = false)
 internal data class TurnBlock(val key: String, val kind: TuiKind, val title: String, val body: List<TurnLine>)
 
 // context.brief and the OpenCode inbox prefix incoming events with an occurrence clock.
@@ -63,8 +64,37 @@ private fun eventLines(text: String, emit: (String, TuiKind) -> Unit): Boolean {
     return true
 }
 
-// Page boundaries are turn boundaries. A tool's status can change without changing
-// its address, so disclosure state belongs to the turn and part, not their text.
+// Older controllers return label rows. New controllers send CointOS display parts,
+// whose JSON payloads are already formatted without rounding large numbers.
+internal fun transcriptBlocks(page: JSONObject, before: Int): List<TurnBlock> {
+    val messages = page.optJSONArray("messages") ?: return transcriptBlocks(page.getJSONArray("rows"), before)
+    val rows = JSONArray()
+    fun row(label: String, text: String) { rows.put(JSONObject().put("label", label).put("text", text)) }
+    for (i in 0 until messages.length()) {
+        val message = messages.getJSONObject(i)
+        row(message.getString("role"), message.optString("timestamp"))
+        val parts = message.getJSONArray("parts")
+        for (j in 0 until parts.length()) {
+            val part = parts.getJSONObject(j)
+            val text = part.optString("text")
+            when (val kind = part.getString("kind")) {
+                "reasoning" -> row("Thinking", text.ifBlank { "No reasoning text supplied." })
+                "tool-call" -> {
+                    val name = part.getString("name")
+                    val status = part.optString("status")
+                    row(if (status.isBlank()) "$name · tool" else "$name · $status", part.optString("title"))
+                    if (part.has("text")) row("input", text)
+                }
+                "tool-output" -> row("output", text)
+                "text", "error", "file" -> row(kind, text)
+                else -> row("text", part.toString(2))
+            }
+        }
+    }
+    return transcriptBlocks(rows, before)
+}
+
+// Preserve turn offsets even when a still-empty assistant has nothing to draw.
 internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = buildList {
     var incoming = false
     var turn = before - 1
@@ -83,7 +113,13 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
         val key = "$turn:${part++}"
         val body = mutableListOf<TurnLine>()
         fun chunks(value: String, style: TuiKind) {
-            value.chunked(3000).forEach { body.add(TurnLine("$key:${body.size}", style, it)) }
+            var start = 0
+            while (start < value.length) {
+                var end = minOf(start + 3000, value.length)
+                if (end < value.length && value[end - 1].isHighSurrogate()) end--
+                body.add(TurnLine("$key:${body.size}", style, value.substring(start, end)))
+                start = end
+            }
         }
         if (incoming && kind == TuiKind.Text && eventLines(text, ::chunks)) {
             add(TurnBlock(key, TuiKind.Event, "", body))
@@ -98,13 +134,13 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
                     i++
                     val style = if (name == "error") TuiKind.Error else TuiKind.Detail
                     chunks(name.uppercase(), style)
-                    chunks(field.optString("text", ""), style)
+                    chunks(field.optString("text", "").ifEmpty { "(empty)" }, style)
                 }
                 listOf(label, text).filter { it.isNotBlank() }.joinToString("\n")
             }
             TuiKind.Thinking -> {
                 if (text.isBlank()) continue
-                chunks(text, TuiKind.Detail)
+                chunks(text, TuiKind.Thinking)
                 "Thought"
             }
             else -> {
@@ -116,17 +152,15 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
                 ""
             }
         }
-        add(TurnBlock(key, kind, title, body))
+        if (title.isNotEmpty() || body.any { it.text.isNotBlank() }) add(TurnBlock(key, kind, title, body))
     }
 }
 
-internal fun visibleLines(blocks: List<TurnBlock>, expanded: Map<String, Boolean>): List<TurnLine> = buildList {
-    for (block in blocks) {
-        if (block.title.isNotEmpty()) {
-            val open = expanded[block.key] ?: (block.kind == TuiKind.Thinking)
-            add(TurnLine(block.key, block.kind, block.title, open))
-            if (!open) continue
-        }
+internal fun visibleLines(blocks: List<TurnBlock>): List<TurnLine> = buildList {
+    for ((index, block) in blocks.withIndex()) {
+        if (block.kind == TuiKind.Assistant && blocks.getOrNull(index + 1)?.kind in
+            listOf(null, TuiKind.User, TuiKind.Assistant, TuiKind.System)) continue
+        if (block.title.isNotEmpty()) add(TurnLine(block.key, block.kind, block.title, header = true))
         addAll(block.body)
     }
 }

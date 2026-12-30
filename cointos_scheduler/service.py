@@ -2642,6 +2642,7 @@ async def handle(request):
                 with contextlib.closing(store.reader(service['root'])) as db:
                     return web.json_response(store.get(db, 'contexts', ident))
             if parts[2] in ('transcript','session-export') and request.method == 'GET':
+                live = parts[2] == 'transcript' and request.query.get('live') == '1'
                 with contextlib.closing(store.reader(service['root'])) as db:
                     instance = store.require(db, 'instances', ident)
                     saved = store.get(db, 'transcripts', ident)
@@ -2649,6 +2650,10 @@ async def handle(request):
                 if instance.get('server_url') and password_file.exists() and instance['state'] not in ('exhausted','deleted'):
                     try:
                         from . import worker
+                        if live:
+                            messages = await asyncio.to_thread(worker.viewer_messages, instance['server_url'],
+                                                               password_file.read_text(), instance['session'])
+                            return web.json_response({'format': 'opencode.projected.v1', 'data': {'messages': messages}})
                         data = await asyncio.to_thread(worker.native, instance['server_url'], password_file.read_text(),
                             'experimental/session/' + instance['session'] + '/export', timeout=3)
                         return web.json_response({'format': 'opencode.projected.v1', 'data': data['data']})
@@ -2657,7 +2662,8 @@ async def handle(request):
                             raise web.HTTPServiceUnavailable(text='live transcript unavailable; saved snapshot may be stale')
                 if not privacy.diagnostics(instance) and instance['state'] in ('exhausted','stopped','complete','failed'):
                     from . import worker
-                    data=await asyncio.to_thread(worker.export_retained,service['root'],instance,service['config'],service['url'],instance_token(service,ident))
+                    data = await asyncio.to_thread(worker.export_retained, service['root'], instance,
+                                                   service['config'], service['url'], instance_token(service, ident), live=live)
                     return web.json_response(data)
                 if saved:
                     return web.json_response(saved)

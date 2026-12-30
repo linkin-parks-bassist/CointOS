@@ -158,8 +158,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     val owner = LocalLifecycleOwner.current
     var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
     var append by remember { mutableStateOf<TailAppend?>(null) }
-    val expanded = remember { mutableStateMapOf<String, Boolean>() }
-    val lines by remember { derivedStateOf { visibleLines(rows, expanded) } }
+    val lines by remember { derivedStateOf { visibleLines(rows) } }
     var before by remember { mutableIntStateOf(0) }
     var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
@@ -184,7 +183,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
         val startedAtTail = !away
         loading = rows.isEmpty() || older != null
         try {
-            val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") +
+            val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") + "&full=1" +
                 (older?.let { "&before=$it" } ?: "")
             val page = fetch(route)
             if (older == null && (away || list.isScrollInProgress)) return
@@ -193,11 +192,11 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 notice.unavailable("Execution changed. Jump to latest to see the current transcript.")
                 return
             }
-            val batch = transcriptBlocks(page.getJSONArray("rows"), page.getInt("before"))
+            val offset = if (page.has("cursor")) page.getInt("cursor") else page.getInt("before")
+            val batch = transcriptBlocks(page, offset)
             val sameExecution = execution == page.getString("execution")
-            if (!sameExecution) expanded.clear()
             execution = page.getString("execution")
-            before = page.getInt("before")
+            before = offset
             notice.reset()
             if (older != null) {
                 // A short page may expose the history button even at the tail.
@@ -208,7 +207,6 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 rows = batch + rows
                 cursor = null
             } else if (batch != rows) {
-                expanded.keys.retainAll(batch.map { it.key }.toSet())
                 // Compare against the last complete snapshot, not the animated prefix.
                 // An early SSE wake therefore catches up instead of queuing more work.
                 append = if (sameExecution) tailAppend(rows, batch) else null
@@ -241,7 +239,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
                 items(lines.asReversed(), key = { it.key }) { line ->
-                    TuiLine(line, append?.takeIf { it.line == line }) { expanded[line.key] = line.open != true }
+                    TuiLine(line, append?.takeIf { it.line == line })
                 }
                 if (before > 0) item {
                     TextButton({ cursor = before }, enabled = !loading) {
@@ -266,7 +264,7 @@ private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
 }
 
 @Composable
-private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
+private fun TuiLine(line: TurnLine, append: TailAppend?) {
     val ink = when (line.kind) {
         TuiKind.Event -> TuiGreen
         TuiKind.User -> TuiPrompt
@@ -277,15 +275,15 @@ private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
         else -> TuiInk
     }
     val event = line.kind == TuiKind.Event
-    val header = line.open != null
-    val modifier = Modifier.fillMaxWidth().then(if (header)
-        Modifier.background(TuiPage).clickable(onClick = toggle).heightIn(min = 48.dp)
-        else Modifier)
+    val header = line.header
+    val modifier = Modifier.fillMaxWidth().then(if (header) Modifier.background(TuiPage) else Modifier)
     Row(modifier.padding(vertical = if (header || line.kind in listOf(TuiKind.User, TuiKind.Assistant)) 10.dp else 3.dp)) {
-        Text(when (line.open) {
-            true -> "▾"
-            false -> "▸"
-            null -> if (event) "◇" else if (line.kind == TuiKind.User) "┃" else if (line.kind == TuiKind.Assistant) "◆" else ""
+        Text(when {
+            header -> if (line.kind == TuiKind.Thinking) "◌" else "›"
+            event -> "◇"
+            line.kind == TuiKind.User -> "┃"
+            line.kind == TuiKind.Assistant -> "◆"
+            else -> ""
         }, Modifier.width(24.dp), color = ink, fontFamily = FontFamily.Monospace, fontSize = 17.sp)
         Text(append?.shown ?: line.text, Modifier.weight(1f), color = ink, fontSize = if (header) 17.sp else 18.sp,
             lineHeight = 25.sp, fontFamily = FontFamily.Monospace,

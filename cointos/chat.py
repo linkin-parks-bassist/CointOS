@@ -178,7 +178,7 @@ def readable(value):
     return str(value) if value is not None else 'None'
 
 
-async def transcript(service, runtime, address, before=None, *, browser=False):
+async def transcript(service, runtime, address, before=None, *, browser=False, full=False):
     """Page backwards through one retained execution; reasoning exports as Thinking text."""
     from . import transcript_cli, transcript_tail
     with contextlib.closing(dbs.reader(service['root'])) as db:
@@ -188,7 +188,11 @@ async def transcript(service, runtime, address, before=None, *, browser=False):
         execution = agent.get('instance') or agent['id']
     tail = transcript_tail.watch(service, execution) if before is None else None
     try:
-        snapshot = await runtime(service, f'instances/{execution}/transcript')
+        route = f'instances/{execution}/transcript' + ('?live=1' if full else '')
+        revision = tail.tool_revision if tail else None
+        snapshot = await runtime(service, route)
+        if full and tail and revision != tail.tool_revision:
+            snapshot = await runtime(service, route)
     except ValueError as error:
         if str(error).startswith('HTTP 404'):
             raise web.HTTPNotFound() from None
@@ -199,6 +203,9 @@ async def transcript(service, runtime, address, before=None, *, browser=False):
         tail.overlay(messages)
     end = len(messages) if before is None else min(len(messages), max(0, int(before)))
     start = max(0, end - 30)
+    if full:
+        from cointos_scheduler import client
+        return web.json_response(client.transcript_page(execution, messages, start, end), headers=HEADERS)
     page = [transcript_cli._normalize_message(messages[i], i) for i in range(start, end)]
     if browser:
         for message in page:

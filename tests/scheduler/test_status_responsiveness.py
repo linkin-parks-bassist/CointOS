@@ -17,6 +17,28 @@ from tests.scheduler import test_worker_recovery as worker_fixtures
 class StatusResponsiveness(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=fixtures.LifecyclePolicyTest.asyncSetUp
     call=fixtures.LifecyclePolicyTest.call
+
+    async def test_live_transcript_follows_native_message_cursor_without_export(self):
+        _, instance = await self.call('/instances', {'id': 'viewer', 'backend': 'hosted',
+                                                     'station': {'directory': str(self.work), 'tools': []}})
+        root = self.app['service']['root']
+        directory = root / 'instances' / 'viewer'
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / 'password').write_text('generated')
+        with store.transaction(root) as db:
+            instance.update(server_url='http://generated-native', session='ses_test')
+            store.put(db, 'instances', 'viewer', instance)
+        history = [{'id': str(i), 'type': 'user', 'text': str(i)} for i in range(100)]
+        running = {'id': 'live', 'type': 'assistant', 'content': [
+            {'type': 'tool', 'name': 'shell', 'state': {'status': 'running', 'input': {'command': 'date'}}}]}
+        pages = [{'data': history, 'cursor': {'next': 'more'}}, {'data': [running], 'cursor': {'next': 'end'}}]
+        with patch.object(worker, 'native', side_effect=pages) as native:
+            status, result = await self.call('/instances/viewer/transcript?live=1')
+        self.assertEqual(status, 200)
+        self.assertEqual(result['data']['messages'], history + [running])
+        self.assertEqual([call.args[2] for call in native.call_args_list], [
+            'session/ses_test/message?limit=100&order=asc', 'session/ses_test/message?limit=100&cursor=more'])
+
     async def test_worker_write_lock_does_not_freeze_health_or_durable_status(self):
         _,instance=await self.call('/instances',{'id':'blocked-writer','backend':'local','station':{'directory':str(self.work),'tools':[]}})
         acquired=threading.Event();release=threading.Event()

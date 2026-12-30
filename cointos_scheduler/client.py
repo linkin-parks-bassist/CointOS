@@ -8,6 +8,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .transcript import transcript_page as transcript_page
+
 _POOL = threading.local()
 
 
@@ -154,5 +156,5 @@ async def viewer_deltas(url, token_file, instance):
                     continue
                 event = json.loads(line[5:])
                 kind, data = event.get('type', ''), event.get('data') or {}
-                if kind.startswith(('session.text.', 'session.reasoning.')) and data.get('sessionID') == binding['session']:
+                if kind.startswith(('session.text.', 'session.reasoning.', 'session.tool.')) and data.get('sessionID') == binding['session']:
                     yield kind, data

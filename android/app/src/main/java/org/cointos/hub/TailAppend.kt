@@ -6,7 +6,7 @@ import androidx.compose.runtime.setValue
 import java.text.BreakIterator
 import kotlinx.coroutines.delay
 
-// Only the growing line reads this state. History, disclosures and page parsing
+// Only the growing line reads this state. History and page parsing
 // stay on the snapshot cadence. Finish within the 500 ms quiet-read interval.
 internal class TailAppend(val line: TurnLine, private val start: Int) {
     var shown by mutableStateOf(line.text.take(start))

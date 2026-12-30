@@ -99,7 +99,7 @@ class TranscriptTest {
         assertEquals(2, requests)
     }
 
-    @Test fun chunksAndDisclosureSurvivePagingAndStatusChanges() {
+    @Test fun fullPayloadsSurvivePagingAndStatusChanges() {
         fun page(status: String) = transcriptBlocks(JSONArray("""[
             {"label":"assistant","text":"now"}, {"label":"Thinking","text":"${"x".repeat(7500)}"},
             {"label":"read · $status","text":"notes"}, {"label":"input","text":"a"},
@@ -108,9 +108,31 @@ class TranscriptTest {
         assertEquals(listOf(3000,3000,1500), first[1].body.map { it.text.length })
         assertEquals(6, first[2].body.size)
         assertEquals("31:2", first[2].key)
-        val expanded = mapOf(first[1].key to false, first[2].key to true)
-        val lines = visibleLines(page("completed"), expanded)
-        assertEquals(listOf("assistant  now", "Thought", "read · completed\nnotes", "INPUT", "a", "OUTPUT", "b", "ERROR", "c", "done"), lines.map { it.text })
+        val lines = visibleLines(page("completed"))
+        assertEquals("x".repeat(7500), lines.filter { !it.header && it.kind == TuiKind.Thinking }.joinToString("") { it.text })
+        assertEquals(listOf("assistant  now", "Thought", "read · completed\nnotes", "INPUT", "a", "OUTPUT", "b", "ERROR", "c", "done"), lines.filterNot { !it.header && it.kind == TuiKind.Thinking }.map { it.text })
         assertEquals(lines.size, lines.map { it.key }.distinct().size)
+    }
+
+    @Test fun emptyAssistantsDoNotLeaveLabelsOrDamageTheNextTurn() {
+        val output = "a".repeat(2999) + "🚂" + "z".repeat(6100)
+        val rows = JSONArray("""[{"label":"assistant","text":"empty"},{"label":"Thinking","text":" "},
+            {"label":"assistant","text":"now"},{"label":"run · completed"},{"label":"output","text":"$output"},
+            {"label":"assistant","text":"pending"}]""")
+        val lines = visibleLines(transcriptBlocks(rows, 4))
+        assertEquals(listOf("assistant  now", "run · completed", "OUTPUT"), lines.take(3).map { it.text })
+        assertEquals("5:0:0", lines.first().key)
+        assertEquals(output, lines.drop(3).joinToString("") { it.text })
+        assertTrue(lines.none { it.text.last().isHighSurrogate() })
+    }
+
+    @Test fun missingReasoningIsExplicitAndRunningInputIsLiteral() {
+        val page = org.json.JSONObject("""{"messages":[{"role":"assistant","timestamp":"now","parts":[
+            {"kind":"reasoning","text":""},{"kind":"tool-call","name":"shell","status":"running",
+            "text":"{\"job_ID\": 12345678901234567891}"}]}]}""")
+        val lines = visibleLines(transcriptBlocks(page, 30))
+        assertEquals(listOf("assistant  now", "Thought", "No reasoning text supplied.",
+            "shell · running", "INPUT", """{"job_ID": 12345678901234567891}"""), lines.map { it.text })
+        assertEquals(TuiKind.Thinking, lines[2].kind)
     }
 }

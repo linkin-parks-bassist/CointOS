@@ -66,3 +66,39 @@ def test_unfinished_part_is_shared_with_paired_rows_but_not_history(tmp_path):
             await asyncio.gather(tail.task, return_exceptions=True)
             assert not state['transcript_tails']
     asyncio.run(run())
+
+
+def test_full_paired_rows_keep_native_structure_and_refresh_a_racing_tool(tmp_path):
+    from cointos import transcript_tail
+    state = dict(root=storage.initialize(tmp_path))
+    with storage.transaction(tmp_path) as db:
+        storage.put(db, 'identities', 'worker', {'id': 'worker', 'instance': 'session'})
+    tail = transcript_tail.Tail()
+    args = {'URL_key': [False, 0, None, {}, 'Hello\nWorld']}
+    output = [{'type': 'text', 'text': 'x' * 16000}, {'type': 'text', 'text': 'second'}]
+    tool = {'type': 'tool', 'id': 'call', 'name': 'read', 'state': {'status': 'running', 'input': args}}
+    message = {'type': 'assistant', 'id': 'a', 'content': [tool, {'type': 'reasoning', 'text': '',
+               'native': {'reasoningEncryptedContent': 'not-display-text'}}, {'type': 'text', 'text': 'hel'}],
+               'error': {'message': 'turn failed'}}
+    calls = []
+
+    async def runtime(_, route):
+        calls.append(route)
+        if len(calls) == 1:
+            tail.accept('session.tool.success', {'assistantMessageID': 'a', 'id': 'call', 'content': output})
+            return {'data': {'messages': []}}
+        tool['state'].update(status='completed', content=output)
+        return {'data': {'messages': [message]}}
+
+    tail.accept('session.text.delta', {'assistantMessageID': 'a', 'ordinal': 2, 'delta': 'hello'})
+    request = SimpleNamespace(method='GET', query={'to': 'worker', 'full': '1'})
+    with patch.object(service, 'runtime', runtime), patch.object(transcript_tail, 'watch', return_value=tail):
+        page = asyncio.run(service._chat(request, state, ['dashboard', 'chat', 'transcript'], {}, paired=True))
+    assert calls == ['instances/session/transcript?live=1'] * 2
+    result = json.loads(page.text)
+    assert result['format'] == 'cointos.transcript.v1' and result['cursor'] == 0
+    parts = result['messages'][0]['parts']
+    assert [p['kind'] for p in parts] == ['tool-call', 'tool-output', 'reasoning', 'text', 'error']
+    assert json.loads(parts[0]['text']) == args and json.loads(parts[1]['text']) == output
+    assert 'not-display-text' not in page.text and parts[2]['text'] == '' and parts[3]['text'] == 'hello'
+    assert json.loads(parts[4]['text']) == message['error']

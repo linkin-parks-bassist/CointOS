@@ -10,8 +10,14 @@ class Tail:
         self.key = None
         self.chunks = []
         self.expiry = None
+        self.tool_revision = 0
 
     def accept(self, kind, data):
+        if kind.startswith('session.tool.'):
+            # Tool events carry fragments (even the name and input arrive separately).
+            # Invalidate a racing read rather than rebuilding a second tool state.
+            self.tool_revision += 1
+            return
         _, part, action = kind.split('.')
         key = data['assistantMessageID'], part, data['ordinal']
         if action == 'started' or self.key != key:
@@ -25,15 +31,21 @@ class Tail:
     def overlay(self, messages):
         if not self.chunks:
             return
-        ident, kind, _ = self.key
+        ident, kind, ordinal = self.key
         message = messages[-1] if messages else {}
         if (message.get('info') or {}).get('id', message.get('id')) != ident:
+            if any((m.get('info') or {}).get('id', m.get('id')) == ident for m in messages):
+                return
             message = {'id': ident, 'role': 'assistant', 'parts': []}
             messages.append(message)
-        parts = message.setdefault('parts', [])
+        parts = message.get('content')
+        if not isinstance(parts, list):
+            parts = message.setdefault('parts', [])
         text = ''.join(self.chunks)
-        if parts and isinstance(parts[-1], dict) and parts[-1].get('type') == kind and not parts[-1].get('text'):
-            parts[-1] = {'type': kind, 'text': text}
+        if ordinal < len(parts):
+            current = parts[ordinal]
+            if isinstance(current, dict) and current.get('type') == kind and text.startswith(current.get('text') or ''):
+                current['text'] = text
         else:
             parts.append({'type': kind, 'text': text})
 

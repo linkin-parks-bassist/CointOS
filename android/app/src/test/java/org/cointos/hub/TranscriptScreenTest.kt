@@ -125,7 +125,7 @@ class TranscriptScreenTest {
         } finally { scope.cancel() }
     }
 
-    @Test fun transcriptUpdatesAndDisclosure() {
+    @Test fun fullTranscriptUpdatesWithoutDisclosure() {
         val scope = MainScope()
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
             rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
@@ -136,11 +136,15 @@ class TranscriptScreenTest {
                 view = LocalView.current
                 HubTheme {
                     Transcript(hub, "sample", 0) { route ->
+                        check(route.contains("&full=1"))
                         JSONObject(if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"earlier"}]}"""
-                        else """{"execution":"e","before":1,"total":2,"rows":[{"label":"assistant","text":"11:20 UTC"},
-                            {"label":"Thinking","text":"Check the file size."},{"label":"read · completed","text":""},
-                            {"label":"input","text":"notes.txt"},{"label":"output","text":"128 bytes"},
-                            {"label":"text","text":"${answer.get()}"}]}""")
+                        else """{"format":"cointos.transcript.v1","execution":"e","cursor":1,"total":3,"messages":[
+                            {"role":"assistant","timestamp":"11:19 UTC","parts":[]},
+                            {"role":"assistant","timestamp":"11:20 UTC","parts":[
+                            {"kind":"reasoning","text":"Check the file size."},
+                            {"kind":"tool-call","name":"read","status":"completed","text":"{\"file_name\": \"notes.txt\"}"},
+                            {"kind":"tool-output","text":"128 bytes"},{"kind":"error","text":"retry failed"},
+                            {"kind":"text","text":"${answer.get()}"}]}]}""")
                     }
                 }
             }
@@ -151,17 +155,16 @@ class TranscriptScreenTest {
             compose.waitForIdle()
             waitFor("The file")
             compose.onNodeWithText("Check the file size.").assertIsDisplayed()
-            compose.onNodeWithText("Thought").performClick()
-            compose.onNodeWithText("Check the file size.").assertDoesNotExist()
-            compose.onNodeWithText("128 bytes").assertDoesNotExist()
-            compose.onNodeWithText("read · completed").performClick()
-            compose.onNodeWithText("notes.txt").assertIsDisplayed()
+            compose.onNodeWithText("assistant  11:19 UTC").assertDoesNotExist()
+            compose.onNodeWithText("Thought").assertHasNoClickAction()
+            compose.onNodeWithText("read · completed").assertHasNoClickAction()
+            compose.onNodeWithText("""{"file_name": "notes.txt"}""").assertIsDisplayed()
             compose.onNodeWithText("128 bytes").assertIsDisplayed()
+            compose.onNodeWithText("retry failed").assertIsDisplayed()
             answer.set("The file contains 128 bytes.")
             waitFor(answer.get())
-            compose.onNodeWithText("Check the file size.").assertDoesNotExist()
+            compose.onNodeWithText("Check the file size.").assertIsDisplayed()
             compose.onNodeWithText("128 bytes").assertIsDisplayed()
-            compose.onNodeWithText("Thought").performClick()
             compose.waitForIdle()
             System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
                 val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
