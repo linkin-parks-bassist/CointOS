@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.RatesTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:27:23.571Z" hostname="halomit" time="0.001">
+  <properties/>
+  <testcase name="sameSecondReplacesAndWindowEvicts" classname="org.cointos.hub.RatesTest" time="0.0"/>
+  <testcase name="missingSamplesAreNotZeroAndGaugesRemainIndependent" classname="org.cointos.hub.RatesTest" time="0.001"/>
+  <testcase name="smoothingMatchesOnePoleResponseAndResetsAfterGap" classname="org.cointos.hub.RatesTest" time="0.0"/>
+  <testcase name="realEnvelopeSupportsSignedHeadroomAndLargeByteCounts" classname="org.cointos.hub.RatesTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

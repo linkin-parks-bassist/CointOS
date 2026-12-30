@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.HubLatencyTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:26:08.986Z" hostname="halomit" time="6.362">
+  <properties/>
+  <testcase name="modelChoices" classname="org.cointos.hub.HubLatencyTest" time="6.362"/>
+  <system-out><![CDATA[TIMING models 0 387757106
+ROWS 0 384
+TIMING models 1 189015321
+ROWS 1 384
+TIMING models 2 161665836
+ROWS 2 384
+TIMING models 3 118865796
+ROWS 3 384
+TIMING models 4 103358774
+ROWS 4 384
+TIMING models 5 86041588
+ROWS 5 384
+TIMING models 6 93066619
+ROWS 6 384
+TIMING models 7 85351961
+ROWS 7 384
+TIMING models 8 85454156
+ROWS 8 384
+TIMING models 9 102820230
+ROWS 9 384
+TIMING models 10 65027936
+ROWS 10 384
+TIMING models 11 63782984
+ROWS 11 384
+TIMING models 12 58371108
+ROWS 12 384
+TIMING models 13 69741384
+ROWS 13 384
+TIMING models 14 64548248
+ROWS 14 384
+TIMING models 15 51079550
+ROWS 15 384
+TIMING models 16 43693538
+ROWS 16 384
+TIMING models 17 45496093
+ROWS 17 384
+]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>

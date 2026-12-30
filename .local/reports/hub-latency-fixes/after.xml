@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.HubLatencyTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:25:23.054Z" hostname="halomit" time="8.934">
+  <properties/>
+  <testcase name="overviewToChat" classname="org.cointos.hub.HubLatencyTest" time="5.584"/>
+  <testcase name="modelChoices" classname="org.cointos.hub.HubLatencyTest" time="1.165"/>
+  <testcase name="repeatManage" classname="org.cointos.hub.HubLatencyTest" time="2.185"/>
+  <system-out><![CDATA[TIMING chat 0 287048137
+TIMING chat 1 70675250
+TIMING chat 2 66242088
+TIMING chat 3 51393716
+TIMING chat 4 51596466
+TIMING chat 5 48113010
+TIMING chat 6 37843632
+TIMING chat 7 43735135
+TIMING chat 8 35473574
+TIMING chat 9 33400141
+TIMING chat 10 36877578
+TIMING chat 11 34852443
+TIMING chat 12 37594344
+TIMING chat 13 37177123
+TIMING chat 14 34241292
+TIMING chat 15 35801198
+TIMING chat 16 30403312
+TIMING chat 17 34011952
+TIMING models 0 73373264
+ROWS 0 5
+TIMING models 1 36340703
+ROWS 1 5
+TIMING models 2 41080100
+ROWS 2 5
+TIMING models 3 40570385
+ROWS 3 5
+TIMING models 4 33586532
+ROWS 4 5
+TIMING models 5 33373963
+ROWS 5 5
+TIMING models 6 30684538
+ROWS 6 5
+TIMING models 7 28971489
+ROWS 7 5
+TIMING models 8 30937847
+ROWS 8 5
+TIMING models 9 29013917
+ROWS 9 5
+TIMING models 10 29185859
+ROWS 10 5
+TIMING models 11 25982579
+ROWS 11 5
+TIMING models 12 28783448
+ROWS 12 5
+TIMING models 13 28587307
+ROWS 13 5
+TIMING models 14 31408014
+ROWS 14 5
+TIMING models 15 28180416
+ROWS 15 5
+TIMING models 16 25327320
+ROWS 16 5
+TIMING models 17 25500763
+ROWS 17 5
+TIMING manage 0 299366958
+TIMING manage 1 42150010
+REFRESH 1 1
+TIMING manage 2 65035325
+REFRESH 2 1
+TIMING manage 3 41418324
+REFRESH 3 1
+TIMING manage 4 39330242
+REFRESH 4 1
+TIMING manage 5 36617090
+REFRESH 5 1
+TIMING manage 6 36390501
+REFRESH 6 1
+TIMING manage 7 39627239
+REFRESH 7 1
+TIMING manage 8 34636653
+REFRESH 8 1
+]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
