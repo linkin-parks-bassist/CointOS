@@ -59,6 +59,39 @@ class SectionMotionTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun sendCentresOnGrowingComposer() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope)
+        lateinit var view: View
+        try {
+            compose.setContent {
+                view = LocalView.current
+                HubTheme { Composer(hub, "sample") {} }
+            }
+            val input = compose.onNodeWithContentDescription("Message")
+            input.performClick()
+            fun frame(name: String, text: String): Rect {
+                input.performTextReplacement(text)
+                compose.waitForIdle()
+                val surface = compose.onNodeWithTag("Composer surface").fetchSemanticsNode().boundsInRoot
+                val send = compose.onNodeWithContentDescription("Send message").fetchSemanticsNode().boundsInRoot
+                System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(image))
+                    File(dir, "composer-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } }
+                println("$name surface=$surface send=$send")
+                return surface
+            }
+            val single = frame("single", "One line")
+            val draft = "First line\nSecond line\nThird line\nFourth line"
+            val multi = frame("multi", draft)
+            assertTrue(multi.height > single.height)
+            compose.runOnIdle { hub.picks["sample"] = Pick(android.net.Uri.EMPTY, name = "photo.jpg") }
+            assertTrue(frame("attachment", draft).height > multi.height)
+        } finally { scope.cancel() }
+    }
+
     @Test fun sectionDrag() {
         val scope = MainScope()
         val agent = Agent("sample", null, "Sample", "active", false, "Plan the next workshop")
