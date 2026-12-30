@@ -7,7 +7,7 @@ import { readdirSync, readlinkSync, readFileSync, existsSync, mkdirSync, writeFi
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 12;
+const PLUGIN_VERSION = 13;
 const BRIEF_LIMIT = 4000;
 
 function messageIdForEvent(sessionID, eventID) {
@@ -75,7 +75,7 @@ function nativeApi() {
   });
 }
 
-async function deliverVoice(ctx, prompt) {
+async function deliverPreemptively(ctx, prompt) {
   const { sessionID, id } = prompt;
   const path = encodeURIComponent(sessionID);
   let api;
@@ -83,25 +83,25 @@ async function deliverVoice(ctx, prompt) {
     api = nativeApi();
     if (!(await api("active"))[sessionID]) return ctx.session.prompt(prompt);
   } catch (error) {
-    console.warn("CointOS voice background unavailable:", error.message);
+    console.warn("CointOS event background unavailable:", error.message);
     api = null;
   }
   if (!api) {
     try { await ctx.session.interrupt({ sessionID, resume: false }); }
-    catch (error) { console.warn("CointOS voice interrupt failed:", error.message); }
+    catch (error) { console.warn("CointOS event interrupt failed:", error.message); }
     return ctx.session.prompt(prompt);
   }
 
-  // Admit before releasing a blocking job so the next model call sees speech.
+  // Admit before releasing a blocking job so the next model call sees the event.
   await ctx.session.prompt(prompt);
   try {
     await api(path + "/background", "POST");
     // Background is a successful no-op for generation and ordinary tools.
-    // Once promoted, the voice prompt already belongs to the new turn.
+    // Once promoted, the event prompt already belongs to the new turn.
     const pending = await api(path + "/inbox");
     if (!pending.some(item => item.id === id)) return;
   } catch (error) {
-    console.warn("CointOS voice background failed:", error.message);
+    console.warn("CointOS event background failed:", error.message);
   }
   await ctx.session.interrupt({ sessionID, resume: true });
 }
@@ -292,7 +292,7 @@ export default {
               buf += decoder.decode(value, { stream: true });
               let split;
               const batch = [];
-              let voiceID;
+              let preemptID;
               while ((split = buf.indexOf("\n\n")) !== -1) {
                 const block = buf.slice(0, split);
                 buf = buf.slice(split + 2);
@@ -304,13 +304,14 @@ export default {
                 const dataLine = block.split("\n").find(l => l.startsWith("data: "));
                 if (!dataLine) continue;
                 try {
-                  const { brief, ...ev } = JSON.parse(dataLine.slice(6));
+                  const { brief, preempt, ...ev } = JSON.parse(dataLine.slice(6));
                   if (Number(ev.seq) > state.after) state.after = Number(ev.seq);
                   if (ev.id && state.seen.has(ev.id)) continue;
                   if (ev.id) state.seen.add(ev.id);
                   const claim = claimFullEvent(root, ephemeralId, ev);
                   if (!claim.claimed) continue;
-                  if (ev.type === "words" && ev.stream?.startsWith("voice.")) voiceID = ev.id;
+                  // Keep wire order. Only newly claimed events can trigger an interrupt.
+                  if (preempt !== false) preemptID = ev.id;
                   batch.push(brief || formatEventPrompt(ev));
                 } catch {}
               }
@@ -322,8 +323,8 @@ export default {
                     delivery: "steer",
                     resume: true,
                   };
-                  if (voiceID) {
-                    await deliverVoice(ctx, { ...prompt, id: messageIdForEvent(sessionID, voiceID) });
+                  if (preemptID) {
+                    await deliverPreemptively(ctx, { ...prompt, id: messageIdForEvent(sessionID, preemptID) });
                   } else {
                     await ctx.session.prompt(prompt);
                   }

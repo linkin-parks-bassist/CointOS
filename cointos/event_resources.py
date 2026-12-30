@@ -31,7 +31,7 @@ def forbidden_roots(binding):
 
 
 def _receipt(source):
-    return {key:source[key] for key in ('id','kind','stream','enabled','poll_seconds','when','trigger','for_seconds','cooldown_seconds','allowed_providers','burst_seconds','truncate') if key in source}
+    return {key:source[key] for key in ('id','kind','stream','enabled','poll_seconds','when','trigger','for_seconds','cooldown_seconds','allowed_providers','burst_seconds','truncate','preempt') if key in source}
 
 
 def _configuration(service,binding,body):
@@ -111,7 +111,7 @@ def manage(service,actor,identity,binding,name,body):
         else:
             identity=backend_access.bind(db, dbs.require(db,'identities',owner))
         if name=='create_stream':
-            if set(body)-{'id','local_only','allowed_providers','delivery_mode','burst_seconds','truncate'}:raise ValueError('unknown stream arguments')
+            if set(body)-{'id','local_only','allowed_providers','delivery_mode','burst_seconds','truncate','preempt'}:raise ValueError('unknown stream arguments')
             ident=_named(body.get('id'));existing=dbs.get(db,'streams',ident)
             if 'local_only' in body and type(body['local_only']) is not bool:raise ValueError('local_only must be boolean')
             req_norm = spawning.normalize_providers({k: body[k] for k in ('local_only', 'allowed_providers') if k in body})
@@ -122,6 +122,9 @@ def manage(service,actor,identity,binding,name,body):
                 record['allowed_providers'] = eff_ap
             else:
                 record.pop('allowed_providers', None)
+            if 'preempt' in body:
+                from .context import validate_preempt
+                record['preempt'] = validate_preempt(body['preempt'])
             if 'truncate' in body:
                 from .context import validate_truncate
                 record['truncate'] = validate_truncate(body['truncate'])

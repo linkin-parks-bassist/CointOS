@@ -1,12 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-29T11:14:21+00:00"
+revised_at: "2026-12-30T21:20:05+00:00"
 ---
 
-Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `create_stream`, `configure_source`, `list_sources` and `remove_source` through CointOS MCP. Stream creation alone starts no producer or wake. Set `burst_seconds: 10` on `create_stream` to suppress repeated headers for adjacent events as described in [[how/does/event/history/enter/agent/context.md]]. Zero keeps every header. To send the full rendered body, pass `truncate: false` on `create_stream`. Reapply with `true` to restore clipping. For a folder task call:
+Persistent agents, managed jobs and interactive OpenCode/Codex sessions expose `create_stream`, `configure_source`, `list_sources` and `remove_source` through CointOS MCP. Stream creation alone starts no producer or wake. Set `burst_seconds: 10` on `create_stream` to suppress repeated headers for adjacent events as described in [[how/does/event/history/enter/agent/context.md]]. Zero keeps every header. To send the full rendered body, pass `truncate: false` on `create_stream`. Reapply with `true` to restore clipping. See [[how/does/event/preemption/work/in/opencode.md]] for default-on interruption in interactive OpenCode. Owners can set `preempt: false` via `create_stream` to wait for the next model call. Omission preserves an existing choice. Operators can change any stream with `PATCH /streams/<id>` and `{"preempt":false}` or `{"preempt":true}`. This folder watch uses ordinary steering.
 
 ```json
-{"name":"create_stream","arguments":{"id":"project.files"}}
+{"name":"create_stream","arguments":{"id":"project.files","preempt":false}}
 {"name":"configure_source","arguments":{"id":"project.watch","kind":"filesystem","stream":"project.files","path":"incoming","glob":"*.txt"}}
 {"name":"subscribe_events","arguments":{"streams":["project.files"]}}
 ```

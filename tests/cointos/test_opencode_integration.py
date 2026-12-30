@@ -189,10 +189,23 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                     feed = await client.get(f"/external_sessions/{sess_b['id']}/inbox?follow=1&brief=1",
                                             headers=headers)
                     frame = await asyncio.wait_for(feed.content.readuntil(b'\n\n'), 2)
-                    feed.close()
                     rendered = json.loads(frame.split(b'data: ')[1])
                     self.assertIn('Job failed', rendered.pop('brief'))
+                    self.assertIs(rendered.pop('preempt'), True)
                     self.assertEqual(rendered, events_b[0])
+                    path = '/streams/' + rendered['stream']
+                    bad = await client.patch(path, headers=headers, json={'preempt': 'false'})
+                    self.assertEqual(bad.status, 400)
+                    for revision, flag in enumerate((False, True), 1):
+                        changed = await client.patch(path, headers=headers, json={'preempt': flag})
+                        self.assertEqual(changed.status, 200)
+                        with dbs.transaction(root) as db:
+                            job_lifecycle.publish(db, child, 'failed', service.publish_tx,
+                                                  {'runtime_revision': revision})
+                        service._notify_event(svc)
+                        frame = await asyncio.wait_for(feed.content.readuntil(b'\n\n'), 2)
+                        self.assertIs(json.loads(frame.split(b'data: ')[1])['preempt'], flag)
+                    feed.close()
                 # A cancelled background tick can still have a SQLite writer
                 # in the executor. Drain it before removing the database.
                 await asyncio.get_running_loop().shutdown_default_executor()
@@ -320,6 +333,7 @@ const synthetics = [];
 const hooks = {{}};
 const ev = {{
   id: 'evt_abc123',
+  preempt: false,
   seq: 42,
   at: 1796970000,
   stream: 'agent.messages',
@@ -379,6 +393,7 @@ console.log(JSON.stringify({{ prompts, synthetics }}));
             self.assertIn('Hello interactive session', p['text'])
             event_file = root / 'ephemera/opencode_ses_test/events/evt_abc123.json'
             self.assertTrue(event_file.is_file())
+            self.assertNotIn('preempt', json.loads(event_file.read_text()))
             self.assertNotIn(str(event_file), p['text'])
             self.assertNotIn('Context prepared at: ', p['text'])
 

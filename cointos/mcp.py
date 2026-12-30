@@ -26,6 +26,7 @@ TOOLS = [
     tool('create_stream','Create a durable named event stream owned by your persistent identity or stable job/session origin; no persistent identity is required. Creating a stream does not start a producer; use configure_source and subscribe_events as needed.',
          {'id':{'type':'string'},'local_only':{'type':'boolean'},
           'truncate':{'type':'boolean','description':'Set false to inject the complete rendered body without a character limit.'},
+          'preempt':{'type':'boolean','description':'Interactive OpenCode pre-empts active work by default. Set false to steer at the next model call. Omit on update to keep the existing setting.'},
           'burst_seconds':{'type':'number','minimum':0,'description':'Show body only for consecutive same-kind events from one publisher within this gap. Zero keeps every header.'},
           'delivery_mode':{'type':'string','enum':['inject','queue']}},('id',)),
     tool('configure_source','Create or edit one of your durable event producers. Supports filesystem (inotify), timer, metric (edge-triggered system-metric watch with sustain/cooldown), startup and plugin sources. Reusing an owned id updates it; unchanged producers keep their cursor.',

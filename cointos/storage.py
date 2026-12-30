@@ -299,6 +299,14 @@ def put(db, kind, key, value):
     return value
 
 
+def put_generated_stream(db, record):
+    # Producers rebuild these records, but preemption belongs to the operator.
+    existing = get(db, 'streams', record['id']) or {}
+    if 'preempt' in existing:
+        record = {**record, 'preempt': existing['preempt']}
+    return put(db, 'streams', record['id'], record)
+
+
 def objects(db, kind):
     return [json.loads(row['body']) for row in db.execute('SELECT body FROM objects WHERE kind=?', (kind,))]
 

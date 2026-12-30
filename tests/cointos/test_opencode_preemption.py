@@ -22,13 +22,13 @@ NATIVE = Path.home() / '.opencode/bin/opencode'
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='Node unavailable')
-def test_voice_batches():
-    subprocess.run(['node', Path(__file__).with_name('opencode_voice_test.mjs')], check=True, timeout=10)
+def test_preemption_batches():
+    subprocess.run(['node', Path(__file__).with_name('opencode_preemption_test.mjs')], check=True, timeout=10)
 
 
 @pytest.mark.skipif(not NATIVE.is_file(), reason='OpenCode unavailable')
 @pytest.mark.parametrize('mode', ['generation', 'shell', 'mcp'])
-def test_native_voice(tmp_path, mode):
+def test_native_preemption(tmp_path, mode):
     events = Queue()
     requests = Queue()
     release = threading.Event()
@@ -49,6 +49,10 @@ def test_native_voice(tmp_path, mode):
             while (seq := events.get()) is not None:
                 event = dict(seq=seq, id=f'speech_{seq}', stream='voice.0123456789abcdef',
                              type='words', brief=f'Generated correction {seq}')
+                if mode != 'mcp':
+                    event.update(stream='agent.messages', type='message.sent', id=f'evt_{seq}')
+                if seq == 1:
+                    event['preempt'] = False
                 self.wfile.write(f'id: {seq}\ndata: {json.dumps(event)}\n\n'.encode())
                 self.wfile.flush()
 
@@ -141,8 +145,18 @@ def test_native_voice(tmp_path, mode):
                 time.sleep(.02)
             assert marker.exists(), ([t['function']['name'] for t in first['tools']], str(calls[-1]['messages'][-1])[:500])
         events.put(1)
+        for _ in range(100):
+            pending = api(f'session/{sid}/inbox')['data']
+            if pending:
+                break
+            time.sleep(.02)
+        assert 'Generated correction 1' in json.dumps(pending)
+        time.sleep(.1)  # Allow an erroneous interrupt to reach the provider.
+        assert requests.empty()
+        events.put(2)
         reply = requests.get(timeout=5)
-        assert 'Generated correction 1' in json.dumps(reply['messages'])
+        contents = json.dumps(reply['messages'])
+        assert contents.index('Generated correction 1') < contents.index('Generated correction 2')
         if mode == 'shell':
             assert not (tmp_path / 'completed').exists()
             (tmp_path / 'release').touch()
@@ -150,9 +164,9 @@ def test_native_voice(tmp_path, mode):
             assert (tmp_path / 'completed').exists()
             assert 'BACKGROUND_RESULT' in str(result['messages'][-1])
         api(f'experimental/session/{sid}/wait', {})
-        events.put(2)
+        events.put(3)
         idle = requests.get(timeout=5)
-        assert json.dumps(idle['messages']).count('Generated correction 2') == 1
+        assert json.dumps(idle['messages']).count('Generated correction 3') == 1
     finally:
         release.set()
         (tmp_path / 'release').touch()

@@ -358,6 +358,12 @@ def validate_burst_seconds(value):
     return value
 
 
+def validate_preempt(value):
+    if type(value) is not bool:
+        raise ValueError('preempt must be a boolean')
+    return value
+
+
 def validate_truncate(value):
     if type(value) is not bool:
         raise ValueError('truncate must be a boolean')
@@ -375,10 +381,11 @@ def _by_ids(db, kind, ids):
     return result
 
 
-def display_settings(db, events):
+def display_settings(db, events, *, interactive=False):
+    fields = ('burst_seconds', 'truncate', 'preempt') if interactive else ('burst_seconds', 'truncate')
     streams = {ev['stream'] for ev in events if ev.get('stream')}
     records = _by_ids(db, 'streams', streams)
-    return {stream: {k: record[k] for k in ('burst_seconds', 'truncate') if k in record}
+    return {stream: {k: record[k] for k in fields if k in record}
             for stream, record in records.items()}
 
 

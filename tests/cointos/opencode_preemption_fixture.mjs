@@ -14,7 +14,7 @@ export async function startInbox(plugin, session = {}) {
   };
   const originalFetch = globalThis.fetch;
 
-  const tmp = mkdtempSync(join(tmpdir(), "cointos-voice-fixture-"));
+  const tmp = mkdtempSync(join(tmpdir(), "cointos-inbox-fixture-"));
   const root = join(tmp, "cointos");
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "token"), "tok-test\n");

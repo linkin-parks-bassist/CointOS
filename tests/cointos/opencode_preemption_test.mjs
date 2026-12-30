@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import plugin from '../../cointos/opencode_inbox_plugin.mjs';
-import { startInbox } from './opencode_voice_fixture.mjs';
+import { startInbox } from './opencode_preemption_fixture.mjs';
 
 const calls = [];
 let active = false, pending = false, last;
@@ -37,9 +37,15 @@ try {
   assert.equal(last.text, 'speech 2\n\n---\n\nspeech 3');
   pending = true;
   await check([voice(4)], [...blocked, 'interrupt true']);
-  await check([{...voice(5), stream:'agent.messages'}, {...voice(6), type:'draft'}], ['prompt']);
+  const event = seq => ({id:'evt_' + seq, seq, type:'message.sent', stream:'agent.messages', brief:'event ' + seq});
+  await check([event(5)], [...blocked, 'interrupt true']);
+  await check([event(5), {...voice(6), preempt:false}, {...event(7), preempt:false}], ['prompt']);
+  assert.equal(last.delivery, 'steer');
+  assert.equal(last.text, 'speech 6\n\n---\n\nevent 7');
+  await check([{...event(8), preempt:true}, {...voice(9), preempt:false}], [...blocked, 'interrupt true']);
+  assert.equal(last.text, 'event 8\n\n---\n\nspeech 9');
   server.close();
-  await check([voice(7)], ['interrupt false', 'prompt']);
+  await check([event(10)], ['interrupt false', 'prompt']);
 } finally {
   await inbox.close();
   server.close();

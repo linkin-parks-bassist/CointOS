@@ -34,6 +34,11 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                 with patch.object(voice, '_events_endpoint', return_value=endpoint), \
                      patch.object(voice, 'focused', return_value=('codex_first', True)) as focus:
                     output = await asyncio.to_thread(voice.Voice, 'focused')
+                    changed = await client.patch('/streams/' + output.stream, json={'preempt': False},
+                                                 headers={'Authorization':'Bearer ' + svc['token']})
+                    self.assertEqual(changed.status, 200)
+                    await asyncio.to_thread(voice.Voice, 'focused')
+                    self.assertFalse(next(s for s in await api('streams') if s['id'] == output.stream)['preempt'])
                     sessions = await api('external_sessions')
                     self.assertEqual(output.label, next(row['name'] for row in sessions if row['id'] == 'codex_first'))
                     focus.return_value = ('codex_second', True)
@@ -62,14 +67,16 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     import json
                     async def read_brief():
                         frame = await asyncio.wait_for(first_batch(), 2)
-                        return json.loads(frame.split(b'data: ', 1)[1])['brief']
+                        ev = json.loads(frame.split(b'data: ', 1)[1])
+                        self.assertNotIn('preempt', ev)
+                        return ev['brief']
                     self.assertIn('] User (via voice transcription): turn left at the next', await read_brief())
                     self.assertEqual(await read_brief(), 'corner')
                     feed.close()
                     dedicated = await asyncio.to_thread(voice.Voice, 'agent')
                     await asyncio.to_thread(dedicated.type, 'direct')
                     await asyncio.to_thread(dedicated.flush)
-                    focus.assert_called_once()
+                    self.assertEqual(focus.call_count, 2)
                     self.assertEqual(await api('external_sessions/codex_second/inbox'), [])
                     events = await api('external_sessions/codex_first/inbox')
                     self.assertEqual([e['payload']['text'] for e in events], ['turn left at the next','corner'])

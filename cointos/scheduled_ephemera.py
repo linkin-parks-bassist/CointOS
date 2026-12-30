@@ -77,7 +77,7 @@ def create_or_update(service, body, backends):
             'updated_at': time.time(),
         }
         dbs.put(db, 'scheduled_jobs', ident, record)
-        dbs.put(db, 'streams', stream_id, {
+        dbs.put_generated_stream(db, {
             'id': stream_id,
             'owner': notify_identity or '__standalone__',
             **({'allowed_providers': sorted(station_ap)} if station_ap is not None else {}),

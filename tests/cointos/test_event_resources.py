@@ -63,6 +63,31 @@ class EventResourcesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 create(invalid)
 
+    def test_stream_preempt_setting(self):
+        actor, ident, binding = self._actor()
+        def create(**body):
+            return event_resources.manage(self.service, actor, ident, binding, 'create_stream',
+                                          {'id':'notes.alice', **body})
+        self.assertIs(create(preempt=False)['preempt'], False)
+        self.assertIs(create()['preempt'], False)
+        self.assertIs(create(preempt=True)['preempt'], True)
+        for invalid in ('false', 1, 0, None):
+            with self.assertRaises(ValueError):
+                create(preempt=invalid)
+
+    def test_stream_preemption_survives_registration_and_generation(self):
+        from cointos import service
+        stream = {'id': 'fixture.stream', 'delivery_mode': 'inject'}
+        with self.assertRaises(ValueError):
+            service.save_object(self.service, 'streams', dict(stream, preempt=1))
+        service.save_object(self.service, 'streams', dict(stream, preempt=False))
+        self.assertIs(service.save_object(self.service, 'streams', stream)['preempt'], False)
+        with dbs.transaction(self.root) as db:
+            dbs.put_generated_stream(db, dict(stream, system=True))
+            saved = dbs.require(db, 'streams', stream['id'])
+            self.assertIs(saved['preempt'], False)
+            self.assertTrue(saved['system'])
+
     def test_create_stream_replay_and_cross_owner(self):
         actor, ident, binding = self._actor()
         first = event_resources.manage(self.service, actor, ident, binding, 'create_stream', {'id': 'notes.alice'})

@@ -166,6 +166,8 @@ def save_object(service, kind, body):
     ident = named(body['id'])
     if kind in ('stations', 'streams', 'identities'):
         body = spawning.normalize_providers(body)
+    if kind == 'streams' and 'preempt' in body:
+        event_context.validate_preempt(body['preempt'])
     if kind == 'streams' and 'truncate' in body:
         event_context.validate_truncate(body['truncate'])
     if kind == 'streams' and 'burst_seconds' in body:
@@ -180,6 +182,9 @@ def save_object(service, kind, body):
         existing = dbs.get(db, kind, ident)
         if existing is not None and kind in ('stations', 'streams', 'identities'):
             existing = spawning.normalize_providers(existing)
+        # Re-registering a stream (e.g. at recording start) preserves operator changes.
+        if kind == 'streams' and existing and 'preempt' in existing:
+            body = {'preempt': existing['preempt'], **body}
         if existing and existing != body:
             raise ValueError('existing object has different settings')
         if kind == 'streams' and existing is not None:
@@ -2023,7 +2028,7 @@ def tool_catalog_revision(service, *, force=False):
         revision=(old or {}).get('grant_revision',0)+int(any(key in previous and previous[key]!=value for key,value in scope_grants.items()))
         version=dbs.digest({'core':TOOLS,'providers':providers,'grant_revision':revision})
         if not old or old['version']!=version:
-            dbs.put(db,'streams','system.tools',{'id':'system.tools','system':True,'public_metadata':True})
+            dbs.put_generated_stream(db, {'id':'system.tools','system':True,'public_metadata':True})
             ensure_system_subscriptions(db)
             event=publish_tx(db,'system.tools','tools.changed',{'version':version},'system',None)
             old={'version':version,'seq':event['seq']}
@@ -4989,7 +4994,8 @@ async def handle(request):
                     has_wildcard = None in streams or '*' in streams
                     watched_streams = tuple(s for s in streams if isinstance(s, str) and s and s != '*')
                     if matched and request.query.get('brief') == '1':
-                        settings.update(event_context.display_settings(db, matched))
+                        settings.clear()
+                        settings.update(event_context.display_settings(db, matched, interactive=True))
                     return matched, high_water, target_ids, watched_streams, has_wildcard
             if request.query.get('follow') == '1':
                 req_pid_raw = request.query.get('pid')
@@ -5034,8 +5040,12 @@ async def handle(request):
                                 if key and ev.get('publisher') == 'runtime':
                                     with contextlib.closing(dbs.reader(service['root'])) as db:
                                         job = dbs.get(db, 'ephemera', key)
+                                options = settings.get(ev['stream'], {}).copy()
+                                preempt = options.pop('preempt', True)
                                 ev = dict(ev, brief=event_context.brief(
-                                    ev, None, job=job, burst=burst, **settings.get(ev['stream'], {})))
+                                    ev, None, job=job, burst=burst, **options))
+                                if not archive_codex:
+                                    ev['preempt'] = preempt
                             await response.write(('id: ' + str(ev['seq']) + '\ndata: ' + json.dumps(ev) + '\n\n').encode())
                             after = ev['seq']
                         if not events:
@@ -5098,11 +5108,13 @@ async def handle(request):
                     else:db.execute('DELETE FROM objects WHERE kind=? AND id=?', (kind,ident))
                     db.execute("UPDATE deliveries SET status='cancelled',error='subscription removed' WHERE subscription=? AND status='pending'", (ident,))
                     return web.json_response({'deleted':ident})
-                allowed = {'enabled','delivery_mode'} if kind == 'subscriptions' else {'delivery_mode','public_contacts'}
+                allowed = {'enabled','delivery_mode'} if kind == 'subscriptions' else {'delivery_mode','public_contacts','preempt'}
                 if not set(body) <= allowed:
                     raise ValueError('patch may change only delivery policy')
                 if 'delivery_mode' in body:
                     event_context.validate_delivery_mode(body['delivery_mode'])
+                if 'preempt' in body:
+                    event_context.validate_preempt(body['preempt'])
                 if 'public_contacts' in body:
                     if ident != 'agent.messages' or not isinstance(body['public_contacts'], list):
                         raise ValueError('public contacts require the agent.messages stream and a list of identity IDs')
@@ -5297,7 +5309,7 @@ async def handle(request):
                 if kind == 'mailboxes':
                     named(body['id'])
                     with dbs.transaction(service['root']) as db:
-                        dbs.put(db, 'streams', 'mailbox.' + body['id'], {'id': 'mailbox.' + body['id']})
+                        dbs.put_generated_stream(db, {'id': 'mailbox.' + body['id']})
                 if kind == 'stations':
                     with dbs.transaction(service['root']) as db:
                         return web.json_response(dbs.put(db, kind, body['id'], body))
@@ -5466,8 +5478,8 @@ def application(root, config, url):
             message_stream['recipient_field'] = 'payload.to'
             dbs.put(db, 'streams', 'agent.messages', message_stream)
         lifecycle.ensure_subscriptions(db)
-        dbs.put(db, 'streams', 'user.messages', {'id': 'user.messages'})
-        dbs.put(db, 'streams', 'agent.jobs', {'id': 'agent.jobs'})
+        dbs.put_generated_stream(db, {'id': 'user.messages'})
+        dbs.put_generated_stream(db, {'id': 'agent.jobs'})
         for parent in dbs.objects(db,'identities'):
             old=dbs.get(db,'subscriptions','jobs.'+parent['id'])
             generated={'id':'jobs.'+parent['id'],'stream':'agent.jobs','target':parent['id'],'equals':{'payload.parent':parent['id']}}
