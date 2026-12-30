@@ -1,0 +1,9 @@
+class | ink | y range | exact pixels | contrast
+status | #B0BCFF | 840–880 | 182 | 8.08:1
+user | #FFB1B5 | 890–940 | 978 | 8.59:1
+event | #9EE77A | 950–990 | 918 | 9.97:1
+reasoning | #B5A8C5 | 1005–1045 | 664 | 6.60:1
+tool | #FFCC80 | 1070–1110 | 663 | 10.13:1
+output | #92D7E7 | 1300–1400 | 1191 | 9.22:1
+error | #FF8475 | 1410–1510 | 1090 | 6.20:1
+assistant | #FFF5EF | 1520–1570 | 1784 | 13.77:1

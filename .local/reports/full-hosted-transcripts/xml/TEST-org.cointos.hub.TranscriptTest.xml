@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.TranscriptTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-30T14:04:45.242Z" hostname="halomit" time="0.183">
+  <properties/>
+  <testcase name="markdownBlocksKeepCodeLiteralAndAlignTableCells" classname="org.cointos.hub.TranscriptTest" time="0.025"/>
+  <testcase name="fullPayloadsSurvivePagingAndStatusChanges" classname="org.cointos.hub.TranscriptTest" time="0.003"/>
+  <testcase name="boundedTailAndEarlyWake" classname="org.cointos.hub.TranscriptTest" time="0.011"/>
+  <testcase name="emptyAssistantsDoNotLeaveLabelsOrDamageTheNextTurn" classname="org.cointos.hub.TranscriptTest" time="0.002"/>
+  <testcase name="sseWakesIdleTailAndCoalescesMessagesDuringRequest" classname="org.cointos.hub.TranscriptTest" time="0.021"/>
+  <testcase name="followOnlyWithinBottomThreshold" classname="org.cointos.hub.TranscriptTest" time="0.001"/>
+  <testcase name="missingReasoningIsQuietButRawKeepsItAndRunningInputIsLiteral" classname="org.cointos.hub.TranscriptTest" time="0.001"/>
+  <testcase name="slowSnapshotsFinishAndRefreshWithoutChatTraffic" classname="org.cointos.hub.TranscriptTest" time="0.117"/>
+  <testcase name="briefsAreStructuredOnlyInIncomingText" classname="org.cointos.hub.TranscriptTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,265 @@
+Raw record view reconstructed every CointOS message with exact JSON value equality.
+On-disk session_message IDs equal paged daemon IDs in order: 98 messages; Hub pages: 4 compiled visible lines: 769
+Index | daemon file (characters; JSON compact) | Hub visible lines after chunk reassembly
+0 | model change | provider and model match
+1 | user 1721 | literal
+2 | execute completed input 107 | equal
+2 | execute completed content 1883 | equal
+3 | shell completed input 141 | equal
+3 | shell completed content 348 | equal
+4 | execute completed input 120 | equal
+4 | execute completed content 1155 | equal
+5 | shell completed input 318 | equal
+5 | shell completed content 4869 | equal
+6 | shell completed input 458 | equal
+6 | shell completed content 24698 | equal
+7 | user 448 | event body literal + styled header
+8 | shell completed input 242 | equal
+8 | shell completed content 6086 | equal
+9 | shell completed input 881 | equal
+9 | shell completed content 895 | equal
+10 | shell completed input 1244 | equal
+10 | shell completed content 1751 | equal
+11 | reasoning 0 | hidden, retained in Raw
+11 | shell completed input 572 | equal
+11 | shell completed content 4900 | equal
+12 | reasoning 0 | hidden, retained in Raw
+12 | assistant text 186 | literal
+12 | shell completed input 741 | equal
+12 | shell completed content 6146 | equal
+13 | reasoning 0 | hidden, retained in Raw
+13 | shell completed input 792 | equal
+13 | shell completed content 551 | equal
+14 | reasoning 0 | hidden, retained in Raw
+14 | execute completed input 103 | equal
+14 | execute completed content 699 | equal
+15 | execute completed input 609 | equal
+15 | execute completed content 298 | equal
+16 | shell completed input 325 | equal
+16 | shell completed content 9684 | equal
+17 | reasoning 0 | hidden, retained in Raw
+17 | shell completed input 422 | equal
+17 | shell completed content 2242 | equal
+18 | reasoning 0 | hidden, retained in Raw
+18 | shell completed input 2633 | equal
+18 | shell completed content 8194 | equal
+19 | reasoning 0 | hidden, retained in Raw
+19 | assistant text 323 | literal
+19 | shell completed input 568 | equal
+19 | shell completed content 1102 | equal
+20 | user 881 | event body literal + styled header
+21 | reasoning 0 | hidden, retained in Raw
+21 | shell completed input 487 | equal
+21 | shell completed content 16209 | equal
+22 | reasoning 0 | hidden, retained in Raw
+22 | shell completed input 976 | equal
+22 | shell completed content 9237 | equal
+23 | reasoning 0 | hidden, retained in Raw
+23 | shell completed input 1015 | equal
+23 | shell completed content 991 | equal
+24 | shell completed input 829 | equal
+24 | shell completed content 11154 | equal
+25 | reasoning 0 | hidden, retained in Raw
+25 | read completed input 143 | equal
+25 | read completed content 42504 | equal
+26 | synthetic 2570 | literal
+27 | reasoning 0 | hidden, retained in Raw
+27 | shell completed input 588 | equal
+27 | shell completed content 4770 | equal
+28 | reasoning 0 | hidden, retained in Raw
+28 | shell completed input 300 | equal
+28 | shell completed content 4995 | equal
+29 | reasoning 0 | hidden, retained in Raw
+29 | patch completed input 3680 | equal
+29 | patch completed content 296 | equal
+30 | reasoning 0 | hidden, retained in Raw
+30 | patch completed input 3447 | equal
+30 | patch completed content 217 | equal
+31 | reasoning 0 | hidden, retained in Raw
+31 | shell completed input 396 | equal
+31 | shell completed content 4958 | equal
+32 | reasoning 0 | hidden, retained in Raw
+32 | shell completed input 3535 | equal
+32 | shell completed content 127 | equal
+33 | user 769 | event body literal + styled header
+34 | reasoning 0 | hidden, retained in Raw
+34 | shell completed input 575 | equal
+34 | shell completed content 5361 | equal
+35 | reasoning 0 | hidden, retained in Raw
+35 | shell completed input 757 | equal
+35 | shell completed content 884 | equal
+36 | reasoning 0 | hidden, retained in Raw
+36 | shell completed input 1409 | equal
+36 | shell completed content 2185 | equal
+37 | reasoning 0 | hidden, retained in Raw
+37 | shell completed input 751 | equal
+37 | shell completed content 325 | equal
+38 | reasoning 0 | hidden, retained in Raw
+38 | execute completed input 533 | equal
+38 | execute completed content 298 | equal
+39 | reasoning 0 | hidden, retained in Raw
+39 | patch completed input 1394 | equal
+39 | patch completed content 212 | equal
+40 | reasoning 0 | hidden, retained in Raw
+40 | shell completed input 5559 | equal
+40 | shell completed content 2250 | equal
+41 | reasoning 0 | hidden, retained in Raw
+41 | patch completed input 1867 | equal
+41 | patch completed content 140 | equal
+42 | shell completed input 466 | equal
+42 | shell completed content 858 | equal
+43 | reasoning 0 | hidden, retained in Raw
+43 | execute completed input 184 | equal
+43 | execute completed content 260 | equal
+44 | execute completed input 162 | equal
+44 | execute completed content 103 | equal
+45 | reasoning 0 | hidden, retained in Raw
+45 | execute completed input 131 | equal
+45 | execute completed content 276 | equal
+46 | execute completed input 154 | equal
+46 | execute completed content 208 | equal
+47 | reasoning 0 | hidden, retained in Raw
+47 | shell completed input 344 | equal
+47 | shell completed content 2339 | equal
+48 | reasoning 0 | hidden, retained in Raw
+48 | shell completed input 267 | equal
+48 | shell completed content 5231 | equal
+49 | reasoning 0 | hidden, retained in Raw
+49 | patch completed input 1435 | equal
+49 | patch completed content 181 | equal
+50 | reasoning 0 | hidden, retained in Raw
+50 | shell completed input 383 | equal
+50 | shell completed content 1790 | equal
+51 | reasoning 0 | hidden, retained in Raw
+51 | shell completed input 531 | equal
+51 | shell completed content 1664 | equal
+52 | user 829 | event body literal + styled header
+53 | reasoning 0 | hidden, retained in Raw
+53 | shell completed input 296 | equal
+53 | shell completed content 8795 | equal
+54 | reasoning 0 | hidden, retained in Raw
+54 | shell completed input 275 | equal
+54 | shell completed content 3720 | equal
+55 | reasoning 0 | hidden, retained in Raw
+55 | shell completed input 4814 | equal
+55 | shell completed content 422 | equal
+56 | reasoning 0 | hidden, retained in Raw
+56 | patch completed input 2666 | equal
+56 | patch completed content 241 | equal
+57 | reasoning 0 | hidden, retained in Raw
+57 | shell completed input 2533 | equal
+57 | shell completed content 918 | equal
+58 | reasoning 0 | hidden, retained in Raw
+58 | execute completed input 366 | equal
+58 | execute completed content 298 | equal
+59 | reasoning 0 | hidden, retained in Raw
+59 | shell completed input 410 | equal
+59 | shell completed content 2548 | equal
+60 | reasoning 0 | hidden, retained in Raw
+60 | patch completed input 998 | equal
+60 | patch completed content 184 | equal
+61 | reasoning 0 | hidden, retained in Raw
+61 | patch completed input 1047 | equal
+61 | patch completed content 154 | equal
+62 | reasoning 0 | hidden, retained in Raw
+62 | shell completed input 717 | equal
+62 | shell completed content 1621 | equal
+63 | reasoning 0 | hidden, retained in Raw
+63 | shell completed input 1304 | equal
+63 | shell completed content 416 | equal
+64 | reasoning 0 | hidden, retained in Raw
+64 | shell completed input 358 | equal
+64 | shell completed content 5481 | equal
+65 | reasoning 0 | hidden, retained in Raw
+65 | shell completed input 3170 | equal
+65 | shell completed content 518 | equal
+66 | reasoning 0 | hidden, retained in Raw
+66 | read completed input 91 | equal
+66 | read completed content 79174 | equal
+67 | reasoning 0 | hidden, retained in Raw
+67 | shell completed input 1130 | equal
+67 | shell completed content 5547 | equal
+68 | reasoning 0 | hidden, retained in Raw
+68 | shell completed input 2692 | equal
+68 | shell completed content 3661 | equal
+69 | reasoning 0 | hidden, retained in Raw
+69 | assistant text 288 | literal
+69 | shell completed input 636 | equal
+69 | shell completed content 1198 | equal
+70 | user 1852 | event body literal + styled header
+71 | user 619 | event body literal + styled header
+72 | user 889 | event body literal + styled header
+73 | reasoning 0 | hidden, retained in Raw
+73 | read completed input 146 | equal
+73 | read completed content 219579 | equal
+74 | reasoning 0 | hidden, retained in Raw
+74 | shell completed input 279 | equal
+74 | shell completed content 16666 | equal
+75 | reasoning 0 | hidden, retained in Raw
+75 | shell completed input 248 | equal
+75 | shell completed content 4961 | equal
+76 | reasoning 0 | hidden, retained in Raw
+76 | shell completed input 4285 | equal
+76 | shell completed content 51 | equal
+77 | user 781 | event body literal + styled header
+78 | user 609 | event body literal + styled header
+79 | reasoning 0 | hidden, retained in Raw
+79 | shell completed input 401 | equal
+79 | shell completed content 5225 | equal
+80 | reasoning 0 | hidden, retained in Raw
+80 | shell completed input 5793 | equal
+80 | shell completed content 243 | equal
+81 | reasoning 0 | hidden, retained in Raw
+81 | shell completed input 5703 | equal
+81 | shell completed content 261 | equal
+82 | reasoning 0 | hidden, retained in Raw
+82 | shell completed input 211 | equal
+82 | shell completed content 4294 | equal
+83 | reasoning 0 | hidden, retained in Raw
+83 | shell completed input 8196 | equal
+83 | shell completed content 1453 | equal
+84 | reasoning 0 | hidden, retained in Raw
+84 | shell completed input 581 | equal
+84 | shell completed content 3430 | equal
+85 | read completed input 76 | equal
+85 | read completed content 30211 | equal
+85 | read completed input 77 | equal
+85 | read completed content 56924 | equal
+85 | read completed input 77 | equal
+85 | read completed content 57728 | equal
+86 | reasoning 0 | hidden, retained in Raw
+86 | shell completed input 1454 | equal
+86 | shell completed content 1248 | equal
+87 | reasoning 0 | hidden, retained in Raw
+87 | shell completed input 539 | equal
+87 | shell completed content 1018 | equal
+88 | reasoning 0 | hidden, retained in Raw
+88 | execute completed input 379 | equal
+88 | execute completed content 298 | equal
+89 | reasoning 0 | hidden, retained in Raw
+89 | shell completed input 363 | equal
+89 | shell completed content 4069 | equal
+90 | reasoning 0 | hidden, retained in Raw
+90 | shell completed input 2284 | equal
+90 | shell completed content 1595 | equal
+91 | reasoning 0 | hidden, retained in Raw
+91 | shell completed input 484 | equal
+91 | shell completed content 1842 | equal
+92 | reasoning 0 | hidden, retained in Raw
+92 | shell completed input 478 | equal
+92 | shell completed content 584 | equal
+93 | reasoning 0 | hidden, retained in Raw
+93 | shell completed input 178 | equal
+93 | shell completed content 7298 | equal
+94 | reasoning 0 | hidden, retained in Raw
+94 | shell completed input 2407 | equal
+94 | shell completed content 563 | equal
+95 | reasoning 0 | hidden, retained in Raw
+95 | shell completed input 3066 | equal
+95 | shell completed content 637 | equal
+96 | reasoning 0 | hidden, retained in Raw
+96 | shell completed input 443 | equal
+96 | shell completed content 818 | equal
+97 | reasoning 0 | hidden, retained in Raw
+97 | shell running input 1885 | equal
+Verified: {'message_text': 11, 'tool': 88, 'input': 88, 'content': 87, 'reasoning': 71, 'text': 3}

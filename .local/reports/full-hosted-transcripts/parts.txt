@@ -1,0 +1,49 @@
+Native before == native after. Export == native chronological prefix excluding final running message.
+Native: 19 Export: 18 Paired rows: 71 Model: {'id': 'gpt-6.3-astra', 'providerID': 'openai', 'variant': 'default'}
+All sizes in Unicode characters; JSON compact for structured values. Ordinals zero-based.
+0 model-switched fields=id,time,type,model rows=[('model-switched', 20)]
+1 user fields=id,time,text,type rows=[('user', 20), ('text', 1721)]
+  text 1721 verbatim True
+2 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('execute · completed', 0), ('input', 97), ('output', 1777)]
+  tool execute completed {'input': 107, 'content': 1883, 'metadata': 150} content types [('text', 1758, True)]
+3 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('shell · completed', 0), ('input', 136), ('output', 335)]
+  tool shell completed {'input': 141, 'content': 348, 'metadata': 49} content types [('text', 316, True)]
+4 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('execute · completed', 0), ('input', 112), ('output', 1146)]
+  tool execute completed {'input': 120, 'content': 1155, 'metadata': 152} content types [('text', 1127, True)]
+5 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('shell · completed', 0), ('input', 312), ('output', 4791)]
+  tool shell completed {'input': 318, 'content': 4869, 'metadata': 49} content types [('text', 4772, True)]
+6 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('shell · completed', 0), ('input', 451), ('output', 24069)]
+  tool shell completed {'input': 458, 'content': 24698, 'metadata': 49} content types [('text', 24050, True)]
+7 user fields=id,time,text,type rows=[('user', 20), ('text', 448)]
+  text 448 verbatim True
+8 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('shell · completed', 0), ('input', 236), ('output', 5843)]
+  tool shell completed {'input': 242, 'content': 6086, 'metadata': 49} content types [('text', 5824, True)]
+9 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('shell · completed', 0), ('input', 868), ('output', 868)]
+  tool shell completed {'input': 881, 'content': 895, 'metadata': 49} content types [('text', 849, True)]
+10 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('shell · completed', 0), ('input', 1227), ('output', 1726)]
+  tool shell completed {'input': 1244, 'content': 1751, 'metadata': 49} content types [('text', 1707, True)]
+11 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('Thinking', 0), ('shell · completed', 0), ('input', 556), ('output', 4801)]
+  reasoning 0 native keys ['itemId', 'reasoningEncryptedContent'] match True
+  tool shell completed {'input': 572, 'content': 4900, 'metadata': 49} content types [('text', 4782, True)]
+12 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('Thinking', 0), ('text', 186), ('shell · completed', 0), ('input', 729), ('output', 5961)]
+  reasoning 0 native keys ['itemId', 'reasoningEncryptedContent'] match True
+  text 186 native keys ['itemId', 'phase'] match True
+  tool shell completed {'input': 741, 'content': 6146, 'metadata': 49} content types [('text', 5942, True)]
+13 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('Thinking', 0), ('shell · completed', 0), ('input', 778), ('output', 532)]
+  reasoning 0 native keys ['itemId', 'reasoningEncryptedContent'] match True
+  tool shell completed {'input': 792, 'content': 551, 'metadata': 49} content types [('text', 481, True), ('text', 12, True)]
+14 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('Thinking', 0), ('execute · completed', 0), ('input', 93), ('output', 661)]
+  reasoning 0 native keys ['itemId', 'reasoningEncryptedContent'] match True
+  tool execute completed {'input': 103, 'content': 699, 'metadata': 105} content types [('text', 642, True)]
+15 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('execute · completed', 0), ('input', 599), ('output', 260)]
+  tool execute completed {'input': 609, 'content': 298, 'metadata': 650} content types [('text', 241, True)]
+16 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('shell · completed', 0), ('input', 320), ('output', 9571)]
+  tool shell completed {'input': 325, 'content': 9684, 'metadata': 49} content types [('text', 9552, True)]
+17 assistant fields=id,time,type,agent,model,content,finish,native,cost,tokens rows=[('assistant', 20), ('Thinking', 0), ('shell · completed', 0), ('input', 411), ('output', 2212)]
+  reasoning 0 native keys ['itemId', 'reasoningEncryptedContent'] match True
+  tool shell completed {'input': 422, 'content': 2242, 'metadata': 49} content types [('text', 2193, True)]
+18 assistant fields=id,time,type,agent,model,content rows=[]
+  reasoning 0 native keys ['itemId', 'reasoningEncryptedContent'] match False
+  tool shell running {'input': 2633, 'metadata': 43} content types []
+Synthetic control, not live data:
+[{'label': 'assistant', 'text': ''}, {'label': 'Thinking', 'text': 'sample'}, {'label': 'demo · error', 'text': ''}, {'label': 'input', 'text': 'Url key: 1\nEmpty: '}, {'label': 'error', 'text': 'tool failure'}]
