@@ -210,7 +210,7 @@ async def notify(service, record, api, *, busy=True):
                     'of searching for another tool. '
                     'The fresh context will receive your handoff and continue automatically.')
             if record.get('near_ceiling'):
-                text = 'Close to the hard limit. Do not start another tool call except saving and refresh_context. ' + text
+                text = 'You’re close to the hard context limit. Do not start another tool call except saving and refresh_context. ' + text
             record['notice'] = {'id': 'ctxrefresh_' + dbs.digest(record['instance'])[:24],
                                 'mode': 'inject' if busy else 'queue', 'text': text}
             dbs.put(db, 'context_controls', record['id'], record)

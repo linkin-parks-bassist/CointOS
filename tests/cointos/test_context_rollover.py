@@ -65,6 +65,7 @@ class ContextRolloverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['action'], 'yield_requested')
         notice = next(body for path, body in calls if path.endswith('/inputs'))
         self.assertEqual(notice['mode'], 'inject')
+        self.assertTrue(notice['text'].startswith('Context usage reached '))
         self.assertIn('save durable facts', notice['text'])
         self.assertIn('refresh_context', notice['text'])
         # A second sweep in a busy scheduler without live native activity still
@@ -86,7 +87,7 @@ class ContextRolloverTests(unittest.IsolatedAsyncioTestCase):
             {'active': True, 'last_cache_tokens': 122880, 'last_prefill_tokens': 4096}, busy=True)
         self.assertEqual(result['action'], 'yield_requested')
         notice = next(body for path, body in calls if path.endswith('/inputs'))
-        self.assertIn('hard limit', notice['text'])
+        self.assertTrue(notice['text'].startswith('You’re close to the hard context limit. '))
         self.assertIn('Do not start another tool call', notice['text'])
 
     async def test_pressure_notice_is_rate_limited_then_flushes_after_yield(self):

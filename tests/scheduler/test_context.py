@@ -197,7 +197,7 @@ class PreservedNativeHistoryGateway(unittest.IsolatedAsyncioTestCase):
                   'context': {'version': 1, 'instructions': 'Current identity', 'history': [],
                               'wake': '', 'continuation_seconds': 900}}
         notice = {'id': 'ctxrefresh_generated', 'instance': ident,
-                  'text': 'Close to the hard limit. Save and refresh.', 'state': 'running'}
+                  'text': 'You’re close to the hard context limit. Save and refresh.', 'state': 'running'}
         with store.transaction(self.app['service']['root']) as db:
             store.put(db, 'requests', 'anchor', anchor)
             store.put(db, 'requests', 'ctxrefresh_generated', notice)
