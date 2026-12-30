@@ -32,7 +32,7 @@ class CacheTest {
             hub.select(hub.index.getValue("a"), chat = true)
             assertEquals(listOf(row(11)), hub.messages)
             hub.drafts["a"] = "unfinished"
-            withTimeout(3000) { while (hub.rosterError == null) yield() }
+            withTimeout(3000) { while (!hub.connection.offline || hub.loading) yield() }
             assertEquals(listOf(row(11)), hub.messages)
             online = true
             hub.loadRoster()

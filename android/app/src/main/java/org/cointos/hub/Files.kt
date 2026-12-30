@@ -140,12 +140,14 @@ internal fun sha256(file: File): String = file.inputStream().use { input ->
 
 // A completed transfer is only installed after its actual size and digest agree with
 // the message metadata. A partial or altered body is discarded.
+internal class AttachmentMismatch(message: String) : IOException(message)
+
 internal fun verifyAttachment(file: File, expectedSize: Long, expectedSha256: String?): String {
     val actualSize = file.length()
-    if (actualSize != expectedSize) throw IOException("Attachment size mismatch")
+    if (actualSize != expectedSize) throw AttachmentMismatch("Attachment size mismatch")
     val actual = sha256(file)
     if (expectedSha256 != null && !actual.equals(expectedSha256, ignoreCase = true))
-        throw IOException("Attachment digest mismatch")
+        throw AttachmentMismatch("Attachment digest mismatch")
     return actual
 }
 
@@ -238,16 +240,16 @@ private fun Server.downloadAttachment(file: ChatFile, temp: File): String {
                     val n = input.read(buffer)
                     if (n < 0) break
                     total += n
-                    if (total > file.size) throw IOException("Attachment size mismatch")
+                    if (total > file.size) throw AttachmentMismatch("Attachment size mismatch")
                     md.update(buffer, 0, n)
                     out.write(buffer, 0, n)
                 }
             }
         }
-        if (total != file.size) throw IOException("Attachment size mismatch")
+        if (total != file.size) throw AttachmentMismatch("Attachment size mismatch")
         val actual = md.digest().hex()
         if (file.sha256 != null && !actual.equals(file.sha256, ignoreCase = true))
-            throw IOException("Attachment digest mismatch")
+            throw AttachmentMismatch("Attachment digest mismatch")
         digest = actual
     }
     return checkNotNull(digest)

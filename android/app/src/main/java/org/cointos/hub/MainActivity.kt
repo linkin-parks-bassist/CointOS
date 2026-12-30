@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
                         chatLink = null
                     }
                 }
+                RateFeed(hub)
                 key(hub.server.origin) { Screen(hub, model::connect, settingsLink) { settingsLink = false } }
             }
         }
@@ -77,8 +78,8 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Screen(hub: Hub, connect: (Server) -> Unit, settingsRequested: Boolean, clearRequest: () -> Unit) {
-    RateFeed(hub)
+internal fun Screen(hub: Hub, connect: (Server) -> Unit, settingsRequested: Boolean,
+                    reviews: @Composable () -> Unit = { ApprovalLine(hub) }, clearRequest: () -> Unit) {
     var settings by rememberSaveable { mutableStateOf(false) }
     if (settingsRequested) {
         settings = true
@@ -122,7 +123,8 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit, settingsRequested: Boole
         if (agent != null) hub.select(null) else { dashboard = false; preferences = false }
     }
     Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
-        ApprovalLine(hub)
+        OutageBanner(hub)
+        reviews()
         val destination = agent?.let { "chat:${it.id}" } ?: when {
             preferences -> "settings"
             dashboard -> "dashboard"
@@ -204,4 +206,13 @@ private fun ServerDialog(server: Server, test: (Server) -> Unit, dismiss: () -> 
     }, confirmButton = {
         TextButton({ parsed?.let(save) }, enabled = parsed != null) { Text("Save") }
     }, dismissButton = { Action(Glyph.Close, "Cancel", action = dismiss) })
+}
+
+@Composable
+internal fun OutageBanner(hub: Hub) {
+    hub.connection.banner?.let {
+        Surface(color = colors.surfaceContainer, contentColor = colors.onSurfaceVariant) {
+            Text(it, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), style = type.labelMedium)
+        }
+    }
 }

@@ -48,7 +48,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         loadRoster()
     }
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
-    private val reconnect = ReconnectNotice(scope)
+    internal val connection = ReconnectNotice(scope)
     fun close() = scope.cancel()
     var agents by mutableStateOf<List<Pair<Agent, Int>>>(emptyList())
     var index by mutableStateOf<Map<String, Agent>>(emptyMap())
@@ -57,14 +57,12 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     var messages by mutableStateOf<List<Message>>(emptyList())
     var rosterTime by mutableStateOf<Long?>(null)
     var threadTime by mutableStateOf<Long?>(null)
-    private val rosterNotice = ReconnectNotice(scope)
-    private val summaryNotice = ReconnectNotice(scope)
-    val rosterError get() = rosterNotice.error
-    val rosterBanner get() = rosterNotice.banner
-    val summaryBanner get() = summaryNotice.banner
-    val threadError: String? get() = reconnect.error
-    val threadBanner: String? get() = reconnect.banner
-    val summaryError get() = summaryNotice.error
+    var rosterError by mutableStateOf<String?>(null)
+        private set
+    var summaryError by mutableStateOf<String?>(null)
+        private set
+    var threadError by mutableStateOf<String?>(null)
+        private set
     val sendErrors = mutableStateMapOf<String, String>()
     var loading by mutableStateOf(false)
     var rosterRequest by mutableIntStateOf(0)
@@ -104,7 +102,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         }
     }
 
-    internal suspend fun <T> request(block: () -> T) = withContext(Dispatchers.IO) { block() }
+    internal suspend fun <T> request(block: () -> T) = connection.observe { withContext(Dispatchers.IO) { block() } }
 
     init {
         agents = branches(cache?.roster().orEmpty())
@@ -126,7 +124,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         selected = agent
         messages = agent?.let { cache?.thread(it.id) }.orEmpty()
         threadTime = null
-        reconnect.reset()
+        threadError = null
         if (agent == null) loadRoster()
     }
 
@@ -137,12 +135,11 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
 
     // Snapshot polls are 10–15 seconds apart. Probe once inside the grace
     // period so a single dropped response doesn't outlive a recovered link.
-    private suspend fun <T> snapshot(notice: ReconnectNotice, fetch: () -> T): T {
+    private suspend fun <T> snapshot(fetch: () -> T): T {
         try {
             return request(fetch)
         } catch (e: java.io.IOException) {
-            if (e is HttpFailure && e.status in 400..499) throw e
-            notice.disconnect(e.connectionHint())
+            if (!e.isOutage()) throw e
             delay(750)
             return request(fetch)
         }
@@ -151,12 +148,11 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     fun loadSummary() {
         projection?.cancel()
         projection = scope.launch {
-            val result = runCatching { snapshot(summaryNotice) { summarySource(server) } }
+            val result = runCatching { snapshot { summarySource(server) } }
             ensureActive()
-            summary = result.getOrNull()
             val error = result.exceptionOrNull()
-            if (error == null || (error is HttpFailure && error.status == 404)) summaryNotice.reset()
-            else summaryNotice.disconnect(error.connectionHint())
+            if (error?.isOutage() != true) summary = result.getOrNull()
+            summaryError = if (error is HttpFailure && error.status == 404) null else error?.featureHint()
         }
     }
 
@@ -167,8 +163,8 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         scope.launch {
             loading = true
             try {
-                val roster = snapshot(rosterNotice) { rosterSource(server) }
-                rosterNotice.reset()
+                val roster = snapshot { rosterSource(server) }
+                rosterError = null
                 val tree = branches(roster)
                 if (tree != agents || rosterTime == null) cache?.storeRoster(roster)
                 agents = tree
@@ -178,7 +174,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                rosterNotice.disconnect(e.connectionHint())
+                rosterError = e.featureHint()
             } finally {
                 loading = false
             }
@@ -189,23 +185,26 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
 
     internal fun receive(target: String, update: ChatFrame) {
         if (selected?.id != target) return
+        connection.connected()
         val merged = update.merge(messages)
         if (merged != messages) cache?.storeThread(target, merged)
         messages = merged
         threadTime = System.currentTimeMillis()
-        reconnect.reset()
+        threadError = null
         reading = false
     }
 
     suspend fun follow(target: String, endpoint: Server) {
         var retry = 500L
         while (currentCoroutineContext().isActive && selected?.id == target && server === endpoint) {
+            var started = connection.generation
             reading = messages.isEmpty()
             try {
                 liveSource(endpoint, target).collect { update ->
                     currentCoroutineContext().ensureActive()
                     if (selected?.id != target || server !== endpoint) return@collect
                     receive(target, update)
+                    started = connection.generation
                     retry = 500L
                 }
             } catch (cancelled: CancellationException) {
@@ -214,13 +213,14 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
                 currentCoroutineContext().ensureActive()
                 if (selected?.id != target || server !== endpoint) return
                 reading = false
+                connection.failed(started, e)
                 if (e is HttpFailure && e.status == 404) {
                     cache?.storeThread(target, emptyList())
                     messages = emptyList()
-                    reconnect.unavailable("This conversation is no longer available.")
+                    threadError = "This conversation is no longer available."
                     return
                 }
-                reconnect.disconnect("Reconnecting… ${e.connectionHint()}")
+                threadError = e.featureHint()
                 delay(retry)
                 retry = (retry * 2).coerceAtMost(5000L)
             }
@@ -236,7 +236,6 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
 
     fun retrying(to: String) = to !in failedDrafts && pending[to]?.replyTo == replies[to]?.id &&
         pending[to]?.text == picks[to].encoded(drafts[to].orEmpty()) && picks[to].parts().all { it.uploaded != null }
-    fun uncertain(to: String) = pending.containsKey(to) && sending[to] != true
 
     fun send(to: String, resolver: android.content.ContentResolver, folder: java.io.File,
              retryPrevious: Boolean = false) =
@@ -278,7 +277,8 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                sendErrors[to] = e.connectionHint()
+                e.featureHint()?.let { sendErrors[to] = it }
+                if (e is HttpFailure && e.status in 400..499 && !e.isOutage()) pending.remove(to)
                 if (drafts[to].isNullOrEmpty() && to !in picks && to !in replies) {
                     reply?.let { replies[to] = it }
                     drafts[to] = text

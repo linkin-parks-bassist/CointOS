@@ -23,6 +23,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 @Composable
 private fun MediaOptions(hub: Hub, file: ChatFile, message: Message, expanded: Boolean,
@@ -36,8 +37,8 @@ private fun MediaOptions(hub: Hub, file: ChatFile, message: Message, expanded: B
             saving = true
             scope.launch(Dispatchers.Main.immediate) {
                 try {
+                    val source = hub.connection.cached { hub.server.cachedAttachment(context.applicationContext, file) }
                     withContext(Dispatchers.IO) {
-                        val source = hub.server.cachedAttachment(context.applicationContext, file)
                         val output = context.contentResolver.openOutputStream(uri)
                             ?: throw java.io.IOException("No output stream")
                         output.use { out -> source.inputStream().use { it.copyTo(out) } }
@@ -45,7 +46,8 @@ private fun MediaOptions(hub: Hub, file: ChatFile, message: Message, expanded: B
                     android.widget.Toast.makeText(context, "Saved ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e.isOutage() && hub.connection.offline) return@launch
                     android.widget.Toast.makeText(context, "Couldn’t save file.", android.widget.Toast.LENGTH_SHORT).show()
                 } finally {
                     saving = false
@@ -108,14 +110,21 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: Li
     var failed by remember(attempt) { mutableStateOf(false) }
     val preview by produceState<Preview?>(null, attempt) {
         value = try {
-            if (video) withContext(Dispatchers.IO) {
-                videoPreview(hub.server.cachedAttachment(context, file))
-            } else loadChatBitmap(context, hub.server, messageId, file)?.let {
-                Preview(it.width.toFloat() / it.height, it.asImageBitmap())
+            hub.connection.observe(recovery = false) {
+                if (video) withContext(Dispatchers.IO) {
+                    videoPreview(hub.server.cachedAttachment(context, file))
+                } else loadChatBitmap(context, hub.server, messageId, file)?.let {
+                    Preview(it.width.toFloat() / it.height, it.asImageBitmap())
+                }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e.isOutage()) {
+                snapshotFlow { hub.connection.offline }.first { !it }
+                attempt++
+                return@produceState
+            }
             null
         }
         failed = value == null
@@ -127,7 +136,7 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: Li
         if (failed || item == null) {
             Box(Modifier.fillMaxWidth().height(96.dp).combinedClickable(
                 onLongClick = showOptions, onClick = { if (failed) attempt++ }), Alignment.Center) {
-                if (failed) Text("$kind unavailable · Retry", color = Site.DarkText)
+                if (failed && !hub.connection.offline) Text("$kind unavailable · Retry", color = Site.DarkText)
                 else CircularProgressIndicator(Modifier.size(24.dp))
             }
         } else {

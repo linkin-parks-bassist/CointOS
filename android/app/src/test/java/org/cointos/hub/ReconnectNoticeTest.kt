@@ -1,6 +1,5 @@
 package org.cointos.hub
 
-import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -15,71 +14,90 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReconnectNoticeTest {
-    @Test fun briefDisconnectNeverShowsBanner() = runTest {
+    @Test fun overlappingFailuresShareOneDeadlineAndOldWorkCannotReopenIt() = runTest {
         val notice = ReconnectNotice(backgroundScope)
-        notice.disconnect("Reconnecting…")
-        assertEquals("Reconnecting…", notice.error)
-        advanceTimeBy(RECONNECT_BANNER_DELAY_MS - 1)
-        runCurrent()
-        assertNull(notice.banner)
-        notice.reset()
-        advanceTimeBy(RECONNECT_BANNER_DELAY_MS)
-        runCurrent()
-        assertNull(notice.error)
-        assertNull(notice.banner)
-    }
-
-    @Test fun persistentOutageShowsBannerAfterDelay() = runTest {
-        val notice = ReconnectNotice(backgroundScope)
-        notice.disconnect("Reconnecting…")
-        advanceTimeBy(RECONNECT_BANNER_DELAY_MS - 1)
+        val first = notice.generation
+        notice.failed(first, HttpFailure(502))
+        advanceTimeBy(15_000)
+        notice.failed(first, java.net.SocketTimeoutException())
+        advanceTimeBy(4_999)
         runCurrent()
         assertNull(notice.banner)
         advanceTimeBy(1)
         runCurrent()
-        assertEquals("Reconnecting…", notice.banner)
-    }
-
-    @Test fun repeatedFailuresUpdateTheBannerWithoutRestartingTheTimer() = runTest {
-        val notice = ReconnectNotice(backgroundScope)
-        notice.disconnect("DNS lookup failed.")
-        advanceTimeBy(2000)
-        runCurrent()
-        notice.disconnect("Connection timed out.")
-        advanceTimeBy(999)
-        runCurrent()
+        assertEquals("Connection down. Retrying…", notice.banner)
+        notice.failed(first, HttpFailure(503))
+        assertEquals("Connection down. Retrying…", notice.banner)
+        notice.connected()
         assertNull(notice.banner)
-        advanceTimeBy(1)
-        runCurrent()
-        assertEquals("Connection timed out.", notice.banner)
-        notice.disconnect("Check the server URL.")
-        assertEquals("Check the server URL.", notice.banner)
-    }
-
-    @Test fun goneConversationShowsImmediatelyAndRecoveryClears() = runTest {
-        val notice = ReconnectNotice(backgroundScope)
-        notice.unavailable("This conversation is no longer available.")
-        assertEquals("This conversation is no longer available.", notice.error)
-        assertEquals("This conversation is no longer available.", notice.banner)
-        notice.reset()
-        assertNull(notice.error)
+        notice.failed(first, IOException())
+        advanceTimeBy(25_000)
+        assertFalse(notice.offline)
         assertNull(notice.banner)
     }
 
-    @Test fun resetCancelsAPendingBanner() = runTest {
+    @Test fun deployInsideGraceCancelsTimerAndNextOutageGetsFullGrace() = runTest {
         val notice = ReconnectNotice(backgroundScope)
-        notice.disconnect("Reconnecting…")
-        advanceTimeBy(2000)
-        runCurrent()
-        notice.reset()
-        advanceTimeBy(RECONNECT_BANNER_DELAY_MS)
-        runCurrent()
-        assertNull(notice.error)
+        notice.failed(notice.generation, IOException())
+        advanceTimeBy(18_000)
+        notice.connected()
+        notice.failed(notice.generation, HttpFailure(504))
+        advanceTimeBy(19_999)
         assertNull(notice.banner)
-        notice.disconnect("Reconnecting…")
-        advanceTimeBy(RECONNECT_BANNER_DELAY_MS)
+        notice.connected()
+        advanceTimeBy(30_000)
+        assertNull(notice.banner)
+    }
+
+    @Test fun applicationDenialIsReachableAndSpecific() = runTest {
+        val notice = ReconnectNotice(backgroundScope)
+        notice.failed(notice.generation, IOException())
+        for (error in listOf(HttpFailure(403), HttpFailure(400), org.json.JSONException("private"))) {
+            notice.failed(notice.generation, error)
+            assertFalse(notice.offline)
+            assertNotNull(error.featureHint())
+        }
+        advanceTimeBy(30_000)
+        assertNull(notice.banner)
+        assertTrue(HttpFailure(400).featureHint()!!.contains("400"))
+    }
+
+    @Test fun cachedReadsDoNotDismissAnOutageAndBadAttachmentsDoNotStartOne() = runTest {
+        val notice = ReconnectNotice(backgroundScope)
+        notice.failed(notice.generation, AttachmentMismatch("size"))
+        assertFalse(notice.offline)
+        notice.failed(notice.generation, HttpFailure(503))
+        notice.observe(recovery = false) { "cached bytes" }
+        advanceTimeBy(20_001)
+        assertNotNull(notice.banner)
+        notice.observe { "live response" }
+        assertNull(notice.banner)
+    }
+
+    @Test fun cancelledRequestDoesNotReportConnectionLoss() = runTest {
+        val notice = ReconnectNotice(backgroundScope)
+        val request = launch { notice.observe { awaitCancellation() } }
         runCurrent()
-        assertEquals("Reconnecting…", notice.banner)
+        request.cancel()
+        advanceTimeBy(30_000)
+        assertFalse(notice.offline)
+        assertNull(notice.banner)
+    }
+
+    @Test fun lateRequestFailureAfterStreamRecoveryStaysQuiet() = runTest {
+        val notice = ReconnectNotice(backgroundScope)
+        val late = launch {
+            runCatching { notice.observe { kotlinx.coroutines.delay(25_000); throw IOException() } }
+        }
+        runCurrent()
+        notice.failed(notice.generation, HttpFailure(502))
+        advanceTimeBy(20_001)
+        assertNotNull(notice.banner)
+        notice.connected()
+        advanceTimeBy(30_000)
+        assertTrue(late.isCompleted)
+        assertFalse(notice.offline)
+        assertNull(notice.banner)
     }
 
     @Test fun momentaryStreamFailureReconnectsWithoutFlashingBanner() = runTest {
@@ -94,24 +112,24 @@ class ReconnectNoticeTest {
                 awaitCancellation()
             }
         }
-        val hub = Hub(server, backgroundScope, rosterSource = { emptyList() },
-            summarySource = { Overview(emptyMap(), emptyList()) }, liveSource = live)
+        val hub = Hub(server, backgroundScope, rosterSource = { if (online) emptyList() else throw IOException() },
+            summarySource = { if (online) Overview(emptyMap(), emptyList()) else throw IOException() }, liveSource = live)
         hub.selected = Agent("a", null, "Ann", "ready", false)
         val job = backgroundScope.launch { hub.follow("a", server) }
         try {
             runCurrent()
             assertEquals(1, attempts)
-            assertEquals("Reconnecting… Check the server URL and Tailscale connection.", hub.threadError)
-            assertNull(hub.threadBanner)
+            assertNull(hub.threadError)
+            assertNull(hub.connection.banner)
             online = true
             advanceTimeBy(500)
             runCurrent()
             assertEquals(2, attempts)
             assertNull(hub.threadError)
-            assertNull(hub.threadBanner)
+            assertNull(hub.connection.banner)
             advanceTimeBy(RECONNECT_BANNER_DELAY_MS * 2)
             runCurrent()
-            assertNull(hub.threadBanner)
+            assertNull(hub.connection.banner)
         } finally {
             job.cancel()
             hub.close()
@@ -130,26 +148,26 @@ class ReconnectNoticeTest {
                 awaitCancellation()
             }
         }
-        val hub = Hub(server, backgroundScope, rosterSource = { emptyList() },
-            summarySource = { Overview(emptyMap(), emptyList()) }, liveSource = live)
+        val hub = Hub(server, backgroundScope, rosterSource = { if (online) emptyList() else throw IOException() },
+            summarySource = { if (online) Overview(emptyMap(), emptyList()) else throw IOException() }, liveSource = live)
         hub.selected = Agent("a", null, "Ann", "ready", false)
         val job = backgroundScope.launch { hub.follow("a", server) }
         try {
             runCurrent()
-            assertNotNull(hub.threadError)
-            assertNull(hub.threadBanner)
+            assertNull(hub.threadError)
+            assertNull(hub.connection.banner)
             advanceTimeBy(RECONNECT_BANNER_DELAY_MS - 1)
             runCurrent()
             assertTrue("retries should keep running during the outage", attempts > 1)
-            assertNull(hub.threadBanner)
+            assertNull(hub.connection.banner)
             advanceTimeBy(1)
             runCurrent()
-            assertEquals("Reconnecting… Check the server URL and Tailscale connection.", hub.threadBanner)
+            assertEquals("Connection down. Retrying…", hub.connection.banner)
             online = true
             advanceTimeBy(5000)
             runCurrent()
             assertNull(hub.threadError)
-            assertNull(hub.threadBanner)
+            assertNull(hub.connection.banner)
             assertEquals(listOf("m1"), hub.messages.map { it.id })
         } finally {
             job.cancel()
@@ -169,19 +187,11 @@ class ReconnectNoticeTest {
         try {
             runCurrent()
             assertEquals("This conversation is no longer available.", hub.threadError)
-            assertEquals("This conversation is no longer available.", hub.threadBanner)
+            assertNull(hub.connection.banner)
         } finally {
             job.cancel()
             hub.close()
         }
     }
 
-    @Test fun chatBannerUsesTheDebouncedNotice() {
-        val source = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-        val chat = source.substringAfter("fun Conversation(").substringBefore("// Chat SSE")
-        assertTrue(chat.contains("val banner = hub.threadBanner"))
-        assertTrue(chat.contains("Notice(\"Messages may be stale. \$banner\""))
-        assertTrue(chat.contains("val error = hub.threadError"))
-        assertTrue(chat.contains("\"Couldn’t load messages\", error"))
-    }
 }

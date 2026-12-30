@@ -20,7 +20,8 @@ internal fun appendSpeech(draft: String, words: String): String {
 }
 
 @Composable
-internal fun rememberDictation(server: Server, insert: (String) -> Unit): Dictation {
+internal fun rememberDictation(hub: Hub, insert: (String) -> Unit): Dictation {
+    val server = hub.server
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentInsert by rememberUpdatedState(insert)
@@ -31,7 +32,7 @@ internal fun rememberDictation(server: Server, insert: (String) -> Unit): Dictat
         if (!granted) feedback("Allow microphone access in Settings to record.")
     }
     val voice = remember(context, server) {
-        Dictation(scope, context.cacheDir, ::recordSpeech, { pcm -> withContext(Dispatchers.IO) { server.transcribe(pcm) } },
+        Dictation(scope, context.cacheDir, ::recordSpeech, { pcm -> hub.request { server.transcribe(pcm) } },
             permitted = {
                 if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) true
                 else {
@@ -91,7 +92,8 @@ internal class Dictation(
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                feedback(if (finishing) "Voice: ${e.connectionHint()}" else "Couldn’t record. Check microphone access.")
+                if (!finishing) feedback("Couldn’t record. Check microphone access.")
+                else e.featureHint()?.let { feedback("Voice: $it") }
             } finally {
                 recording?.delete()
                 if (released === stop && phase != HoldPhase.Discarded) phase = HoldPhase.Idle

@@ -26,9 +26,13 @@ const val TLS_HINT = "TLS connection failed. Use the HTTPS hostname on the serve
 open class HttpFailure(val status: Int) : IOException("HTTP $status")
 
 fun Throwable.connectionHint(): String = when (this) {
-    is HttpFailure -> if (status == 403)
+    is HttpFailure -> if (status == 403 || status == 401)
         "Access denied. Check whether Tailscale is signed in with a different account and verify the server hostname."
-        else if (status == 404) "Unavailable on this server." else "The service is unavailable. Try again shortly."
+        else if (status == 404) "Unavailable on this server."
+        else if (status in 400..499) "The server rejected the request (HTTP $status)."
+        else if (isOutage()) "The service is unavailable. Try again shortly."
+        else "The server returned HTTP $status."
+    is org.json.JSONException -> "Unexpected server response. Check the Hub and controller versions."
     is SSLException -> TLS_HINT
     is UnknownHostException -> "DNS lookup failed. Check the server hostname and Tailscale MagicDNS."
     is SocketTimeoutException -> "Connection timed out. Check that Tailscale and the server are online."

@@ -1,62 +1,66 @@
 package org.cointos.hub
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.*
+import java.io.IOException
+import kotlinx.coroutines.*
 
-// A reconnect retry can recover in half a second. Keep the stale-messages banner
-// hidden during that window so the chat does not flash an outage that already healed.
-internal const val RECONNECT_BANNER_DELAY_MS = 3_000L
+// Recent service restarts took ~15 seconds. Allow one more capped SSE retry.
+internal const val RECONNECT_BANNER_DELAY_MS = 20_000L
 
-@androidx.compose.runtime.Composable
-internal fun rememberReconnectNotice(key: Any): ReconnectNotice {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    return androidx.compose.runtime.remember(key) { ReconnectNotice(scope) }
+internal fun Throwable.isOutage() = when (this) {
+    is HttpFailure -> status in 502..504 || status == 408
+    is AttachmentMismatch, is javax.net.ssl.SSLException, is java.io.FileNotFoundException, is java.net.ProtocolException -> false
+    else -> this is IOException
 }
 
-internal class ReconnectNotice(
-    private val scope: CoroutineScope,
-    private val delayMs: Long = RECONNECT_BANNER_DELAY_MS,
-) {
-    var error by mutableStateOf<String?>(null)
+internal fun Throwable.featureHint() = if (isOutage()) null else connectionHint()
+
+// One per server session. All observations arrive on the UI dispatcher, after IO.
+internal class ReconnectNotice(private val scope: CoroutineScope) {
+    var offline by mutableStateOf(false)
         private set
     var banner by mutableStateOf<String?>(null)
         private set
     private var pending: Job? = null
-    private var generation = 0
+    var generation = 0L
+        private set
 
-    fun disconnect(message: String) {
-        error = message
-        if (banner != null) {
-            banner = message
+    fun failed(started: Long, error: Throwable) {
+        if (started != generation) return // A late failure cannot reopen a recovered outage.
+        if (!error.isOutage()) {
+            if (error is HttpFailure || error is org.json.JSONException) connected()
             return
         }
-        if (pending?.isActive == true) return
-        val current = generation
+        if (offline) return
+        offline = true
         pending = scope.launch {
-            delay(delayMs)
-            if (generation == current && error != null) banner = error
+            delay(RECONNECT_BANNER_DELAY_MS)
+            banner = "Connection down. Retrying…"
         }
     }
 
-    fun unavailable(message: String) {
+    fun connected() {
+        if (!offline) return
         generation++
         pending?.cancel()
         pending = null
-        error = message
-        banner = message
+        offline = false
+        banner = null
     }
 
-    fun reset() {
-        generation++
-        pending?.cancel()
-        pending = null
-        error = null
-        banner = null
+    // A cache hit says nothing about reachability. Only observe failed downloads.
+    suspend fun <T> cached(block: () -> T): T = observe(recovery = false) { withContext(Dispatchers.IO) { block() } }
+
+    suspend fun <T> observe(recovery: Boolean = true, block: suspend () -> T): T {
+        val started = generation
+        try {
+            return block().also { if (recovery) connected() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            failed(started, e)
+            throw e
+        }
     }
 }

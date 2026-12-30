@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.UUID
@@ -57,6 +58,11 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
             throw e
         } catch (e: Exception) {
             syncing = false
+            if (e.isOutage()) {
+                snapshotFlow { hub.connection.offline }.first { !it }
+                revision++
+                return@LaunchedEffect
+            }
             notice = if (agent != null && config != null) "Showing saved settings. Couldn’t sync. ${e.connectionHint()}"
                 else "Couldn’t load controls. ${e.connectionHint()}"
         }
@@ -99,7 +105,7 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        notice = if (e is HttpFailure && e.status == 400)
+                        notice = if (e.isOutage()) null else if (e is HttpFailure && e.status == 400)
                             "The controller declined this change. Check the current settings and agent status."
                         else "The result is unknown. Check the current state before retrying."
                     } finally {

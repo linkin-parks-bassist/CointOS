@@ -255,7 +255,7 @@ class UpdateJob : JobService() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                status("Update check failed. ${e.connectionHint()}")
+                e.featureHint()?.let { status("Update check failed. $it") }
             }
             jobs.remove(params.jobId)
             jobFinished(params, false)
@@ -304,7 +304,7 @@ internal fun UpdateLine() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    context.status("Update failed. ${e.connectionHint()}")
+                    e.featureHint()?.let { context.status("Update failed. $it") }
                 }
             }
         }) { Text("Confirm installation") }

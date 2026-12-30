@@ -234,7 +234,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
                 description?.let { Text(it, style = type.bodyMedium) }
             }
         }
-        item { ConnectionBanner(hub.summaryBanner) { Notice(it, hub::loadSummary) } }
+        item { ConnectionBanner(hub.summaryError) { Notice(it, hub::loadSummary) } }
         item {
             Destination(Glyph.Settings, "Manage agent", action = manage)
         }
@@ -288,6 +288,7 @@ private fun Destination(icon: Glyph, heading: String, detail: String? = null, mo
 private fun Calendar(hub: Hub, agent: Agent) {
     val timers = hub.summary?.calendar(agent.id)
     when {
+        timers == null && hub.connection.offline -> LinearProgressIndicator(Modifier.fillMaxWidth())
         timers == null -> Placeholder(Glyph.Clock, "Calendar unavailable",
             hub.summaryError ?: "Waiting for your computer", "Try again", hub::loadSummary)
         timers.isEmpty() -> Placeholder(Glyph.Clock, "Nothing scheduled", "No upcoming tasks for ${agent.displayName}.")

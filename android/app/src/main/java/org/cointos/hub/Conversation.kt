@@ -105,20 +105,16 @@ fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
     val phase = hub.summary?.phases?.get(agent.id)
     val replyDrag = remember(agent.id) { ReplyDrag() }
     Column(Modifier.fillMaxSize()) {
-        hub.sendErrors[agent.id]?.let { Notice(it, diagnose = hub::diagnose) }
         val failed = hub.failedDrafts[agent.id]
-        if (failed != null) {
+        val problem = hub.sendErrors[agent.id]
+        if (failed != null && !hub.connection.offline) {
             val preview = failed.text.take(80).ifBlank { "Attachment" }
-            Notice("Previous send unconfirmed: $preview. Sending a new message replaces this retry.",
-                retry = { hub.send(agent.id, resolver, context.cacheDir, retryPrevious = true) }, urgent = true)
-        } else if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Send unconfirmed. Retry without editing to avoid duplicates."
-            else "Send unconfirmed. Editing sends a new message.")
+            Notice("${problem ?: "Previous draft"} · $preview",
+                retry = { hub.send(agent.id, resolver, context.cacheDir, retryPrevious = true) }, urgent = problem != null)
+        } else if (problem != null) Notice(problem)
         agent.warning(phase)?.let { Notice(it) }
-        val banner = hub.threadBanner
-        ConnectionBanner(banner?.takeIf { hub.threadTime != null || hub.messages.isNotEmpty() }) { banner ->
-            Notice("Messages may be stale. $banner", hub::readThread, hub::diagnose)
-        }
         val error = hub.threadError
+        if (hub.messages.isNotEmpty() && error != null) Notice(error, hub::readThread)
         // A first sync is history. An event after an empty sync is a live arrival.
         val synced = remember(agent.id) { mutableStateOf(false) }
         val loaded = hub.threadTime != null || hub.messages.isNotEmpty()
@@ -126,7 +122,7 @@ fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 hub.messages.isNotEmpty() -> Timeline(hub, timestamps, replyDrag, synced.value)
-                hub.reading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                hub.reading || (hub.connection.offline && hub.threadTime == null) -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
                 else -> Placeholder(Glyph.Chat, "No messages")
             }
@@ -154,7 +150,7 @@ internal suspend fun followTranscript(
 
 @Composable
 internal fun Transcript(hub: Hub, address: String, syncId: Int,
-                        fetch: suspend (String) -> JSONObject = { route -> hub.request { JSONObject(hub.server.request(route)) } }) {
+                        fetch: suspend (String) -> JSONObject = { route -> withContext(Dispatchers.IO) { JSONObject(hub.server.request(route)) } }) {
     val owner = LocalLifecycleOwner.current
     var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
     var append by remember { mutableStateOf<TailAppend?>(null) }
@@ -165,8 +161,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     var before by remember { mutableIntStateOf(0) }
     var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
-    val notice = rememberReconnectNotice(address)
-    val error = notice.banner
+    var error by remember(address) { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var attempt by remember { mutableIntStateOf(0) }
     // The transcript pages are memory-only, so don't restore a history offset
@@ -188,11 +183,11 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
         try {
             val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") + "&full=1" +
                 (older?.let { "&before=$it" } ?: "")
-            val page = fetch(route)
+            val page = hub.connection.observe { fetch(route) }
             if (older == null && (away || list.isScrollInProgress)) return
             if (older != null && page.getString("execution") != execution) {
                 cursor = null
-                notice.unavailable("Execution changed. Jump to latest to see the current transcript.")
+                error = "Execution changed. Jump to latest to see the current transcript."
                 return
             }
             val offset = if (page.has("cursor")) page.getInt("cursor") else page.getInt("before")
@@ -202,7 +197,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             pages = if (older != null) listOf(page) + pages else listOf(page)
             execution = page.getString("execution")
             before = offset
-            notice.reset()
+            error = null
             if (older != null) {
                 // A short page may expose the history button even at the tail.
                 if (startedAtTail && !away && !list.isScrollInProgress && batch.isNotEmpty())
@@ -222,7 +217,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            notice.disconnect(e.connectionHint())
+            error = e.featureHint()
             cursor = null
         } finally {
             if (currentCoroutineContext().isActive) loading = false
@@ -247,7 +242,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 list.requestScrollToItem(0)
             }.padding(vertical = 9.dp, horizontal = 6.dp), color = TuiOutput, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
         }
-        if (!loading && error == null && lines.isEmpty())
+        if (!loading && error == null && lines.isEmpty() && !hub.connection.offline)
             Text("No transcript yet", Modifier.padding(16.dp),
                 style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiDim)
         Box(Modifier.fillMaxSize()) {
@@ -489,7 +484,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                         m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
                         if (m.text.isNotEmpty()) Text(m.text, style = type.bodyMedium, color = fg)
                         CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
-                            documents.forEach { file -> FileLink(hub.server, file) }
+                            documents.forEach { file -> FileLink(hub, file) }
                         }
                     }
                     Box(Modifier.alignBy(LastBaseline).semantics { contentDescription = route }) {
@@ -707,8 +702,8 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                       dictation: Dictation? = null, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
-    val retry = hub.retrying(id)
-    val voice = dictation ?: rememberDictation(hub.server) {
+    val retry = !hub.connection.offline && hub.retrying(id)
+    val voice = dictation ?: rememberDictation(hub) {
         hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it)
         send()
     }
@@ -904,7 +899,8 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
 }
 
 @Composable
-private fun FileLink(server: Server, file: ChatFile) {
+private fun FileLink(hub: Hub, file: ChatFile) {
+    val server = hub.server
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -912,11 +908,12 @@ private fun FileLink(server: Server, file: ChatFile) {
         busy = true
         scope.launch {
             try {
-                val intent = withContext(Dispatchers.IO) { server.viewer(context, file) }
+                val intent = hub.connection.cached { server.viewer(context, file) }
                 context.startActivity(intent)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e.isOutage()) return@launch
                 val text = if (e is android.content.ActivityNotFoundException) "No viewer installed for this file." else "Couldn’t open file."
                 android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
             } finally {

@@ -53,8 +53,8 @@ fun Dashboard(hub: Hub, state: LazyListState) {
                 Text("Adjust scheduling")
             }
         }
-        item { ConnectionBanner(hub.rosterBanner) { Notice("Agent status unavailable. $it", hub::loadRoster, hub::diagnose) } }
-        item { ConnectionBanner(hub.summaryBanner) { Notice(it, hub::loadRoster, hub::diagnose) } }
+        item { ConnectionBanner(hub.rosterError) { Notice("Agent status unavailable. $it", hub::loadRoster, hub::diagnose) } }
+        item { ConnectionBanner(hub.summaryError) { Notice(it, hub::loadRoster, hub::diagnose) } }
     }
 }
 
@@ -62,9 +62,9 @@ fun Dashboard(hub: Hub, state: LazyListState) {
 private fun Telemetry(hub: Hub, state: LazyListState) {
     val owner = LocalLifecycleOwner.current
     var attempt by remember { mutableIntStateOf(0) }
-    val notice = rememberReconnectNotice(hub.server)
+    var error by remember(hub.server) { mutableStateOf<String?>(null) }
     var gauges by remember { mutableStateOf<Gauges?>(null) }
-    LaunchedEffect(owner, attempt, notice) {
+    LaunchedEffect(owner, attempt, hub.server) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { state.layoutInfo.visibleItemsInfo.any { it.key == "telemetry" } }.collectLatest { visible ->
                 if (!visible) return@collectLatest
@@ -76,30 +76,30 @@ private fun Telemetry(hub: Hub, state: LazyListState) {
                         throw e
                     } catch (e: Exception) {
                         if (e is HttpFailure && e.status == 404) {
-                            notice.reset()
+                            error = null
                             gauges = null
                             delay(3000)
                         } else {
-                            notice.disconnect(e.connectionHint())
-                            delay(if (notice.banner == null) 1000 else 3000)
+                            error = e.featureHint()
+                            delay(if (error == null) 1000 else 3000)
                         }
                         continue
                     }
                     val now = SystemClock.elapsedRealtime()
-                    notice.reset()
+                    error = null
                     gauges = result
                     delay((1000 - (now - start)).coerceAtLeast(50))
                 }
             }
         }
     }
-    ConnectionBanner(notice.banner) {
+    ConnectionBanner(error) {
         Notice("Live metrics unavailable. $it", { attempt++ }, hub::diagnose)
     }
     // Read each stream in its own restart scope, outside the list and toolbar.
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ChartSlot(hub.rates, hub.rateFrame)
-        GaugeSlot { if (notice.banner == null) gauges else null }
+        GaugeSlot { if (error == null) gauges else null }
     }
 }
 
@@ -127,15 +127,20 @@ internal fun RateFeed(hub: Hub) {
             try {
                 var backoff = 500L
                 while (isActive) {
+                    var started = hub.connection.generation
                     try {
                         server.liveRates().collect {
+                            hub.connection.connected()
+                            started = hub.connection.generation
                             rates.ingest(displayNow(), it)
                             hub.connectedRates = true
                             backoff = 500L
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        ensureActive()
+                        hub.connection.failed(started, e)
                         rates.offline(displayNow())
                         hub.connectedRates = false
                         delay(backoff)
@@ -167,7 +172,7 @@ internal fun HomeRates(hub: Hub) {
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("2 min ago", style = type.labelSmall, color = colors.onSurfaceVariant)
-            Text(if (connected) "Now" else "Connecting…", style = type.labelSmall, color = colors.onSurfaceVariant)
+            Text(if (connected) "Now" else "", style = type.labelSmall, color = colors.onSurfaceVariant)
         }
     }
 }

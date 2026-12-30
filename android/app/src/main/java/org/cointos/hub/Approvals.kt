@@ -58,7 +58,7 @@ internal fun ApprovalLine(
                 }
                 ensureActive()
                 if (!busy && previous == pending) {
-                    failure = result.exceptionOrNull()?.reviewHint()
+                    failure = result.exceptionOrNull()?.takeUnless { it.isOutage() }?.reviewHint()
                     pending = result.getOrNull().orEmpty()
                     if (selected != null && selected !in pending) selected = null
                 }

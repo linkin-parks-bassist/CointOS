@@ -68,9 +68,9 @@ private fun ForwardDialog(hub: Hub, message: Message, showDraft: () -> Unit, dis
             val copies = mutableListOf<Pick>()
             try {
                 val server = hub.server
-                withContext(Dispatchers.IO) {
-                    for (file in message.files) {
-                        val source = server.cachedAttachment(context, file)
+                for (file in message.files) {
+                    val source = hub.connection.cached { server.cachedAttachment(context, file) }
+                    withContext(Dispatchers.IO) {
                         copies += Pick(Uri.EMPTY, name = file.name, mime = file.mime,
                             snapshot = snapshot(source.inputStream(), context.cacheDir))
                     }
@@ -87,7 +87,7 @@ private fun ForwardDialog(hub: Hub, message: Message, showDraft: () -> Unit, dis
             } catch (e: Exception) {
                 copies.forEach { it.snapshot?.file?.delete() }
                 if (e is CancellationException) throw e
-                error = "Couldn’t prepare attachments. Try again."
+                if (!e.isOutage() || !hub.connection.offline) error = "Couldn’t prepare attachments. Try again."
                 loading = false
             }
         }

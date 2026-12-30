@@ -72,7 +72,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             }
         }
     }
-    ConnectionBanner(hub.rosterBanner) { Notice(it, hub::loadRoster, hub::diagnose) }
+    ConnectionBanner(hub.rosterError) { Notice(it, hub::loadRoster, hub::diagnose) }
     val gesture = remember(state) { ListMenuGesture(state) }
     LazyColumn(gesture.observer.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(bottom = 32.dp)) {
         if (!searching && hub.filter == Filter.All) item("telemetry") { HomeRates(hub) }
@@ -118,7 +118,6 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGe
                     val status = buildList {
                         add(indicator.label)
                         if (draft) add(when {
-                            hub.uncertain(agent.id) -> "Send unconfirmed"
                             hub.sending[agent.id] == true -> "Sending"
                             else -> "Draft"
                         })

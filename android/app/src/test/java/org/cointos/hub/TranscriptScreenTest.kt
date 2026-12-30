@@ -226,7 +226,7 @@ println(total)
         } finally { scope.cancel() }
     }
 
-    @Test fun transcriptFlapsStayQuietButSustainedFailureFadesAfterRecovery() {
+    @Test fun transcriptFlapsAndSustainedFailureNeverCreateALocalBanner() {
         val scope = MainScope()
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
             rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
@@ -264,13 +264,14 @@ println(total)
             advance(2800)
             compose.onNodeWithText(hint).assertDoesNotExist()
             advance(1100)
-            compose.onNodeWithText(hint).assertIsDisplayed()
+            compose.onNodeWithText(hint).assertDoesNotExist()
+            org.junit.Assert.assertTrue(hub.connection.offline)
             compose.onNodeWithText("Retained answer").assertIsDisplayed()
             val beforeRecovery = successes.get()
             offline.set(false)
             repeat(12) { if (successes.get() == beforeRecovery) advance(48) }
             org.junit.Assert.assertTrue(successes.get() > beforeRecovery)
-            compose.onNodeWithText(hint).assertExists()
+            org.junit.Assert.assertFalse(hub.connection.offline)
             advance(400)
             compose.onNodeWithText(hint).assertDoesNotExist()
         } finally { scope.cancel() }
