@@ -1,0 +1,11 @@
+2026-12-30T10:29:15Z
+Android base 60882c8009cd493ff4360281404dba8d708bc199 + version bump
+JDK 21: ./gradlew --offline testDebugUnitTest assembleDebug lint
+{'tests': 111, 'failures': 0, 'errors': 0, 'skipped': 0}
+package: name='org.cointos.hub' versionCode='31' versionName='0.28' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+Signer #1 certificate SHA-256 digest: 5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91
+Signer #1 certificate SHA-256 digest: 5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91
+{"versionCode": 31, "versionName": "0.28", "size": 12063975, "sha256": "ef4a6d698fb9996a02c177802a65bdbd332748bfef6f6a35d6c872e2633ba514"}
+https://halomit.tail4e6fb2.ts.net/dashboard/chat/app/version HTTP 200 138 bytes
+https://halomit.tail4e6fb2.ts.net/dashboard/chat/app/download HTTP 200 12063975 bytes
+Manifest verified against download; APK byte-identical to build.
