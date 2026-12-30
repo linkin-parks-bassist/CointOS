@@ -75,6 +75,8 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     val rates = LiveRates()
     val rateFrame = mutableDoubleStateOf(0.0)
     var connectedRates by mutableStateOf(false)
+    // Like drafts, settings live only for this server session.
+    internal val agentSettings = mutableMapOf<String, org.json.JSONObject>()
     val drafts = mutableStateMapOf<String, String>()
     val receipts = mutableStateMapOf<String, String>()
     val sending = mutableStateMapOf<String, Boolean>()

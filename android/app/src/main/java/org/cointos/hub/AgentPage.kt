@@ -54,6 +54,11 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     val scope = rememberCoroutineScope()
     val motion = remember(tabs, key) { SectionMotion(tabs.indexOf(section), scope) }
     LaunchedEffect(motion, section) { motion.settle(tabs.indexOf(section)) }
+    // Taps choose one page. Only a drag should mount the pages along its path.
+    fun selectTab(tab: Section) {
+        motion.snapTo(tabs.indexOf(tab).toFloat())
+        open(tab)
+    }
     val swipe = Modifier.sectionSwipe(section, tabs, motion, open = ::open)
     val contentSwipe = Modifier.sectionSwipe(section, tabs, motion, content = true, open = ::open)
     var sync by remember { mutableIntStateOf(0) }
@@ -83,7 +88,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     BackHandler { back() }
     Column(Modifier.fillMaxSize()) {
         val header = if (section == Section.Chat)
-            swipe.clickable(onClickLabel = "Open agent overview", onClick = hub::openOverview)
+            swipe.clickable(onClickLabel = "Open agent overview", onClick = { selectTab(Section.Overview) })
         else swipe
         Row(header.fillMaxWidth().paperBar().padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -133,7 +138,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     if (page != Section.Chat) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         PrimaryTabRow(index, containerColor = colors.surface, divider = {}) {
                             tabs.forEach { tab ->
-                                Tab(page == tab, { open(tab) }, modifier = Modifier.heightIn(min = 48.dp),
+                                Tab(page == tab, { selectTab(tab) }, modifier = Modifier.heightIn(min = 48.dp),
                                     selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant) {
                                     Text(tab.name, style = type.labelMedium, maxLines = 1,
                                         autoSize = remember { TextAutoSize.StepBased(9.sp, 12.sp) })

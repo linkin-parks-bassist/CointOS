@@ -10,6 +10,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.core.content.edit
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -56,12 +58,14 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
         Disclosure("Manage an agent") {
             val agents = homeAgents(hub.agents, Filter.All, "", emptySet())
             if (agents.isEmpty()) TextButton(hub::loadRoster) { Text("Load agents") }
-            agents.forEach { item ->
-                Row(Modifier.fillMaxWidth().clickable { agent = item }.padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(item, 34)
-                    Text(item.displayName, Modifier.weight(1f), style = type.titleMedium)
-                    Symbol(Glyph.Chevron, size = 18)
+            else LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(agents, key = { it.id }) { item ->
+                    Row(Modifier.fillMaxWidth().clickable { agent = item }.padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(item, 34)
+                        Text(item.displayName, Modifier.weight(1f), style = type.titleMedium)
+                        Symbol(Glyph.Chevron, size = 18)
+                    }
                 }
             }
         }

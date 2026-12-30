@@ -2,6 +2,7 @@ package org.cointos.hub
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,24 +28,37 @@ private fun JSONObject.labels(key: String): String? {
 
 internal fun modelLabel(key: String) = key.substringAfter('/').replace('-', ' ').replace('_', ' ').displayName()
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ControlSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
+    key(hub, agent?.id) { SettingsSheet(hub, agent, dismiss) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val server = hub.server
     val route = if (agent == null) "scheduler" else "settings?to=" + URLEncoder.encode(agent.id, "UTF-8")
-    var config by remember { mutableStateOf<JSONObject?>(null) }
+    var config by remember { mutableStateOf(agent?.let { hub.agentSettings[it.id] }) }
+    var syncing by remember { mutableStateOf(config != null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<Change?>(null) }
     var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(server, revision) {
+    LaunchedEffect(server, revision, busy) {
+        if (busy) return@LaunchedEffect
+        syncing = agent != null && config != null
         try {
-            config = hub.request { JSONObject(server.request(route)) }
+            val fresh = hub.request { JSONObject(server.request(route)) }
+            if (agent != null) hub.agentSettings[agent.id] = fresh
+            config = fresh
+            syncing = false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            notice = "Couldn’t load controls. ${e.connectionHint()}"
+            syncing = false
+            notice = if (agent != null && config != null) "Showing saved settings. Couldn’t sync. ${e.connectionHint()}"
+                else "Couldn’t load controls. ${e.connectionHint()}"
         }
     }
     val title = agent?.displayName ?: "System settings"
@@ -53,13 +67,13 @@ internal fun ControlSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
             .padding(start = 22.dp, end = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(title, style = type.titleLarge)
             notice?.let { Text(it, style = type.bodyMedium, color = colors.secondary) }
+            if (syncing && !busy) Text("Syncing settings…", style = type.bodyMedium)
             val data = config
             if (busy || (data == null && notice == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
             else if (data == null) TextButton({ notice = null; revision++ }) { Text("Try again") }
-            else key(data) {
-                if (agent == null) SchedulerEditor(data) { pending = it }
-                else AgentEditor(agent, data) { pending = it }
-            }
+            else if (agent == null) key(data) { SchedulerEditor(data) { pending = it } }
+            // Keep open sections and drafts mounted when the background sync completes.
+            else AgentEditor(agent, data) { pending = it }
         }
     }
     pending?.let { change ->
@@ -70,6 +84,7 @@ internal fun ControlSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
             confirmButton = { Button({
                 pending = null
                 busy = true
+                if (agent != null) hub.agentSettings.remove(agent.id)
                 notice = null
                 scope.launch {
                     try {
@@ -138,12 +153,18 @@ internal fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Uni
                     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text("Find a model or provider") })
                     TextButton({ model = "" }) { Text("Automatic · local") }
-                    Column(Modifier.heightIn(max = 224.dp).verticalScroll(rememberScrollState())) {
-                        for (i in 0 until choices.length()) {
-                            val key = choices.getString(i)
-                            if (!key.contains(query, true) && !modelLabel(key).contains(query, true)) continue
-                            TextButton({ model = key }, enabled = model != key) {
-                                Text(modelLabel(key) + " · " + if ('/' in key) key.substringBefore('/').displayName() else "On your computer")
+                    val matches = remember(choices, query) {
+                        if (query.isEmpty()) null else (0 until choices.length()).filter { i ->
+                            val id = choices.getString(i)
+                            id.contains(query, true) || modelLabel(id).contains(query, true)
+                        }
+                    }
+                    fun choice(i: Int) = choices.getString(matches?.get(i) ?: i)
+                    LazyColumn(Modifier.heightIn(max = 224.dp)) {
+                        items(matches?.size ?: choices.length(), key = ::choice) { i ->
+                            val id = choice(i)
+                            TextButton({ model = id }, enabled = model != id) {
+                                Text(modelLabel(id) + " · " + if ('/' in id) id.substringBefore('/').displayName() else "On your computer")
                             }
                         }
                     }
@@ -156,30 +177,34 @@ internal fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Uni
         heading("Schedule")
         val schedules = data.optJSONArray("schedules")
         if (schedules != null && schedules.length() > 0) Disclosure("Manage schedules") {
-            for (i in 0 until schedules.length()) {
-                val item = schedules.getJSONObject(i)
-                val pausedSchedule = item.getBoolean("paused")
-                val label = if (pausedSchedule) "Resume schedule" else "Pause schedule"
-                val purpose = item.getString("purpose")
-                Text(purpose, style = type.titleMedium)
-                Text((if (pausedSchedule) "Paused · " else "") + item.getString("timing"),
-                    style = type.bodyMedium, color = colors.onSurfaceVariant)
-                OutlinedButton({
-                    change(Change(label, purpose + if (pausedSchedule) "\nMissed runs may start now."
-                        else "\nThis also cancels pending deliveries.",
-                        request(if (pausedSchedule) "resume_schedule" else "pause_schedule")
-                            .put("schedule", item.getString("id"))))
-                }) { Text(label) }
+            LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(schedules.length(), key = { schedules.getJSONObject(it).getString("id") }) { i ->
+                    val item = schedules.getJSONObject(i)
+                    val pausedSchedule = item.getBoolean("paused")
+                    val label = if (pausedSchedule) "Resume schedule" else "Pause schedule"
+                    val purpose = item.getString("purpose")
+                    Text(purpose, style = type.titleMedium)
+                    Text((if (pausedSchedule) "Paused · " else "") + item.getString("timing"),
+                        style = type.bodyMedium, color = colors.onSurfaceVariant)
+                    OutlinedButton({
+                        change(Change(label, purpose + if (pausedSchedule) "\nMissed runs may start now."
+                            else "\nThis also cancels pending deliveries.",
+                            request(if (pausedSchedule) "resume_schedule" else "pause_schedule")
+                                .put("schedule", item.getString("id"))))
+                    }) { Text(label) }
+                }
             }
         }
         Disclosure("Automatic check-ins") {
-            var wake by remember { mutableStateOf(data.getBoolean("wake")) }
-            var budget by remember { mutableStateOf(data.getInt("budget").toString()) }
+            var editedWake by remember { mutableStateOf<Boolean?>(null) }
+            var editedBudget by remember { mutableStateOf<String?>(null) }
+            val wake = editedWake ?: data.getBoolean("wake")
+            val budget = editedBudget ?: data.getInt("budget").toString()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Check for work without a message", Modifier.weight(1f))
-                Switch(wake, { wake = it })
+                Switch(wake, { editedWake = it })
             }
-            NumberField("Maximum per day", budget) { budget = it }
+            NumberField("Maximum per day", budget) { editedBudget = it }
             Text("${data.optInt("used")} check-ins in the past 24 hours", style = type.bodySmall)
             Button({
                 change(Change("Save check-ins", if (wake) "Allow up to $budget checks per day." else "Turn off automatic checks.",

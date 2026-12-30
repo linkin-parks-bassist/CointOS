@@ -32,7 +32,7 @@ internal class SectionMotion(initial: Int, private val scope: CoroutineScope) {
         private set
     private var settling: Job? = null
 
-    fun dragTo(page: Float) {
+    fun snapTo(page: Float) {
         settling?.cancel()
         settling = null
         position = page
@@ -81,7 +81,7 @@ internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, motion
                     if (start != null) {
                         change.consume()
                         val distance = -delta.x / size.width
-                        motion.dragTo((start + distance).coerceIn(maxOf(0, index - 1).toFloat(),
+                        motion.snapTo((start + distance).coerceIn(maxOf(0, index - 1).toFloat(),
                             minOf(tabs.lastIndex, index + 1).toFloat()))
                         if (!change.pressed) target = swipeTarget(tabs, current, size.width, delta.x,
                             vertical, tracker.calculateVelocity().x / density)
