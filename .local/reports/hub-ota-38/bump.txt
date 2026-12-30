@@ -1,0 +1,21 @@
+commit 8ad0fe8ab9d84cb8038986e025484c95aa104a9b
+Author: David Farrell <davidjfarrell96+2@gmail.com>
+Date:   Wed Dec 30 22:57:10 2026 +1100
+
+    Bump Android Hub to 0.35 (38) for inline media
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 270bc780..86400a8a 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -17,8 +17,8 @@ android {
+         applicationId = "org.cointos.hub"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 35
+-        versionName = "0.32"
++        versionCode = 38
++        versionName = "0.35"
+     }
+     buildFeatures {
+         compose = true
