@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
 const val DEFAULT_SERVER = "https://halomit.tail4e6fb2.ts.net"
 const val TLS_HINT = "TLS connection failed. Use the HTTPS hostname on the server certificate, not its Tailscale IP."
 
-class HttpFailure(val status: Int) : IOException("HTTP $status")
+open class HttpFailure(val status: Int) : IOException("HTTP $status")
 
 fun Throwable.connectionHint(): String = when (this) {
     is HttpFailure -> if (status == 403)
@@ -244,8 +244,17 @@ internal fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T)
 internal fun Submission.payload() = JSONObject().put("id", id).put("to", to).put("text", text)
     .put("reply_to", replyTo)
 
-fun Server.publish(body: Submission): String {
-    val result = JSONObject(request("messages", body.payload()))
+fun Server.publish(body: Submission): String = publishMessage(body) { request("messages", it) }
+
+internal fun publishMessage(body: Submission, send: (JSONObject) -> String): String {
+    // A controller restart or suspension between legs can invalidate the
+    // challenge. Start one fresh exchange with the same operation ID.
+    val payload = body.payload()
+    val result = JSONObject(try {
+        send(payload)
+    } catch (_: MessageHandshakeRejected) {
+        send(payload)
+    })
     check(result.getBoolean("accepted"))
     return result.getString("id")
 }

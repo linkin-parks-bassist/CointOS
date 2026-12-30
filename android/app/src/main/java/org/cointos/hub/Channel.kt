@@ -75,7 +75,7 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
     val base = Request.Builder().url(endpoint("paired")).header("Origin", origin)
     val hello = base.build().newBuilder().header("X-Hub-Channel", "session").build()
     // Share one wall-clock budget across the challenge and initial snapshot.
-    // Never retry the one-shot POST or impose this limit on file transfers.
+    // Never replay an envelope or impose this limit on file transfers.
     val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(OPEN_MS)
     val greeting = client.newCall(hello)
     greeting.timeout().deadlineNanoTime(deadline)
@@ -96,10 +96,16 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
     if (route == "agents" || route == "overview" || route.startsWith("inbox?"))
         call.timeout().deadlineNanoTime(deadline)
     call.also(started).execute().use { response ->
+        // Only the outer POST can report a lost challenge. An encrypted 403
+        // is an application decision, and a denied greeting is an owner error.
+        if (response.code == 403 && route == "messages" && payload != null)
+            throw MessageHandshakeRejected()
         if (response.code != 200) throw HttpFailure(response.code)
         return decryptResponse(response.body!!.source(), key, envelope.binding, read)
     }
 }
+
+internal class MessageHandshakeRejected : HttpFailure(403)
 
 internal fun <T> decryptResponse(stream: BufferedSource, key: SecretKey, binding: ByteArray,
                                 read: (ResponseBody) -> T): T {
