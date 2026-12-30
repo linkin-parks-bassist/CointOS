@@ -71,7 +71,8 @@ class VoiceGestureTest {
             mic.performTouchInput { moveBy(Offset(-12f, -10f)) }
             compose.runOnIdle { assertEquals(HoldPhase.Recording, voice.phase) }
             mic.performTouchInput { moveBy(Offset(0f, -190f)); up() }
-            compose.onNodeWithText("Tap the mic to stop").assertIsDisplayed()
+            compose.onNodeWithText("Tap the mic to stop").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Stop and send").assertIsDisplayed()
             frame("locked")
             compose.runOnIdle { assertTrue(sent.isEmpty()) }
             mic.performClick()

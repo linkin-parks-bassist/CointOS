@@ -106,7 +106,8 @@ class LiveVoiceTest {
                 } } }
             }
             compose.onNodeWithTag("Composer mic").performTouchInput { down(center); moveBy(Offset(0f, -300f)); up() }
-            compose.onNodeWithText("Tap the mic to stop").assertIsDisplayed()
+            compose.onNodeWithText("Tap the mic to stop").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Stop and send").assertIsDisplayed()
             awaitAudio(6000) { voice.partial.isNotBlank() }
             capture("first")
             awaitAudio(6000) { voice.partial.contains("calendar", true) }

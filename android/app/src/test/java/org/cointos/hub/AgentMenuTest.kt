@@ -61,7 +61,6 @@ class AgentMenuTest {
             lateinit var view: View
             compose.setContent { view = LocalView.current; Surface { AgentPage(hub, child) } }
             fun checkHeader(label: String, name: String) {
-                compose.onNodeWithText(label).assertIsDisplayed()
                 compose.onNodeWithText("Running").assertIsDisplayed()
                 compose.onNodeWithText("retired").assertDoesNotExist()
                 System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
@@ -73,21 +72,22 @@ class AgentMenuTest {
             checkHeader("openai/gpt-6.3-astra", "hosted")
             compose.runOnIdle { hub.openOverview() }
             compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertIsDisplayed()
-            checkHeader("openai/gpt-6.3-astra", "hosted-overview")
+            compose.runOnIdle { hub.section = Section.Chat }
+            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.runOnIdle {
                 hub.summary = sample(""","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
             checkHeader("Qwen4-35B", "local")
+            compose.runOnIdle { hub.openOverview() }
             compose.onNodeWithText("Qwen4-35B (local)").assertIsDisplayed()
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
-            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
-            compose.runOnIdle { hub.summary = sample("") }
+            compose.runOnIdle { hub.section = Section.Chat }
             compose.onNodeWithText("Qwen4-35B").assertDoesNotExist()
         } finally { scope.cancel() }
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun directoryRowAndPersistentHeaderShowModelAlongsideDelegatedWorkAndContextHolds() {
+    @Test fun directoryRowAndHeaderDropModelWhileOverviewKeepsItAlongsideDelegatedWorkAndContextHolds() {
         val scope = MainScope()
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
         val first = parseOverview(JSONObject("""{"identities":[
@@ -121,11 +121,12 @@ class AgentMenuTest {
                 } }
             }
             both("Running")
-            both("openai/gpt-6.3-astra")
+            // The model line lives only on the overview card now, not the row or header.
+            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.runOnIdle {
-                hub.summary = sample(""""actual_phase":"running","backend":"local-ollama","local_model":"Qwen4-35B"""")
+                hub.summary = sample(""""actual_phase":"running","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
-            both("Qwen4-35B")
+            compose.onNodeWithText("Qwen4-35B (local)").assertIsDisplayed()
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.onNodeWithText("Idle").assertDoesNotExist()

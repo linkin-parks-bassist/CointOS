@@ -106,7 +106,6 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     StatusDot(indicator.state)
                     Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
                 }
-                AgentModel(phase)
             }
             Box {
                 Action(Glyph.More, "Agent options") { options = true }

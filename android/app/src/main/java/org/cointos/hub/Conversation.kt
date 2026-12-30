@@ -857,7 +857,8 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
     }
     Column {
         hub.voiceDrafts[id]?.let { Notice("Voice draft: ${it.take(100)}") }
-        if (voice.listening && !voice.finishing) VoiceHoldHint(voice)
+        // Locked mode shows nothing above the input: the red mic in the bar is the whole state.
+        if (voice.listening && !voice.finishing && voice.phase != HoldPhase.Locked) VoiceHoldHint(voice)
         Row(Modifier.fillMaxWidth().paperBar(topRule = true).padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             // Align Send with the growing input, excluding the animated quote above it.
@@ -940,7 +941,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                         when {
                             voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                             voice.phase == HoldPhase.Discarded -> Symbol(Glyph.Close, "Discarded", colors.error)
-                            voice.phase == HoldPhase.Locked -> Symbol(Glyph.Lock, "Stop and send", colors.error)
+                            voice.phase == HoldPhase.Locked -> Symbol(Glyph.Mic, "Stop and send", colors.error)
                             voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
                             else -> Symbol(Glyph.Mic, "Voice message")
                         }
@@ -981,12 +982,7 @@ private fun VoiceHoldHint(voice: Dictation) {
         } else {
             Symbol(Glyph.Mic, "Recording", colors.error)
             Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
-            if (voice.phase == HoldPhase.Locked) {
-                Symbol(Glyph.Lock, "Locked", colors.error)
-                Text("Tap the mic to stop", Modifier.weight(1f), style = type.labelLarge)
-            } else {
-                Text("Release to send · ↑ Lock · ← Cancel", Modifier.weight(1f), style = type.labelLarge)
-            }
+            Text("Release to send · ↑ Lock · ← Cancel", Modifier.weight(1f), style = type.labelLarge)
         }
     }
 }
