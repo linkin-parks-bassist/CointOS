@@ -13,6 +13,112 @@ from uuid import uuid4
 
 ORIGIN = "http://127.0.0.1:4222"
 
+# scripts/install-desktop-hub distributes this file on its own.
+STYLE = b"""
+@define-color paper #fffdfb;
+@define-color ink #28262b;
+@define-color accent #9f3b52;
+@define-color bright #c23b56;
+@define-color wash #f9eae6;
+@define-color line #9a858a;
+@define-color dark #29272c;
+@define-color cream #fff5ef;
+@define-color rose #e8b7b8;
+
+window {
+    background: #fff9f5;
+    color: @ink;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 16px;
+}
+headerbar, .sidebar, .heading, .composer { background: @paper; color: @ink; }
+headerbar { border-radius: 0; border-bottom: 1px solid @line; box-shadow: none; }
+paned > separator { background: @line; min-width: 1px; margin: 0; padding: 0; }
+.conversation { background: radial-gradient(640px circle at 88% 0%, #ffd8d8, #fff9f5 70%); }
+.heading {
+    padding: 12px 16px;
+    min-height: 50px;
+    border-bottom: 2px solid @dark;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.88px;
+}
+.sidebar .heading { font-size: 30px; letter-spacing: -1.65px; }
+button, entry, scrolledwindow.frame {
+    border: 1px solid @line;
+    border-radius: 0;
+    box-shadow: none;
+    text-shadow: none;
+    background: @paper;
+    color: @ink;
+}
+button {
+    border-color: transparent;
+    background: @wash;
+    color: @accent;
+    font-weight: 800;
+}
+button:hover { color: @bright; }
+button:disabled { opacity: 0.5; }
+button:focus-visible, entry:focus-within, .composer scrolledwindow:focus-within {
+    outline: 2px solid @accent;
+    outline-offset: 4px;
+}
+selection { background: @accent; color: @paper; }
+entry { margin: 12px; padding: 6px 10px; }
+entry placeholder { color: #766d71; opacity: 1; }
+.sidebar button {
+    background: transparent;
+    color: @ink;
+    border: none;
+    padding: 6px 12px;
+    font-weight: 700;
+}
+.sidebar button:hover { background: #fff0ed; }
+.sidebar button.selected-chat {
+    background: @wash;
+    box-shadow: inset 5px 0 @bright;
+}
+.avatar {
+    min-width: 44px;
+    min-height: 44px;
+    background: @dark;
+    color: @cream;
+    font-size: 22px;
+    font-weight: 800;
+}
+.job { background: @wash; color: @accent; }
+.selected-chat .avatar { background: @accent; color: @paper; }
+.detail, .status { font-size: 14px; font-weight: 400; color: #5d565b; }
+.dot { background: @line; min-width: 8px; min-height: 8px; border-radius: 50%; }
+.dot.running, .dot.active { background: #4d8152; }
+.dot.refreshing_context { background: #d57716; }
+.refreshing_context + .detail { color: #994611; font-weight: 700; }
+.phase { font-size: 12px; font-weight: 800; letter-spacing: 0.96px; }
+.phase, .status { margin: 0 16px 10px; }
+.phase { margin-top: 10px; }
+.bubble {
+    padding: 12px 16px;
+    background: @paper;
+    border: 1px solid @line;
+    box-shadow: 4px 4px #e9d9d6;
+}
+.outgoing {
+    background: @dark;
+    color: @cream;
+    border-color: @dark;
+    box-shadow: 4px 4px @rose;
+}
+.bubble label { line-height: 1.2; }
+.caption { font-size: 13px; color: #766d71; }
+.outgoing .caption { color: @rose; }
+.composer { padding: 12px 16px; border-top: 2px solid @dark; }
+textview, textview text { background: @paper; color: @ink; caret-color: @accent; }
+textview { padding: 10px 14px; }
+.composer button { background: @accent; color: @paper; min-height: 46px; padding: 0 18px; }
+.composer button:hover { background: @bright; }
+"""
+
 
 class LocalOnly(HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -184,8 +290,8 @@ def window_type():
             self.split = Gtk.Paned(position=280, shrink_start_child=False)
             self.set_child(self.split)
             self.nav = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8,
-                              margin_start=8, margin_end=8, margin_bottom=8)
+            sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sidebar"])
+            sidebar.append(Gtk.Label(label="Chats", xalign=0, css_classes=["heading"]))
             self.search = Gtk.SearchEntry(placeholder_text="Search conversations")
             self.search.connect("search-changed", self.filter_rows)
             sidebar.append(self.search)
@@ -193,14 +299,14 @@ def window_type():
                                                hscrollbar_policy=Gtk.PolicyType.NEVER))
             self.rows = {}
             self.split.set_start_child(sidebar)
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=24,
-                           margin_bottom=20, margin_start=24, margin_end=24)
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["conversation"])
             self.split.set_end_child(page)
-            self.heading = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["title-1"])
+            self.heading = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["heading"])
             page.append(self.heading)
             self.content = Gtk.Label(xalign=0, yalign=0, selectable=True, wrap=True,
                                      wrap_mode=Pango.WrapMode.WORD_CHAR)
-            self.timeline = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.timeline = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
+                                    margin_top=20, margin_bottom=20, margin_start=16, margin_end=20)
             self.timeline.append(self.content)
             self.bubbles = {}
             self.scroll = Gtk.ScrolledWindow(child=self.timeline, vexpand=True,
@@ -213,9 +319,9 @@ def window_type():
             self.more = Gtk.Button(visible=False)
             self.more.connect("clicked", self.scroll_to_end)
             page.append(self.more)
-            self.live = Gtk.Label(xalign=0, wrap=True)
+            self.live = Gtk.Label(xalign=0, wrap=True, css_classes=["phase"])
             page.append(self.live)
-            self.status = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"])
+            self.status = Gtk.Label(xalign=0, wrap=True, css_classes=["status"])
             page.append(self.status)
             self.entry = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
             self.buffer = self.entry.get_buffer()
@@ -223,12 +329,12 @@ def window_type():
             keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             keys.connect("key-pressed", self.key_pressed)
             self.entry.add_controller(keys)
-            self.composer = Gtk.Box(spacing=10, visible=False)
+            self.composer = Gtk.Box(spacing=12, visible=False, css_classes=["composer"])
             self.entry.set_tooltip_text("Enter sends · Shift+Enter adds a line")
             self.composer.append(Gtk.ScrolledWindow(
                 child=self.entry, min_content_height=56, max_content_height=160,
                 hexpand=True, propagate_natural_height=True, has_frame=True))
-            self.send_button = Gtk.Button(label="Send", css_classes=["suggested-action"],
+            self.send_button = Gtk.Button(label="Send",
                                           valign=Gtk.Align.CENTER)
             self.send_button.connect("clicked", lambda *_: self.send())
             self.composer.append(self.send_button)
@@ -301,8 +407,11 @@ def window_type():
 
         def link(self, title, target, depth):
             row = Gtk.Box(spacing=10, margin_top=5, margin_bottom=5)
-            icon = "user-available-symbolic" if target else "view-grid-symbolic"
-            row.append(Gtk.Image(icon_name="go-next-symbolic" if depth else icon, pixel_size=20))
+            if target and not depth:
+                row.append(Gtk.Label(label=title[:1].upper(), css_classes=["avatar"]))
+            else:
+                icon = "go-next-symbolic" if depth else "view-grid-symbolic"
+                row.append(Gtk.Image(icon_name=icon, pixel_size=20, css_classes=["avatar", "job"]))
             labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
             row.append(labels)
             labels.append(Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END))
@@ -313,8 +422,14 @@ def window_type():
                 owner = parent.get("name") or agent["parent"]
                 detail = agent["state"] + (f" · {owner}" if owner else "")
                 terms.extend([target, agent["name"], detail])
-                labels.append(Gtk.Label(label=detail, xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                                        css_classes=["dim-label"]))
+                state = Gtk.Box(spacing=6)
+                dot = Gtk.Box(valign=Gtk.Align.CENTER, css_classes=["dot"])
+                if agent["state"] in ("active", "running", "refreshing_context"):
+                    dot.add_css_class(agent["state"])
+                state.append(dot)
+                state.append(Gtk.Label(label=detail, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                       css_classes=["detail"]))
+                labels.append(state)
             button = Gtk.Button(child=row, tooltip_text=target or title, css_classes=["flat"])
             button.connect("clicked", lambda *_: self.select(target))
             self.nav.append(button)
@@ -461,6 +576,13 @@ def window_type():
     return Hub
 
 
+def load_style(css):
+    if hasattr(css, "load_from_string"):  # GTK 4.12+
+        css.load_from_string(STYLE.decode())
+    else:
+        css.load_from_data(STYLE)
+
+
 def main():
     Hub = window_type()
     from gi.repository import Gdk, GLib, Gtk
@@ -469,12 +591,7 @@ def main():
     app = Gtk.Application(application_id="org.cointos.Hub")
     def style(*_):
         css = Gtk.CssProvider()
-        css.load_from_data(b"""
-            .bubble { border-radius: 14px; padding: 10px 14px; }
-            .incoming { background-color: alpha(currentColor, 0.08); }
-            .outgoing, button.selected-chat { background-color: alpha(@theme_selected_bg_color, 0.24); }
-            .caption { font-size: 0.88em; font-weight: bold; }
-        """)
+        load_style(css)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 

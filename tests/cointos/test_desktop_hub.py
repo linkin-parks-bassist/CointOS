@@ -10,7 +10,15 @@ from cointos import hub
 @pytest.mark.skipif(os.environ.get('HUB_TEST_XVFB') != '1', reason='requires private Xvfb')
 def test_native_conversations(monkeypatch):
     Hub = hub.window_type()
-    from gi.repository import Gtk, GLib
+    from gi.repository import Gdk, Gtk, GLib
+
+    css = Gtk.CssProvider()
+    errors = []
+    css.connect('parsing-error', lambda _, section, error: errors.append(str(error)))
+    hub.load_style(css)
+    assert not errors
+    display = Gdk.Display.get_default()
+    Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
     agents = [dict(id=key, title=title, name=key, state='paused', temporary=bool(parent),
                    archived=bool(parent), parent=parent) for key, title, parent in
@@ -59,8 +67,10 @@ def test_native_conversations(monkeypatch):
         window.receive('message', dict(reset=True, agents=agents, messages=[message(i) for i in range(100)]))
         assert window.rows['a'][0].has_css_class('selected-chat')
         assert window.bubbles['0'][0].get_halign() == Gtk.Align.END
+        assert window.bubbles['0'][0].has_css_class('outgoing')
         first = window.bubbles['1'][0]
         assert first.get_halign() == Gtk.Align.START
+        assert first.has_css_class('incoming')
         assert first.get_last_child().get_text() == message(1)['text']
         adj = window.scroll.get_vadjustment()
         wait(lambda: adj.get_value() > 1000)
@@ -85,3 +95,4 @@ def test_native_conversations(monkeypatch):
         assert 'job' not in window.rows
     finally:
         window.close()
+        Gtk.StyleContext.remove_provider_for_display(display, css)

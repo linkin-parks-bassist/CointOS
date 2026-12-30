@@ -1,0 +1,35 @@
+py_compile passed
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/david/Projects/CointOS/.venv/bin/python
+rootdir: /home/david/Projects/hub-gtk-theme
+configfile: pyproject.toml
+plugins: xdist-3.8.0
+collecting ... collected 11 items
+
+tests/cointos/test_desktop_hub.py::test_native_conversations PASSED      [  9%]
+tests/cointos/test_hub_channel.py::test_operator_routes_require_pairing_and_reuse_existing_controller PASSED [ 18%]
+tests/cointos/test_hub_channel.py::test_rates_push_phase_changes_and_strip_instance_data PASSED [ 27%]
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation PASSED [ 36%]
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer PASSED [ 45%]
+tests/cointos/test_hub.py::test_branches_preserve_nested_addresses_and_orphans PASSED [ 54%]
+tests/cointos/test_hub.py::test_retry_stays_bound_to_the_exact_message PASSED [ 63%]
+tests/cointos/test_hub.py::test_overview_distinguishes_unknown_from_idle_and_sorts_due_times PASSED [ 72%]
+tests/cointos/test_hub.py::test_conversation_preserves_third_party_attribution PASSED [ 81%]
+tests/cointos/test_hub_transcript.py::test_transcript_is_paired_paged_and_exports_thinking PASSED [ 90%]
+tests/cointos/test_hub_transcript.py::test_unfinished_part_is_shared_with_paired_rows_but_not_history PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation
+  /home/david/Projects/hub-gtk-theme/tests/cointos/test_hub_channel.py:90: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer
+  /home/david/Projects/hub-gtk-theme/tests/cointos/test_hub_channel.py:169: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = dict(root=tmp_path, config={})
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+   0.6s  tests/cointos/test_desktop_hub.py::test_native_conversations
+======================== 11 passed, 2 warnings in 1.47s ========================
