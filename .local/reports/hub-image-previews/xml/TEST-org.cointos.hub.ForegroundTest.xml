@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ForegroundTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:16:15.620Z" hostname="halomit" time="1.251">
+  <properties/>
+  <testcase name="foregroundEscapesSilentSocketAndReusesNewConnection" classname="org.cointos.hub.ForegroundTest" time="0.147"/>
+  <testcase name="stalledFeedTimesOutThenRecoveredFeedOutlivesOpeningBudget" classname="org.cointos.hub.ForegroundTest" time="1.104"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

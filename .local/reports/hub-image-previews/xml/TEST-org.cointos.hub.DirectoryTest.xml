@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.DirectoryTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:16:15.610Z" hostname="halomit" time="0.007">
+  <properties/>
+  <testcase name="breadcrumbsAreRootFirstAndCycleSafe" classname="org.cointos.hub.DirectoryTest" time="0.001"/>
+  <testcase name="chatActionTargetsMessagesEvenForTheAlreadyOpenTabletPane" classname="org.cointos.hub.DirectoryTest" time="0.001"/>
+  <testcase name="calendarOnlyShowsSelectedOwnersNextRuns" classname="org.cointos.hub.DirectoryTest" time="0.001"/>
+  <testcase name="dayLabelsCrossYearInDeviceTime" classname="org.cointos.hub.DirectoryTest" time="0.001"/>
+  <testcase name="onlyPersistentAgentsAppearAtHomeEvenInSearchAndDrafts" classname="org.cointos.hub.DirectoryTest" time="0.0"/>
+  <testcase name="chatHeaderOpensTheCurrentAgentsOverviewFromMessagesOrTranscript" classname="org.cointos.hub.DirectoryTest" time="0.001"/>
+  <testcase name="actualAndDesiredHoldBothWarnWithoutTreatingIdleAsAHold" classname="org.cointos.hub.DirectoryTest" time="0.0"/>
+  <testcase name="presentationPreservesIdentityAndFontScale" classname="org.cointos.hub.DirectoryTest" time="0.001"/>
+  <testcase name="bubbleDirectionOnlyReplacesTheRouteForDirectMessages" classname="org.cointos.hub.DirectoryTest" time="0.0"/>
+  <testcase name="activeHasASpokenNameButNoCaption" classname="org.cointos.hub.DirectoryTest" time="0.0"/>
+  <testcase name="rowReservesTrailingChatActionInsteadOfActivityTime" classname="org.cointos.hub.DirectoryTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

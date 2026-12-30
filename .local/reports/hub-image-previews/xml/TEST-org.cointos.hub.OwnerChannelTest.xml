@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.OwnerChannelTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:16:23.193Z" hostname="halomit" time="0.076">
+  <properties/>
+  <testcase name="onlyRejectedMessageEnvelopeGetsOneFreshSession" classname="org.cointos.hub.OwnerChannelTest" time="0.057"/>
+  <testcase name="freshInstallUsesOwnerSessionForEachRequest" classname="org.cointos.hub.OwnerChannelTest" time="0.011"/>
+  <testcase name="deniedOwnerDoesNotFallBack" classname="org.cointos.hub.OwnerChannelTest" time="0.008"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
