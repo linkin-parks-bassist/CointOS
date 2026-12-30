@@ -37,17 +37,23 @@ private fun MediaOptions(hub: Hub, file: ChatFile, message: Message, expanded: B
             saving = true
             scope.launch(Dispatchers.Main.immediate) {
                 try {
-                    val source = hub.connection.cached { hub.server.cachedAttachment(context.applicationContext, file) }
-                    withContext(Dispatchers.IO) {
-                        val output = context.contentResolver.openOutputStream(uri)
-                            ?: throw java.io.IOException("No output stream")
-                        output.use { out -> source.inputStream().use { it.copyTo(out) } }
+                    val saved = hub.connection.cached {
+                        val source = hub.server.cachedAttachment(context.applicationContext, file)
+                        // Destination errors are local, even if the link is down.
+                        runCatching {
+                            val output = checkNotNull(context.contentResolver.openOutputStream(uri))
+                            output.use { out -> source.inputStream().use { it.copyTo(out) } }
+                        }
+                    }
+                    if (saved.isFailure) {
+                        android.widget.Toast.makeText(context, "Couldn’t save file.", android.widget.Toast.LENGTH_SHORT).show()
+                        return@launch
                     }
                     android.widget.Toast.makeText(context, "Saved ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (e.isOutage() && hub.connection.offline) return@launch
+                    if (e.isOutage()) return@launch
                     android.widget.Toast.makeText(context, "Couldn’t save file.", android.widget.Toast.LENGTH_SHORT).show()
                 } finally {
                     saving = false

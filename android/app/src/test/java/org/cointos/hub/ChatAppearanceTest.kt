@@ -47,7 +47,7 @@ class ChatAppearanceTest {
         assertTrue(bubble.contains("pointerInput(m.id)"))
         assertTrue(bubble.contains("replyHere()"))
         assertTrue(bubble.contains("InlineMedia(hub, m, file, gesture)"))
-        assertTrue(bubble.contains("FileLink(hub.server, file)"))
+        assertTrue(bubble.contains("FileLink(hub, file)"))
         assertTrue(bubble.contains("Text(m.text"))
         val transcript = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
             .substringAfter("private fun TuiLine(").substringBefore("@Composable\nprivate fun Timeline")
