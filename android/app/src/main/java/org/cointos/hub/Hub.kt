@@ -215,7 +215,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     internal val failedDrafts = mutableStateMapOf<String, FailedDraft>()
 
     fun retrying(to: String) = to !in failedDrafts && pending[to]?.replyTo == replies[to]?.id &&
-        pending[to]?.text == encodeText(drafts[to].orEmpty(), picks[to]?.uploaded) && (to !in picks || picks[to]?.uploaded != null)
+        pending[to]?.text == picks[to].encoded(drafts[to].orEmpty()) && picks[to].parts().all { it.uploaded != null }
     fun uncertain(to: String) = pending.containsKey(to) && sending[to] != true
 
     fun send(to: String, resolver: android.content.ContentResolver, folder: java.io.File,
@@ -241,18 +241,20 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         sendErrors.remove(to)
         scope.launch {
             try {
-                val file = pick?.let {
-                    it.uploaded ?: request { upload(it) }.also { file ->
-                        pick = it.copy(uploaded = file)
-                    }
+                val parts = pick.parts().toMutableList()
+                for ((index, part) in parts.withIndex()) {
+                    if (part.uploaded != null) continue
+                    parts[index] = part.copy(uploaded = request { upload(part) })
+                    // Preserve staged URLs through a partial failure or an uncertain receipt.
+                    pick = parts.bundle()
                 }
-                val body = submission(to, encodeText(text, file), pending[to], reply?.id)
+                val body = submission(to, pick.encoded(text), pending[to], reply?.id)
                 pending[to] = body
                 val event = request { publish(body) }
                 pending.remove(to)
                 receipts[to] = event
                 // The snapshot has served its purpose; the server copy is now authoritative.
-                pick?.snapshot?.file?.delete()
+                pick.discardSnapshots()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {

@@ -2,11 +2,9 @@ package org.cointos.hub
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.*
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlin.math.ceil
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -97,10 +95,6 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     StatusDot(actual)
                     Text(phaseName(actual), style = type.labelMedium, color = colors.onSurfaceVariant)
                 }
-            }
-            AnimatedVisibility(section == Section.Chat, enter = fadeIn(tween(150)) + expandHorizontally(tween(170)),
-                exit = fadeOut(tween(150)) + shrinkHorizontally(tween(170))) {
-                TextButton({ open(Section.Transcript) }) { Text("Transcript") }
             }
             Box {
                 Action(Glyph.More, "Agent options") { options = true }

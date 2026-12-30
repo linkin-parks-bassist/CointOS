@@ -18,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -43,6 +42,7 @@ import android.view.inputmethod.InputConnectionWrapper
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import android.os.SystemClock
@@ -327,6 +327,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag) {
 
 @Composable
 private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, replyDrag: ReplyDrag) {
+    var menu by remember(m.id) { mutableStateOf(false) }
     var shift by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     fun name(id: String) = hub.participant(id)
@@ -386,16 +387,38 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
             val (media, documents) = m.files.partition { it.inlineImage() || it.inlineVideo() }
             media.forEach { file ->
-                key(hub.server.origin, m.id, file) { InlineMedia(hub, m.id, file) }
+                key(hub.server.origin, m.id, file) { InlineMedia(hub, m, file) }
                 Spacer(Modifier.height(4.dp))
             }
             Column(Modifier
                 .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
-                .padding(horizontal = 16.dp, vertical = 12.dp)) {
+                .semantics { onLongClick("Message actions") { menu = true; true } }
+                .pointerInput(m.id) {
+                    // Observe before child file links. Media tiles own their own Save + message menu.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val releasedOrMoved = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            do {
+                                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                            } while (change.id == down.id && change.pressed && !change.isConsumed &&
+                                (change.position - down.position).getDistance() <= viewConfiguration.touchSlop)
+                            true
+                        }
+                        if (releasedOrMoved == null) {
+                            menu = true
+                            do {
+                                val held = awaitPointerEvent(PointerEventPass.Initial)
+                                held.changes.forEach { it.consume() }
+                            } while (held.changes.any { it.pressed })
+                        }
+                    }
+                }
+                .padding(start = 16.dp, end = 16.dp, top = if (mine && m.reply != null) 6.dp else 12.dp, bottom = 12.dp)) {
+                MessageMenu(hub, m, menu, { menu = false })
                 val route = "${name(m.from)} to ${name(m.to)}"
                 if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                     style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                m.reply?.let { ReplyPreview(hub, it, fg) }
+                m.reply?.let { ReplyPreview(hub, it, fg, mine) }
                 if (m.text.isNotEmpty()) Text(m.text, style = type.bodyLarge.copy(fontSize = 14.sp), color = fg)
                 documents.forEach { file -> FileLink(hub.server, file) }
                 Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
@@ -442,11 +465,11 @@ private fun ReplyImage(hub: Hub, reply: ReplyReference) {
 }
 
 @Composable
-private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color) {
-    Row(Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .08f))
-        .padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, compact: Boolean) {
+    Row(Modifier.padding(bottom = if (compact) 2.dp else 4.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .08f))
+        .padding(start = if (compact) 6.dp else 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         ReplyImage(hub, reply)
-        Column(Modifier.weight(1f, fill = false).padding(vertical = 6.dp)) {
+        Column(Modifier.weight(1f, fill = false).padding(vertical = if (compact) 2.dp else 6.dp)) {
             Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher), color = tint, style = type.labelMedium,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(reply.snippet, color = tint, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -614,8 +637,9 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
     // so a later retry cannot upload content the user never chose.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            hub.picks[id] = withContext(Dispatchers.IO) { runCatching { capturePick(resolver, uri, context.cacheDir) } }
+            val replacement = withContext(Dispatchers.IO) { runCatching { capturePick(resolver, uri, context.cacheDir) } }
                 .getOrDefault(Pick(uri))
+            hub.picks.put(id, replacement).discardSnapshots()
         }
     }
     Column {
@@ -631,10 +655,10 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                     IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
                     Column(Modifier.weight(1f)) {
                         if (pick != null) {
-                            val name = pick.name ?: "File"
+                            val name = pick.parts().joinToString { it.name ?: "File" }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                IconButton({ hub.picks.remove(id) }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
+                                IconButton({ hub.picks.remove(id).discardSnapshots() }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
                             }
                         }
                         // Keep the IME session active and echo every edit, even during a send.

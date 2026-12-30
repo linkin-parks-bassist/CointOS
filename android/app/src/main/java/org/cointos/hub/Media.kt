@@ -25,7 +25,7 @@ import java.io.File
 import kotlinx.coroutines.*
 
 @Composable
-private fun MediaOptions(hub: Hub, file: ChatFile, expanded: Boolean, expand: (Boolean) -> Unit) {
+private fun MediaOptions(hub: Hub, file: ChatFile, message: Message?, expanded: Boolean, expand: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -56,12 +56,14 @@ private fun MediaOptions(hub: Hub, file: ChatFile, expanded: Boolean, expand: (B
         IconButton({ expand(true) }, Modifier.background(Color.Black.copy(alpha = .55f), CircleShape)) {
             Symbol(Glyph.More, "Options for ${file.name}", Color.White)
         }
-        DropdownMenu(expanded, { expand(false) }) {
+        val save: @Composable () -> Unit = {
             DropdownMenuItem(text = { Text("Save to device") }, enabled = !saving, onClick = {
                 expand(false)
                 saver.launch(file.name)
             })
         }
+        if (message != null) MessageMenu(hub, message, expanded, { expand(false) }, save)
+        else DropdownMenu(expanded, { expand(false) }) { save() }
     }
 }
 
@@ -94,7 +96,8 @@ private fun videoPreview(source: File): Preview {
 }
 
 @Composable
-internal fun InlineMedia(hub: Hub, messageId: String, file: ChatFile) {
+internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile) {
+    val messageId = message.id
     val context = LocalContext.current.applicationContext
     val video = file.inlineVideo()
     val kind = if (video) "Video" else "Image"
@@ -145,7 +148,7 @@ internal fun InlineMedia(hub: Hub, messageId: String, file: ChatFile) {
                 }
             }
         }
-        Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { MediaOptions(hub, file, options) { options = it } }
+        Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { MediaOptions(hub, file, message, options) { options = it } }
     }
     if (full && item != null) Dialog({ full = false }, DialogProperties(usePlatformDefaultWidth = false)) {
         var menu by remember { mutableStateOf(false) }
@@ -166,7 +169,7 @@ internal fun InlineMedia(hub: Hub, messageId: String, file: ChatFile) {
             IconButton({ full = false }, Modifier.align(Alignment.TopStart)) {
                 Symbol(Glyph.Close, "Close ${kind.lowercase()}", Color.White)
             }
-            Box(Modifier.align(Alignment.TopEnd)) { MediaOptions(hub, file, menu) { menu = it } }
+            Box(Modifier.align(Alignment.TopEnd)) { MediaOptions(hub, file, null, menu) { menu = it } }
         }
     }
 }

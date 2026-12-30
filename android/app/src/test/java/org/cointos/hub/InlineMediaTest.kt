@@ -84,6 +84,8 @@ class InlineMediaTest {
         compose.onNodeWithContentDescription("Full image wide.png").assertIsDisplayed()
         compose.onNodeWithContentDescription("Close image").performClick()
         photo.performTouchInput { longClick() }
+        for (label in listOf("Copy", "Reply", "Forward", "Details"))
+            compose.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
         save(image.name)
         compose.onNodeWithContentDescription("Options for wide.png").performClick()
         save(image.name)

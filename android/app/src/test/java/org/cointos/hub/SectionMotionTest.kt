@@ -78,6 +78,7 @@ class SectionMotionTest {
             assertEquals(Section.Chat, hub.section)
             compose.onNodeWithContentDescription("Message").assertIsDisplayed()
             compose.onNodeWithText("Overview").assertDoesNotExist()
+            compose.onNodeWithText("Transcript").assertDoesNotExist()
             compose.mainClock.autoAdvance = true
             // follow() has already returned without an active selection, so this stays offline.
             compose.runOnIdle { hub.selected = agent; hub.index = mapOf(agent.id to agent) }

@@ -27,7 +27,12 @@ data class ChatFile(val url: String, val name: String, val size: Long, val mime:
 class Snapshot(val file: File, val length: Long, val sha256: String)
 
 data class Pick(val uri: Uri, val uploaded: ChatFile? = null, val name: String? = null,
-                val mime: String? = null, val snapshot: Snapshot? = null)
+                val mime: String? = null, val snapshot: Snapshot? = null, val additional: List<Pick> = emptyList())
+
+internal fun Pick?.parts(): List<Pick> = if (this == null) emptyList() else listOf(copy(additional = emptyList())) + additional
+internal fun Pick?.discardSnapshots() = parts().forEach { it.snapshot?.file?.delete() }
+internal fun List<Pick>.bundle(): Pick? = firstOrNull()?.copy(additional = drop(1))
+internal fun Pick?.encoded(text: String) = parts().fold(text) { body, part -> encodeText(body, part.uploaded) }
 
 private val ATTACHMENT_URL = Regex("/dashboard/chat/attachments/[a-f0-9]{32}")
 private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
