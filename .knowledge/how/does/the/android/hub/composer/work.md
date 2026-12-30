@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-30T10:05:25+00:00"
+revised_at: "2026-12-30T10:29:26+00:00"
 ---
 
 Enter inserts a newline on Android, including on hardware keyboards. Tap Send to submit. The four-line composer advertises multiline text with sentence capitalization, autocorrection and the default multiline Return key. If a keyboard explicitly requests Send within an edit batch, the composer waits until the outer batch closes so Hub reads the committed correction. The keyboard supplies word completions because Hub does not provide its own completion list. Whether suggestions appear or corrections take effect depends on the keyboard and its settings. Incoming messages and send echoes keep the timeline pinned within 56 dp of the bottom. Scrolling into history preserves the visible message and reveals a jump button with the unseen count.
 
-Swipe right to select a message by event ID. The chip shows the sender and preview. Its X cancels the reply without changing text or attachments. POST messages sends the unchanged body alongside `reply_to`. The controller resolves the original in this thread across pages, so the recipient sees the sender and snippet. History and live updates return `reply_preview`, which Android caches with the reference.
+Swipe right to select a message by event ID. The full-width strip above the input marks the sender and one-line snippet with a vertical accent. The draft retains the first image reference even after the original leaves the timeline. Hub loads a 40 dp thumbnail off the UI thread through the file viewer’s paired attachment cache. An unavailable image leaves the text visible. Its X cancels the reply without changing text or attachments. POST messages sends the unchanged body alongside `reply_to`. The controller resolves the original in this thread across pages, so the recipient sees the sender and snippet. History and live updates return `reply_preview`, which Android caches with the reference.
 
 Send hands the text, attachment and reply target to Hub.send immediately so typing can continue while the request is pending. Echo IME edits without clearing the next draft on acknowledgement. Restore a failed submission only when the draft has no text, attachment or reply target. Otherwise offer Retry until a new send replaces it. Changing targets requires a fresh send ID. A highlighted keyboard suggestion is not a committed edit. Use Space or pick the suggestion to apply it before tapping Send.
 

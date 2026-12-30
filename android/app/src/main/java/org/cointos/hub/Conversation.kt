@@ -12,6 +12,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -401,7 +404,7 @@ internal val composerKeyboardOptions = KeyboardOptions(
 )
 
 @Composable
-private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (() -> Unit)? = null) {
+private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color) {
     Row(Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .08f))
         .padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f, fill = false).padding(vertical = 6.dp)) {
@@ -409,7 +412,44 @@ private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, cancel: (
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(reply.snippet, color = tint, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (cancel != null) IconButton(cancel) { Symbol(Glyph.Close, "Cancel reply") }
+    }
+}
+
+@Composable
+private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
+        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(Modifier.size(3.dp, 40.dp).background(colors.primary, CircleShape))
+        reply.image?.let { file ->
+            val server = hub.server
+            val context = LocalContext.current
+            val pixels = with(LocalDensity.current) { 40.dp.roundToPx() }
+            key(server, file, pixels) {
+                val thumbnail by produceState<ImageBitmap?>(null) {
+                    value = withContext(Dispatchers.IO) {
+                        try {
+                            server.thumbnail(context, file, pixels)?.asImageBitmap()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null // The sender and snippet still identify an unavailable image.
+                        }
+                    }
+                }
+                thumbnail?.let {
+                    Image(it, file.name, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)),
+                        contentScale = ContentScale.Crop)
+                }
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher),
+                color = colors.primary, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(reply.snippet, color = colors.onSurface, style = type.bodyLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(cancel) { Symbol(Glyph.Close, "Cancel reply", colors.onSurfaceVariant) }
     }
 }
 
@@ -471,7 +511,7 @@ internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
         }
     }
     Column {
-        hub.replies[id]?.let { ReplyPreview(hub, it, colors.primary) { hub.cancelReply(id) } }
+        hub.replies[id]?.let { ComposerReply(hub, it) { hub.cancelReply(id) } }
         if (voice.listening && !voice.finishing) VoiceBanner(voice.phase, voice::finish, voice::cancel)
         Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {

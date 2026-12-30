@@ -3,7 +3,11 @@ package org.cointos.hub
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import java.io.File
@@ -103,7 +107,7 @@ internal fun Server.upload(resolver: ContentResolver, pick: Pick, folder: File):
 
 // Cached under the attachment id: the server names attachments by content, so a stored
 // file with the same id is the same content and a corrupt download cannot hide behind a name.
-internal fun Server.viewer(context: Context, file: ChatFile): Intent {
+private fun Server.cachedAttachment(context: Context, file: ChatFile): File {
     val folder = File(context.cacheDir,
         "chat/${UUID.nameUUIDFromBytes(origin.toByteArray())}/${file.url.substringAfterLast('/')}")
     folder.mkdirs()
@@ -119,7 +123,27 @@ internal fun Server.viewer(context: Context, file: ChatFile): Intent {
             temp.delete()
         }
     }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", target)
+    return target
+}
+
+internal fun Server.thumbnail(context: Context, file: ChatFile, pixels: Int): Bitmap? {
+    val target = cachedAttachment(context, file)
+    // Decode near display size, including for panoramic originals.
+    fun sample(w: Int, h: Int) = maxOf(1, minOf(w, h) / pixels, maxOf(w, h) / (pixels * 2))
+    if (Build.VERSION.SDK_INT >= 28) {
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(target)) { decoder, info, _ ->
+            decoder.setTargetSampleSize(sample(info.size.width, info.size.height))
+        }
+    }
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(target.path, options)
+    options.inSampleSize = sample(options.outWidth, options.outHeight)
+    options.inJustDecodeBounds = false
+    return BitmapFactory.decodeFile(target.path, options)
+}
+
+internal fun Server.viewer(context: Context, file: ChatFile): Intent {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", cachedAttachment(context, file))
     val mime = if (file.mime == "application/octet-stream") context.contentResolver.getType(uri) ?: file.mime else file.mime
     return Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
