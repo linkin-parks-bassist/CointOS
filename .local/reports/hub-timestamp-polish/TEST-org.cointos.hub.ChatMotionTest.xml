@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ChatMotionTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:35:24.274Z" hostname="halomit" time="3.068">
+  <properties/>
+  <testcase name="liveTailAndNavigation" classname="org.cointos.hub.ChatMotionTest" time="1.992"/>
+  <testcase name="sendingAlwaysReturnsTheTimelineToTheBottom" classname="org.cointos.hub.ChatMotionTest" time="0.841"/>
+  <testcase name="popupLiftsAndDismisses" classname="org.cointos.hub.ChatMotionTest" time="0.235"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
