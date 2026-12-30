@@ -300,31 +300,46 @@ def inbox(root, after, since):
                 'messages': [dict(row) for row in rows[:100]]}
 
 
-def history(root, address, after, before=None):
+def history(root, address, after, before=None, *, user_only=False):
     """Newest 100 addressed events inside exclusive bounds, oldest first."""
     if before is not None and not 0 <= before < 2**63:
         raise ValueError('Invalid before cursor')
     bounds = 'seq>?' if before is None else 'seq>? AND seq<?'
     cursors = (after,) if before is None else (after, before)
     with contextlib.closing(dbs.reader(root)) as db:
-        rows = _thread_rows(db, address, bounds, cursors)
+        rows = _thread_rows(db, address, bounds, cursors, user_only=user_only)
         messages = [project_message(db, row) for row in reversed(rows)]
-        previews = _reply_previews(db, address, {m['reply_to'] for m in messages if m['reply_to']}, include_files=True)
+        previews = _reply_previews(db, address, {m['reply_to'] for m in messages if m['reply_to']},
+                                   include_files=True, user_only=user_only)
         for message in messages:
             if message['reply_to'] in previews:
                 message['reply_preview'] = previews[message['reply_to']]
         return messages
 
 
-def _thread_rows(db, address, bounds, cursors):
+def _thread_rows(db, address, bounds, cursors, *, user_only=False):
     # Use exactly the same visibility rules for pages and out-of-window reply targets.
     agent = target(db, address)
     origin = agent.get('origin') or agent['id']
     aliases = [row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='ephemera'
                AND json_extract(body,'$.origin')=?""", (origin,))] + [origin]
     marks = ','.join('?' for _ in aliases)
-    # Replies addressed to workers belong on the worker page, not the
-    # sender's owner timeline. Filter before LIMIT so paging stays complete.
+    if user_only:
+        scope = (
+            f"((publisher IN ({marks}) AND json_extract(payload,'$.to') IN (?, 'user', 'dashboard'))"
+            f" OR (publisher IN (?, 'dashboard') AND json_extract(payload,'$.to') IN ({marks})))"
+        )
+        scope_args = (*aliases, ADDRESS, ADDRESS, *aliases)
+    else:
+        # Replies addressed to workers belong on the worker page, not the
+        # sender's owner timeline. Filter before LIMIT so paging stays complete.
+        scope = (
+            f"(publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))"
+            f" AND NOT (stream='agent.messages' AND json_type(payload,'$.reply_to') IS 'text'"
+            f" AND json_extract(payload,'$.to') NOT IN ({marks})"
+            f" AND EXISTS (SELECT 1 FROM objects w WHERE w.kind='ephemera' AND w.id=json_extract(e.payload,'$.to')))"
+        )
+        scope_args = (*aliases, *aliases, *aliases)
     # The reply tracker binds each accepted Telegram update to its actual
     # identity. Never infer ownership from a bot name or a raw update.
     return db.execute(f"""SELECT e.id, e.seq, e.at, e.publisher, json_extract(payload,'$.to') AS recipient,
@@ -333,10 +348,7 @@ def _thread_rows(db, address, bounds, cursors):
         CASE WHEN json_type(payload,'$.reply_to')='text' THEN json_extract(payload,'$.reply_to') END AS reply_to
         FROM events e WHERE {bounds} AND type='message.sent'
         AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
-        AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
-        AND NOT (stream='agent.messages' AND json_type(payload,'$.reply_to') IS 'text'
-            AND json_extract(payload,'$.to') NOT IN ({marks})
-            AND EXISTS (SELECT 1 FROM objects w WHERE w.kind='ephemera' AND w.id=json_extract(e.payload,'$.to')))
+        AND {scope}
         UNION ALL
         SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
             json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL, NULL
@@ -345,15 +357,15 @@ def _thread_rows(db, address, bounds, cursors):
             AND json_extract(t.body,'$.event_id')=e.id
         WHERE {bounds} AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
         ORDER BY seq DESC LIMIT 100""",
-        (*cursors, STREAM, *aliases, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
+        (*cursors, STREAM, *scope_args, ADDRESS, origin, origin, *cursors)).fetchall()
 
 
-def _reply_previews(db, address, ids, *, include_files=False):
+def _reply_previews(db, address, ids, *, include_files=False, user_only=False):
     from . import chat_media
     if not ids:
         return {}
     marks = ','.join('?' for _ in ids)
-    rows = _thread_rows(db, address, f'e.id IN ({marks})', tuple(ids))
+    rows = _thread_rows(db, address, f'e.id IN ({marks})', tuple(ids), user_only=user_only)
     previews = {}
     for row in rows:
         files = chat_media.files(db, row)
@@ -368,7 +380,7 @@ def _reply_previews(db, address, ids, *, include_files=False):
     return previews
 
 
-async def frames(service, router, address, *, include_roster=True):
+async def frames(service, router, address, *, include_roster=True, user_only=False):
     """Subscribe before reading so commits during a snapshot also wake us.
 
     Reconnection starts with the complete visible window. Heartbeats only
@@ -383,7 +395,7 @@ async def frames(service, router, address, *, include_roster=True):
             messages = []
             if address and not missing:
                 try:
-                    messages = await asyncio.to_thread(history, service['root'], address, cursor)
+                    messages = await asyncio.to_thread(history, service['root'], address, cursor, user_only=user_only)
                 except (KeyError, ValueError):
                     # Expiry can commit between the roster and history reads.
                     roster = await asyncio.to_thread(agents, service['root'])

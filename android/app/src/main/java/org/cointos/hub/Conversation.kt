@@ -107,6 +107,7 @@ fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
     val resolver = context.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
     val replyDrag = remember(agent.id) { ReplyDrag() }
+    val visible = remember(hub.messages, agent.id) { hub.messages.chatWith(agent.id) }
     Column(Modifier.fillMaxSize()) {
         val failed = hub.failedDrafts[agent.id]
         val problem = hub.sendErrors[agent.id]
@@ -117,14 +118,14 @@ fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
         } else if (problem != null) Notice(problem)
         agent.warning(phase)?.let { Notice(it) }
         val error = hub.threadError
-        if (hub.messages.isNotEmpty() && error != null) Notice(error, hub::readThread)
+        if (visible.isNotEmpty() && error != null) Notice(error, hub::readThread)
         // A first sync is history. An event after an empty sync is a live arrival.
         val synced = remember(agent.id) { mutableStateOf(false) }
-        val loaded = hub.threadTime != null || hub.messages.isNotEmpty()
+        val loaded = hub.threadTime != null || visible.isNotEmpty()
         SideEffect { synced.value = loaded }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                hub.messages.isNotEmpty() -> Timeline(hub, timestamps, replyDrag, synced.value)
+                visible.isNotEmpty() -> Timeline(hub, visible, timestamps, replyDrag, synced.value)
                 hub.reading || (hub.connection.offline && hub.threadTime == null) -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
                 else -> Placeholder(Glyph.Chat, "No messages")
@@ -307,13 +308,10 @@ private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
 }
 
 @Composable
-private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced: Boolean) {
+private fun Timeline(hub: Hub, visible: List<Message>, timestamps: Boolean, replyDrag: ReplyDrag, synced: Boolean) {
     val state = rememberLazyListState()
     val gesture = remember(state) { ListMenuGesture(state) }
-    // Chat is the user's own thread: agent-to-agent traffic stays out of the feed.
-    // A thread with no user traffic at all (a worker's own page) keeps its full history.
-    val all = hub.messages.asReversed()
-    val messages = remember(all, hub.selected?.id) { all.chatWith(hub.selected?.id).ifEmpty { all } }
+    val messages = remember(visible) { visible.asReversed() }
     val threshold = with(LocalDensity.current) { 56.dp.roundToPx() }
     var away by rememberSaveable { mutableStateOf(false) }
     var newestSeen by rememberSaveable { mutableStateOf(messages.first().id) }

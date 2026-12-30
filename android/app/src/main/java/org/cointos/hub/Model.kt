@@ -11,11 +11,14 @@ fun String.displayName(): String {
 val Agent.displayName get() = title.displayName()
 data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean,
                    val files: List<ChatFile> = emptyList(), val seq: Long = 0, val reply: ReplyReference? = null)
+private val USER_ENDPOINTS = setOf("mailbox:dashboard-chat", "user", "dashboard")
 fun Message.directWith(agent: String?) = if (mine) to == agent
-    else from == agent && to in setOf("mailbox:dashboard-chat", "user", "dashboard")
+    else from == agent && to in USER_ENDPOINTS
 
-// Newest-first feed for one chat: only traffic between the user and that agent.
-fun List<Message>.chatWith(agent: String?): List<Message> = filter { it.mine || it.directWith(agent) }
+fun Message.withUser() = mine || from in USER_ENDPOINTS || to in USER_ENDPOINTS
+
+// Chat feed for one agent: only traffic involving the user, never agent-to-agent messages.
+fun List<Message>.chatWith(agent: String?): List<Message> = filter { it.withUser() }
 data class Timer(val id: String, val label: String, val due: Long?, val purpose: String, val ownerId: String?)
 data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null, val locality: String? = null,
                  val activeChildren: Int = 0, val refreshingContext: Boolean = false,

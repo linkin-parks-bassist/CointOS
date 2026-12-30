@@ -4692,7 +4692,7 @@ async def _chat(request, service, parts, body, *, paired=False):
             if paired:
                 if not address:
                     raise web.HTTPBadRequest()
-                return chat.frames(service, _router(service), address, include_roster=False)
+                return chat.frames(service, _router(service), address, include_roster=False, user_only=True)
             return await chat.stream(request, service, _router(service), address)
         if parts[2:] == ['agents']:
             return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
@@ -4722,7 +4722,8 @@ async def _chat(request, service, parts, body, *, paired=False):
         if parts[2:] == ['messages']:
             messages = await asyncio.to_thread(chat.history, service['root'], named(request.query['to']),
                                                int(request.query.get('after', 0)),
-                                               int(request.query['before']) if 'before' in request.query else None)
+                                               int(request.query['before']) if 'before' in request.query else None,
+                                               user_only=paired)
             return web.json_response(messages, headers=chat.HEADERS)
     if request.method == 'POST' and parts[2:] == ['messages']:
         named(body['to'])
