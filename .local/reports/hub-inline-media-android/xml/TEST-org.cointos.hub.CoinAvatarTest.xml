@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.CoinAvatarTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T11:47:46.841Z" hostname="halomit" time="0.0">
+  <properties/>
+  <testcase name="mapsEachCoinToItsOwnDrawable" classname="org.cointos.hub.CoinAvatarTest" time="0.0"/>
+  <testcase name="onlyExactIdsOverrideTheDefaultAvatar" classname="org.cointos.hub.CoinAvatarTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
