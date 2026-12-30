@@ -53,7 +53,7 @@ internal fun rememberDictation(server: Server, insert: (String) -> Unit): Dictat
     return voice
 }
 
-internal enum class HoldPhase { Idle, Recording, Finishing }
+internal enum class HoldPhase { Idle, Recording, Locked, Discarded, Finishing }
 
 internal class Dictation(
     private val scope: CoroutineScope,
@@ -94,18 +94,33 @@ internal class Dictation(
                 feedback(if (finishing) "Voice: ${e.connectionHint()}" else "Couldn’t record. Check microphone access.")
             } finally {
                 recording?.delete()
-                if (released === stop) phase = HoldPhase.Idle
+                if (released === stop && phase != HoldPhase.Discarded) phase = HoldPhase.Idle
             }
         }
     }
 
-    fun drag(dyUp: Float, cancelPx: Float) {
-        // Crossing the threshold discards immediately, even if the thumb drifts back.
-        if (phase == HoldPhase.Recording && dyUp >= cancelPx) cancel()
+    fun drag(left: Float, up: Float, cancelPx: Float, lockPx: Float) {
+        if (phase != HoldPhase.Recording) return
+        when {
+            left >= cancelPx -> {
+                // Stop immediately, but keep the discard indicator until lift.
+                phase = HoldPhase.Discarded
+                job?.cancel()
+            }
+            up >= lockPx -> phase = HoldPhase.Locked
+        }
     }
 
     fun release() {
-        if (phase != HoldPhase.Recording) return
+        when (phase) {
+            HoldPhase.Recording -> finish()
+            HoldPhase.Discarded -> phase = HoldPhase.Idle
+            else -> Unit
+        }
+    }
+
+    fun finish() {
+        if (phase != HoldPhase.Recording && phase != HoldPhase.Locked) return
         phase = HoldPhase.Finishing
         released.complete(Unit)
     }

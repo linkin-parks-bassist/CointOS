@@ -703,11 +703,12 @@ private val TypingRowCentre = HorizontalAlignmentLine { a, b -> minOf(a, b) }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
-internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() }, send: () -> Unit) {
+internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() },
+                      dictation: Dictation? = null, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
-    val voice = rememberDictation(hub.server) {
+    val voice = dictation ?: rememberDictation(hub.server) {
         hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it)
         send()
     }
@@ -728,7 +729,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
         }
     }
     Column {
-        if (voice.listening && !voice.finishing) VoiceHoldHint()
+        if (voice.listening && !voice.finishing) VoiceHoldHint(voice)
         Row(Modifier.fillMaxWidth().paperBar(topRule = true).padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             // Align Send with the growing input, excluding the animated quote above it.
@@ -781,6 +782,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                             voice.press()
                             if (!voice.listening) return@awaitEachGesture
                             val cancel = 70.dp.toPx()
+                            val lock = 90.dp.toPx()
                             try {
                                 while (true) {
                                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
@@ -789,7 +791,9 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                                         break
                                     }
                                     change.consume()
-                                    voice.drag(down.position.y - change.position.y, cancel)
+                                    val travel = down.position - change.position
+                                    voice.drag(travel.x, travel.y, cancel, lock)
+                                    if (voice.phase == HoldPhase.Locked) break
                                     if (!voice.listening) break
                                     if (!change.pressed) {
                                         voice.release()
@@ -804,6 +808,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                     }, contentAlignment = Alignment.Center) {
                         when {
                             voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            voice.phase == HoldPhase.Discarded -> Symbol(Glyph.Close, "Discarded", colors.error)
                             voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
                             else -> Symbol(Glyph.Mic, "Voice message")
                         }
@@ -824,7 +829,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
 }
 
 @Composable
-private fun VoiceHoldHint() {
+private fun VoiceHoldHint(voice: Dictation) {
     val start = remember { SystemClock.elapsedRealtime() }
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -833,13 +838,25 @@ private fun VoiceHoldHint() {
             delay(250)
         }
     }
+    val discarded = voice.phase == HoldPhase.Discarded
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)
-        .background(colors.surfaceContainer)
+        .background(if (discarded) colors.errorContainer else colors.surfaceContainer)
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Symbol(Glyph.Mic, "Recording", colors.error)
-        Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
-        Text("Release to send · Slide up to cancel", Modifier.weight(1f), style = type.labelLarge)
+        if (discarded) {
+            Symbol(Glyph.Close, tint = colors.error)
+            Text("Recording discarded", style = type.labelLarge, color = colors.onErrorContainer)
+        } else {
+            Symbol(Glyph.Mic, "Recording", colors.error)
+            Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
+            if (voice.phase == HoldPhase.Locked) {
+                Text("Locked", Modifier.weight(1f), style = type.labelLarge)
+                Action(Glyph.Check, "Finish and send", action = voice::finish)
+                Action(Glyph.Close, "Discard recording", action = voice::cancel)
+            } else {
+                Text("Release to send · ↑ Lock · ← Cancel", Modifier.weight(1f), style = type.labelLarge)
+            }
+        }
     }
 }
 
