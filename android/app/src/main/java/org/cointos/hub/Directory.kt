@@ -129,7 +129,7 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGe
             Action(Glyph.Chat, "Message ${agent.displayName}") { open(true) }
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem({ Text("Manage agent") }, { menu = false; manage = true })
+            DropdownMenuItem({ Text("Configure") }, { menu = false; manage = true })
             DropdownMenuItem({ Text("Agent details") }, { menu = false; details = true })
         }
     }

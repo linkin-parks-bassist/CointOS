@@ -114,14 +114,14 @@ class HubLatencyTest {
         }
         var open by mutableStateOf(false)
         mount {
-            Button({ open = true }) { Text("Manage agent") }
+            Button({ open = true }) { Text("Configure") }
             if (open) ControlSheet(hub, agent) { open = false }
         }
         val delegate = compose.onAllNodesWithText("Delegate a task")
         val unavailable = compose.onAllNodesWithText("Task delegation choices are temporarily unavailable.")
         repeat(9) { i ->
             measure("manage", i) {
-                compose.onNodeWithText("Manage agent").performClick()
+                compose.onNodeWithText("Configure").performClick()
                 compose.waitUntil(5000) { delegate.fetchSemanticsNodes().isNotEmpty() }
             }
             compose.onNodeWithText("Delegate a task").assertIsDisplayed()

@@ -111,7 +111,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
                 DropdownMenu(options, { options = false }) {
-                    if (section != Section.Overview) DropdownMenuItem({ Text("Manage agent") }, { options = false; controls = true })
+                    if (section != Section.Overview) DropdownMenuItem({ Text("Configure") }, { options = false; controls = true })
                     DropdownMenuItem({ Text("Sync now") }, {
                         options = false
                         sync++
@@ -236,7 +236,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         }
         item { ConnectionBanner(hub.summaryError) { Notice(it, hub::loadSummary) } }
         item {
-            Destination(Glyph.Settings, "Manage agent", action = manage)
+            Destination(Glyph.Settings, "Configure", action = manage)
         }
         if (parent != null || !ephemera.isNullOrEmpty()) item {
             Text("Ephemera", style = type.titleMedium, color = colors.primary)

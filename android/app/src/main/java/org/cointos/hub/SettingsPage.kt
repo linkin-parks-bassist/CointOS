@@ -55,7 +55,7 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
             Spacer(Modifier.width(10.dp))
             Text("Scheduling and service health")
         }
-        Disclosure("Manage an agent") {
+        Disclosure("Configure an agent") {
             val agents = homeAgents(hub.agents, Filter.All, "", emptySet())
             if (agents.isEmpty()) TextButton(hub::loadRoster) { Text("Load agents") }
             else LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -110,7 +110,7 @@ class MessageMenuTest {
         compose.waitForIdle()
         assertNull(hub.selected)
         row.performTouchInput { longClick() }
-        compose.onNodeWithText("Manage agent").assertIsDisplayed()
+        compose.onNodeWithText("Configure").assertIsDisplayed()
     }
 
     @Test fun pausedDragCannotOpenMenuUntilANewPress() {

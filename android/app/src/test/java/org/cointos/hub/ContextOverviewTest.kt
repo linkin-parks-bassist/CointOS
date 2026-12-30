@@ -74,8 +74,8 @@ class ContextOverviewTest {
                 compose.onNodeWithText("Persistent agent").assertIsDisplayed()
                 compose.onNodeWithText("Qwen3.8-Flash-Next · Halogen (local)").assertIsDisplayed()
                 compose.onNodeWithText("Helper").assertIsDisplayed()
-                compose.onNodeWithText("Manage agent").assertIsDisplayed()
-                for (caption in listOf("Related agents", "Working for this agent", "Runs on your computer", "Recent activity",
+                compose.onNodeWithText("Configure").assertIsDisplayed()
+                for (caption in listOf("Manage agent", "Related agents", "Working for this agent", "Runs on your computer", "Recent activity",
                     "Tasks, schedules, resources and access", "Sending won’t resume this agent.")) {
                     compose.onNodeWithText(caption, substring = true).assertDoesNotExist()
                 }

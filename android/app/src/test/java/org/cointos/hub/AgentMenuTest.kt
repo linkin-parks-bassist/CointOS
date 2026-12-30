@@ -210,11 +210,11 @@ class AgentMenuTest {
             hub.select(agent)
             hub.openOverview()
             compose.setContent { Surface { AgentPage(hub, agent) } }
-            for (label in listOf("Chat", "Calendar", "Transcript", "Manage agent")) {
+            for (label in listOf("Chat", "Calendar", "Transcript", "Configure")) {
                 compose.onNodeWithText(label).assertHasClickAction()
             }
             compose.onNodeWithContentDescription("Agent options").performClick()
-            compose.onAllNodesWithText("Manage agent").assertCountEquals(1)
+            compose.onAllNodesWithText("Configure").assertCountEquals(1)
             compose.onNodeWithText("On this phone").assertExists()
             compose.onNodeWithText("Open chat first").performClick()
             compose.onNodeWithContentDescription("Agent options").performClick()
@@ -252,10 +252,12 @@ class AgentMenuTest {
         System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
             val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             view.draw(Canvas(image))
-            File(dir, "manage-agent.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            File(dir, "configure-agent.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
         } }
         compose.onNodeWithText("Model").assertDoesNotExist()
         compose.onNodeWithText("Model and resources").assertDoesNotExist()
+        compose.onNodeWithText("gufo_custom", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Gufo", substring = true).assertDoesNotExist()
         val order = listOf("Work", "Pause", "Delegate a task", "Schedule", "Manage schedules", "Automatic check-ins",
             "Resources", "Local scheduling", "Usage and access", "Workspace and permissions",
             "Pause or stop work", "Pause with supervised agents", "Stop agent")
