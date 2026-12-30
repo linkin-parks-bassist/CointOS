@@ -63,6 +63,34 @@ internal data class TurnBlock(
 // context.brief and the OpenCode inbox prefix incoming events with an occurrence clock.
 private val eventHeader = Regex("""^\[(#\S+) (time-unknown|\d{4}-\d\d-\d\dT[^\s\]]+)(?: ([^\n\]]+?) (@[^\s\]]+)([^\]]*)\]|([^\]]*)\] User \(via voice transcription\):)[ \n]?""")
 
+// Parse only a complete event body: a truncated brief or prose after JSON must stay literal.
+private fun eventBody(body: String): String {
+    if (body.trimStart().firstOrNull() !in listOf('{', '[')) return body
+    val data = try {
+        val parser = org.json.JSONTokener(body)
+        parser.nextValue().also { if (parser.nextClean() != 0.toChar()) return body }
+    } catch (_: org.json.JSONException) { return body }
+    return buildString {
+        fun field(path: String, value: Any?) {
+            when {
+                value is JSONObject && value.length() > 0 -> value.keys().forEach { key ->
+                    val label = key.replace('_', ' ')
+                    field(if (path.isEmpty()) label else "$path › $label", value.get(key))
+                }
+                value is JSONArray && value.length() > 0 -> for (i in 0 until value.length()) {
+                    field("$path[${i + 1}]", value.get(i))
+                }
+                else -> {
+                    if (isNotEmpty()) append('\n')
+                    if (path.isNotEmpty()) append("$path: ")
+                    append(if (value is JSONObject || value is JSONArray) "(empty)" else value.toString())
+                }
+            }
+        }
+        field("", data)
+    }
+}
+
 private fun eventLines(text: String, emit: (String, TuiKind) -> Unit): Boolean {
     val match = eventHeader.find(text) ?: return false
     val (_, _, heading, publisher) = match.destructured
@@ -71,26 +99,14 @@ private fun eventLines(text: String, emit: (String, TuiKind) -> Unit): Boolean {
         heading.startsWith("Job ") -> heading.substringBefore(" @")
         else -> heading.substringAfter(' ')
     }
-    val body = text.substring(match.range.last + 1)
+    val body = eventBody(text.substring(match.range.last + 1))
     if (title == "message.sent" && body.isNotBlank()) {
         val sender = publisher.takeUnless { it.startsWith("@event_") || it == "@user" }
         emit(if (sender == null) body else "$sender  $body", if (publisher == "@user") TuiKind.User else TuiKind.Event)
         return true
     }
     emit(title, TuiKind.Event)
-    val fields = if (body.trimStart().startsWith('{')) try {
-        val parser = org.json.JSONTokener(body)
-        (parser.nextValue() as? org.json.JSONObject)?.takeIf { parser.nextClean() == 0.toChar() && it.length() > 0 }
-    } catch (_: org.json.JSONException) { null } else null
-    if (fields == null) emit(body, TuiKind.Text)
-    else emit(fields.keys().asSequence().joinToString("\n") { key ->
-        val value = when (val item = fields.get(key)) {
-            is org.json.JSONObject -> item.toString(2)
-            is JSONArray -> item.toString(2)
-            else -> item.toString()
-        }
-        "${key.replace('_', ' ')}: $value"
-    }, TuiKind.Text)
+    emit(body, TuiKind.Text)
     return true
 }
 
@@ -186,7 +202,6 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
                 val toolName = label.substringBefore(" · ")
                 toolStatus = label.substringAfter(" · ", "")
                 toolFailed = toolStatus.lowercase() in setOf("error", "failed", "failure", "cancelled", "canceled")
-                chunks(label, TuiKind.Detail)
                 chunks(text, TuiKind.Detail)
                 while (i < data.length()) {
                     val field = data.getJSONObject(i)
@@ -209,7 +224,7 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
                         chunks(value.ifEmpty { "(empty)" }, style)
                     }
                 }
-                val detail = hint.ifBlank { text }.ifBlank { toolStatus }
+                val detail = hint.ifBlank { text }
                 listOf(toolName, detail).filter { it.isNotBlank() }.joinToString("  ")
             }
             TuiKind.Thinking -> {

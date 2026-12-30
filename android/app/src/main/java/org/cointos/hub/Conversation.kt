@@ -299,12 +299,17 @@ private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
     }
 }
 
-private fun toolStatusColor(status: String, failed: Boolean): Color = when {
-    failed -> TuiRed
-    status.lowercase() in setOf("completed", "ok", "success", "done") -> TuiGreen
-    status.lowercase() in setOf("running", "pending", "in_progress") -> TuiStatus
-    status.lowercase() in setOf("error", "failed", "failure", "cancelled", "canceled") -> TuiRed
-    else -> TuiTimestamp
+@Composable
+internal fun ToolMark(status: String, failed: Boolean) {
+    when {
+        failed -> Symbol(Glyph.Close, "Failed", TuiRed, 16)
+        status.lowercase() in setOf("running", "pending", "in_progress", "executing") ->
+            CircularProgressIndicator(Modifier.size(16.dp).semantics { contentDescription = "Running" },
+                color = TuiInk, strokeWidth = 2.dp)
+        status.lowercase() in setOf("completed", "ok", "success", "done", "succeeded") ->
+            Symbol(Glyph.Check, "Completed", TuiInk, 16)
+        else -> Symbol(Glyph.Skip, status.ifBlank { "Unknown status" }, TuiTimestamp, 16)
+    }
 }
 
 @Composable
@@ -369,12 +374,7 @@ private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
                                 val tail = text.substring(split + 2)
                                 withStyle(SpanStyle(color = ink, fontWeight = FontWeight.Bold)) { append(name) }
                                 append("  ")
-                                val tailColor = if (tail == line.status && line.status.isNotBlank()) {
-                                    toolStatusColor(line.status, line.failed)
-                                } else {
-                                    TuiToolArg
-                                }
-                                withStyle(SpanStyle(color = tailColor)) { append(tail) }
+                                withStyle(SpanStyle(color = TuiToolArg)) { append(tail) }
                             }
                         }
                     }
@@ -387,17 +387,8 @@ private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (line.status.isNotBlank() && !text.endsWith("  ${line.status}")) {
-                        Text(
-                            line.status,
-                            Modifier.padding(start = 8.dp),
-                            color = toolStatusColor(line.status, line.failed),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            fontWeight = if (line.failed) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
+                    Spacer(Modifier.width(8.dp))
+                    ToolMark(line.status, line.failed)
                 }
                 line.code -> {
                     Text(

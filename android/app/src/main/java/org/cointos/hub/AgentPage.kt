@@ -195,6 +195,8 @@ private fun ContextMeter(usage: ContextUsage) {
 
 @Composable
 private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Unit) {
+    val state = remember(hub, agent.id) { ChangeState() }
+    ConfirmChange(hub, agent, state)
     val parent = hub.index[agent.parent]
     val phases = hub.summary?.phases.orEmpty()
     val ephemera = remember(hub.index, agent.id, phases) {
@@ -235,7 +237,17 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         }
         item { ConnectionBanner(hub.summaryError) { Notice(it, hub::loadSummary) } }
         item {
-            Destination(Glyph.Settings, "Configure", action = manage)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Destination(Glyph.Settings, "Configure", modifier = Modifier.weight(1f), action = manage)
+                if (!agent.archived) {
+                    val work = agent.workChange()
+                    FilledTonalIconButton({ state.pending = work }, enabled = !state.busy) {
+                        if (state.busy) CircularProgressIndicator(Modifier.size(20.dp))
+                        else Symbol(if (work.body.getString("action") == "resume") Glyph.Play else Glyph.Pause, work.label)
+                    }
+                }
+            }
+            state.notice?.let { Text(it, style = type.bodyMedium) }
         }
         if (parent != null || !ephemera.isNullOrEmpty()) item {
             Text("Ephemera", style = type.titleMedium, color = colors.primary)

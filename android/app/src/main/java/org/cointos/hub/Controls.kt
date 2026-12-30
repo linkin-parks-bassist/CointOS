@@ -37,14 +37,12 @@ internal fun ControlSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
     val server = hub.server
-    val route = if (agent == null) "scheduler" else "settings?to=" + URLEncoder.encode(agent.id, "UTF-8")
+    val route = settingsRoute(agent)
     var config by remember { mutableStateOf(agent?.let { hub.agentSettings[it.id] }) }
     var syncing by remember { mutableStateOf(config != null) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var pending by remember { mutableStateOf<Change?>(null) }
+    val state = remember { ChangeState() }
+    val busy = state.busy
     var revision by remember { mutableIntStateOf(0) }
     LaunchedEffect(server, revision, busy) {
         if (busy) return@LaunchedEffect
@@ -63,7 +61,7 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
                 revision++
                 return@LaunchedEffect
             }
-            notice = if (agent != null && config != null) "Showing saved settings. Couldn’t sync. ${e.connectionHint()}"
+            state.notice = if (agent != null && config != null) "Showing saved settings. Couldn’t sync. ${e.connectionHint()}"
                 else "Couldn’t load controls. ${e.connectionHint()}"
         }
     }
@@ -75,43 +73,63 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
                 Text(title, style = type.titleLarge)
                 if (agent != null) AgentModel(hub.summary?.phases?.get(agent.id))
             }
-            notice?.let { Text(it, style = type.bodyMedium, color = colors.secondary) }
+            state.notice?.let { Text(it, style = type.bodyMedium, color = colors.secondary) }
             if (syncing && !busy) Text("Syncing settings…", style = type.bodyMedium)
             val data = config
-            if (busy || (data == null && notice == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if (data == null) TextButton({ notice = null; revision++ }) { Text("Try again") }
-            else if (agent == null) key(data) { SchedulerEditor(data) { pending = it } }
+            if (busy || (data == null && state.notice == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (data == null) TextButton({ state.notice = null; revision++ }) { Text("Try again") }
+            else if (agent == null) key(data) { SchedulerEditor(data) { state.pending = it } }
             // Keep open sections and drafts mounted when the background sync completes.
-            else AgentEditor(agent, data) { pending = it }
+            else AgentEditor(agent, data) { state.pending = it }
         }
     }
-    pending?.let { change ->
-        AlertDialog(onDismissRequest = { pending = null },
+    ConfirmChange(hub, agent, state) {
+        config = null
+        revision++
+    }
+}
+
+internal class ChangeState {
+    var notice by mutableStateOf<String?>(null)
+    var busy by mutableStateOf(false)
+    var pending by mutableStateOf<Change?>(null)
+}
+
+private fun settingsRoute(agent: Agent?) =
+    if (agent == null) "scheduler" else "settings?to=" + URLEncoder.encode(agent.id, "UTF-8")
+
+@Composable
+internal fun ConfirmChange(hub: Hub, agent: Agent?, state: ChangeState, onSettled: () -> Unit = {}) {
+    val scope = rememberCoroutineScope()
+    val server = hub.server
+    val route = settingsRoute(agent)
+    val title = agent?.displayName ?: "System settings"
+    state.pending?.let { change ->
+        AlertDialog(onDismissRequest = { state.pending = null },
             title = { Text("${change.label} · $title") },
             text = { Text(change.explanation, Modifier.verticalScroll(rememberScrollState())) },
-            dismissButton = { TextButton({ pending = null }) { Text("Cancel") } },
+            dismissButton = { TextButton({ state.pending = null }) { Text("Cancel") } },
             confirmButton = { Button({
-                pending = null
-                busy = true
+                state.pending = null
+                state.busy = true
                 if (agent != null) hub.agentSettings.remove(agent.id)
-                notice = null
+                state.notice = null
                 scope.launch {
                     try {
                         val body = change.body
                         if (agent != null) body.put("id", UUID.randomUUID().toString())
                         hub.request { server.request(route, body) }
-                        notice = if (agent == null) "Scheduler updated." else "${change.label} request accepted."
+                        state.notice = if (agent == null) "Scheduler updated." else "${change.label} request accepted."
                         hub.loadRoster()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        notice = if (e.isOutage()) null else if (e is HttpFailure && e.status == 400)
+                        state.notice = if (e.isOutage()) null else if (e is HttpFailure && e.status == 400)
                             "The controller declined this change. Check the current settings and agent status."
                         else "The result is unknown. Check the current state before retrying."
                     } finally {
-                        busy = false
-                        config = null
-                        revision++
+                        state.busy = false
+                        onSettled()
                     }
                 }
             }) { Text(change.label) } })
@@ -134,19 +152,20 @@ internal fun Disclosure(title: String, content: @Composable ColumnScope.() -> Un
     }
 }
 
+internal fun Agent.workChange() = if (state in setOf("paused", "stopped"))
+    Change("Resume", "Allow this agent to continue working.", JSONObject().put("action", "resume"))
+else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", JSONObject().put("action", "pause"))
+
 @Composable
 internal fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit) {
     val persistent = data.optBoolean("persistent")
-    val paused = agent.state in setOf("paused", "stopped")
     fun request(action: String) = JSONObject().put("action", action)
     @Composable fun heading(title: String) {
         Text(title, style = type.titleMedium, color = colors.primary)
     }
     heading("Work")
-    FilledTonalButton({
-        change(if (paused) Change("Resume", "Allow this agent to continue working.", request("resume"))
-        else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", request("pause")))
-    }) { Text(if (paused) "Resume" else "Pause") }
+    val work = agent.workChange()
+    FilledTonalButton({ change(work) }) { Text(work.label) }
     if (persistent) {
         if (data.optBoolean("models_unavailable")) Text("Task delegation choices are temporarily unavailable.")
         Disclosure("Delegate a task") {

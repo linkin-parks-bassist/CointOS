@@ -55,6 +55,18 @@ class TranscriptColourAndExpandTest {
     }
     @get:Rule val compose = createComposeRule()
 
+    @Test fun runningMarkIsReplacedByAStaticOutcome() {
+        val status = androidx.compose.runtime.mutableStateOf("running")
+        compose.setContent { ToolMark(status.value, status.value == "failed") }
+        compose.onNodeWithContentDescription("Running").assertIsDisplayed()
+        compose.onNodeWithText("running").assertDoesNotExist()
+        compose.runOnIdle { status.value = "completed" }
+        compose.onNodeWithContentDescription("Running").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Completed").assertIsDisplayed()
+        compose.runOnIdle { status.value = "failed" }
+        compose.onNodeWithContentDescription("Failed").assertIsDisplayed()
+    }
+
     @Test fun toolOnlyTurnsOmitAssistantHeaderAndExecuteUnpacksCode() {
         val blocks = transcriptBlocks(colourPassTranscriptPage(), 0)
         val collapsed = visibleLines(blocks)

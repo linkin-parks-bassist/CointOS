@@ -110,6 +110,11 @@ class ContextOverviewTest {
                 frame(96, 80, night)
             }
             frame(64, 70, false)
+            compose.onNodeWithContentDescription("Resume").performClick()
+            compose.onNodeWithText("Allow this agent to continue working.").assertIsDisplayed()
+            compose.onNodeWithText("Cancel").performClick()
+            assertEquals("resume", agent.workChange().body.getString("action"))
+            assertEquals("pause", child.workChange().body.getString("action"))
             compose.runOnIdle { hub.summary = sample(-1, .8) }
             compose.onNodeWithContentDescription("Rollover", substring = true).assertDoesNotExist()
         } finally { scope.cancel() }

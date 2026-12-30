@@ -119,6 +119,8 @@ val HubType = Typography(
 )
 
 enum class Glyph(val path: String) {
+    Play("M6 4L20 12L6 20Z"),
+    Pause("M8 5V19M16 5V19"),
     Settings("M3 7h4m5 0h9M3 17h9m5 0h4M7 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M12 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"),
     More("M5 12h.7 M11.65 12h.7 M18.3 12h.7"),
     Graph("M3 4v16h18 M6 14l5-6 4 4 6-8"),

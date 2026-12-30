@@ -41,6 +41,14 @@ class TranscriptTest {
         val event = lines(header + body)
         assertEquals(TuiKind.Event, event.first().kind)
         assertEquals(listOf("@reviewer  $body"), event.map { it.text })
+        val batch = """[{"task_id":7,"data":{"labels":["a","b"]}},{"ok":false}]"""
+        val expected = setOf("[1] › task id: 7", "[1] › data › labels[1]: a", "[1] › data › labels[2]: b", "[2] › ok: false")
+        assertEquals(expected, lines(header + batch).single().text.removePrefix("@reviewer  ").lines().toSet())
+        val other = header.replace("message.sent", "job.updated")
+        assertEquals(expected, lines(other + batch).last().text.lines().toSet())
+        val user = lines(header.replace("@reviewer", "@user") + """{"message":{"body":"Ready"}}""").single()
+        assertEquals(TuiKind.User, user.kind)
+        assertEquals("message › body: Ready", user.text)
         assertEquals(header + body, lines(header + body, "assistant").single().text)
         assertEquals("Voice transcription", lines("[#7 time-unknown] User (via voice transcription): Hey").first().text)
         assertEquals("Job result", lines("[#8 time-unknown Job result @runtime] Done").first().text)
@@ -105,11 +113,11 @@ class TranscriptTest {
             {"label":"output","text":"b"}, {"label":"error","text":"c"}, {"label":"text","text":"done"}]"""), 31)
         val first = page("running")
         assertEquals(listOf(3000,3000,1500), first[1].body.map { it.text.length })
-        assertEquals(8, first[2].body.size)
+        assertEquals(7, first[2].body.size)
         assertEquals("31:2", first[2].key)
         val lines = visibleLines(page("completed"), setOf("31:2"))
         assertEquals("x".repeat(7500), lines.filter { it.kind == TuiKind.Thinking }.joinToString("") { it.text })
-        assertEquals(listOf("read  a", "read · completed", "notes", "INPUT", "a", "OUTPUT", "b", "ERROR", "c", "done"), lines.filterNot { it.kind == TuiKind.Thinking }.map { it.text })
+        assertEquals(listOf("read  a", "notes", "INPUT", "a", "OUTPUT", "b", "ERROR", "c", "done"), lines.filterNot { it.kind == TuiKind.Thinking }.map { it.text })
         assertEquals(lines.size, lines.map { it.key }.distinct().size)
     }
 
@@ -119,9 +127,9 @@ class TranscriptTest {
             {"label":"assistant","text":"now"},{"label":"run · completed"},{"label":"output","text":"$output"},
             {"label":"assistant","text":"pending"}]""")
         val lines = visibleLines(transcriptBlocks(rows, 4), setOf("5:1"))
-        assertEquals(listOf("run  completed", "run · completed", "OUTPUT"), lines.take(3).map { it.text })
+        assertEquals(listOf("run", "OUTPUT"), lines.take(2).map { it.text })
         assertEquals("5:1", lines.first().key)
-        assertEquals(output, lines.drop(3).joinToString("") { it.text })
+        assertEquals(output, lines.drop(2).joinToString("") { it.text })
         assertTrue(lines.none { it.text.last().isHighSurrogate() })
     }
 
