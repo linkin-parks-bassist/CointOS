@@ -2,11 +2,12 @@
 // matching managed ephemera delivery (`session.prompt` with compact event formatting).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
+import { request } from "node:http";
+import { readdirSync, readlinkSync, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const PLUGIN_VERSION = 11;
+const PLUGIN_VERSION = 12;
 const BRIEF_LIMIT = 4000;
 
 function messageIdForEvent(sessionID, eventID) {
@@ -32,6 +33,77 @@ function claimFullEvent(root, ephemeralId, ev) {
     }
     return { claimed: true, path: null };
   }
+}
+
+// Standalone starts "serve --stdio --port 0". Only that process owns the
+// running jobs. Resolve its own loopback listener, never a sibling server.
+function nativeApi() {
+  const sockets = new Set();
+  for (const fd of readdirSync("/proc/self/fd")) {
+    try { sockets.add(readlinkSync("/proc/self/fd/" + fd)); } catch {} // fd closed
+  }
+  const ports = [];
+  for (const row of readFileSync("/proc/self/net/tcp", "utf8").split("\n")) {
+    const fields = row.trim().split(/\s+/);
+    if (fields[3] === "0A" && fields[1].startsWith("0100007F:") &&
+        sockets.has("socket:[" + fields[9] + "]")) {
+      ports.push(parseInt(fields[1].split(":")[1], 16));
+    }
+  }
+  if (ports.length !== 1) throw new Error("no unique OpenCode loopback listener");
+  // OpenCode clears the stdio password from process.env after startup.
+  const password = readFileSync("/proc/self/environ", "utf8").split("\0")
+    .find(item => /^(OPENCODE_PASSWORD|OPENCODE_SERVER_PASSWORD)=/.test(item))
+    ?.split("=").slice(1).join("=");
+  return (path, method = "GET") => new Promise((resolve, reject) => {
+    const req = request({
+      host: "127.0.0.1", port: ports[0], path: "/api/session/" + path, method,
+      auth: password ? "opencode:" + password : undefined,
+      signal: AbortSignal.timeout(1500),
+    }, res => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => { body += chunk; });
+      res.on("error", reject);
+      res.on("end", () => {
+        if (res.statusCode >= 300) return reject(new Error("OpenCode HTTP " + res.statusCode));
+        try { resolve(body ? JSON.parse(body).data : undefined); } catch (error) { reject(error); }
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function deliverVoice(ctx, prompt) {
+  const { sessionID, id } = prompt;
+  const path = encodeURIComponent(sessionID);
+  let api;
+  try {
+    api = nativeApi();
+    if (!(await api("active"))[sessionID]) return ctx.session.prompt(prompt);
+  } catch (error) {
+    console.warn("CointOS voice background unavailable:", error.message);
+    api = null;
+  }
+  if (!api) {
+    try { await ctx.session.interrupt({ sessionID, resume: false }); }
+    catch (error) { console.warn("CointOS voice interrupt failed:", error.message); }
+    return ctx.session.prompt(prompt);
+  }
+
+  // Admit before releasing a blocking job so the next model call sees speech.
+  await ctx.session.prompt(prompt);
+  try {
+    await api(path + "/background", "POST");
+    // Background is a successful no-op for generation and ordinary tools.
+    // Once promoted, the voice prompt already belongs to the new turn.
+    const pending = await api(path + "/inbox");
+    if (!pending.some(item => item.id === id)) return;
+  } catch (error) {
+    console.warn("CointOS voice background failed:", error.message);
+  }
+  await ctx.session.interrupt({ sessionID, resume: true });
 }
 
 function formatLocalIso(epochSeconds) {
@@ -220,6 +292,7 @@ export default {
               buf += decoder.decode(value, { stream: true });
               let split;
               const batch = [];
+              let voiceID;
               while ((split = buf.indexOf("\n\n")) !== -1) {
                 const block = buf.slice(0, split);
                 buf = buf.slice(split + 2);
@@ -237,18 +310,24 @@ export default {
                   if (ev.id) state.seen.add(ev.id);
                   const claim = claimFullEvent(root, ephemeralId, ev);
                   if (!claim.claimed) continue;
+                  if (ev.type === "words" && ev.stream?.startsWith("voice.")) voiceID = ev.id;
                   batch.push(brief || formatEventPrompt(ev));
                 } catch {}
               }
               if (batch.length > 0) {
                 try {
-                  await ctx.session.prompt({
+                  const prompt = {
                     sessionID,
                     text: batch.join("\n\n---\n\n"),
                     delivery: "steer",
                     resume: true,
-                  });
-                } catch {}
+                  };
+                  if (voiceID) {
+                    await deliverVoice(ctx, { ...prompt, id: messageIdForEvent(sessionID, voiceID) });
+                  } else {
+                    await ctx.session.prompt(prompt);
+                  }
+                } catch (error) { console.warn("CointOS inbox delivery failed:", error.message); }
               }
             }
           } catch {
