@@ -1,5 +1,8 @@
 package org.cointos.hub
 
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -11,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -341,6 +345,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean) {
 private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) {
     var show by remember { mutableStateOf(false) }
     var shift by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
     fun name(id: String) = hub.participant(id)
     fun replyHere() {
         val thread = hub.selected?.id ?: return
@@ -356,30 +361,43 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
     }, confirmButton = { Action(Glyph.Close, "Close") { show = false } })
     Box(Modifier.fillMaxWidth().padding(top = if (grouped) 4.dp else 12.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
-            .graphicsLayer { translationX = shift }
-            .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
             .pointerInput(m.id) {
-                // Drag right past the claim distance to select the reply target.
+                // Measure in stationary coordinates; only the bubble below this modifier moves.
                 val claim = 64.dp.toPx()
+                val limit = 96.dp.toPx()
+                var returnJob: Job? = null
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                    var claimed = false
-                    while (true) {
-                        val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
-                            ?: break
-                        val dx = change.position.x - down.position.x
-                        val dy = change.position.y - down.position.y
-                        if (!claimed && dx > claim && dx > 2 * abs(dy)) claimed = true
-                        if (claimed) {
-                            shift = dx.coerceIn(0f, 96f)
-                            change.consume()
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var dragging = false
+                    var delta = Offset.Zero
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                            if (change.id != down.id || change.isConsumed) break
+                            delta += change.position - change.previousPosition
+                            if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
+                                if (delta.x <= 2 * abs(delta.y)) break
+                                returnJob?.cancel()
+                                dragging = true
+                            }
+                            if (dragging) {
+                                shift = delta.x.coerceIn(0f, limit)
+                                change.consume()
+                                if (!change.pressed && shift >= claim) replyHere()
+                            }
+                            if (!change.pressed) break
                         }
-                        if (!change.pressed) break
+                    } finally {
+                        if (dragging) returnJob = scope.launch {
+                            animate(shift, 0f, animationSpec = tween(150, easing = LinearOutSlowInEasing)) {
+                                value, _ -> shift = value
+                            }
+                        }
                     }
-                    shift = 0f
-                    if (claimed) replyHere()
                 }
             }
+            .graphicsLayer { translationX = shift }
+            .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
             .clickable(onClickLabel = "Message details") { show = true }.padding(horizontal = 16.dp, vertical = 12.dp)) {
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),

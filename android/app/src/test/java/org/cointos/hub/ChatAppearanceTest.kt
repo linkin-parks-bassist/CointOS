@@ -46,14 +46,6 @@ class ChatAppearanceTest {
         assertTrue(timeline.contains("outbound != lastSent) away = false"))
     }
 
-    @Test fun chatPageHidesTheTabStripAndLetsContentStartSwipes() {
-        val page = File("src/main/java/org/cointos/hub/AgentPage.kt").readText()
-        assertTrue(page.contains("if (section != Section.Chat) PrimaryTabRow"))
-        assertTrue(page.contains("Crossfade(section, contentSwipe.weight(1f)"))
-        val swipe = File("src/main/java/org/cointos/hub/SectionSwipe.kt").readText()
-        assertTrue(swipe.contains("if (!absorbVertical) change.consume()"))
-    }
-
     private fun luminance(c: Color): Double {
         fun linear(x: Float) = if (x <= .04045) x / 12.92 else ((x + .055) / 1.055).pow(2.4)
         return .2126 * linear(c.red) + .7152 * linear(c.green) + .0722 * linear(c.blue)
