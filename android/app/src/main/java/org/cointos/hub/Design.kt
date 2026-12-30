@@ -54,6 +54,7 @@ internal object Site {
     val Prompt = Color(0xFFFFB1B5)
     val Supporting = Color(0xFFE6D9D3)
     val Running = Color(0xFF4D8152)
+    val Handoff = Color(0xFF2777DA)
     val Amber = Color(0xFF994611)
 }
 
@@ -177,19 +178,22 @@ fun Sync(busy: Boolean, label: String, action: () -> Unit) = Action(Glyph.Sync, 
 fun StatusDot(state: String, role: String = "Status") {
     val description = phaseName(state)
     Hint("$role: $description") {
-        val ink = tone(state).ink()
-        val pulse = if (state.equals("running", ignoreCase = true)) {
-            rememberInfiniteTransition(label = "Running dot").animateFloat(
+        val handoff = state.equals("refreshing_context", ignoreCase = true)
+        val ink = if (handoff) Site.Handoff else tone(state).ink()
+        val pulse = if (handoff || state.equals("running", ignoreCase = true)) {
+            rememberInfiniteTransition(label = "Status dot").animateFloat(
                 initialValue = 1f, targetValue = .55f,
                 animationSpec = infiniteRepeatable(tween(1200, easing = EaseInOutSine), RepeatMode.Reverse),
-                label = "Opacity"
+                label = "Pulse"
             )
         } else null
         Canvas(Modifier.size(10.dp).semantics {
             contentDescription = role
             stateDescription = description
         }) {
-            drawCircle(ink, alpha = pulse?.value ?: 1f)
+            val strength = pulse?.value ?: 1f
+            if (handoff) drawCircle(ink, radius = size.minDimension / 2 * strength)
+            else drawCircle(ink, alpha = strength)
         }
     }
 }

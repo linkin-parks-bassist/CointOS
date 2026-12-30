@@ -31,12 +31,7 @@ internal fun Agent.status(phase: Phase?): AgentStatus {
         jobs > 0 && own in setOf("idle", "waiting", "queued", "active", "ready", "unknown") -> "running"
         else -> own
     }
-    val suffix = when (jobs) {
-        0 -> ""
-        1 -> " · 1 job"
-        else -> " · $jobs jobs"
-    }
-    return AgentStatus(shown, phaseName(shown) + suffix)
+    return AgentStatus(shown, phaseName(shown))
 }
 
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
@@ -71,7 +66,8 @@ fun branches(agents: List<Agent>): List<Pair<Agent, Int>> = buildList {
 
 enum class Tone { Working, Ready, Waiting, Trouble, Quiet }
 
-fun phaseName(state: String) = state.replace('_', ' ').replaceFirstChar { it.uppercase() }
+fun phaseName(state: String) = if (state.equals("refreshing_context", ignoreCase = true)) "Refreshing"
+    else state.replace('_', ' ').replaceFirstChar { it.uppercase() }
 
 // Ready, completed and active share an ink, so keep specific non-default phases legible.
 fun phaseCaption(state: String) = phaseName(state).takeUnless { it.equals("active", ignoreCase = true) }

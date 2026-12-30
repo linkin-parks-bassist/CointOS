@@ -120,7 +120,7 @@ class AgentMenuTest {
                     File(dir, "status-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 } }
             }
-            both("Running · 3 jobs")
+            both("Running")
             both("openai/gpt-6.3-astra")
             compose.runOnIdle {
                 hub.summary = sample(""""actual_phase":"running","backend":"local-ollama","local_model":"Qwen4-35B"""")
@@ -130,16 +130,69 @@ class AgentMenuTest {
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.onNodeWithText("Idle").assertDoesNotExist()
             for ((fields, label) in listOf(
-                """"actual_phase":"waiting","active_children":1""" to "Running · 1 job",
-                """"actual_phase":"running","active_children":1,"refreshing_context":true""" to "Refreshing context · 1 job",
-                """"actual_phase":"paused","active_children":1""" to "Paused · 1 job",
+                """"actual_phase":"waiting","active_children":1""" to "Running",
+                """"actual_phase":"running","active_children":1,"refreshing_context":true""" to "Refreshing",
+                """"actual_phase":"paused","active_children":1""" to "Paused",
                 """"actual_phase":"running"""" to "Running",
+                """"actual_phase":"queued"""" to "Queued",
                 """"actual_phase":"idle"""" to "Idle"
             )) {
                 compose.runOnIdle { hub.summary = sample(fields) }
                 both(label)
                 compose.onNodeWithText("Qwen4-35B").assertDoesNotExist()
             }
+        } finally { scope.cancel() }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun refreshingRowAndHeaderPulseBlueUntilIdle() {
+        val scope = MainScope()
+        val phase = Phase("idle", null, refreshingContext = true)
+        fun overview(value: Phase) = Overview(mapOf(agent.id to value), emptyList())
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
+            summarySource = { overview(phase) }, liveSource = { _, _ -> flow { awaitCancellation() } })
+        try {
+            hub.agents = branches(listOf(agent))
+            hub.index = mapOf(agent.id to agent)
+            hub.summary = overview(phase)
+            hub.selected = agent
+            hub.section = Section.Overview
+            lateinit var view: View
+            compose.mainClock.autoAdvance = false
+            compose.setContent { view = LocalView.current; HubTheme { Column {
+                Column(Modifier.weight(1f)) { Directory(hub, androidx.compose.foundation.lazy.rememberLazyListState()) {} }
+                Column(Modifier.weight(1f)) { AgentPage(hub, agent) }
+            } } }
+            fun frame(name: String, elapsed: Long, label: String = "Refreshing"): List<Int> {
+                compose.mainClock.advanceTimeBy(elapsed)
+                compose.onAllNodesWithText(label).assertCountEquals(2)
+                val dots = compose.onAllNodes(hasContentDescription("Status") and hasStateDescription(label),
+                    useUnmergedTree = true).assertCountEquals(2).fetchSemanticsNodes().map { it.boundsInRoot }
+                return compose.runOnIdle {
+                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(image))
+                    System.getenv("HUB_MOTION_FRAMES")?.let { dir ->
+                        File(dir, "handoff-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    }
+                    dots.map { bounds ->
+                        (bounds.left.toInt() until bounds.right.toInt()).sumOf { x ->
+                            (bounds.top.toInt() until bounds.bottom.toInt()).count { y ->
+                                image.getPixel(x, y) == 0xff2777da.toInt()
+                            }
+                        }
+                    }
+                }
+            }
+            val full = frame("full", 32)
+            val middle = frame("middle", 592)
+            val small = frame("small", 608)
+            val back = frame("return", 1200)
+            for (i in 0..1) {
+                assertTrue(full[i] > middle[i] && middle[i] > small[i] && small[i] > 0)
+                assertEquals(full[i].toDouble(), back[i].toDouble(), 8.0)
+            }
+            compose.runOnIdle { hub.summary = overview(phase.copy(refreshingContext = false)) }
+            assertEquals(listOf(0, 0), frame("idle", 32, "Idle"))
         } finally { scope.cancel() }
     }
 

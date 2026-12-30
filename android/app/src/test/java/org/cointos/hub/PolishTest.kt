@@ -13,6 +13,7 @@ class PolishTest {
             val text = it.readText()
             // Context handoff is an agent state, not a manual Sync action.
             val withoutHandoff = text.replace("refreshing_context", "").replace("refreshingContext", "")
+                .replace("\"Refreshing\"", "")
             assertFalse(it.path, withoutHandoff.contains("refresh", ignoreCase = true))
             assertFalse(it.path, text.contains("Latest 100 messages"))
         }
