@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ChartTimingTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:59:17.318Z" hostname="halomit" time="2.485">
+  <properties/>
+  <testcase name="fullWindowAndTwoAntialiasedTraces" classname="org.cointos.hub.ChartTimingTest" time="2.485"/>
+  <system-out><![CDATA[1080x264 host raster, 300 frames (ms): median=3.266006 p95=7.073536 p99=7.760033 max=9.489432 over 16.67ms=0
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
