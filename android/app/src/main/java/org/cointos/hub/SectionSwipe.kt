@@ -53,7 +53,7 @@ internal class SectionMotion(initial: Int, private val scope: CoroutineScope) {
 internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: Boolean, motion: SectionMotion,
                                    content: Boolean = false, open: (Section) -> Unit) =
     pointerInput(current, tabs, rtl, motion, content) {
-        // Children get first refusal in the body (reply, text selection, vertical lists).
+        // Children get first refusal in the body (reply, vertical lists).
         val pass = if (content) PointerEventPass.Main else PointerEventPass.Initial
         val index = tabs.indexOf(current)
         awaitEachGesture {

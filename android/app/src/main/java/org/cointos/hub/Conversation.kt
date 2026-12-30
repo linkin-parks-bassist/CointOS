@@ -270,24 +270,24 @@ private fun TuiLine(label: String, text: String) {
                 style = type.labelSmall, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             if (text.isNotEmpty()) Row {
                 Text("┃", color = TuiGutter, fontFamily = FontFamily.Monospace)
-                SelectionContainer { Text(" " + text.trim(), color = TuiThinking,
-                    style = type.bodySmall, fontFamily = FontFamily.Monospace) }
+                Text(" " + text.trim(), color = TuiThinking,
+                    style = type.bodySmall, fontFamily = FontFamily.Monospace)
             }
         }
         TuiKind.Tool -> Text("◈ $label" + if (text.isEmpty()) "" else "  $text",
             Modifier.padding(top = 8.dp), color = TuiGrey, style = type.labelSmall,
             fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-        TuiKind.Error -> SelectionContainer { Text("⚠ " + text.ifBlank { label },
-            color = TuiRed, style = type.bodySmall, fontFamily = FontFamily.Monospace) }
+        TuiKind.Error -> Text("⚠ " + text.ifBlank { label },
+            color = TuiRed, style = type.bodySmall, fontFamily = FontFamily.Monospace)
         TuiKind.Detail -> if (text.isNotEmpty()) Column {
             Text(label, color = TuiGrey, style = type.labelSmall, fontFamily = FontFamily.Monospace)
-            SelectionContainer { Text(text.trim(), color = TuiThinking,
-                style = type.bodySmall, fontFamily = FontFamily.Monospace) }
+            Text(text.trim(), color = TuiThinking,
+                style = type.bodySmall, fontFamily = FontFamily.Monospace)
         }
         TuiKind.System -> Text("▪ ${if (text.isEmpty()) label else text}", Modifier.padding(top = 8.dp),
             color = TuiDim, style = type.labelSmall, fontFamily = FontFamily.Monospace)
-        TuiKind.Text -> if (text.isNotEmpty()) SelectionContainer { Text(text.trim(), color = TuiInk,
-            style = type.bodySmall, fontFamily = FontFamily.Monospace) }
+        TuiKind.Text -> if (text.isNotEmpty()) Text(text.trim(), color = TuiInk,
+            style = type.bodySmall, fontFamily = FontFamily.Monospace)
     }
 }
 
@@ -350,7 +350,6 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag) {
 
 @Composable
 private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, replyDrag: ReplyDrag) {
-    var show by remember { mutableStateOf(false) }
     var shift by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     fun name(id: String) = hub.participant(id)
@@ -362,10 +361,6 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
     val shape = RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp)
     val fg = if (mine) colors.onPrimaryContainer else colors.onSurface
     val accepted = m.mine && hub.receipts.values.contains(m.id)
-    if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("Message details") }, text = {
-        SelectionContainer { Text("${name(m.from)} → ${name(m.to)}\n\n${day(m.at)} at ${clock(m.at)}" +
-            if (accepted) "\n\nCointOS received this message. Delivery is unconfirmed." else "", Modifier.verticalScroll(rememberScrollState())) }
-    }, confirmButton = { Action(Glyph.Close, "Close") { show = false } })
     Box(Modifier.fillMaxWidth().padding(top = if (grouped) 4.dp else 12.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
             .pointerInput(m.id) {
@@ -412,12 +407,12 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
             }
             .graphicsLayer { translationX = shift }
             .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
-            .clickable(onClickLabel = "Message details") { show = true }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            .padding(horizontal = 16.dp, vertical = 12.dp)) {
             val route = "${name(m.from)} to ${name(m.to)}"
             if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             m.reply?.let { ReplyPreview(hub, it, fg) }
-            if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge.copy(fontSize = 14.sp), color = fg) }
+            if (m.text.isNotEmpty()) Text(m.text, style = type.bodyLarge.copy(fontSize = 14.sp), color = fg)
             m.files.forEach { file ->
                 if (file.inlineImage()) InlineImage(hub, m.id, file)
                 FileLink(hub.server, file)

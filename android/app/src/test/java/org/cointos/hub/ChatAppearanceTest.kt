@@ -39,6 +39,24 @@ class ChatAppearanceTest {
         assertFalse(source.contains("fontSize = 15.sp"))
     }
 
+    @Test fun tappingMessageDoesNotOpenDialogOrSelectText() {
+        val bubble = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
+            .substringAfter("private fun Bubble(").substringBefore("internal val composerKeyboardOptions")
+        assertFalse(bubble.contains("AlertDialog"))
+        assertFalse(bubble.contains("Message details"))
+        assertFalse(bubble.contains("SelectionContainer"))
+        assertFalse(bubble.contains(".clickable"))
+        // Reply swipe, images and file links remain on the bubble.
+        assertTrue(bubble.contains("pointerInput(m.id)"))
+        assertTrue(bubble.contains("replyHere()"))
+        assertTrue(bubble.contains("InlineImage(hub, m.id, file)"))
+        assertTrue(bubble.contains("FileLink(hub.server, file)"))
+        assertTrue(bubble.contains("Text(m.text"))
+        val transcript = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
+            .substringAfter("private fun TuiLine(").substringBefore("@Composable\nprivate fun Timeline")
+        assertFalse(transcript.contains("SelectionContainer"))
+    }
+
     @Test fun sendingAlwaysReturnsTheTimelineToTheBottom() {
         val timeline = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
             .substringAfter("private fun Timeline(").substringBefore("val unseen")
