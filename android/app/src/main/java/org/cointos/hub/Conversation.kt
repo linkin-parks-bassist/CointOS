@@ -6,13 +6,8 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.HorizontalAlignmentLine
-import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.LayoutDirection
-import kotlin.math.ceil
 import androidx.compose.ui.draw.clipToBounds
 import kotlin.math.roundToInt
 import kotlin.math.tanh
@@ -469,42 +464,13 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                 if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                     style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
-                val metadata: @Composable () -> Unit = {
-                    Box(Modifier.semantics { contentDescription = route }) {
-                        if (timestamps) Text(clock(m.at), style = type.bodySmall,
-                            color = if (mine) Site.TranscriptShadow else Site.Faint)
-                    }
+                if (m.text.isNotEmpty()) Text(m.text, style = type.bodyLarge, color = fg)
+                CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
+                    documents.forEach { file -> FileLink(hub.server, file) }
                 }
-                val bodyStyle = type.bodyLarge
-                if (m.text.isNotEmpty() && documents.isEmpty() && timestamps) {
-                    val lastLine = remember { BubbleLine() }
-                    Layout(content = {
-                        Text(m.text, style = bodyStyle, color = fg, onTextLayout = { lastLine.result = it })
-                        metadata()
-                    }) { children, constraints ->
-                        val body = children[0].measure(constraints)
-                        val stamp = children[1].measure(constraints)
-                        val text = lastLine.result
-                        val line = text.lineCount - 1
-                        val used = if (layoutDirection == LayoutDirection.Ltr) text.getLineRight(line)
-                            else body.width - text.getLineLeft(line)
-                        val needed = ceil(used).toInt() + 8.dp.roundToPx() + stamp.width
-                        val stampTop = body[LastBaseline] - stamp[LastBaseline]
-                        val inline = needed <= constraints.maxWidth && stampTop >= text.getLineTop(line)
-                            && stampTop + stamp.height <= body.height
-                        val width = maxOf(body.width, if (inline) needed else stamp.width)
-                        val height = if (inline) body.height else body.height + stamp.height
-                        layout(width, height) {
-                            body.placeRelative(0, 0)
-                            stamp.placeRelative(width - stamp.width, if (inline) stampTop else body.height)
-                        }
-                    }
-                } else {
-                    if (m.text.isNotEmpty()) Text(m.text, style = bodyStyle, color = fg)
-                    CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
-                        documents.forEach { file -> FileLink(hub.server, file) }
-                    }
-                    Box(Modifier.align(Alignment.End)) { metadata() }
+                Box(Modifier.align(Alignment.End).semantics { contentDescription = route }) {
+                    if (timestamps) Text(clock(m.at), style = type.bodySmall,
+                        color = if (mine) Site.TranscriptShadow else Site.Faint)
                 }
             }
         }
@@ -522,9 +488,6 @@ private fun BubbleContent(accepted: Boolean, tint: Color, modifier: Modifier, co
         }
     }
 }
-
-// Text reports its actual wrapping during measure, before the parent places the clock.
-private class BubbleLine { lateinit var result: TextLayoutResult }
 
 internal val composerKeyboardOptions = KeyboardOptions(
     keyboardType = KeyboardType.Text,

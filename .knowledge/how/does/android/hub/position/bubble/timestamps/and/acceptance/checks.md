@@ -1,10 +1,10 @@
 ---
 status: green
-revised_at: "2026-12-30T12:32:50+00:00"
+revised_at: "2026-12-30T13:16:26+00:00"
 ---
 
-In android/app/src/main/java/org/cointos/hub/Conversation.kt, Bubble measures the clock separately from the message. When the final line leaves an 8 dp gap and the clock fits vertically, the two LastBaseline values determine the clock offset. Otherwise the clock goes below the text. Document links precede the clock on bubbles with documents.
+In `android/app/src/main/java/org/cointos/hub/Conversation.kt`, `Bubble` places the clock on its own row at the trailing edge of the padded column, below the message and any document links. Incoming and outgoing bubbles use the same rule regardless of wrapping.
 
-BubbleContent sizes the bubble from its padded column. A matchParentSize overlay draws the acceptance check at the bottom end inside the trailing inset, so a receipt cannot change wrapping or move the clock even when timestamps are disabled. The check confirms CointOS acceptance, not delivery.
+`BubbleContent` sizes the bubble from its padded column. A `matchParentSize` overlay draws the acceptance check at the bottom end inside the trailing inset, so a receipt cannot change wrapping or move the clock even when timestamps are disabled. The check confirms CointOS acceptance, not delivery.
 
-BubbleTimestampTest uses native Robolectric text layout and compares screen coordinates. Set HUB_BUBBLE_FRAME to an absolute PNG path to capture the fixture.
+`BubbleTimestampTest` checks the rendered bounds with native Robolectric. Set `HUB_MOTION_FRAMES` to an existing absolute directory for `timestamps-single.png` and `timestamps-multi.png`. `HUB_BUBBLE_FRAME` accepts an absolute PNG path for the multiline fixture.

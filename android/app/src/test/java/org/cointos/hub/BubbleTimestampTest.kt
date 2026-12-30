@@ -46,13 +46,18 @@ class BubbleTimestampTest {
         return results.single()
     }
 
-    @Test fun timeSharesTheFinalLineWhenItFitsIncludingTheReceipt() {
+    @Test fun singleLineStampRow() = checkStampRow("single", "Are you ready?", "On my way now.")
+
+    @Test fun multiLineStampRow() = checkStampRow("multi",
+        "Open the application from your app grid and poke at it.", "Please check the connection\nbanners")
+
+    private fun checkStampRow(name: String, incoming: String, outgoing: String) {
         val scope = MainScope()
         val agent = Agent("atlas", null, "Atlas", "active", false)
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
             summarySource = { Overview(emptyMap(), emptyList()) })
-        val received = Message("in", agent.id, "user", "Open the application from your app grid and poke at it.", 0, false)
-        val sent = Message("out", "user", agent.id, "Please check the connection\nbanners", 60000, true)
+        val received = Message("in", agent.id, "user", incoming, 0, false)
+        val sent = Message("out", "user", agent.id, outgoing, 60000, true)
         val full = Message("full", agent.id, "user", "W".repeat(19), 120000, false)
         lateinit var view: View
         try {
@@ -69,7 +74,10 @@ class BubbleTimestampTest {
             val frame = compose.runOnIdle {
                 Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
             }
-            System.getenv("HUB_BUBBLE_FRAME")?.let { path ->
+            System.getenv("HUB_MOTION_FRAMES")?.let { dir ->
+                File(dir, "timestamps-$name.png").outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            if (name == "multi") System.getenv("HUB_BUBBLE_FRAME")?.let { path ->
                 File(path).outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
             val composer = compose.onNodeWithTag("Composer surface").fetchSemanticsNode().boundsInRoot
@@ -80,15 +88,13 @@ class BubbleTimestampTest {
                 val body = compose.onNodeWithText(message.text)
                 val bounds = body.fetchSemanticsNode().boundsInRoot
                 val layout = body.textLayout()
-                val last = layout.lineCount - 1
-                assertTrue(last > 0)
+                assertEquals(name == "single", layout.lineCount == 1)
                 val time = compose.onNodeWithText(clock(message.at))
                 val stamp = time.fetchSemanticsNode().boundsInRoot
-                assertTrue(stamp.left > bounds.left + layout.getLineRight(last))
-                assertTrue(stamp.top >= bounds.top + layout.getLineTop(last))
-                val row = time.onParent().fetchSemanticsNode().boundsInRoot
-                assertEquals(bounds.top + layout.lastBaseline, stamp.top + time.textLayout().lastBaseline, 1f)
-                assertTrue(stamp.bottom <= row.bottom && stamp.top >= row.top)
+                println("$name ${message.id} lines=${layout.lineCount} body=$bounds stamp=$stamp")
+                assertEquals(bounds.bottom, stamp.top, 1f)
+                assertEquals(bounds.right, stamp.right, 1f)
+                assertEquals(1, time.textLayout().lineCount)
                 val ink = time.textLayout().layoutInput.style.color
                 assertEquals(if (message.mine) Color(0xFFE8B7B8) else Color(0xFF766D71), ink)
                 assertEquals(13.sp, time.textLayout().layoutInput.style.fontSize)
