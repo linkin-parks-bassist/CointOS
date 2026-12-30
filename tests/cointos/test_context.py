@@ -318,3 +318,83 @@ def test_history_projection_filters_before_payload_decode(tmp_path):
         setting = {'include': [{'stream': 'extra.1'}, {'stream_prefix': 'extra.'}]}
         events = context.history_events(db, setting, {'a'}, 3, 'local', None)
         assert [item['id'] for item in events] == ['a', 'b']
+
+
+def test_mailbox_outbound_replies_and_handled_flags_survive_history_rebuild(tmp_path):
+    from contextlib import closing
+    from cointos import storage
+    root = storage.initialize(tmp_path / 'state')
+    folder = tmp_path / 'agent'
+    with storage.transaction(root) as db:
+        storage.put(db, 'subscriptions', 'messages.coin', {
+            'id': 'messages.coin', 'stream': 'agent.messages', 'target': 'coin', 'enabled': True,
+        })
+        # 1. Inbound Hub/mailbox message from David -> answered later on mailbox.dashboard-chat
+        db.execute(
+            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('evt_in1', 'agent.messages', 'message.sent',
+             json.dumps({'to': 'coin', 'text': 'Check status?', 'reply_via': 'mailbox:dashboard-chat'}),
+             'mailbox:dashboard-chat', 100.0, None, 'op-in1', 'fp-in1'),
+        )
+        db.execute(
+            "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+            ('del_1', 'evt_in1', 'coin', 'messages.coin', 'accepted', None, None),
+        )
+        # 2. Agent's own outbound reply on mailbox.dashboard-chat (no self-delivery row!)
+        db.execute(
+            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('evt_out1', 'mailbox.dashboard-chat', 'message.sent',
+             json.dumps({'to': 'mailbox:dashboard-chat', 'text': 'All green!'}),
+             'coin', 110.0, None, 'op-out1', 'fp-out1'),
+        )
+        # 3. Inbound agent-to-agent message answered via explicit causation/reply_to
+        db.execute(
+            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('evt_peer_in', 'agent.messages', 'message.sent',
+             json.dumps({'to': 'coin', 'text': 'Ping'}),
+             'peer', 115.0, None, 'op-pin', 'fp-pin'),
+        )
+        db.execute(
+            "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+            ('del_3', 'evt_peer_in', 'coin', 'messages.coin', 'accepted', None, None),
+        )
+        db.execute(
+            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('evt_peer_out', 'agent.messages', 'message.sent',
+             json.dumps({'to': 'peer', 'text': 'Pong'}),
+             'coin', 116.0, 'evt_peer_in', 'op-pout', 'fp-pout'),
+        )
+        # 4. Newer inbound Hub/mailbox message that has NOT been answered yet (the current wake)
+        db.execute(
+            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('evt_in2', 'agent.messages', 'message.sent',
+             json.dumps({'to': 'coin', 'text': 'One more thing?', 'reply_via': 'mailbox:dashboard-chat'}),
+             'mailbox:dashboard-chat', 120.0, None, 'op-in2', 'fp-in2'),
+        )
+        db.execute(
+            "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
+            ('del_2', 'evt_in2', 'coin', 'messages.coin', 'accepted', None, None),
+        )
+
+    with closing(storage.reader(root)) as db:
+        delivered = context.delivered_event_ids(db, 'coin')
+        assert {'evt_in1', 'evt_out1', 'evt_in2', 'evt_peer_in'} <= delivered
+        # Ephemeral children without include_history do not pull in persistent outbound mailbox events
+        assert 'evt_out1' not in context.delivered_event_ids(db, 'coin', execution='event_child_1')
+        hist_cfg = {'max_events': 20, 'trim_events': 10}
+        current = storage.event(db.execute("SELECT * FROM events WHERE id='evt_in2'").fetchone())
+        all_events = context.history_events(
+            db, context.policy(hist_cfg), delivered, current['seq'] + 10, 'local', None,
+        )
+
+    pkt = context.packet(
+        folder, {'id': 'coin', 'event_history': hist_cfg},
+        all_events, current, delivered_ids=delivered, job_root=root, flag_identity='coin',
+    )
+    history_texts = [m['content'] for m in pkt['context']['history']]
+    combined = '\n'.join(history_texts)
+    assert 'handled=true]' in combined and 'Check status?' in combined
+    assert 'mailbox.dashboard-chat message.sent @coin] All green!' in combined
+    assert 'handled=true]' in combined and 'Ping' in combined
+    # Unanswered current mailbox message is marked handled=false
+    assert 'handled=false]' in pkt['text'] and 'One more thing?' in pkt['text']

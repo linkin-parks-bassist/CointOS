@@ -232,7 +232,7 @@ def delivered_event_ids(db, target, *, execution=None, origin=None):
     for row in rows:
         sub = subscriptions.get(row['subscription'])
         if sub is not None:
-            if sub.get('sink') or sub.get('condition') or sub.get('action') in ('spawn', 'respawn'):
+            if sub.get('sink') or sub.get('condition') or sub.get('action') in ('spawn', 'respawn', 'emit'):
                 continue
             sub_exec = sub.get('execution')
             if execution is None:
@@ -243,7 +243,64 @@ def delivered_event_ids(db, target, *, execution=None, origin=None):
         elif execution is not None:
             continue
         delivered.add(row['event'])
+    if execution is None:
+        # Include the persistent identity's own outbound mailbox replies so rebuilt
+        # history after a context refresh shows what was already answered.
+        for row in db.execute(
+            "SELECT id FROM events WHERE stream LIKE 'mailbox.%' AND publisher=? AND type='message.sent'",
+            (target,),
+        ):
+            delivered.add(row['id'])
     return delivered
+
+
+def conversation_reply_flags(db, identity_id, events):
+    """Derive handled=true/false flags for inbound agent/mailbox messages from outbound replies."""
+    if not identity_id or not events:
+        return {}
+    inbound = [
+        e for e in events
+        if e.get('stream') == 'agent.messages'
+        and e.get('type') == 'message.sent'
+        and e.get('publisher') != identity_id
+        and e.get('id')
+    ]
+    if not inbound:
+        return {}
+    replied_ids = set()
+    ids = [e['id'] for e in inbound]
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
+        for row in db.execute(
+            f"SELECT DISTINCT causation FROM events WHERE publisher=? AND type='message.sent' AND causation IN ({marks})",
+            (identity_id, *batch),
+        ):
+            if row[0]:
+                replied_ids.add(row[0])
+    mailbox_max_seq = {}
+    mailbox_pubs = {
+        e['publisher'] for e in inbound
+        if isinstance(e.get('publisher'), str) and e['publisher'].startswith('mailbox:')
+    }
+    for pub in mailbox_pubs:
+        stream = 'mailbox.' + pub[len('mailbox:'):]
+        row = db.execute(
+            "SELECT MAX(seq) FROM events WHERE stream=? AND publisher=? AND type='message.sent'",
+            (stream, identity_id),
+        ).fetchone()
+        mailbox_max_seq[pub] = row[0] if row and row[0] is not None else -1
+    flags = {}
+    for e in inbound:
+        eid = e['id']
+        pub = e.get('publisher')
+        if eid in replied_ids:
+            flags[eid] = {'handled': True}
+        elif isinstance(pub, str) and pub.startswith('mailbox:'):
+            seq = e.get('seq')
+            answered = isinstance(seq, int) and mailbox_max_seq.get(pub, -1) > seq
+            flags[eid] = {'handled': answered}
+    return flags
 
 
 def history_events(db, setting, delivered_ids, through, location, provider):
@@ -682,7 +739,9 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
             jobs = _by_ids(db, 'ephemera', ids)
             if flag_identity:
                 from . import telegram_replies
-                event_flags = telegram_replies.event_flags(db, flag_identity, retained)
+                derived = conversation_reply_flags(db, flag_identity, retained)
+                tg_flags = telegram_replies.event_flags(db, flag_identity, retained)
+                event_flags = {**derived, **tg_flags, **(event_flags or {})}
             settings = display_settings(db, retained)
     messages = []
     for event in retained:
