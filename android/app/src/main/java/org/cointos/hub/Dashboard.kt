@@ -53,8 +53,8 @@ fun Dashboard(hub: Hub, state: LazyListState) {
                 Text("Adjust scheduling")
             }
         }
-        hub.rosterError?.let { item { Notice("Agent status unavailable. $it", hub::loadRoster, hub::diagnose) } }
-        hub.summaryError?.let { item { Notice(it, hub::loadRoster, hub::diagnose) } }
+        item { ConnectionBanner(hub.rosterBanner) { Notice("Agent status unavailable. $it", hub::loadRoster, hub::diagnose) } }
+        item { ConnectionBanner(hub.summaryBanner) { Notice(it, hub::loadRoster, hub::diagnose) } }
     }
 }
 
@@ -62,13 +62,12 @@ fun Dashboard(hub: Hub, state: LazyListState) {
 private fun Telemetry(hub: Hub, state: LazyListState) {
     val owner = LocalLifecycleOwner.current
     var attempt by remember { mutableIntStateOf(0) }
-    var failure by remember { mutableStateOf<String?>(null) }
+    val notice = rememberReconnectNotice(hub.server)
     var gauges by remember { mutableStateOf<Gauges?>(null) }
-    LaunchedEffect(owner, attempt) {
+    LaunchedEffect(owner, attempt, notice) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { state.layoutInfo.visibleItemsInfo.any { it.key == "telemetry" } }.collectLatest { visible ->
                 if (!visible) return@collectLatest
-                failure = null
                 while (currentCoroutineContext().isActive) {
                     val start = SystemClock.elapsedRealtime()
                     val result = try {
@@ -76,26 +75,31 @@ private fun Telemetry(hub: Hub, state: LazyListState) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        failure = if (e is HttpFailure && e.status == 404) "" else e.connectionHint()
-                        gauges = null
-                        delay(3000)
+                        if (e is HttpFailure && e.status == 404) {
+                            notice.reset()
+                            gauges = null
+                            delay(3000)
+                        } else {
+                            notice.disconnect(e.connectionHint())
+                            delay(if (notice.banner == null) 1000 else 3000)
+                        }
                         continue
                     }
                     val now = SystemClock.elapsedRealtime()
-                    failure = null
+                    notice.reset()
                     gauges = result
                     delay((1000 - (now - start)).coerceAtLeast(50))
                 }
             }
         }
     }
-    if (failure != null) {
-        if (!failure.isNullOrEmpty()) Notice("Live metrics unavailable. $failure", { attempt++ }, hub::diagnose)
+    ConnectionBanner(notice.banner) {
+        Notice("Live metrics unavailable. $it", { attempt++ }, hub::diagnose)
     }
     // Read each stream in its own restart scope, outside the list and toolbar.
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ChartSlot(hub.rates, hub.rateFrame)
-        GaugeSlot { gauges }
+        GaugeSlot { if (notice.banner == null) gauges else null }
     }
 }
 

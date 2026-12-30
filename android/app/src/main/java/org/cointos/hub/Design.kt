@@ -1,5 +1,7 @@
 package org.cointos.hub
 
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -184,15 +186,38 @@ fun Placeholder(icon: Glyph, title: String, hint: String = "", action: String? =
     }
 }
 
+// Keep the last explanation in composition until exit finishes, even on recovery.
 @Composable
-fun Notice(text: String, retry: (() -> Unit)? = null, diagnose: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().background(if (retry != null) colors.errorContainer else colors.surfaceContainer)
+internal fun ConnectionBanner(message: String?, content: @Composable (String) -> Unit) {
+    var last by remember { mutableStateOf(message) }
+    if (message != null) SideEffect { last = message }
+    AnimatedVisibility(message != null,
+        enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+        exit = fadeOut(tween(250)) + shrinkVertically(tween(250))) {
+        (message ?: last)?.let { content(it) }
+    }
+}
+
+@Composable
+fun Notice(text: String, retry: (() -> Unit)? = null, diagnose: (() -> Unit)? = null,
+           terminal: Boolean = false, urgent: Boolean = false) {
+    val background = when {
+        terminal -> TuiPanel
+        urgent -> colors.errorContainer
+        else -> colors.surfaceContainer
+    }
+    val ink = when {
+        terminal -> TuiThinking
+        urgent -> colors.onErrorContainer
+        else -> colors.onSurfaceVariant
+    }
+    Row(Modifier.fillMaxWidth().background(background)
         .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Symbol(Glyph.Alert, tint = if (retry != null) colors.onErrorContainer else Tone.Waiting.ink(), size = 18)
-        Text(text, Modifier.weight(1f), style = type.bodySmall, color = if (retry != null) colors.onErrorContainer else colors.onSurface)
+        Symbol(Glyph.Alert, tint = ink, size = 18)
+        Text(text, Modifier.weight(1f), style = type.bodySmall, color = ink)
         Column {
-            if (retry != null) TextButton(retry) { Text("Retry", color = colors.onErrorContainer) }
+            if (retry != null) TextButton(retry) { Text("Retry", color = ink) }
             if (diagnose != null) TextButton(diagnose) { Text("Diagnose") }
         }
     }

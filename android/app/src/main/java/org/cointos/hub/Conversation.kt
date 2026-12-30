@@ -99,12 +99,14 @@ fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
         if (failed != null) {
             val preview = failed.text.take(80).ifBlank { "Attachment" }
             Notice("Previous send unconfirmed: $preview. Sending a new message replaces this retry.",
-                retry = { hub.send(agent.id, resolver, context.cacheDir, retryPrevious = true) })
+                retry = { hub.send(agent.id, resolver, context.cacheDir, retryPrevious = true) }, urgent = true)
         } else if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Send unconfirmed. Retry without editing to avoid duplicates."
             else "Send unconfirmed. Editing sends a new message.")
         agent.warning(phase)?.let { Notice(it) }
         val banner = hub.threadBanner
-        if (banner != null && (hub.threadTime != null || hub.messages.isNotEmpty())) Notice("Messages may be stale. $banner", hub::readThread, hub::diagnose)
+        ConnectionBanner(banner?.takeIf { hub.threadTime != null || hub.messages.isNotEmpty() }) { banner ->
+            Notice("Messages may be stale. $banner", hub::readThread, hub::diagnose)
+        }
         val error = hub.threadError
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -146,7 +148,8 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
     var total by remember { mutableIntStateOf(0) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val notice = rememberReconnectNotice(address)
+    val error = notice.banner
     var loading by remember { mutableStateOf(true) }
     var attempt by remember { mutableIntStateOf(0) }
     // The transcript pages are memory-only, so don't restore a history offset
@@ -169,7 +172,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             if (older == null && (away || list.isScrollInProgress)) return
             if (older != null && page.getString("execution") != execution) {
                 cursor = null
-                error = "Execution changed. Tap Live to see the current transcript."
+                notice.unavailable("Execution changed. Tap Live to see the current transcript.")
                 return
             }
             val batch = transcriptBlocks(page.getJSONArray("rows"), page.getInt("before"))
@@ -177,7 +180,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             execution = page.getString("execution")
             before = page.getInt("before")
             total = page.optInt("total", 0)
-            error = null
+            notice.reset()
             if (older != null) {
                 // A short page may expose the history button even at the tail.
                 if (startedAtTail && !away && !list.isScrollInProgress && batch.isNotEmpty())
@@ -193,7 +196,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.connectionHint()
+            notice.disconnect(e.connectionHint())
             cursor = null
         } finally {
             if (currentCoroutineContext().isActive) loading = false
@@ -207,7 +210,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
         }
     }
     Column(Modifier.fillMaxSize().background(TuiPage)) {
-        error?.let { Notice(it, if (away) null else ({ attempt++ })) }
+        ConnectionBanner(error) { Notice(it, if (away) null else ({ attempt++ }), terminal = true) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

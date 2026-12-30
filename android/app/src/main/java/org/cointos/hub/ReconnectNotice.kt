@@ -13,6 +13,12 @@ import kotlinx.coroutines.launch
 // hidden during that window so the chat does not flash an outage that already healed.
 internal const val RECONNECT_BANNER_DELAY_MS = 3_000L
 
+@androidx.compose.runtime.Composable
+internal fun rememberReconnectNotice(key: Any): ReconnectNotice {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    return androidx.compose.runtime.remember(key) { ReconnectNotice(scope) }
+}
+
 internal class ReconnectNotice(
     private val scope: CoroutineScope,
     private val delayMs: Long = RECONNECT_BANNER_DELAY_MS,

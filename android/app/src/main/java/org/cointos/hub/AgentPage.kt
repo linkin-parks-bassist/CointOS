@@ -181,7 +181,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
             }
         }
         agent.warning(phase)?.let { item { Notice(it) } }
-        hub.summaryError?.let { item { Notice(it, hub::loadSummary) } }
+        item { ConnectionBanner(hub.summaryBanner) { Notice(it, hub::loadSummary) } }
         ephemera?.let { children ->
             item { Text("Ephemera", style = type.titleMedium, color = colors.primary) }
             items(children, key = { it.id }) { related ->

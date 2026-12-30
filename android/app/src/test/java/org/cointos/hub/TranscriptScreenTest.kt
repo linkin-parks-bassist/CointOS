@@ -78,4 +78,53 @@ class TranscriptScreenTest {
             waitFor("user  earlier")
         } finally { scope.cancel() }
     }
+
+    @Test fun transcriptFlapsStayQuietButSustainedFailureFadesAfterRecovery() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
+            rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
+        val offline = java.util.concurrent.atomic.AtomicBoolean(false)
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        val hint = java.io.IOException().connectionHint()
+        try {
+            compose.mainClock.autoAdvance = false
+            compose.setContent {
+                Transcript(hub, "sample", 0) {
+                    if (offline.get()) {
+                        failures.incrementAndGet()
+                        throw java.io.IOException()
+                    }
+                    JSONObject("""{"execution":"e","before":0,"total":1,"rows":[{"label":"text","text":"Retained answer"}]}""")
+                }
+            }
+            fun advance(ms: Long) = compose.mainClock.advanceTimeBy(ms)
+            advance(250)
+            compose.onNodeWithText("Retained answer").assertIsDisplayed()
+            repeat(2) {
+                offline.set(true)
+                repeat(20) {
+                    advance(96)
+                    compose.onNodeWithText(hint).assertDoesNotExist()
+                }
+                offline.set(false)
+                advance(750)
+                compose.onNodeWithText(hint).assertDoesNotExist()
+            }
+            org.junit.Assert.assertTrue(failures.get() >= 6)
+            offline.set(true)
+            advance(2800)
+            compose.onNodeWithText(hint).assertDoesNotExist()
+            advance(1100)
+            compose.onNodeWithText(hint).assertIsDisplayed()
+            compose.onNodeWithText("Retained answer").assertIsDisplayed()
+            offline.set(false)
+            repeat(12) {
+                if (compose.onAllNodesWithText("sync failed").fetchSemanticsNodes().isNotEmpty()) advance(48)
+            }
+            compose.onNodeWithText("sync failed").assertDoesNotExist()
+            compose.onNodeWithText(hint).assertExists()
+            advance(400)
+            compose.onNodeWithText(hint).assertDoesNotExist()
+        } finally { scope.cancel() }
+    }
 }

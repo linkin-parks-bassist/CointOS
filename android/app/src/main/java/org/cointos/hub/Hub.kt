@@ -57,10 +57,14 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     var messages by mutableStateOf<List<Message>>(emptyList())
     var rosterTime by mutableStateOf<Long?>(null)
     var threadTime by mutableStateOf<Long?>(null)
-    var rosterError by mutableStateOf<String?>(null)
+    private val rosterNotice = ReconnectNotice(scope)
+    private val summaryNotice = ReconnectNotice(scope)
+    val rosterError get() = rosterNotice.error
+    val rosterBanner get() = rosterNotice.banner
+    val summaryBanner get() = summaryNotice.banner
     val threadError: String? get() = reconnect.error
     val threadBanner: String? get() = reconnect.banner
-    var summaryError by mutableStateOf<String?>(null)
+    val summaryError get() = summaryNotice.error
     val sendErrors = mutableStateMapOf<String, String>()
     var loading by mutableStateOf(false)
     var rosterRequest by mutableIntStateOf(0)
@@ -129,14 +133,28 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         else -> index[id]?.displayName ?: "Another agent"
     }
 
+    // Snapshot polls are 10–15 seconds apart. Probe once inside the grace
+    // period so a single dropped response doesn't outlive a recovered link.
+    private suspend fun <T> snapshot(notice: ReconnectNotice, fetch: () -> T): T {
+        try {
+            return request(fetch)
+        } catch (e: java.io.IOException) {
+            if (e is HttpFailure && e.status in 400..499) throw e
+            notice.disconnect(e.connectionHint())
+            delay(750)
+            return request(fetch)
+        }
+    }
+
     fun loadSummary() {
         projection?.cancel()
         projection = scope.launch {
-            val result = runCatching { request { summarySource(server) } }
+            val result = runCatching { snapshot(summaryNotice) { summarySource(server) } }
             ensureActive()
             summary = result.getOrNull()
             val error = result.exceptionOrNull()
-            summaryError = error?.takeUnless { it is HttpFailure && it.status == 404 }?.connectionHint()
+            if (error == null || (error is HttpFailure && error.status == 404)) summaryNotice.reset()
+            else summaryNotice.disconnect(error.connectionHint())
         }
     }
 
@@ -146,9 +164,9 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         loadSummary()
         scope.launch {
             loading = true
-            rosterError = null
             try {
-                val roster = request { rosterSource(server) }
+                val roster = snapshot(rosterNotice) { rosterSource(server) }
+                rosterNotice.reset()
                 val tree = branches(roster)
                 if (tree != agents || rosterTime == null) cache?.storeRoster(roster)
                 agents = tree
@@ -158,7 +176,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                rosterError = e.connectionHint()
+                rosterNotice.disconnect(e.connectionHint())
             } finally {
                 loading = false
             }
