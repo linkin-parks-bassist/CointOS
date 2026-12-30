@@ -1,11 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-27T10:32:18+00:00"
+revised_at: "2026-12-30T20:55:50+00:00"
 ---
 
 Verify Android on-device per [[what/is/the/desktop/hub/implementation/plan.md]].
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
+
+Verify David’s requested pre-emption of active [OpenCode sessions](how/do/interactive/opencode/sessions/integrate/with/cointos.md) on finalized transcription sends. Use synthetic events to check interruption during generation and blocking tools, idle startup and repeated corrections across turn boundaries.
 
 When an operator enables [[how/do/persistent/agents/wake/themselves.md]], compare overnight and busy daytime wake counts against measured load and check whether user reports stay limited to noteworthy findings. Keep other identities off by default.
 
