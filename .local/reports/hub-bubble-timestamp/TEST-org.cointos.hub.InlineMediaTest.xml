@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="org.cointos.hub.InlineMediaTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:03:58.004Z" hostname="halomit" time="1.4">
+<testsuite name="org.cointos.hub.InlineMediaTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:04:53.294Z" hostname="halomit" time="0.937">
   <properties/>
-  <testcase name="rotatedVideoUsesSameWidthAsImageAndOffersInlinePlaybackAndViewer" classname="org.cointos.hub.InlineMediaTest" time="0.873"/>
-  <testcase name="imageAboveCaptionOpensViewerAndBothMenusLaunchSaveWhileDocumentsKeepCards" classname="org.cointos.hub.InlineMediaTest" time="0.527"/>
+  <testcase name="rotatedVideoUsesSameWidthAsImageAndOffersInlinePlaybackAndViewer" classname="org.cointos.hub.InlineMediaTest" time="0.453"/>
+  <testcase name="imageAboveCaptionOpensViewerAndBothMenusLaunchSaveWhileDocumentsKeepCards" classname="org.cointos.hub.InlineMediaTest" time="0.484"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[Invalid ID 0x00000000.
 Invalid ID 0x00000000.

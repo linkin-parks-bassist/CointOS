@@ -13,6 +13,6 @@ mkdir -p "$HUB_MOTION_FRAMES"
 ./gradlew --offline clean testDebugUnitTest assembleDebug
 ```
 
-**151 passed across 37 suites**, with zero failures, errors or skips. `build.log` contains the full Gradle output. All suite XMLs from `app/build/test-results/testDebugUnitTest/` are alongside it.
+**152 passed across 37 suites**, with zero failures, errors or skips. `build.log` contains the full Gradle output. All suite XMLs from `app/build/test-results/testDebugUnitTest/` are alongside it.
 
-`inline-clock.png` is a crop from the native Robolectric photo reply frame.
+Verified on `61f9d369` after integrating concurrent Android changes. `inline-clock.png` is a crop from the native Robolectric photo reply frame.

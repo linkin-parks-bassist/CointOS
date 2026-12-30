@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="org.cointos.hub.ApprovalTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:03:41.847Z" hostname="halomit" time="6.635">
+<testsuite name="org.cointos.hub.ApprovalTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:04:35.921Z" hostname="halomit" time="6.445">
   <properties/>
-  <testcase name="expiredRequestDisappearsWithoutBanner" classname="org.cointos.hub.ApprovalTest" time="6.168"/>
-  <testcase name="answeredRequestDisappearsWithoutBanner" classname="org.cointos.hub.ApprovalTest" time="0.466"/>
+  <testcase name="expiredRequestDisappearsWithoutBanner" classname="org.cointos.hub.ApprovalTest" time="5.875"/>
+  <testcase name="answeredRequestDisappearsWithoutBanner" classname="org.cointos.hub.ApprovalTest" time="0.569"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[Invalid ID 0x00000000.
 Invalid ID 0x00000000.

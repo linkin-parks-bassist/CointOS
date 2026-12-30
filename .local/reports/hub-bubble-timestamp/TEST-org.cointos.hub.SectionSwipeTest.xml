@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="org.cointos.hub.SectionSwipeTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:04:03.773Z" hostname="halomit" time="0.001">
+<testsuite name="org.cointos.hub.SectionSwipeTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:04:58.702Z" hostname="halomit" time="0.0">
   <properties/>
-  <testcase name="scaledFlickRespectsLeftEdge" classname="org.cointos.hub.SectionSwipeTest" time="0.001"/>
+  <testcase name="scaledFlickRespectsLeftEdge" classname="org.cointos.hub.SectionSwipeTest" time="0.0"/>
   <testcase name="deliberateDragOrShortFlickButNotAReversal" classname="org.cointos.hub.SectionSwipeTest" time="0.0"/>
   <testcase name="oneVisibleNeighbourPerFling" classname="org.cointos.hub.SectionSwipeTest" time="0.0"/>
   <testcase name="neverWrapAtEitherEdge" classname="org.cointos.hub.SectionSwipeTest" time="0.0"/>

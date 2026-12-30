@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="org.cointos.hub.ReconnectNoticeTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:04:02.645Z" hostname="halomit" time="0.044">
+<testsuite name="org.cointos.hub.ReconnectNoticeTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:04:57.511Z" hostname="halomit" time="0.042">
   <properties/>
-  <testcase name="chatBannerUsesTheDebouncedNotice" classname="org.cointos.hub.ReconnectNoticeTest" time="0.0"/>
-  <testcase name="missingConversationStillWarnsImmediately" classname="org.cointos.hub.ReconnectNoticeTest" time="0.026"/>
-  <testcase name="ongoingOutageShowsBannerAndRecoveryClearsIt" classname="org.cointos.hub.ReconnectNoticeTest" time="0.007"/>
+  <testcase name="chatBannerUsesTheDebouncedNotice" classname="org.cointos.hub.ReconnectNoticeTest" time="0.001"/>
+  <testcase name="missingConversationStillWarnsImmediately" classname="org.cointos.hub.ReconnectNoticeTest" time="0.025"/>
+  <testcase name="ongoingOutageShowsBannerAndRecoveryClearsIt" classname="org.cointos.hub.ReconnectNoticeTest" time="0.006"/>
   <testcase name="resetCancelsAPendingBanner" classname="org.cointos.hub.ReconnectNoticeTest" time="0.001"/>
-  <testcase name="momentaryStreamFailureReconnectsWithoutFlashingBanner" classname="org.cointos.hub.ReconnectNoticeTest" time="0.004"/>
+  <testcase name="momentaryStreamFailureReconnectsWithoutFlashingBanner" classname="org.cointos.hub.ReconnectNoticeTest" time="0.003"/>
   <testcase name="briefDisconnectNeverShowsBanner" classname="org.cointos.hub.ReconnectNoticeTest" time="0.001"/>
   <testcase name="persistentOutageShowsBannerAfterDelay" classname="org.cointos.hub.ReconnectNoticeTest" time="0.001"/>
   <testcase name="repeatedFailuresUpdateTheBannerWithoutRestartingTheTimer" classname="org.cointos.hub.ReconnectNoticeTest" time="0.001"/>

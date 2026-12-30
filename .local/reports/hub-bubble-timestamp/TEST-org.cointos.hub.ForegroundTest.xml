@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="org.cointos.hub.ForegroundTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:03:56.727Z" hostname="halomit" time="1.184">
+<testsuite name="org.cointos.hub.ForegroundTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:04:52.073Z" hostname="halomit" time="1.169">
   <properties/>
-  <testcase name="foregroundEscapesSilentSocketAndReusesNewConnection" classname="org.cointos.hub.ForegroundTest" time="0.085"/>
-  <testcase name="stalledFeedTimesOutThenRecoveredFeedOutlivesOpeningBudget" classname="org.cointos.hub.ForegroundTest" time="1.099"/>
+  <testcase name="foregroundEscapesSilentSocketAndReusesNewConnection" classname="org.cointos.hub.ForegroundTest" time="0.082"/>
+  <testcase name="stalledFeedTimesOutThenRecoveredFeedOutlivesOpeningBudget" classname="org.cointos.hub.ForegroundTest" time="1.087"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>
