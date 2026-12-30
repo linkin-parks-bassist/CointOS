@@ -1,6 +1,7 @@
 #!/home/david/.local/share/dictate/venv/bin/python
 """Exercise the installed daemon without starting capture or publishing speech."""
 from pathlib import Path
+import os
 import runpy
 import re
 import sys
@@ -9,6 +10,8 @@ import time
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# Mock recorders have no selectable PCM fd. The isolated lifecycle replay covers AEC.
+os.environ['DICTATE_AEC'] = '0'
 module = runpy.run_path(str(Path.home() / '.local/bin/dictated'))
 Daemon, Session = module['Daemon'], module['Session']
 

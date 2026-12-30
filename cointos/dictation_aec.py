@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import select
 import signal
 import subprocess as sp
 import sys
@@ -10,7 +11,15 @@ from contextlib import contextmanager
 
 
 def graph(*, active=False):
-    objects = json.loads(sp.check_output(['pw-dump'], timeout=.7))
+    # PipeWire 1.0.5 can append a second JSON update when a player exits
+    # during the snapshot. Retry instead of treating a client exit as rerouting.
+    for attempt in range(2):
+        try:
+            objects = json.loads(sp.check_output(['pw-dump'], timeout=.7))
+            break
+        except json.JSONDecodeError:
+            if attempt:
+                raise
     defaults = {m['key']: m['value']['name'] for obj in objects
                 if obj.get('props', {}).get('metadata.name') == 'default'
                 for m in obj.get('metadata', []) if m['key'] in
@@ -50,6 +59,40 @@ def child(command, **kwargs):
             proc.kill()
 
 
+def forward(raw, reference, processed, check):
+    """Clock 10 ms blocks from the three clients on the same PipeWire graph."""
+    # Keep both monitor channels: antiphase playback must not count as silence.
+    sizes = (320, 3840, 320)  # 16 kHz mono s16, 48 kHz stereo float32, s16
+    streams = [p.stdout for p in (raw, reference, processed)]
+    pending = [bytearray() for _ in streams]
+    next_check = time.monotonic() + .5
+    while True:
+        if time.monotonic() >= next_check:
+            if not check():
+                raise RuntimeError('recording route disconnected')
+            next_check = time.monotonic() + .5
+        waiting = [s for s, b, n in zip(streams, pending, sizes) if len(b) < n]
+        if waiting:
+            readable, _, _ = select.select(waiting, [], [], .5)
+            if not readable:
+                raise RuntimeError('capture stalled')
+            for stream in readable:
+                data = os.read(stream.fileno(), 8192)
+                if not data:
+                    raise RuntimeError('capture ended')
+                pending[streams.index(stream)].extend(data)
+            continue
+        # WebRTC's internal filters are not an identity even with zero reference.
+        # Do not rescale, crossfade or quantize the original mic in that case.
+        block = pending[2] if any(memoryview(pending[1])[:sizes[1]].cast('f')) else pending[0]
+        try:
+            os.write(1, block[:sizes[0]])
+        except BrokenPipeError:
+            return  # The session disappeared; do not open a replacement mic.
+        for buf, size in zip(pending, sizes):
+            del buf[:size]
+
+
 def filtered(command):
     route, _ = graph()
     (mic, mic_id), (sink, sink_id) = route
@@ -77,13 +120,20 @@ def filtered(command):
                 time.sleep(.015)
 
         ready()
-        required.add((name, 'dictate'))
-        with child([*command[:-1], '--target', name, '-']) as recorder:
+        required.update({(name, 'dictate'), (mic, name + '.raw'), (sink, name + '.monitor')})
+        # Unbuffer all internal streams, including keyboard dictation. Only the
+        # final selected PCM goes to dictated; none of the streams go to disk.
+        record = ['stdbuf', '-o0', *command[command.index('pw-record'):-1]]
+        raw = [f'node.name={name}.raw' if x == 'node.name=dictate' else x for x in record]
+        monitor = ['stdbuf', '-o0', 'pw-record', '--rate', '48000', '--channels', '2',
+                   '--format', 'f32', '--latency', '5ms', '-P', 'stream.capture.sink=true',
+                   '-P', f'node.name={name}.monitor', '--target', str(sink_id), '-']
+        with (child([*raw, '--target', str(mic_id), '-'], stdout=sp.PIPE) as direct,
+              child(monitor, stdout=sp.PIPE) as reference,
+              child([*record, '--target', name, '-'], stdout=sp.PIPE) as recorder):
             ready()
             print('dictate: WebRTC capture active', file=sys.stderr, flush=True)
-            while recorder.poll() is None and check():
-                time.sleep(.5)
-            raise RuntimeError('recording route disconnected')
+            forward(direct, reference, recorder, check)
 
 
 def main(command):

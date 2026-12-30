@@ -34,7 +34,7 @@
 +        "pw-record", "--rate", str(RATE), "--channels", "1", "--format", "s16",
 +        *(["--latency", "5ms"] if source.startswith("voice") else []),
 +        "-P", "media.role=Communication", "-P", "node.name=dictate", "-P", "media.name=Dictation", "-"]
-+    if os.environ.get("DICTATE_AEC") == "1":
++    if os.environ.get("DICTATE_AEC") != "0":
 +        import select
 +        proc = subprocess.Popen([sys.executable, "-m", "cointos.dictation_aec", *command],
 +                                stdout=subprocess.PIPE)
