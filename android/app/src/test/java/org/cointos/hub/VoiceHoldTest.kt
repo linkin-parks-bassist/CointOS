@@ -8,33 +8,7 @@ import org.junit.rules.TemporaryFolder
 
 class VoiceHoldTest {
     @get:Rule val cache = TemporaryFolder()
-    private val lock = 180f
     private val cancel = 140f
-
-    @Test fun neutralHoldRecordsAndSendsOnRelease() {
-        assertEquals(HoldPhase.Recording, holdPhase(HoldPhase.Recording, 0f, lock, cancel))
-        assertEquals(HoldPhase.Recording, holdPhase(HoldPhase.Recording, 40f, lock, cancel))
-    }
-
-    @Test fun draggingUpLocksHandsFree() {
-        // dyUp is positive when the finger moves up the screen.
-        assertEquals(HoldPhase.Locked, holdPhase(HoldPhase.Recording, lock, lock, cancel))
-        assertEquals(HoldPhase.Locked, holdPhase(HoldPhase.Recording, 400f, lock, cancel))
-        // Once locked, drifting back toward centre keeps the lock.
-        assertEquals(HoldPhase.Locked, holdPhase(HoldPhase.Locked, -30f, lock, cancel))
-    }
-
-    @Test fun draggingDownEntersTheCancelZoneAndBackOutReturns() {
-        assertEquals(HoldPhase.Cancelling, holdPhase(HoldPhase.Recording, -cancel, lock, cancel))
-        assertEquals(HoldPhase.Cancelling, holdPhase(HoldPhase.Locked, -(cancel + 1f), lock, cancel))
-        assertEquals(HoldPhase.Recording, holdPhase(HoldPhase.Cancelling, 0f, lock, cancel))
-        assertEquals(HoldPhase.Locked, holdPhase(HoldPhase.Cancelling, lock, lock, cancel))
-    }
-
-    @Test fun idleIgnoresEverythingUntilRecordingStarts() {
-        assertEquals(HoldPhase.Idle, holdPhase(HoldPhase.Idle, -500f, lock, cancel))
-        assertEquals(HoldPhase.Idle, holdPhase(HoldPhase.Idle, 500f, lock, cancel))
-    }
 
     @Test fun pressAndReleaseAlonePublishExactlyOnce() = runBlocking {
         val hub = Hub(Server.restore(null, false), this, rosterSource = { emptyList() },
@@ -48,7 +22,7 @@ class VoiceHoldTest {
             assertArrayEquals(byteArrayOf(1, 2), pcm.readBytes())
             events.add("transcribe")
             "bring milk"
-        }, { true }) { words ->
+        }, { true }, { fail(it) }) { words ->
             hub.drafts["a"] = appendSpeech(hub.drafts["a"].orEmpty(), words)
             hub.send("a", { error("unexpected upload") }) { events.add(it.text); "receipt" }
         }
@@ -57,41 +31,63 @@ class VoiceHoldTest {
             yield()
             assertEquals(HoldPhase.Recording, voice.phase)
             assertEquals(listOf("record"), events)
-            assertNull(voice.notice)
+            voice.drag(-200f, cancel)
+            voice.drag(cancel - 1f, cancel)
             voice.release()
+            voice.drag(cancel, cancel)
             voice.release()
             withTimeout(3000) { while (voice.listening || hub.sending["a"] == true) yield() }
             assertEquals(listOf("record", "transcribe", "bring milk"), events)
             assertEquals("receipt", hub.receipts["a"])
             assertNull(hub.drafts["a"])
             assertTrue(cache.root.listFiles()!!.isEmpty())
-            assertNull(voice.notice)
         } finally {
             voice.cancel()
             hub.close()
         }
     }
 
-    @Test fun lockedRecordingWaitsForFinishAndCancelDiscardsAudio() = runBlocking {
+    @Test fun slideUpDiscardsImmediatelyEvenIfFingerReturnsBeforeRelease() = runBlocking {
         val sent = mutableListOf<String>()
+        var uploads = 0
         val voice = Dictation(this, cache.root, { file, _ -> file.writeBytes(ByteArray(3_840_000)) }, { file ->
+            uploads++
             assertEquals(3_840_000L, file.length())
             "hello"
-        }, { true }) { sent.add(it) }
+        }, { true }, { fail(it) }) { sent.add(it) }
+        for (distance in listOf(cancel, cancel + 100f)) {
+            voice.press()
+            yield()
+            assertEquals(1, cache.root.listFiles()!!.size)
+            voice.drag(distance, cancel)
+            assertEquals(HoldPhase.Idle, voice.phase)
+            voice.drag(0f, cancel)
+            voice.release()
+            yield()
+            assertTrue(cache.root.listFiles()!!.isEmpty())
+            assertEquals(0, uploads)
+            assertTrue(sent.isEmpty())
+        }
         voice.press()
-        yield()
-        assertTrue(sent.isEmpty())
-        voice.drag(-cancel, lock, cancel)
         voice.release()
-        voice.press()
-        voice.drag(lock, lock, cancel)
-        voice.release()
-        yield()
-        assertEquals(HoldPhase.Locked, voice.phase)
-        assertTrue(sent.isEmpty())
-        voice.finish()
         yield()
         assertEquals(listOf("hello"), sent)
+        assertEquals(1, uploads)
         assertTrue(cache.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun blankSpeechIsSilentAndNextHoldCanSend() = runBlocking {
+        val responses = ArrayDeque(listOf("", "  \n", "hello"))
+        val sent = mutableListOf<String>()
+        val voice = Dictation(this, cache.root, { _, _ -> }, { responses.removeFirst() },
+            { true }, { fail(it) }) { sent.add(it) }
+        repeat(3) {
+            voice.press()
+            voice.release()
+            yield()
+            assertEquals(HoldPhase.Idle, voice.phase)
+            assertTrue(cache.root.listFiles()!!.isEmpty())
+        }
+        assertEquals(listOf("hello"), sent)
     }
 }

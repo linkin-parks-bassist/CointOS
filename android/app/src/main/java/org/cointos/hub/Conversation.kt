@@ -600,7 +600,6 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
         hub.drafts[id] = appendSpeech(hub.drafts[id].orEmpty(), it)
         send()
     }
-    voice.notice?.let { Notice(it) }
     val pick = hub.picks[id]
     // The last IME edit can precede recomposition, so check the live draft on Send.
     fun canSend() = hub.sending[id] != true && !voice.listening &&
@@ -617,7 +616,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
         }
     }
     Column {
-        if (voice.listening && !voice.finishing) VoiceBanner(voice.phase, voice::finish, voice::cancel)
+        if (voice.listening && !voice.finishing) VoiceHoldHint()
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
             verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             // Keep the input mounted while the quote unfolds inside its surface. The send
@@ -653,7 +652,6 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                             down.consume()
                             voice.press()
                             if (!voice.listening) return@awaitEachGesture
-                            val lock = 90.dp.toPx()
                             val cancel = 70.dp.toPx()
                             try {
                                 while (true) {
@@ -663,7 +661,8 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                                         break
                                     }
                                     change.consume()
-                                    voice.drag(down.position.y - change.position.y, lock, cancel)
+                                    voice.drag(down.position.y - change.position.y, cancel)
+                                    if (!voice.listening) break
                                     if (!change.pressed) {
                                         voice.release()
                                         break
@@ -695,7 +694,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
 }
 
 @Composable
-private fun VoiceBanner(phase: HoldPhase, finish: () -> Unit, discard: () -> Unit) {
+private fun VoiceHoldHint() {
     val start = remember { SystemClock.elapsedRealtime() }
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -704,17 +703,14 @@ private fun VoiceBanner(phase: HoldPhase, finish: () -> Unit, discard: () -> Uni
             delay(250)
         }
     }
-    val cancelling = phase == HoldPhase.Cancelling
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)
         .clip(RoundedCornerShape(16.dp))
-        .background(if (cancelling) colors.errorContainer else colors.surfaceContainer)
+        .background(colors.surfaceContainer)
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Symbol(if (cancelling) Glyph.Close else Glyph.Mic, if (cancelling) "Cancelling" else "Recording", colors.error)
-        Spacer(Modifier.weight(1f))
+        Symbol(Glyph.Mic, "Recording", colors.error)
         Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
-        Action(Glyph.Check, "Finish and send", action = finish)
-        Action(Glyph.Close, "Discard recording", action = discard)
+        Text("Release to send · Slide up to cancel", Modifier.weight(1f), style = type.labelLarge)
     }
 }
 
