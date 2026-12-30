@@ -1,19 +1,22 @@
 ---
 status: green
-revised_at: "2026-12-30T11:48:12+00:00"
+revised_at: "2026-12-30T19:33:20+00:00"
 ---
 
-[[what/is/the/cointos/desktop/hub/design.md]] defines the Android-first target. The native Kotlin/Compose build in `android/` uses Android 8+ and the Gradle wrapper. Read versionCode and versionName from `android/app/build.gradle.kts`. From `android/` run `ANDROID_HOME=$HOME/Android/Sdk ./gradlew --offline testDebugUnitTest assembleDebug lint` with SDK 36 and JDK 21 on halomit. Debug builds use the public `android/debug.keystore` across machines (signer SHA-256 `5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91`). Never use this key for releases. If the installed app has a different signer, uninstall it once first (this clears app data). Install `app/build/outputs/apk/debug/app-debug.apk` with `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk` on an authorized USB device. Connect Tailscale as the configured owner.
+Android Hub ships over the owner HTTPS OTA channel. The standalone GTK4 client installs separately via [[how/to/install/the/desktop/hub.md]]. The browser client runs at /dashboard/chat without a desktop installation.
 
-Home opens first and connects automatically via [[how/to/pair/the/android/hub.md]]. See [[what/is/the/cointos/desktop/hub/design.md]] for navigation and [[how/does/the/desktop/hub/chat/work.md]] for live messaging. See [[how/to/install/the/desktop/hub.md]] for the standalone GTK4 app. Next for desktop: verify presentation with David and extend history when shared paging lands.
+## Android build and publication
 
-For OTA publication see [[how/to/publish/the/android/hub/apk.md]]. From build 12 onward, Hub supports direct upgrades to newer builds with the same package and debug key. AppUpdate.newer accepts any higher versionCode. Earlier builds require the old installer flow or an owner download. On Android 12+ first launch opens Install unknown apps for CointOS Hub. Enable Allow from this source once. Settings → Allow Hub updates reopens that screen. JobScheduler checks on resume and periodically (15-minute requested interval, subject to Android scheduling and network access). It uses the built-in owner HTTPS origin even if chat points elsewhere because the shared debug signer is public. The APK must match the newer manifest’s size, SHA-256, package and build. Android verifies the signature. PackageInstaller handles self-update with USER_ACTION_NOT_REQUIRED and UPDATE_PACKAGES_WITHOUT_USER_ACTION. Android may still require confirmation. On a veto or Android 8–11, use Settings → Confirm installation. Settings also shows status and Check now.
+The published hub-app/version.json and android/app/build.gradle.kts identify 0.56 (versionCode 59). The manifest describes the downloadable APK, not the version installed on a particular phone. For device verification, compare the build shown in Hub Settings with the published version. Without that device reading, installation on that phone is unverified.
 
-Both plots share one resumed scheduler push feed. Rates.kt advances the 1.2 s EMA at input transitions and on display frames. It preserves history for 120 seconds and renders one stable vertex per 100 ms interval plus all transitions and the live tip. Idle input is zero. The adaptive 0.7 s scale targets 115% of the visible peak with 30/250 floors. ChartTimingTest measures host raster cost, not phone FPS.
+The Kotlin/Compose app targets devices running Android 8 or later. From android/ on halomit, use JDK 21 and SDK 36 to verify the build:
 
-## Remaining work
+    ANDROID_HOME=$HOME/Android/Sdk ./gradlew --offline testDebugUnitTest assembleDebug lint
 
-1. Verify the current build over prior installations on David’s phone, including frame pacing under load, idle decay, gaps and background/resume. Verify Tailscale access, denied users, nested jobs, schedule times, archived targets, reply routing, rotation and lost acknowledgements. Compare with the local dashboard. Test silent self-update and Android's confirmation fallback with a higher-code, matching-signer APK, including interrupted downloads, permission settings, cancellation and successful installation.
-2. Extend the shared conversation interface for paging, offline retry and multi-device resume. Verify operator settings and reconnects on-device.
-3. Exercise large fonts, TalkBack and tablet layouts. Extend narrowly scoped projections for schedule outcomes and links to the jobs behind activity and health readings.
-4. Follow [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] for independent channel review, multi-device access and content-free notifications before wider rollout. Keep general administration local and retain Telegram. New SQLite creation paths require David’s prior approval.
+[[how/to/publish/the/android/hub/apk.md]] owns version increments, publication and download verification. The shared debug signing key is public, so its signature alone cannot establish provenance. [[how/to/pair/the/android/hub.md]] covers initial installation and Tailscale owner access.
+
+## Updates
+
+Update.kt checks the built-in owner origin independently of the configured chat server. Hub checks on resume and requests periodic network checks at 15-minute intervals, subject to Android scheduling. Settings → Check now starts a manual check.
+
+Only a higher versionCode qualifies. Hub checks the download size and SHA-256 against the manifest and verifies the APK package and build before installation. Android enforces signing compatibility. On Android 12 or later, Settings → Allow Hub updates opens the per-source installation permission. PackageInstaller can update without interaction when Android permits it. Settings → Confirm installation handles the manual path, including older Android versions.

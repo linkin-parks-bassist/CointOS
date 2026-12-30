@@ -1,28 +1,19 @@
 ---
 status: green
-revised_at: "2026-12-28T08:04:34+00:00"
+revised_at: "2026-12-30T19:33:41+00:00"
 ---
 
-David wants to replace Telegram as his everyday client with a native-feeling phone and desktop app. Telegram stays usable in parallel throughout rollout.
+Android Hub, GTK4 Hub and browser chat share the CointOS dashboard chat mailbox. Telegram remains a separate working transport with its own [[how/do/agents/handle/received/telegram/messages/and/reply/tracking.md]]. A shared history view does not broadcast replies across transports.
 
-David wants a ChatGPT-style conversation with each persistent agent and recursively nested job, tree navigation, dashboard graphs and scheduled events, and Android notifications. Hosted models may assist development. General remote access requires Tailscale and end-to-end encryption. David’s tailnet preview excludes dashboard administration and remains separate from the encrypted Android channel.
+## Conversation contract
 
-## One conversation system
+Routes below are relative to /dashboard/chat. Android carries logical requests inside the paired channel described in [[how/to/pair/the/android/hub.md]]. GTK uses the local dashboard. Browser access uses the authorized local session or the configured owner’s Tailscale HTTPS preview. Writes require matching origin.
 
-Every frontend plugs into one opaque messaging abstraction. David and agents are addressable participants. Human chats, recursive job conversations and agent-to-agent exchanges use the same send, reply, history and resume operations. Only adapters know about mailboxes, Telegram IDs or future transports. The service owns authorization, address resolution, ordering and durable publication. Clients render projections and keep drafts and cursors. They never infer delivery from acceptance.
+- GET agents returns the roster with parent links and stable job origins. History follows replacements through the origin rather than treating each execution as a new conversation.
+- GET messages?to=ID returns up to 100 messages in ascending server sequence, selecting the newest within exclusive after and before bounds. In `cointos/service.py`, the server sets `user_only=True` for history and live chat, so browser, GTK and Android threads all exclude exchanges between agents. Bound Telegram updates can appear through the reply tracker. [[how/do/live/transcript/pages/work.md]] describes the separate execution view.
+- GET stream supplies a reset snapshot followed by updates. The paired stream requires a selected target and omits the roster. A removed address ends that selection. Android and GTK retain a live window of up to 100 messages. Browser chat can page backwards with Load older messages and fill reconnect gaps.
+- POST messages takes a client operation id, target to and message content, with optional attachments and reply_to. The service publishes as mailbox:dashboard-chat and returns the accepted event ID. An unchanged retry reuses its operation ID. Changed content or a different target requires a new ID. Acceptance confirms publication, not delivery or a reply. See [[how/to/send/files/to/hub/chat.md]].
 
-Use an opaque logical address, stable client operation ID, sender derived from credentials, recipient, body, optional reply event ID, server sequence and timestamp. A retry returns the original event. Preserve provider restrictions, parentage, holds and retention. The reply route belongs to the conversation. Never broadcast a private reply across adapters. Telegram can retain its own handling and escalation rules until an adapter proves equivalent semantics.
+## Client state
 
-## Chat preview
-
-`/dashboard/chat` requires dashboard authorization over loopback. The optional `chat_preview` Unix socket accepts only tailscaled with the configured HTTPS host and exact login. Both require same-origin writes. The service worker caches only icons. Android uses the same projections inside [[how/to/pair/the/android/hub.md]]. Under that route, `GET agents` returns persistent roots and non-deleted jobs with titles, parent links and stable origins. The UI collapses inactive jobs. Browser chat shows each agent-to-agent message as a one-line row with sender, recipient, first-line preview and time. Opening the row reveals the full text in place. User and mailbox messages remain fully visible. `GET messages?to=ID` returns the newest 100 addressed messages in ascending sequence order within optional exclusive `after` and `before` bounds. History spans replacements and includes bound Telegram updates matched by reply-tracker event ID. In browser chat, **Load older messages** pages back from the oldest loaded sequence while preserving scroll position. The browser merges reconnect snapshots by sequence and fetches gaps between disjoint full windows. Transcripts stay separate. `GET stream[?to=ID]` pushes the roster and selected window via SSE, resetting on reconnect. Heartbeats never query storage. Enter sends while Shift+Enter adds a newline. Retry IDs stay in memory.
-
-Dashboard chat stores draft text and reading positions in separate localStorage lists, each limited to the 50 most recently saved conversations. Clearing a draft removes its stored copy. A successful send removes matching text so a newer edit in another tab survives. On reopening or reloading, the browser pages back to the saved message sequence and restores its offset. Near the bottom it follows incoming messages automatically. **Latest ↓** resumes following from elsewhere.
-
-`POST /dashboard/chat/messages` accepts `{id,to,text}` and returns the accepted event ID. The service publishes to `agent.messages` as `mailbox:dashboard-chat`. The delivery brief tells agents to answer via `send_message` to that mailbox. Existing grants and sandbox rules still apply. Archived jobs remain readable until expiry removes their history and rejects further sends. Expiry wakes open feeds. Both live and reconnecting browser streams emit `removed` for missing jobs so the browser clears the selection. `tests/cointos/test_chat.py` covers authorization, nested routing, concurrent requests, retries, successor history and expiry. Run `pytest tests/cointos/chat_browser.py` explicitly with Node Playwright and local Chromium (`CHROMIUM_PATH` can override the executable) to check two tabs against the HTTP fixture.
-
-## Remaining phases and acceptance
-
-1. Extract the common interface. Extend paging to native clients and add durable resume beyond the visible window. Keep transcript streaming separately permissioned.
-2. Preserve automatic owner access for David’s single host per [[how/to/pair/the/android/hub.md]]. Before any wider rollout, review authentication, end-to-end encryption and revocation against a hostile relay. The current channel trusts the host’s Serve TLS terminator. Keep general dashboard administration local and avoid public listeners.
-3. Extend the native Kotlin/Compose [[what/is/the/cointos/desktop/hub/design.md]] with schedule outcomes and content-free notifications. Keep message contents out of offline caches.
+Browser chat stores drafts and reading positions in separate localStorage collections of up to 50 conversations each. It restores the saved position by sequence and offset. GTK keeps drafts and retry state in memory. Android retains recent messages in its private [[how/does/android/hub/cache/conversations.md]]. Typed drafts stay in memory, while [[how/does/the/android/hub/composer/work.md]] describes the persistent dictated-message queue. Android’s opt-in notifications show recent message content.
