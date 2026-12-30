@@ -1,0 +1,15 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 6396e127..12bddcd5 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -17,8 +17,8 @@ android {
+         applicationId = "org.cointos.hub"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 48
+-        versionName = "0.45"
++        versionCode = 49
++        versionName = "0.46"
+     }
+     buildFeatures {
+         compose = true

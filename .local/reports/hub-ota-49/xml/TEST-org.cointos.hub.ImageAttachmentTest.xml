@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ImageAttachmentTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:49:18.409Z" hostname="halomit" time="0.033">
+  <properties/>
+  <testcase name="conversationCachePreservesAttachmentDigestWithoutBitmaps" classname="org.cointos.hub.ImageAttachmentTest" time="0.005"/>
+  <testcase name="attachmentMetadataParsesOptionalDigestAndRejectsBadValues" classname="org.cointos.hub.ImageAttachmentTest" time="0.0"/>
+  <testcase name="expiredCacheCopiesAndEmptyFoldersAreRemoved" classname="org.cointos.hub.ImageAttachmentTest" time="0.002"/>
+  <testcase name="magicBytesMustMatchTheDeclaredRasterMime" classname="org.cointos.hub.ImageAttachmentTest" time="0.004"/>
+  <testcase name="mailboxProjectsAttachmentDigest" classname="org.cointos.hub.ImageAttachmentTest" time="0.001"/>
+  <testcase name="videoFallbackRespectsExplicitDocumentMime" classname="org.cointos.hub.ImageAttachmentTest" time="0.005"/>
+  <testcase name="cachedCopyReuseVerifiesDigestAgainstMetadataOrSidecar" classname="org.cointos.hub.ImageAttachmentTest" time="0.003"/>
+  <testcase name="onlyBoundedRasterTypesAreInlineCandidates" classname="org.cointos.hub.ImageAttachmentTest" time="0.0"/>
+  <testcase name="downloadedBytesMustMatchSizeAndDigest" classname="org.cointos.hub.ImageAttachmentTest" time="0.008"/>
+  <testcase name="replyPreviewAttachmentProvidesThumbnailAndSurvivesCache" classname="org.cointos.hub.ImageAttachmentTest" time="0.002"/>
+  <testcase name="sampleSizeBoundsEdgesAndPixelsWithPowerOfTwo" classname="org.cointos.hub.ImageAttachmentTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

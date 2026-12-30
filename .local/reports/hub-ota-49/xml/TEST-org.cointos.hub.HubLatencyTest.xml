@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.HubLatencyTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:49:11.416Z" hostname="halomit" time="6.988">
+  <properties/>
+  <testcase name="overviewToChat" classname="org.cointos.hub.HubLatencyTest" time="2.249"/>
+  <testcase name="refreshKeepsEditsWhileTheResponseIsInFlight" classname="org.cointos.hub.HubLatencyTest" time="0.662"/>
+  <testcase name="modelChoices" classname="org.cointos.hub.HubLatencyTest" time="1.782"/>
+  <testcase name="repeatManage" classname="org.cointos.hub.HubLatencyTest" time="2.293"/>
+  <system-out><![CDATA[TIMING chat 0 127798203
+TIMING chat 1 78640664
+TIMING chat 2 72470256
+TIMING chat 3 86955772
+TIMING chat 4 84737262
+TIMING chat 5 63067516
+TIMING chat 6 38917371
+TIMING chat 7 37093707
+TIMING chat 8 66380937
+TIMING chat 9 80865792
+TIMING chat 10 78320754
+TIMING chat 11 74368017
+TIMING chat 12 58346187
+TIMING chat 13 57667121
+TIMING chat 14 65989620
+TIMING chat 15 71116305
+TIMING chat 16 56920379
+TIMING chat 17 50952805
+TIMING models 0 95899207
+ROWS 0 5
+TIMING models 1 73293365
+ROWS 1 5
+TIMING models 2 67243535
+ROWS 2 5
+TIMING models 3 61155255
+ROWS 3 5
+TIMING models 4 68458030
+ROWS 4 5
+TIMING models 5 68362523
+ROWS 5 5
+TIMING models 6 58927316
+ROWS 6 5
+TIMING models 7 61089036
+ROWS 7 5
+TIMING models 8 56413966
+ROWS 8 5
+TIMING models 9 44885574
+ROWS 9 5
+TIMING models 10 53483613
+ROWS 10 5
+TIMING models 11 47383224
+ROWS 11 5
+TIMING models 12 51725486
+ROWS 12 5
+TIMING models 13 53557250
+ROWS 13 5
+TIMING models 14 60061984
+ROWS 14 5
+TIMING models 15 57118210
+ROWS 15 5
+TIMING models 16 51980416
+ROWS 16 5
+TIMING models 17 50966843
+ROWS 17 5
+TIMING manage 0 264211576
+TIMING manage 1 79252438
+REFRESH 1 1
+TIMING manage 2 46585032
+REFRESH 2 1
+TIMING manage 3 53203562
+REFRESH 3 1
+TIMING manage 4 76023385
+REFRESH 4 1
+TIMING manage 5 78505174
+REFRESH 5 1
+TIMING manage 6 62621720
+REFRESH 6 1
+TIMING manage 7 76238177
+REFRESH 7 1
+TIMING manage 8 88245061
+REFRESH 8 1
+]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
