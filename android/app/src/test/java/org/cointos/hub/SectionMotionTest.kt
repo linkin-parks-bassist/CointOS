@@ -7,6 +7,7 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -76,7 +77,7 @@ class SectionMotionTest {
             compose.onNodeWithText("Overview").assertDoesNotExist()
             compose.mainClock.autoAdvance = true
             // follow() has already returned without an active selection, so this stays offline.
-            compose.runOnIdle { hub.selected = agent }
+            compose.runOnIdle { hub.selected = agent; hub.index = mapOf(agent.id to agent) }
             compose.waitForIdle()
             val bubble = compose.onNodeWithContentDescription("Sample to You")
             fun position() = bubble.fetchSemanticsNode().positionInRoot
@@ -88,7 +89,7 @@ class SectionMotionTest {
                 compose.waitForIdle()
                 val next = position()
                 assertTrue("Bubble should follow: $previous to $next", next.x > previous.x)
-                assertTrue("Strip should expand: $previous to $next", next.y < previous.y)
+                assertTrue("Quote should expand: $previous to $next", next.y < previous.y)
                 assertNull(hub.replies[agent.id])
                 previous = next
             }
@@ -97,6 +98,7 @@ class SectionMotionTest {
             compose.waitForIdle()
             assertNull(hub.replies[agent.id])
             assertEquals(rest, position())
+            compose.onNodeWithTag("Inline reply").assertDoesNotExist()
             bubble.performTouchInput {
                 down(center)
                 repeat(5) { moveBy(Offset(34f, 0f), 16) }
@@ -105,6 +107,28 @@ class SectionMotionTest {
             compose.waitForIdle()
             assertEquals("m", hub.replies[agent.id]?.id)
             assertEquals(Section.Chat, hub.section)
+            val surface = compose.onNodeWithTag("Composer surface").fetchSemanticsNode().boundsInRoot
+            val quote = compose.onNodeWithTag("Inline reply").fetchSemanticsNode().boundsInRoot
+            val input = compose.onNodeWithContentDescription("Message").fetchSemanticsNode().boundsInRoot
+            fun insideSurface(child: Rect) =
+                child.left >= surface.left && child.top >= surface.top &&
+                    child.right <= surface.right && child.bottom <= surface.bottom
+            assertTrue("Input should be inside the composer surface: $input vs $surface", insideSurface(input))
+            assertTrue("Quote should be inside the composer surface: $quote vs $surface", insideSurface(quote))
+            assertTrue("Quote should be above the input: $quote vs $input", quote.bottom <= input.top)
+            compose.mainClock.autoAdvance = false
+            frame("inline-quote")
+            compose.mainClock.autoAdvance = true
+            compose.runOnIdle { hub.drafts[agent.id] = "Keep this draft" }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Cancel reply").performClick()
+            compose.waitForIdle()
+            assertNull(hub.replies[agent.id])
+            assertEquals("Keep this draft", hub.drafts[agent.id])
+            compose.onNodeWithTag("Inline reply").assertDoesNotExist()
+            compose.mainClock.autoAdvance = false
+            frame("dismissed")
+            compose.mainClock.autoAdvance = true
             root.performTouchInput {
                 down(Offset(width * .8f, centerY))
                 moveBy(Offset(-width * .4f, 0f), 200)

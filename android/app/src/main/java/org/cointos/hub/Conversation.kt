@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.geometry.Offset
@@ -481,7 +482,7 @@ internal class ReplyDrag {
 private val replySpring = spring<Float>(dampingRatio = .9f, stiffness = 1050f)
 
 @Composable
-private fun ReplyStrip(hub: Hub, id: String, drag: ReplyDrag) {
+private fun InlineReply(hub: Hub, id: String, drag: ReplyDrag) {
     val attached = hub.replies[id]
     val preview = drag.preview
     var last by remember(id) { mutableStateOf(attached) }
@@ -511,18 +512,20 @@ private fun ReplyStrip(hub: Hub, id: String, drag: ReplyDrag) {
 
 @Composable
 private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
-        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Spacer(Modifier.size(3.dp, 40.dp).background(colors.primary, CircleShape))
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp)
+        .testTag("Inline reply").clip(RoundedCornerShape(12.dp))
+        .background(colors.primary.copy(alpha = .08f)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.size(3.dp, 48.dp).background(colors.primary))
         ReplyImage(hub, reply)
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
             Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher),
-                color = colors.primary, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(reply.snippet, color = colors.onSurface, style = type.bodyLarge,
+                color = colors.primary, style = type.labelLarge, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(reply.snippet, color = colors.onSurface, style = type.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(cancel) { Symbol(Glyph.Close, "Cancel reply", colors.onSurfaceVariant) }
+        IconButton(cancel) { Symbol(Glyph.Close, "Cancel reply", colors.onSurfaceVariant, 19) }
     }
 }
 
@@ -584,73 +587,80 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
         }
     }
     Column {
-        ReplyStrip(hub, id, replyDrag)
         if (voice.listening && !voice.finishing) VoiceBanner(voice.phase, voice::finish, voice::cancel)
-        Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
-        Column(Modifier.weight(1f)) {
-            if (pick != null) {
-                val name = pick.name ?: "File"
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton({ hub.picks.remove(id) }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
-                }
-            }
-            // Keep the IME session active and echo every edit, even during a send.
-            InterceptPlatformTextInput(composerInput) {
-                TextField(draft, { hub.drafts[id] = it },
-                    Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
-                    maxLines = 4,
-                    keyboardOptions = composerKeyboardOptions, singleLine = false,
-                    keyboardActions = KeyboardActions(onSend = { if (canSend()) send() }),
-                    placeholder = { Text("Message", color = colors.onSurfaceVariant) },
-                    shape = RoundedCornerShape(24.dp), colors = fieldColors())
-            }
-        }
-        Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                if (sending || voice.listening) return@awaitEachGesture
-                down.consume()
-                voice.press()
-                if (!voice.listening) return@awaitEachGesture
-                val lock = 90.dp.toPx()
-                val cancel = 70.dp.toPx()
-                try {
-                    while (true) {
-                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
-                        if (change == null || change.isConsumed) {
-                            voice.cancel()
-                            break
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Keep the input mounted while the quote unfolds inside its surface. The send
+            // button stays at the typing edge rather than travelling with the quote.
+            Column(Modifier.weight(1f).testTag("Composer surface").clip(RoundedCornerShape(26.dp))
+                .background(colors.surfaceContainer)) {
+                InlineReply(hub, id, replyDrag)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
+                    Column(Modifier.weight(1f)) {
+                        if (pick != null) {
+                            val name = pick.name ?: "File"
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton({ hub.picks.remove(id) }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
+                            }
                         }
-                        change.consume()
-                        voice.drag(down.position.y - change.position.y, lock, cancel)
-                        if (!change.pressed) {
-                            voice.release()
-                            break
+                        // Keep the IME session active and echo every edit, even during a send.
+                        InterceptPlatformTextInput(composerInput) {
+                            TextField(draft, { hub.drafts[id] = it },
+                                Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
+                                maxLines = 4,
+                                keyboardOptions = composerKeyboardOptions, singleLine = false,
+                                keyboardActions = KeyboardActions(onSend = { if (canSend()) send() }),
+                                placeholder = { Text("Message", color = colors.onSurfaceVariant) },
+                                shape = RoundedCornerShape(24.dp), colors = fieldColors())
                         }
                     }
-                } catch (e: CancellationException) {
-                    voice.cancel()
-                    throw e
+                    Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            if (sending || voice.listening) return@awaitEachGesture
+                            down.consume()
+                            voice.press()
+                            if (!voice.listening) return@awaitEachGesture
+                            val lock = 90.dp.toPx()
+                            val cancel = 70.dp.toPx()
+                            try {
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                    if (change == null || change.isConsumed) {
+                                        voice.cancel()
+                                        break
+                                    }
+                                    change.consume()
+                                    voice.drag(down.position.y - change.position.y, lock, cancel)
+                                    if (!change.pressed) {
+                                        voice.release()
+                                        break
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                voice.cancel()
+                                throw e
+                            }
+                        }
+                    }, contentAlignment = Alignment.Center) {
+                        when {
+                            voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
+                            else -> Symbol(Glyph.Mic, "Voice message")
+                        }
+                    }
                 }
             }
-        }, contentAlignment = Alignment.Center) {
-            when {
-                voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
-                else -> Symbol(Glyph.Mic, "Voice message")
+            FilledIconButton(send, Modifier.padding(bottom = 2.dp).size(52.dp), enabled = canSend()) {
+                when {
+                    sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    retry -> Symbol(Glyph.Sync, "Retry message")
+                    else -> Symbol(Glyph.Send, "Send message")
+                }
             }
         }
-        FilledIconButton(send, Modifier.size(52.dp), enabled = canSend()) {
-            when {
-                sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                retry -> Symbol(Glyph.Sync, "Retry message")
-                else -> Symbol(Glyph.Send, "Send message")
-            }
-        }
-    }
     }
 }
 
