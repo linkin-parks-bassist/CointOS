@@ -139,6 +139,39 @@ class EphemeralContextPreservation(unittest.IsolatedAsyncioTestCase):
         for row in rows:
             await events_service.deliver(self.state, row)
 
+    @pytest.mark.slow
+    async def test_revival_rebuilds_local_fallbacks_without_rewriting_the_original_job(self):
+        routes = self.runtime_app['service']['config']['backends']
+        self.state['config']['default_local_backend'] = 'local'
+        for primary in ('fixture', 'local'):
+            for name in ('local', 'gufo_custom', 'local_identity'):
+                routes[name] = {**routes['fixture'], 'location': 'local'}
+            job = await events_service.spawn(self.state, 'parent', 'Inspect widget.', 'start-' + primary,
+                                             backend=primary)
+            original = job['id']
+            with runtime_store.transaction(self.root / 'runtime') as db:
+                inst = runtime_store.require(db, 'instances', original)
+                old = inst['backend_fallbacks']
+                self.assertIn('gufo_custom', old)
+                inst.update(state='complete', result='done')
+                runtime_store.put(db, 'instances', original, inst)
+                runtime_store.put(db, 'transcripts', original, {'format': 'opencode.projected.v1',
+                    'data': {'info': {'id': 's1'}, 'messages': ['m1']}})
+            del routes['gufo_custom']
+            request = {'id': original, 'operation': 'resume-' + primary}
+            revived = await events_service.revive_ephemeral(self.state, 'parent', request)
+            expected = [name for name in old if name != 'gufo_custom']
+            self.assertEqual(expected.count('local'), int(primary != 'local'))
+            self.assertIn('local_identity', expected)
+            with contextlib.closing(runtime_store.reader(self.root / 'runtime')) as db:
+                successor = runtime_store.require(db, 'instances', revived['id'])
+                self.assertEqual(successor['backend'], primary)
+                self.assertEqual(successor['backend_fallbacks'], expected)
+                self.assertEqual(runtime_store.require(db, 'instances', original)['backend_fallbacks'], old)
+            with contextlib.closing(dbs.reader(self.state['root'])) as db:
+                self.assertEqual(dbs.require(db, 'ephemera', original)['options']['backend_fallbacks'], old)
+                self.assertEqual(dbs.require(db, 'ephemera', revived['id'])['options']['backend_fallbacks'], expected)
+
     async def test_revived_ephemeral_followup_preserves_prior_detail_and_tool_trace_to_provider(self):
         job = await events_service.spawn(
             self.state, 'parent', 'Inspect generated widget and record serial.', 'op-revive-1', backend='fixture',
