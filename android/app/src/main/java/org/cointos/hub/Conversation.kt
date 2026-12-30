@@ -734,7 +734,9 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                                 keyboardActions = KeyboardActions(onSend = { if (canSend()) send() }),
                                 textStyle = type.bodyMedium,
                                 placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
-                                shape = RectangleShape, colors = fieldColors())
+                                shape = RectangleShape, colors = fieldColors().copy(
+                                    focusedIndicatorColor = Color.Transparent,
+                                    errorIndicatorColor = Color.Transparent))
                         }
                     }
                     Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {

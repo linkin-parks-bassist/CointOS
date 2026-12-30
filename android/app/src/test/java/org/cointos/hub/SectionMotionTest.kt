@@ -59,6 +59,44 @@ class SectionMotionTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun composerHasNoIndicatorWithOrWithoutFocus() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope)
+        lateinit var view: View
+        try {
+            hub.drafts["sample"] = "One line"
+            compose.setContent {
+                view = LocalView.current
+                HubTheme { Composer(hub, "sample") {} }
+            }
+            val input = compose.onNodeWithContentDescription("Message")
+            fun checkFrame(state: String) {
+                compose.mainClock.advanceTimeBy(320)
+                val bounds = input.fetchSemanticsNode().boundsInRoot
+                compose.runOnIdle {
+                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(image))
+                    System.getenv("HUB_MOTION_FRAMES")?.let { dir ->
+                        File(dir, "composer-$state.png").outputStream().use {
+                            image.compress(Bitmap.CompressFormat.PNG, 100, it)
+                        }
+                    }
+                    // At xhdpi the outer 1 dp border covers half the 2 dp focus indicator.
+                    val x = bounds.center.x.toInt()
+                    val bottom = bounds.bottom.toInt()
+                    val surface = image.getPixel(x, bottom - 8)
+                    for (y in bottom - 4..bottom - 3) {
+                        assertEquals("$state at y=$y", surface, image.getPixel(x, y))
+                    }
+                }
+            }
+            input.assertIsNotFocused()
+            checkFrame("unfocused")
+            input.performClick().assertIsFocused()
+            checkFrame("focused")
+        } finally { scope.cancel() }
+    }
+
     @Test fun sendCentresOnGrowingComposer() {
         val scope = MainScope()
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope)
