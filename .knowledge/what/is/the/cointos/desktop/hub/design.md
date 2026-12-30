@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T19:33:41+00:00"
+revised_at: "2026-12-30T19:36:25+00:00"
 ---
 
 Android Hub is the primary native client. The Kotlin/Compose app opens on Home with live throughput and a searchable directory. A row opens the preferred agent page, while its speech bubble opens Chat directly. The directory shows delegated work and context refresh through [[how/does/android/hub/show/delegated/work/and/context/refresh.md]].
@@ -12,7 +12,7 @@ Each agent has four pages in physical left-to-right order:
 - **Overview** shows context usage, agent details, controls and delegated jobs. Configure opens the available agent settings.
 - **Calendar** groups upcoming runs by device date using the schedule’s public description rather than private instructions.
 
-The non-Chat headers show model information when available. Home directory rows also display it in 0.56. **Unresolved:** David previously reverted the Home labels and has not authorized removing the reintroduced labels. His decision on that specific change determines whether they stay.
+Home directory rows must omit model and provider information as of 0.57. Non-Chat agent headers still show model information when available.
 
 Android renders cached message content before refreshing the selected thread. Opt-in background alerts include message text and open the sender’s Chat. See [[how/does/android/hub/cache/conversations.md]] and [[how/does/the/android/hub/background/message/notification/work.md]].
 
