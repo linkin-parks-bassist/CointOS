@@ -143,9 +143,12 @@ class AgentMenuTest {
         val scope = MainScope()
         val child = Agent("helper", agent.id, "Helper", "active", false)
         val roster = listOf(agent, child)
+        val overview = parseOverview(JSONObject("""{"identities":[
+            {"id":"helper","actual_phase":"running","backend":"openai/gpt-6.3-astra"}],"schedules":[]}"""))
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { roster },
-            summarySource = { Overview(emptyMap(), emptyList()) }, liveSource = { _, _ -> flow { awaitCancellation() } })
+            summarySource = { overview }, liveSource = { _, _ -> flow { awaitCancellation() } })
         try {
+            hub.summary = overview
             hub.index = roster.associateBy { it.id }
             hub.select(agent)
             hub.openOverview()
@@ -166,6 +169,7 @@ class AgentMenuTest {
             compose.onNodeWithText("Overview").performClick()
             compose.waitForIdle()
             compose.onNodeWithText("Related agents").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("openai/gpt-6.3-astra").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Helper").performScrollTo().performClick()
             compose.runOnIdle { assertEquals(child.id, hub.selected?.id) }
         } finally { scope.cancel() }
