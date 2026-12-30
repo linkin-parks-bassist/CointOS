@@ -1,5 +1,6 @@
-"""One authority for context pressure, delivery holds and persistent handoffs."""
+"""One authority for context pressure, delivery holds and handoffs."""
 import contextlib
+import json
 import time
 from . import context, disclosure, storage as dbs, priorities
 
@@ -25,8 +26,86 @@ def _cannot_yield(record, request, *, now=None, stall=None):
         ROLLOVER_STALL_SECONDS if stall is None else stall)
 
 
+def local_job(job):
+    return bool(job and job.get('driver') != 'external' and job.get('compaction') is False
+                and job.get('backend_location') == 'local')
+
+
+def job_history():
+    return {'max_events': 50, 'trim_events': 20}
+
+
+def job_defaults(config):
+    threshold = config.get('context_guard_threshold', .80)
+    if type(threshold) not in (int, float) or not 0 < threshold < 1:
+        threshold = .80
+    return {'context_reset_threshold': threshold,
+            'event_history': job_history()}
+
+
+def job_target(job):
+    return '__standalone__' if job.get('standalone') else job['parent']
+
+
+def job_packet(service, job, definition, wake):
+    """Reconstruct this job's selected events, never implicit parent history."""
+    from . import spawning
+    origin = job.get('origin') or job['id']
+    folder = service['root'] / 'ephemera' / origin
+    target = job_target(job)
+    delivered = set()
+
+    def observations(setting):
+        with contextlib.closing(dbs.reader(service['root'])) as db:
+            delivered.update(context.delivered_event_ids(db, target, execution=job['id'], origin=origin))
+            if job.get('include_history'):
+                delivered.update(context.delivered_event_ids(db, target))
+                if job.get('parent_job'):
+                    delivered.update(context.delivered_event_ids(
+                        db, target, execution=job['parent_job'], origin=job['parent_job']))
+            return context.history_events(db, setting, delivered, wake['seq'],
+                                          disclosure.execution_location(db, job, job['id']),
+                                          disclosure.execution_provider(db, job, job['id']))
+
+    projection = context.packet(folder, definition, observations, wake, service['config'].get('global_tree'),
+                                delivered_ids=delivered, job_root=service['root'],
+                                default_history=job_history() if local_job(job) else None,
+                                flag_identity=target if job.get('include_history') else None)
+    packet = projection['context']
+    if not job.get('standalone'):
+        guidance = spawning.job_guidance(job.get('parent_job') or target)
+        if guidance not in packet['instructions']:
+            packet['instructions'] += guidance
+        standing = job.get('options', {}).get('child_instructions')
+        if standing:
+            packet['instructions'] += '\n\nStanding child instructions:\n' + standing
+    if local_job(job):
+        brief = job.get('brief') or (job.get('input') or {}).get('text')
+        if brief:
+            packet['history'].insert(0, {'role': 'user', 'content': brief})
+        # Cold wakes after the continuation interval still need the last handoff.
+        if job.get('handoff') and wake['type'] != 'context.refreshed':
+            packet['history'].insert(1, {'role': 'user', 'content': job['handoff']})
+    else:
+        packet['preserve_native_history'] = True
+    return projection
+
+
+def job_active(db, job):
+    from .service import _active_hereditary_holds
+    if not local_job(job):
+        return False
+    parent = dbs.get(db, 'identities', job['parent'])
+    if parent and parent.get('state') in ('deleted', 'stopped'):
+        return False
+    return (not job.get('successor') and job.get('admission') == 'accepted'
+            and job.get('state', 'active') in ('active', 'idle', 'queued', 'running', 'waiting')
+            and not job.get('held') and not job.get('inherited_holds')
+            and not _active_hereditary_holds(db, job['parent'], job.get('parent_job')))
+
+
 def key(subject, owner):
-    return subject['id'] if 'instance' in subject else 'execution:' + owner
+    return subject['id'] if 'instance' in subject else 'execution:' + (subject.get('origin') or owner)
 
 
 def holds(record, owner):
@@ -156,8 +235,13 @@ def request(service, identity_id, owner, handoff, operation=None, *, allow_empty
     elif not isinstance(operation, str):
         raise ValueError('refresh_context id must be a string when provided')
     with dbs.transaction(service['root']) as db:
-        identity = dbs.require(db, 'identities', identity_id)
-        if identity['state'] != 'active' or identity['instance'] != owner:
+        actor = dbs.get(db, 'actors', owner) or {}
+        job = dbs.get(db, 'ephemera', owner) if actor.get('ephemeral') else None
+        identity = job or dbs.require(db, 'identities', identity_id)
+        if job:
+            if allow_empty or actor['identity'] != identity_id or not job_active(db, job):
+                raise ValueError('only an active local job may refresh itself')
+        elif identity['state'] != 'active' or identity['instance'] != owner:
             raise ValueError('only the active identity execution may refresh itself')
         record = current(db, identity, owner)
         if record.get('operation'):
@@ -174,16 +258,33 @@ async def advance(service, owner, request_id, api, binding, execution):
     from .lifecycle import not_found, retire
     with contextlib.closing(dbs.reader(service['root'])) as db:
         actor = dbs.get(db, 'actors', owner)
-        if not actor or actor.get('ephemeral'):
+        if not actor:
             return None
-        identity = dbs.get(db, 'identities', actor['identity'])
-        if not identity or identity['state'] != 'active' or identity['instance'] != owner:
-            return None
-    folder = context.identity_directory(service['root'], identity)
-    config, _ = context.configuration(folder, service['config'].get('global_tree'))
+        job = dbs.get(db, 'ephemera', owner) if actor.get('ephemeral') else None
+        if actor.get('ephemeral'):
+            if not job_active(db, job):
+                return None
+            identity = job
+            folder = service['root'] / 'ephemera' / (job.get('origin') or owner)
+        else:
+            identity = dbs.get(db, 'identities', actor['identity'])
+            if not identity or identity['state'] != 'active' or identity['instance'] != owner:
+                return None
+            folder = context.identity_directory(service['root'], identity)
+    if job:
+        # The pressure loop needs only the policy. Load startup knowledge at handoff.
+        config = json.loads((folder / 'agent.json').read_text())
+    else:
+        config, _ = context.configuration(folder, service['config'].get('global_tree'))
     with dbs.transaction(service['root']) as db:
         record = current(db, identity, owner)
     threshold = config.get('context_reset_threshold')
+    if job and threshold is not None:
+        context.validate_context_reset_threshold(threshold)
+    if job and config.get('compaction') and record['state'] not in HELD:
+        return None
+    if job and threshold is None and not config.get('compaction', False):
+        threshold = job_defaults(service['config'])['context_reset_threshold']
     if record['state'] not in HELD and threshold is None:
         return None
     # Observe pressure under a committed hold too. Freezing `used`, `ratio` and
@@ -197,6 +298,8 @@ async def advance(service, owner, request_id, api, binding, execution):
     old = record['instance']
     if record['state'] in ('draining', 'requested'):
         status = await api(service, 'instances/' + old + '/status')
+        if job and status.get('phase') in ('exhausted', 'complete', 'failed', 'cancelled'):
+            return None
         if (status.get('phase') in ('paused', 'stopped', 'deleted')
                 or status.get('instance', {}).get('state') in ('paused', 'stopped', 'deleted')):
             return None
@@ -229,40 +332,43 @@ async def advance(service, owner, request_id, api, binding, execution):
         if record['state'] == 'draining':
             # A completed save/yield notice is also a handoff; older agents can
             # finish the transition without waiting for an unrelated event.
-            request(service, identity['id'], old, CONTINUE, 'automatic:' + old)
+            request(service, actor['identity'], old, CONTINUE, 'automatic:' + old)
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                record = dbs.require(db, 'context_controls', identity['id'])
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            station = dbs.require(db, 'stations', identity['station'])
-            loc = disclosure.execution_location(db, identity)
-            prov = disclosure.execution_provider(db, identity)
-            last_seq = db.execute('SELECT COALESCE(MAX(seq),0) FROM events').fetchone()[0]
-            delivered_ids = context.delivered_event_ids(db, identity['id'])
-        new = execution(service, 'context-refresh:' + old)
-        compaction = config.get('compaction', identity.get('compaction', True))
-        wake = {'id': 'context_refresh_' + dbs.digest(old)[:24],
-                'seq': last_seq + 1,
-                'stream': 'agent.lifecycle', 'type': 'context.refreshed',
-                'publisher': identity['id'], 'at': record['at'],
-                'payload': {'previous': old, 'handoff': record['handoff']}}
-        def events(setting):
+                record = dbs.require(db, 'context_controls', record['id'])
+        if job:
+            record = _prepare_job(service, job, actor, config, record, execution, binding)
+        else:
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                return context.history_events(db, setting, delivered_ids, last_seq, loc, prov)
+                station = dbs.require(db, 'stations', identity['station'])
+                loc = disclosure.execution_location(db, identity)
+                prov = disclosure.execution_provider(db, identity)
+                last_seq = db.execute('SELECT COALESCE(MAX(seq),0) FROM events').fetchone()[0]
+                delivered_ids = context.delivered_event_ids(db, identity['id'])
+            new = execution(service, 'context-refresh:' + old)
+            compaction = config.get('compaction', identity.get('compaction', True))
+            wake = {'id': 'context_refresh_' + dbs.digest(old)[:24],
+                    'seq': last_seq + 1,
+                    'stream': 'agent.lifecycle', 'type': 'context.refreshed',
+                    'publisher': identity['id'], 'at': record['at'],
+                    'payload': {'previous': old, 'handoff': record['handoff']}}
+            def events(setting):
+                with contextlib.closing(dbs.reader(service['root'])) as db:
+                    return context.history_events(db, setting, delivered_ids, last_seq, loc, prov)
 
-        projection = context.packet(folder, identity['definition'], events, wake,
-                                    service['config'].get('global_tree'),
-                                    delivered_ids=delivered_ids, flag_identity=identity['id'], job_root=service['root'])
-        payload = {'id': new, 'backend': identity['backend'],
-                   'station': binding(service, station, new, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),
-                   'compaction': compaction, 'priority': priorities.identity(service['config'], identity['definition']),
-                   'title': identity['definition'].get('name', identity['id'])}
-        if 'privacy' in identity['definition']:
-            payload['privacy'] = identity['definition']['privacy']
-        with dbs.transaction(service['root']) as db:
-            record.update(state='creating', execution=new, payload=payload,
-                          input={'id': wake['id'], 'mode': 'queue', **projection})
-            dbs.put(db, 'context_controls', record['id'], record)
-            dbs.put(db, 'actors', new, {'execution': new, 'identity': identity['id'], 'ephemeral': False})
+            projection = context.packet(folder, identity['definition'], events, wake,
+                                        service['config'].get('global_tree'),
+                                        delivered_ids=delivered_ids, flag_identity=identity['id'], job_root=service['root'])
+            payload = {'id': new, 'backend': identity['backend'],
+                       'station': binding(service, station, new, context.identity_knowledge(service['root'], identity), lineage=[identity['id']]),
+                       'compaction': compaction, 'priority': priorities.identity(service['config'], identity['definition']),
+                       'title': identity['definition'].get('name', identity['id'])}
+            if 'privacy' in identity['definition']:
+                payload['privacy'] = identity['definition']['privacy']
+            with dbs.transaction(service['root']) as db:
+                record.update(state='creating', execution=new, payload=payload,
+                              input={'id': wake['id'], 'mode': 'queue', **projection})
+                dbs.put(db, 'context_controls', record['id'], record)
+                dbs.put(db, 'actors', new, {'execution': new, 'identity': identity['id'], 'ephemeral': False})
     new = record['execution']
     if record['state'] == 'creating':
         try:
@@ -277,21 +383,50 @@ async def advance(service, owner, request_id, api, binding, execution):
                     raise
                 await api(service, 'instances/' + new + '/status')
         with dbs.transaction(service['root']) as db:
-            current_identity = dbs.require(db, 'identities', identity['id'])
-            if current_identity['state'] != 'active' or current_identity['instance'] != old:
-                return None
-            current_identity.update(instance=new, compaction=record['payload']['compaction'])
-            dbs.put(db, 'identities', identity['id'], current_identity)
-            dbs.put(db, 'previous_transcripts', old, {'execution': old, 'identity': identity['id'],
-                    'path': None, 'native': True, 'kind': 'persistent',
-                    'retired_at': time.time(), 'successor': new})
+            if job:
+                from . import lifecycle
+                if not job_active(db, dbs.require(db, 'ephemera', old)):
+                    return None
+                successor = dbs.require(db, 'ephemera', new)
+                successor.update(admission='accepted', state='idle')
+                dbs.put(db, 'ephemera', new, successor)
+                lifecycle.bind_job_successor(db, old, new)
+                if successor.get('standalone'):
+                    inbox = dbs.require(db, 'subscriptions', 'messages.' + old)
+                    dbs.put(db, 'subscriptions', 'messages.' + new, {
+                        **inbox, 'id': 'messages.' + new, 'equals': {'payload.to': new}})
+                else:
+                    lifecycle.ensure_job_message_inbox(db, successor)
+                predecessor = dbs.require(db, 'ephemera', old)
+                predecessor['state'] = 'stopped'
+                dbs.put(db, 'ephemera', old, predecessor)
+                dbs.put(db, 'previous_transcripts', old, {'execution': old, 'identity': actor['identity'],
+                    'path': None, 'native': True, 'kind': 'ephemeral', 'job_origin': successor['origin'],
+                    'authorized_execution': new, 'retired_at': time.time(), 'successor': new})
+                evaluation = dbs.get(db, 'evaluations', old)
+                if evaluation and evaluation.get('outcome') == 'pending':
+                    dbs.put(db, 'evaluations', new, {**evaluation, 'id': new})
+                    dbs.put(db, 'evaluations', old, {**evaluation, 'outcome': 'superseded', 'successor': new})
+            else:
+                current_identity = dbs.require(db, 'identities', identity['id'])
+                if current_identity['state'] != 'active' or current_identity['instance'] != old:
+                    return None
+                current_identity.update(instance=new, compaction=record['payload']['compaction'])
+                dbs.put(db, 'identities', identity['id'], current_identity)
+                dbs.put(db, 'previous_transcripts', old, {'execution': old, 'identity': identity['id'],
+                        'path': None, 'native': True, 'kind': 'persistent',
+                        'retired_at': time.time(), 'successor': new})
             record['state'] = 'bound'
             dbs.put(db, 'context_controls', record['id'], record)
     await retire(service, old, api)
     with contextlib.closing(dbs.reader(service['root'])) as db:
-        current_identity = dbs.require(db, 'identities', identity['id'])
-    if current_identity['state'] != 'active' or current_identity['instance'] != new:
-        return None
+        if job:
+            if not job_active(db, dbs.require(db, 'ephemera', new)):
+                return None
+        else:
+            current_identity = dbs.require(db, 'identities', identity['id'])
+            if current_identity['state'] != 'active' or current_identity['instance'] != new:
+                return None
     status = await api(service, 'instances/' + new + '/status')
     if (status.get('phase') in ('paused', 'stopped', 'deleted')
             or status.get('instance', {}).get('state') in ('paused', 'stopped', 'deleted')):
@@ -301,3 +436,41 @@ async def advance(service, owner, request_id, api, binding, execution):
         record['state'] = 'complete'
         dbs.put(db, 'context_controls', record['id'], record)
     return {'action': 'rolled_over', 'previous': old, 'execution': new}
+
+
+def _prepare_job(service, job, actor, config, record, execution, binding):
+    from .service import job_binding
+    old = job['id']
+    origin = job.get('origin') or old
+    new = execution(service, 'context-refresh:' + old)
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        seq = db.execute('SELECT COALESCE(MAX(seq),0)+1 FROM events').fetchone()[0]
+        station = dbs.require(db, 'stations', job['station'])
+    wake = {'id': 'context_refresh_' + dbs.digest(old)[:24], 'seq': seq,
+            'stream': 'agent.lifecycle', 'type': 'context.refreshed', 'publisher': origin,
+            'at': record['at'], 'payload': {'previous': old, 'handoff': record['handoff']}}
+    projection = job_packet(service, job, config, wake)
+    initial = {'id': wake['id'], 'mode': 'queue', **projection}
+    successor = {**job, 'id': new, 'origin': origin, 'previous': old, 'admission': 'refreshing',
+                 'request': wake['id'], 'input': initial, 'created_at': time.time(),
+                 'brief': job.get('brief') or job['input']['text'], 'handoff': initial['text'],
+                 'state': 'creating'}
+    for field in ('history', 'runtime_revision', 'completion_nudge_sent', 'start_waiting', 'revival_request'):
+        successor.pop(field, None)
+    if job.get('standalone'):
+        bound = binding(service, station, new, service['root'] / 'ephemera' / origin / '.knowledge',
+                        lineage=[] if job['parent'] == '__standalone__' else [job['parent']])
+    else:
+        bound = job_binding(service, successor)
+    options = job['options']
+    payload = {'id': new, 'backend': job['backend'], 'station': bound,
+               'lifetime': 'job', 'completion': 'explicit', 'compaction': False,
+               'title': ' — '.join(filter(None, (job.get('name'), job.get('title')))) or origin,
+               'priority': options['priority'],
+               **{k: options[k] for k in ('backend_fallbacks', 'local_agent_exempt') if k in options}}
+    record.update(state='creating', execution=new, payload=payload, input=initial)
+    with dbs.transaction(service['root']) as db:
+        dbs.put(db, 'ephemera', new, successor)
+        dbs.put(db, 'actors', new, {**actor, 'execution': new, 'id': new})
+        dbs.put(db, 'context_controls', record['id'], record)
+    return record

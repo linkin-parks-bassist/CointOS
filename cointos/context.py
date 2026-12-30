@@ -735,11 +735,11 @@ def immediate_message(event):
     return None
 
 
-def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None, job_root=None, flag_identity=None):
+def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None, job_root=None, flag_identity=None, default_history=None):
     directory = register(directory, definition, global_tree)
     config, instructions = configuration(directory, global_tree)
     continuation = validate_continuation_seconds(config.get('continuation_seconds', DEFAULT_CONTINUATION_SECONDS))
-    setting = policy(config.get('event_history'))
+    setting = policy(config.get('event_history', default_history))
     expected = {key: definition[key] for key in EXECUTION_BINDING_FIELDS if key in definition}
     actual = {key: config[key] for key in EXECUTION_BINDING_FIELDS if key in config}
     if actual != expected:

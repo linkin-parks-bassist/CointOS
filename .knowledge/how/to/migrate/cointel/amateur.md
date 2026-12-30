@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T23:13:28+00:00"
+revised_at: "2026-12-30T23:42:07+00:00"
 ---
 
 Cointelamateur, Cointelprofessional and Cointelpersonal share profile cointel, with scheduler/CointOS on loopback 4212/4222. Their local bindings use 8731; [[how/does/the/scheduler/own/native/local/inference.md]] owns serving. Amateur retains native session ses_6ee2597fef31a5297773c4dafe468bac, titled Cointelamateur. All live managed executions use the standard OpenCode 2.4.1 installation without version gates or retained old binaries, preserving execution/session IDs; native agents.build.system is verified to use the neutral runtime tool harness.
@@ -15,7 +15,7 @@ Amateur's sudo: [[how/does/cointelamateur/request/sudo/via/askpass.md]].
 
 Startup and user-only Telegram acknowledgement guidance follow how/does/agent/startup/load/personal/knowledge/tree/instructions.md.
 
-The deployed policy uses recent900-second episodes and50/20 event rotation, sharing the buffer between received Telegram messages and live-injected `telegram.message.delivered` copies from each coin's receipt stream. Ephemera preserve native traces across waits/revival. system.tools refresh is mechanical without automatic model-facing subscriptions; tool receipts remain compact. The owning history/startup/wait/revival leaves define these protocols.
+The deployed policy uses 900-second episodes and 50/20 event rotation, sharing the buffer between received Telegram messages and live-injected `telegram.message.delivered` copies from each coin's receipt stream. Non-compacting local jobs use Coin episodes. Compacting jobs retain native history. system.tools refresh is mechanical without automatic model-facing subscriptions; tool receipts remain compact. The owning history/startup/wait/revival leaves define these protocols.
 
 The deployed controller avoids idle SQLite write/self-wake contention and batches diagnostic stream writes. Actual context-prefix stability is tested with native OpenCode and generated tools. The scheduler native-inference owner records bounded hardware and same-session cache-reuse evidence. Matched37k visible-code probes measured102–104 tokens/s with effective warm-prefix reuse. A universal decode floor and per-identity physical residency remain unqualified.
 

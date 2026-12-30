@@ -979,6 +979,8 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             raise ValueError('explicit job completion requires the station to allow the CointOS MCP')
         folder = service['root'] / 'ephemera' / origin
         definition = {'id': origin, 'context': options['instructions'], **resolved_configuration}
+        if not compaction:
+            definition.update(context_control.job_defaults(service['config']))
         ancestors=parentage.chain(identity, parent_record)
         guidance=spawning.job_guidance(parent_job or identity)
         definition['context'] += guidance
@@ -1021,7 +1023,7 @@ async def spawn(service, identity, text, operation, *, condition=None, event=Non
             projection['context']['instructions']+=guidance
         if options.get('child_instructions'):
             projection['context']['instructions'] += '\n\nStanding child instructions:\n' + options['child_instructions']
-        projection['context']['preserve_native_history'] = True
+        projection['context']['preserve_native_history'] = compaction
         job_request = {'id': request_id, **projection, 'text': text, 'mode': 'inject'}
         record = {
             'id': ident, 'fingerprint': fingerprint, 'intent': intent, 'options': options,
@@ -1445,33 +1447,21 @@ async def _deliver(service, row):
             return CONTEXT_GUARD_HELD
     if not prior_request and not subscription.get('condition'):
         delivered_ids = set()
-        def observations(setting):
-            with contextlib.closing(dbs.reader(service['root'])) as db:
-                if ephemeral:
-                    delivered_ids.update(event_context.delivered_event_ids(
-                        db, identity['id'], execution=ephemeral['id'], origin=ephemeral.get('origin')))
-                if not ephemeral or ephemeral.get('include_history'):
+        folder = projection_folder
+        if ephemeral:
+            definition = json.loads((folder / 'agent.json').read_text())
+            projection = await asyncio.to_thread(
+                context_control.job_packet, service, ephemeral, definition, event)
+        else:
+            def observations(setting):
+                with contextlib.closing(dbs.reader(service['root'])) as db:
                     delivered_ids.update(event_context.delivered_event_ids(db, identity['id']))
-                return event_context.history_events(db, setting, delivered_ids, event['seq'],
-                                                    target_location, target_provider)
-
-        folder=projection_folder
-        definition=identity['definition'] if not ephemeral else json.loads((folder/'agent.json').read_text())
-        if ephemeral:
-            definition={key:value for key,value in definition.items() if key not in ('startup_knowledge','instructions')}
-            definition['context']='You are an ephemeral agent with one assigned job and no persistent persona.'
-        projection=await asyncio.to_thread(
-            event_context.packet,folder,definition,observations,event,
-            service['config'].get('global_tree'),delivered_ids=delivered_ids, job_root=service['root'],
-            flag_identity=identity['id'] if not ephemeral or ephemeral.get('include_history') else None,
-        )
-        if ephemeral:
-            guidance=spawning.job_guidance(ephemeral.get('parent_job',identity['id']))
-            if guidance not in projection['context']['instructions']:projection['context']['instructions']+=guidance
-            standing = ephemeral.get('options', {}).get('child_instructions')
-            if standing:
-                projection['context']['instructions'] += '\n\nStanding child instructions:\n' + standing
-        if ephemeral:projection['context']['preserve_native_history']=True
+                    return event_context.history_events(db, setting, delivered_ids, event['seq'],
+                                                        target_location, target_provider)
+            projection = await asyncio.to_thread(
+                event_context.packet, folder, identity['definition'], observations, event,
+                service['config'].get('global_tree'), delivered_ids=delivered_ids,
+                job_root=service['root'], flag_identity=identity['id'])
         request.update(projection)
         with contextlib.closing(dbs.reader(service['root'])) as db:
             stream_config = dbs.get(db, 'streams', event['stream']) or {'id': event['stream']}
@@ -2254,6 +2244,21 @@ def read_archived_event(service, folder, body):
     return json.loads(path.read_text())
 
 
+async def _request_refresh(service, actor, body, job):
+    target = context_control.job_target(job) if job else actor['identity']
+    lock = service.setdefault('context_rollover_locks', {}).setdefault(target, asyncio.Lock())
+    async with lock:
+        return context_control.request(service, actor['identity'], actor['execution'], body.get('handoff'), body.get('id'))
+
+
+async def _complete_job(service, actor, body):
+    result=body.get('result')
+    if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')
+    operation='complete:'+actor['execution']+':'+str(body.get('id') or 'job')
+    status=await execution_state.control(service,actor['execution'],'complete',operation,runtime,result=result)
+    return {'id': actor['execution'], 'state': status['phase']}
+
+
 async def _tool(service, actor, name, body):
     catalog_request=name in ('catalog','provider_tools','version')
     if actor.get('external'):
@@ -2284,7 +2289,14 @@ async def _tool(service, actor, name, body):
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
                 'spawn_ephemeral', 'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
+            if ephemeral.get('standalone') and context_control.local_job(ephemeral):
+                allowed.update(('refresh_context', 'complete_job'))
             return [item for item in mcp_module.TOOLS if item['name'] in allowed]
+        if ephemeral.get('standalone') and context_control.local_job(ephemeral):
+            if name == 'refresh_context':
+                return await _request_refresh(service, actor, body, ephemeral)
+            if name == 'complete_job':
+                return await _complete_job(service, actor, body)
         if name in ('create_stream','configure_source','list_sources','remove_source'):
             return await _manage_event_resource(service, actor, identity, binding, name, body)
         if name == 'read_event':
@@ -2606,7 +2618,9 @@ async def _tool(service, actor, name, body):
     )
 
     def allowed(tool_name):
-        if tool_name in ('refresh_context', 'reset_context'):
+        if tool_name == 'refresh_context':
+            return not actor['ephemeral'] or context_control.local_job(ephemeral)
+        if tool_name == 'reset_context':
             return not actor['ephemeral']
         if tool_name == 'complete_job':
             return can_complete
@@ -2620,17 +2634,13 @@ async def _tool(service, actor, name, body):
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
-        persistent_only={'refresh_context','reset_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply','create_station'}
+        persistent_only={'reset_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply','create_station'}
         return [item for item in TOOLS if allowed(item['name']) and
                 not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
     if not allowed(name):raise ValueError('agent tool is not granted')
     if name == 'refresh_context':
-        if actor['ephemeral']:
-            raise ValueError('refresh_context requires a persistent identity')
-        lock = service.setdefault('context_rollover_locks', {}).setdefault(actor['identity'], asyncio.Lock())
-        async with lock:
-            return context_control.request(service, actor['identity'], actor['execution'], body.get('handoff'), body.get('id'))
+        return await _request_refresh(service, actor, body, ephemeral if actor['ephemeral'] else None)
     if name == 'reset_context':
         if actor['ephemeral']:
             raise ValueError('reset_context requires a persistent identity')
@@ -2640,11 +2650,7 @@ async def _tool(service, actor, name, body):
         async with lock:
             return context_control.request(service, actor['identity'], actor['execution'], '', allow_empty=True)
     if name=='complete_job':
-        result=body.get('result')
-        if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')
-        operation='complete:'+actor['execution']+':'+str(body.get('id') or 'job')
-        status=await execution_state.control(service,actor['execution'],'complete',operation,runtime,result=result)
-        return {'id': actor['execution'], 'state': status['phase']}
+        return await _complete_job(service, actor, body)
     if name in ('create_stream','configure_source','list_sources','remove_source'):
         return await _manage_event_resource(service, actor, identity, binding, name, body)
     if name == 'ack_event':
@@ -4617,6 +4623,7 @@ async def _observe_jobs(service, owners, raise_on_observation_error):
         LEFT JOIN objects o ON o.kind='job_lifecycle_observations' AND o.id=e.id
         LEFT JOIN objects err ON err.kind='job_observation_errors' AND err.id=e.id
         WHERE e.kind='ephemera' AND json_extract(e.body,'$.successor') IS NULL
+        AND COALESCE(json_extract(e.body,'$.admission'),'') != 'refreshing'
         AND COALESCE(json_extract(e.body,'$.driver'),'') != 'external'"""
     args = list(owners or ())
     if args:
@@ -4635,6 +4642,10 @@ async def _observe_jobs(service, owners, raise_on_observation_error):
             request=next((item for item in observed['requests'] if item['id']==ephemeral['request']),None)
             phase=observed['phase']
             if _should_nudge_idle_ephemeral(service, ephemeral, observed, request, time.time()):
+                with contextlib.closing(dbs.reader(service['root'])) as db:
+                    transition = dbs.get(db, 'context_controls', context_control.key(ephemeral, ephemeral['id']))
+                if context_control.holds(transition, ephemeral['id']):
+                    continue
                 await _nudge_idle_ephemeral(service, ephemeral)
                 continue
             if prior and prior['phase']==phase:
@@ -5682,25 +5693,32 @@ def application(root, config, url):
         with contextlib.closing(dbs.reader(root)) as db:
             identities = [item for item in dbs.objects(db, 'identities')
                           if item.get('state') == 'active' and item.get('instance')]
+            jobs = [json.loads(row[0]) for row in db.execute(
+                "SELECT body FROM objects WHERE kind='ephemera' AND json_extract(body,'$.compaction')=0 "
+                "AND json_extract(body,'$.admission')='accepted' AND json_extract(body,'$.successor') IS NULL "
+                "AND COALESCE(json_extract(body,'$.state'),'active') IN ('active','queued','idle','waiting','running')")]
             held = {row[0] for row in db.execute(
                 "SELECT id,json_extract(body,'$.state') FROM objects WHERE kind='context_controls'")
                     if row[1] in context_control.HELD}
         actions = []
         monitoring_needed = False
-        for identity in identities:
-            owner = identity['instance']
-            folder = event_context.identity_directory(root, identity)
-            try:
-                configured, _ = await asyncio.to_thread(
-                    event_context.configuration, folder, service['config'].get('global_tree'))
-            except Exception:
-                continue
-            if identity['id'] not in held and (
-                    configured.get('compaction', identity.get('compaction', True))
-                    or configured.get('context_reset_threshold') is None):
-                continue
+        for identity in identities + jobs:
+            job = 'instance' not in identity
+            owner = identity['id'] if job else identity['instance']
+            target = context_control.job_target(identity) if job else identity['id']
+            if not job:
+                folder = event_context.identity_directory(root, identity)
+                try:
+                    configured, _ = await asyncio.to_thread(
+                        event_context.configuration, folder, service['config'].get('global_tree'))
+                except Exception:
+                    continue
+                if identity['id'] not in held and (
+                        configured.get('compaction', identity.get('compaction', True))
+                        or configured.get('context_reset_threshold') is None):
+                    continue
             monitoring_needed = True
-            lock = service.setdefault('context_rollover_locks', {}).setdefault(identity['id'], asyncio.Lock())
+            lock = service.setdefault('context_rollover_locks', {}).setdefault(target, asyncio.Lock())
             async with lock:
                 try:
                     result = await context_control.advance(
@@ -5768,6 +5786,9 @@ def application(root, config, url):
                         if record.get('kind') in ('request.complete', 'native.turn.complete'):
                             with contextlib.closing(dbs.reader(root)) as db:
                                 actor_identity = (dbs.get(db, 'actors', record['owner']) or {}).get('identity', record['owner'])
+                                job = dbs.get(db, 'ephemera', record['owner'])
+                                if job:
+                                    actor_identity = context_control.job_target(job)
                             lock = service.setdefault('context_rollover_locks', {}).setdefault(
                                 actor_identity, asyncio.Lock())
                             async with lock:

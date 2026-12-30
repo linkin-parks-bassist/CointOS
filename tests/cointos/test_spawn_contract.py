@@ -21,6 +21,122 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
         return await self.post('/tools/spawn_ephemeral',{'id':'generated','text':'Generated delegated task',**options},self.actor_headers('librarian'))
     def child_headers(self,job):
         return {'Authorization':'Bearer '+service.tool_token(self.app['service'],job['id'])}
+    async def test_job_pressure_and_handoff_replay_with_recipient_history(self):
+        svc = self.app['service']
+        job = await self.spawn()
+        old = job['id']
+        headers = self.child_headers(job)
+        definition = json.loads((svc['root'] / 'ephemera' / old / 'agent.json').read_text())
+        self.assertEqual(definition['event_history'], {'max_events': 50, 'trim_events': 20})
+        self.assertEqual(definition['context_reset_threshold'], .80)
+        self.assertFalse(self.requests[old][job['request']]['context']['preserve_native_history'])
+        for target, text in [('librarian', 'parent only'), (old, 'corrected assignment')]:
+            await self.post('/tools/send_message', {'to': target, 'text': text}, self.actor_headers('planner'))
+        await self.post('/tick', {})
+        used = 110000
+
+        async def api(state, path, body=None):
+            if path == 'telemetry':
+                return {'instances': {old: {'prompt_tokens': used}}}
+            return await service.runtime(state, path, body)
+
+        async def advance(owner, state=svc):
+            return await service.context_control.advance(state, owner, 'fixture', api,
+                                                          service.station_binding, service.execution)
+
+        result = await advance(old)
+        self.assertEqual(result['action'], 'yield_requested')
+        notice = self.requests[old][result['flush_request']]
+        self.assertIn('refresh_context', notice['text'])
+        used = 100
+        self.assertIsNone(await advance(old))
+        self.assertEqual(sum(k.startswith('ctxrefresh_') for k in self.requests[old]), 1)
+        handoff = {'handoff': 'Resume from [[what/is/the/plan.md]] at step two'}
+        await self.post('/tools/refresh_context', handoff, headers)
+        await self.post('/tools/refresh_context', handoff, headers)
+        self.assertIsNone(await advance(old))
+        for item in self.requests[old].values():
+            item['state'] = 'complete'
+        self.instances[old]['state'] = 'paused'
+        self.assertIsNone(await advance(old))
+        self.instances[old]['state'] = 'idle'
+        self.fail_after_accept = True
+        with self.assertRaisesRegex(ValueError, '503'):
+            await advance(old)
+        new = service.execution(svc, 'context-refresh:' + old)
+        self.assertEqual((await advance(new, dict(svc)))['action'], 'rolled_over')
+        self.assertIsNone(await advance(old))
+        self.assertEqual(len(self.requests[new]), 1)
+        continuation, = self.requests[new].values()
+        self.assertIn('step two', continuation['text'])
+        history = str(continuation['context']['history'])
+        self.assertIn('Generated delegated task', history)
+        self.assertIn('corrected assignment', history)
+        self.assertNotIn('parent only', history)
+        self.assertFalse(continuation['context']['preserve_native_history'])
+        self.assertEqual(self.instances[new]['completion'], 'explicit')
+        self.assertFalse(self.instances[new]['compaction'])
+        self.assertEqual(self.instances[new]['station']['mcp']['knowledgetrees']['environment']['KT_MCP_PROJECT_DIR'],
+                         str(svc['root'] / 'ephemera' / old))
+        with storage.transaction(svc['root']) as db:
+            self.assertEqual(storage.require(db, 'ephemera', old)['successor'], new)
+            self.assertEqual(storage.require(db, 'subscriptions', 'messages.' + old)['execution'], new)
+        await self.post('/tools/send_message', {'to': old, 'text': 'after refresh'}, self.actor_headers('librarian'))
+        await self.post('/tick', {})
+        followup, = [r for r in self.requests[new].values() if 'after refresh' in r['text']]
+        self.assertIn('step two', str(followup['context']['history']))
+        self.assertIn('corrected assignment', str(followup['context']['history']))
+
+    async def test_pressure_loop_notifies_busy_job_without_a_delivery(self):
+        svc = self.app['service']
+        svc['config']['context_guard_threshold'] = .61
+        job = await self.spawn()
+        owner = job['id']
+        sent = asyncio.Event()
+        original = service.runtime
+
+        async def api(state, path, body=None):
+            if path == 'telemetry':
+                return {'instances': {owner: {'prompt_tokens': 85000, 'active': True}}}
+            value = await original(state, path, body)
+            if path == 'instances/' + owner + '/inputs' and body['id'].startswith('ctxrefresh_'):
+                sent.set()
+            return value
+
+        with patch.object(service, 'runtime', side_effect=api):
+            svc['context_pressure_wake'].set()
+            await asyncio.wait_for(sent.wait(), 3)
+        notices = [r for r in self.requests[owner].values() if r['id'].startswith('ctxrefresh_')]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]['mode'], 'inject')
+
+    async def test_scheduled_job_refresh_keeps_completion_and_direct_inbox(self):
+        from cointos import scheduled_ephemera
+        svc = self.app['service']
+        job = await scheduled_ephemera.spawn_standalone(
+            svc, {'name': 'test', 'station_id': 'desk', 'brief': 'inspect generated inventory',
+                  'popup': False, 'backend': 'fixture'}, 'op', service.runtime, service.execution,
+            service.station_binding)
+        old = job['id']
+        headers = self.child_headers(job)
+        catalog = await self.post('/tools/catalog', {}, headers)
+        self.assertTrue({'refresh_context', 'complete_job'} <= {t['name'] for t in catalog})
+        self.assertEqual(self.instances[old]['completion'], 'explicit')
+        await self.post('/tools/refresh_context', {'handoff': 'verify counts'}, headers)
+        self.requests[old][job['request']]['state'] = 'complete'
+        result = await service.context_control.advance(
+            svc, old, 'fixture', service.runtime, service.station_binding, service.execution)
+        new = result['execution']
+        packet, = self.requests[new].values()
+        self.assertIn('inspect generated inventory', str(packet['context']['history']))
+        self.assertIn('verify counts', packet['text'])
+        with storage.transaction(svc['root']) as db:
+            for key in (old, new):
+                inbox = storage.require(db, 'subscriptions', 'messages.' + key)
+                self.assertEqual((inbox['target'], inbox['execution']), ('__standalone__', new))
+        await self.post('/tools/complete_job', {'result': 'counts verified'}, self.child_headers({'id': new}))
+        self.assertEqual(self.instances[new]['state'], 'complete')
+
     async def test_one_native_knowledge_interface_and_parent_binding(self):
         from pathlib import Path
         job=await self.spawn()
@@ -53,7 +169,7 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
             catalog = await asyncio.to_thread(mcp.respond, {'method': 'tools/list'})
             completion = await asyncio.to_thread(mcp.respond, {'method': 'tools/call', 'params': {
                 'name': 'complete_job', 'arguments': {'result': 'Generated terminal result'}}})
-        self.assertEqual({tool['name'] for tool in catalog['tools']}, {'complete_job', 'list_streams'})
+        self.assertEqual({tool['name'] for tool in catalog['tools']}, {'complete_job', 'list_streams', 'refresh_context'})
         self.assertEqual(completion, {'content': []})
         self.assertEqual(self.instances[job['id']]['result'], 'Generated terminal result')
         # Deliberately retain a lying cached observation; runtime still wins immediately.

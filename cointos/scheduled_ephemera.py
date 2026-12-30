@@ -3,7 +3,7 @@ import asyncio
 import contextlib
 import json
 import time
-from . import context as event_context, priorities, sources, spawning, storage as dbs, backend_access
+from . import context as event_context, context_control, priorities, sources, spawning, storage as dbs, backend_access
 
 SCHEDULE_KEYS = ('at', 'daily', 'cron', 'every_seconds')
 
@@ -170,6 +170,8 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     instructions += '\n\nComplete the requested task and call complete_job with a concise summary when done.'
     compaction = backend_info.get('location', 'local') != 'local'
     definition = {'id': ident, 'context': instructions, 'compaction': compaction}
+    if not compaction:
+        definition.update(context_control.job_defaults(service['config']))
     request_id = 'job_' + dbs.digest([ident, 'initial'])[:32]
     current = {
         'id': request_id, 'seq': 0, 'stream': 'ephemeral.schedule', 'type': 'scheduled.job',
@@ -177,14 +179,15 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
         'publisher': 'scheduler', 'at': time.time(),
     }
     projection = await asyncio.to_thread(event_context.packet, folder, definition, [], current, service['config'].get('global_tree'))
-    projection['context']['preserve_native_history'] = True
+    projection['context']['preserve_native_history'] = compaction
     lineage = [job['notify_identity']] if job.get('notify_identity') else []
     bound = station_binding_fn(service, station, ident, folder / '.knowledge', lineage=lineage)
 
     provider = backend_info.get('provider') or ('local' if backend_info.get('location') == 'local' else None)
     priority = priorities.scheduled(service.get('config'))
     record = {
-        'id': ident, 'origin': ident, 'standalone': True,
+        'id': ident, 'origin': ident, 'standalone': True, 'brief': job['brief'],
+        'completion': 'turn' if compaction else 'explicit',
         'options': {'priority': priority}, 'compaction': compaction,
         'parent': job.get('notify_identity') or '__standalone__',
         'backend': backend_name, 'backend_location': backend_info.get('location', 'local'),
@@ -217,7 +220,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
         'id': ident, 'backend': backend_name, 'station': bound,
         'compaction': compaction, 'title': f"{record['name']} ({job['name']})",
         'priority': priority,
-        'lifetime': 'job', 'completion': 'turn',
+        'lifetime': 'job', 'completion': record['completion'],
     })
     await runtime_fn(service, f'instances/{ident}/inputs', {
         'id': request_id, **projection, 'text': job['brief'], 'mode': 'inject',
