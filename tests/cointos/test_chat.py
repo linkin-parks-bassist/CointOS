@@ -924,6 +924,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Internal receipt from child', texts)
 
         # Dashboard chat SSE stream must also exclude inter-agent messages.
+        import aiohttp
         async with aiohttp.ClientSession() as session:
             async with session.get(self.url + '/dashboard/chat/stream?to=planner') as resp:
                 self.assertEqual(resp.status, 200)
