@@ -2789,8 +2789,12 @@ async def _tool(service, actor, name, body):
         text = body.get('text')
         if text is not None and not isinstance(text, str):
             raise ValueError('reply text must be a string')
+        attachments = body.get('attachments')
+        if attachments is not None and not isinstance(attachments, list):
+            raise ValueError('attachments must be a list')
+        has_attachments = bool(attachments)
         sent_event = None
-        if text is not None and text != '':
+        if (text is not None and text != '') or has_attachments:
             with contextlib.closing(dbs.reader(service['root'])) as db:
                 resolved_eids = reply_tracking.resolve_event_ids(db, identity['id'], message_ids)
                 # An addressed event identifies its conversation. Never turn a
@@ -2807,13 +2811,16 @@ async def _tool(service, actor, name, body):
                 reply_to, recipient = next(iter(routes.items()))
                 sent = await _tool(service, actor, 'send_message', {
                     **({'id': body['id']} if body.get('id') else {}),
-                    'to': recipient, 'text': text, 'reply_to': reply_to, '_skip_reply_mark': True,
+                    'to': recipient, 'text': text or '', 'reply_to': reply_to, '_skip_reply_mark': True,
+                    **({'attachments': attachments} if has_attachments else {}),
                 })
                 with dbs.transaction(service['root']) as db:
                     marked = reply_tracking.mark_handled(
                         db, identity['id'], message_ids, reply_event_id=sent['id'],
                     )
                 return {**sent, 'ok': True, 'sent': sent['id'], 'handled': marked['handled'], 'already_handled': marked['already_handled']}
+            if has_attachments:
+                raise ValueError('Attachments require mailbox:dashboard-chat')
             reply_to = resolved_eids[0] if resolved_eids else None
             sent_event = publish(service, {
                 'stream': 'user.messages', 'type': 'message.sent',
@@ -2863,7 +2870,7 @@ async def _tool(service, actor, name, body):
                         db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
                     )
             return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
-                    'accepted': True, 'to': chat.ADDRESS, 'delivery': 'not_confirmed'}
+                    'accepted': True, 'to': chat.ADDRESS, 'delivery': 'delivered'}
         with contextlib.closing(dbs.reader(service['root'])) as db:
             prior = _replayed_message(db, sender, body)
             if prior is not None:

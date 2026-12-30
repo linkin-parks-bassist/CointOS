@@ -1,10 +1,11 @@
 """Focused tests for backend-agnostic reply tracking with zero Telegram sources configured."""
 import contextlib
+from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
-from cointos import chat, context as event_context, reply_tracking, service, storage as dbs, telegram_replies
+from cointos import chat, context as event_context, mcp, reply_tracking, service, storage as dbs, telegram_replies
 
 
 class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
@@ -221,6 +222,145 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
             reply_tracking.format_unhandled_line(mb_rec, 600),
             '- mailbox:dashboard-chat message evt_mb1 (unhandled for 10m)',
         )
+
+    async def test_hub_reply_with_attachments_with_and_without_text(self):
+        ev_with_text = self._publish_hub('Send report with caption', at=1000.0, op_id='hub-att-1')
+        ev_omitted_text = self._publish_hub('Send chart without text', at=1005.0, op_id='hub-att-2')
+        ev_empty_text = self._publish_hub('Send note with empty text', at=1010.0, op_id='hub-att-3')
+
+        station_dir = Path(self.temp.name)
+        report = station_dir / 'report.txt'
+        report.write_text('report payload')
+        chart = station_dir / 'chart.png'
+        chart.write_bytes(b'\x89PNG\r\n\x1a\nchart-bytes')
+        note = station_dir / 'note.txt'
+        note.write_text('note payload')
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            r_text = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [ev_with_text['id']],
+                'text': 'Here is the report',
+                'attachments': [{'path': str(report)}],
+            })
+            r_omitted = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [ev_omitted_text['id']],
+                'attachments': [{'path': str(chart)}],
+            })
+            r_empty = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [ev_empty_text['id']],
+                'text': '',
+                'attachments': [{'path': str(note)}],
+            })
+
+        for res, ev in ((r_text, ev_with_text), (r_omitted, ev_omitted_text), (r_empty, ev_empty_text)):
+            self.assertTrue(res['ok'])
+            self.assertTrue(res['accepted'])
+            self.assertEqual(res['to'], chat.ADDRESS)
+            self.assertEqual(res['delivery'], 'delivered')
+            self.assertEqual(res['handled'], [ev['id']])
+            self.assertEqual(res['already_handled'], [])
+            self.assertTrue(res['sent'])
+
+        outbound = [m for m in chat.history(self.root, 'hub_agent', 0) if m['publisher'] == 'hub_agent']
+        self.assertEqual([m['text'] for m in outbound], ['Here is the report', '', ''])
+        self.assertEqual([m['attachments'][0]['name'] for m in outbound], ['report.txt', 'chart.png', 'note.txt'])
+        self.assertEqual([m['reply_to'] for m in outbound], [ev_with_text['id'], ev_omitted_text['id'], ev_empty_text['id']])
+
+    async def test_reply_rejects_attachments_on_non_mailbox_routes(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'user.messages', {'id': 'user.messages'})
+            dbs.put(db, 'streams', 'telegram.hub_agent.inbox', {'id': 'telegram.hub_agent.inbox'})
+            dbs.put(db, 'subscriptions', 'hub_agent.tg', {
+                'id': 'hub_agent.tg', 'stream': 'telegram.hub_agent.inbox', 'target': 'hub_agent',
+                'equals': {'payload.route': 'bound'},
+            })
+            dbs.put(db, 'identities', 'peer_agent', {
+                'id': 'peer_agent', 'instance': 'exec_peer_1', 'state': 'active', 'station': 'st',
+                'backend': 'local', 'backend_location': 'local', 'publish': ['*'], 'definition': {},
+            })
+
+        ev_tg = service.publish(self.svc, {
+            'stream': 'telegram.hub_agent.inbox', 'type': 'telegram.message', 'at': 1000.0,
+            'payload': {'route': 'bound', 'message': {'message_id': 77, 'from': {'id': 7}, 'text': 'tg msg'}},
+        }, 'source:hub_agent.telegram')
+        ev_peer = service.publish(self.svc, {
+            'stream': 'agent.messages', 'type': 'message.sent', 'at': 1005.0,
+            'payload': {'to': 'hub_agent', 'text': 'Peer question'},
+        }, 'peer_agent')
+
+        sample = Path(self.temp.name) / 'sample.txt'
+        sample.write_text('hello')
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            with self.assertRaisesRegex(ValueError, 'Attachments require mailbox:dashboard-chat'):
+                await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [77],
+                    'text': 'tg with file',
+                    'attachments': [{'path': str(sample)}],
+                })
+            with self.assertRaisesRegex(ValueError, 'Attachments require mailbox:dashboard-chat'):
+                await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [77],
+                    'attachments': [{'path': str(sample)}],
+                })
+            with self.assertRaisesRegex(ValueError, 'Attachments require mailbox:dashboard-chat'):
+                await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [ev_peer['id']],
+                    'text': 'peer with file',
+                    'attachments': [{'path': str(sample)}],
+                })
+            with self.assertRaisesRegex(ValueError, 'attachments must be a list'):
+                await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [ev_peer['id']],
+                    'attachments': str(sample),
+                })
+
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            self.assertEqual(dbs.events(db, 'user.messages'), [])
+            self.assertEqual(reply_tracking.event_flags(db, 'hub_agent', [ev_tg]), {ev_tg['id']: {'handled': False}})
+            peer_replies = [e for e in dbs.events(db, 'agent.messages') if e['publisher'] == 'hub_agent']
+            self.assertEqual(peer_replies, [])
+
+    async def test_mailbox_delivery_receipt_accuracy_and_mcp_metadata(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'user.messages', {'id': 'user.messages'})
+            dbs.put(db, 'identities', 'peer_agent', {
+                'id': 'peer_agent', 'instance': 'exec_peer_1', 'state': 'active', 'station': 'st',
+                'backend': 'local', 'backend_location': 'local', 'publish': ['*'], 'definition': {},
+            })
+        ev_hub = self._publish_hub('Ping from Hub', at=1000.0, op_id='hub-deliv-1')
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            direct = await service.tool(self.svc, self.actor, 'send_message', {
+                'to': chat.ADDRESS, 'text': 'Direct Hub message', 'id': 'hub-op-1',
+            })
+            direct_retry = await service.tool(self.svc, self.actor, 'send_message', {
+                'to': chat.ADDRESS, 'text': 'Direct Hub message', 'id': 'hub-op-1',
+            })
+            hub_reply = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [ev_hub['id']], 'text': 'Reply to Hub',
+            })
+            user_reply = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [99], 'text': 'Reply to external user',
+            })
+            peer_send = await service.tool(self.svc, self.actor, 'send_message', {
+                'to': 'peer_agent', 'text': 'Peer message',
+            })
+
+        self.assertEqual(direct['delivery'], 'delivered')
+        self.assertEqual(direct_retry['delivery'], 'delivered')
+        self.assertEqual(direct_retry['id'], direct['id'])
+        self.assertEqual(hub_reply['delivery'], 'delivered')
+        self.assertEqual(user_reply['delivery'], 'not_confirmed')
+        self.assertEqual(peer_send['delivery'], 'not_confirmed')
+
+        tools_by_name = {t['name']: t for t in mcp.TOOLS}
+        self.assertEqual(
+            tools_by_name['reply']['inputSchema']['properties']['attachments'],
+            tools_by_name['send_message']['inputSchema']['properties']['attachments'],
+        )
+        for name in ('attachment_route', 'attachment_route_stop', 'attachment_status'):
+            self.assertIn('Telegram-specific', tools_by_name[name]['description'])
 
 
 if __name__ == '__main__':
