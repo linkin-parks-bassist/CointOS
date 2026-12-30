@@ -30,6 +30,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import kotlin.math.abs
@@ -237,18 +240,26 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     Column(Modifier.fillMaxSize().background(TuiPage)) {
         ConnectionBanner(error) { Notice(it, if (away) null else ({ attempt++ }), terminal = true) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (pages.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        if (pages.isNotEmpty()) Row(Modifier.fillMaxWidth().background(TuiPage).padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
+            val modeColor = when {
+                raw -> TuiStatus
+                following -> TuiGreen
+                else -> TuiAmber
+            }
             Text(if (raw) "Record" else if (following) "● Live" else "History", Modifier.weight(1f),
-                color = if (following) TuiGreen else TuiDim, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-            Text(if (raw) "‹ Log" else "{ } Raw", Modifier.clickable {
-                raw = !raw
-                list.requestScrollToItem(0)
-            }.padding(vertical = 9.dp, horizontal = 6.dp), color = TuiOutput, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                color = modeColor, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (raw) "‹ Log" else "{ } Raw", Modifier
+                .background(TuiToolSurface)
+                .clickable {
+                    raw = !raw
+                    list.requestScrollToItem(0)
+                }.padding(vertical = 6.dp, horizontal = 10.dp),
+                color = TuiAffordance, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
         if (!loading && error == null && lines.isEmpty() && !hub.connection.offline)
             Text("No transcript yet", Modifier.padding(16.dp),
-                style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiDim)
+                style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiTimestamp)
         Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
@@ -259,7 +270,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 }
                 if (before > 0) item {
                     TextButton({ cursor = before }, enabled = !loading) {
-                        Text("Load earlier turns", color = TuiDim, fontFamily = FontFamily.Monospace)
+                        Text("Load earlier turns", color = TuiAffordance, fontFamily = FontFamily.Monospace)
                     }
                 }
             }
@@ -279,30 +290,141 @@ private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
     }
 }
 
+private fun toolStatusColor(status: String, failed: Boolean): Color = when {
+    failed -> TuiRed
+    status.lowercase() in setOf("completed", "ok", "success", "done") -> TuiGreen
+    status.lowercase() in setOf("running", "pending", "in_progress") -> TuiStatus
+    status.lowercase() in setOf("error", "failed", "failure", "cancelled", "canceled") -> TuiRed
+    else -> TuiTimestamp
+}
+
 @Composable
 private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
-    val (glyph, ink) = when (line.kind) {
-        TuiKind.Event -> "◇" to TuiGreen
-        TuiKind.User -> "›" to TuiPrompt
-        TuiKind.Thinking -> "┊" to TuiThinking
-        TuiKind.Tool -> (if (line.open == true) "▾" else "▸") to TuiAmber
-        TuiKind.Output -> "│" to TuiOutput
-        TuiKind.Error -> "!" to TuiRed
-        TuiKind.System -> "·" to TuiStatus
-        TuiKind.Detail -> "│" to TuiDim
-        else -> "╷" to TuiInk
-    }
     val tool = line.open != null
-    val modifier = if (tool) Modifier.background(TuiPage).clickable(onClick = toggle) else Modifier
-    Row(Modifier.fillMaxWidth().then(modifier).padding(vertical = if (tool) 6.dp else 2.dp)) {
-        Text(glyph, Modifier.width(18.dp), color = ink, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
-        val text = append?.shown ?: line.text
-        if (line.kind in listOf(TuiKind.Assistant, TuiKind.Text, TuiKind.Output, TuiKind.Event)) {
-            TerminalMarkdown(text, ink, Modifier.weight(1f))
-        } else {
-            Text(text, Modifier.weight(1f), color = ink, fontFamily = FontFamily.Monospace,
-                fontSize = if (line.kind in listOf(TuiKind.System, TuiKind.Thinking)) 13.sp else 15.sp,
-                lineHeight = 19.sp, maxLines = if (tool) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+    val (glyph, glyphInk, ink) = when (line.kind) {
+        TuiKind.Event -> Triple("◇", TuiGreen, TuiGreen)
+        TuiKind.User -> Triple("›", TuiPrompt, TuiPrompt)
+        TuiKind.Thinking -> Triple("┊", TuiThinking, TuiThinking)
+        TuiKind.Tool -> Triple(
+            if (line.open == true) "▾" else "▸",
+            if (line.failed) TuiRed else TuiAffordance,
+            if (line.failed) TuiRed else TuiAmber,
+        )
+        TuiKind.Output -> Triple("│", TuiOutput, TuiOutput)
+        TuiKind.Error -> Triple("!", TuiRed, TuiRed)
+        TuiKind.System -> Triple("·", TuiStatus, TuiStatus)
+        TuiKind.Detail -> Triple("│", if (line.section || line.code) TuiAmber else TuiTimestamp, if (line.section) TuiAmber else TuiDetail)
+        else -> Triple("╷", TuiAssistant.copy(alpha = 0.65f), TuiInk)
+    }
+    val rowSurface = when {
+        tool && line.failed -> Modifier.background(TuiErrorSurface).clickable(onClick = toggle).padding(horizontal = 6.dp)
+        tool -> Modifier.background(TuiToolSurface).clickable(onClick = toggle).padding(horizontal = 6.dp)
+        line.kind == TuiKind.Error -> Modifier.background(TuiErrorSurface).padding(horizontal = 6.dp)
+        else -> Modifier
+    }
+    Column(Modifier.fillMaxWidth()) {
+        if (line.header != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("◆", Modifier.width(18.dp), color = TuiAssistant, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                Text("assistant", color = TuiAssistant, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                if (line.header.isNotBlank()) {
+                    Text("  ${line.header}", color = TuiTimestamp, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().then(rowSurface).padding(vertical = if (tool) 6.dp else 2.dp),
+            verticalAlignment = if (tool) Alignment.CenterVertically else Alignment.Top,
+        ) {
+            Text(
+                glyph,
+                Modifier.width(18.dp),
+                color = glyphInk,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 16.sp,
+                fontWeight = if (line.kind in listOf(TuiKind.User, TuiKind.Error) || tool) FontWeight.Bold else FontWeight.Normal,
+            )
+            val text = append?.shown ?: line.text
+            when {
+                tool -> {
+                    val styled = remember(text, line.status, line.failed) {
+                        val split = text.indexOf("  ")
+                        buildAnnotatedString {
+                            if (split < 0) {
+                                withStyle(SpanStyle(color = ink, fontWeight = FontWeight.Bold)) { append(text) }
+                            } else {
+                                val name = text.substring(0, split)
+                                val tail = text.substring(split + 2)
+                                withStyle(SpanStyle(color = ink, fontWeight = FontWeight.Bold)) { append(name) }
+                                append("  ")
+                                val tailColor = if (tail == line.status && line.status.isNotBlank()) {
+                                    toolStatusColor(line.status, line.failed)
+                                } else {
+                                    TuiToolArg
+                                }
+                                withStyle(SpanStyle(color = tailColor)) { append(tail) }
+                            }
+                        }
+                    }
+                    Text(
+                        styled,
+                        Modifier.weight(1f),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (line.status.isNotBlank() && !text.endsWith("  ${line.status}")) {
+                        Text(
+                            line.status,
+                            Modifier.padding(start = 8.dp),
+                            color = toolStatusColor(line.status, line.failed),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = if (line.failed) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                line.code -> {
+                    Text(
+                        text,
+                        Modifier.weight(1f).background(TuiCodeSurface).padding(8.dp),
+                        color = TuiCode,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+                line.section -> {
+                    Text(
+                        text,
+                        Modifier.weight(1f).padding(top = 4.dp),
+                        color = ink,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 16.sp,
+                    )
+                }
+                line.kind in listOf(TuiKind.Assistant, TuiKind.Text, TuiKind.Output, TuiKind.Event) -> {
+                    TerminalMarkdown(text, ink, Modifier.weight(1f))
+                }
+                else -> {
+                    Text(
+                        text,
+                        Modifier.weight(1f),
+                        color = ink,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = if (line.kind in listOf(TuiKind.System, TuiKind.Thinking, TuiKind.Detail)) 13.sp else 15.sp,
+                        lineHeight = 19.sp,
+                    )
+                }
+            }
         }
     }
 }

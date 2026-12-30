@@ -15,7 +15,6 @@ import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val codeSurface = Color(0xFF1D1C21)
 private val inline = Regex("""`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_(?!\w)""")
 private val heading = Regex("""^(#{1,6})\s+(.+)""")
 private val listItem = Regex("""^(\s*)([-+*]|\d+[.)])\s+(.+)""")
@@ -26,7 +25,7 @@ internal fun terminalSpans(text: String) = buildAnnotatedString {
     for (token in inline.findAll(text)) {
         append(text.substring(offset, token.range.first))
         val style = when {
-            token.groups[1] != null -> SpanStyle(color = TuiAmber, background = codeSurface)
+            token.groups[1] != null -> SpanStyle(color = TuiAmber, background = TuiCodeSurface)
             token.groups[2] != null || token.groups[3] != null -> SpanStyle(fontWeight = FontWeight.Bold)
             else -> SpanStyle(fontStyle = FontStyle.Italic)
         }
@@ -93,10 +92,15 @@ internal fun TerminalMarkdown(text: String, ink: Color, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         for (block in blocks) {
             val size = when (block.level) { 0 -> 15; 1 -> 22; 2 -> 19; else -> 16 }
-            val surface = if (block.table || block.code) Modifier.fillMaxWidth().background(codeSurface)
+            val surface = if (block.table || block.code) Modifier.fillMaxWidth().background(TuiCodeSurface)
                 .horizontalScroll(rememberScrollState()).padding(8.dp) else Modifier
+            val blockInk = when {
+                block.level > 0 && ink == TuiInk -> TuiAssistant
+                block.code -> TuiCode
+                else -> ink
+            }
             val content = remember(block) { if (block.code) AnnotatedString(block.text) else terminalSpans(block.text) }
-            Text(content, surface, color = ink, fontFamily = FontFamily.Monospace,
+            Text(content, surface, color = blockInk, fontFamily = FontFamily.Monospace,
                 fontWeight = if (block.level > 0) FontWeight.Bold else FontWeight.Normal,
                 fontSize = size.sp, lineHeight = (size + 4).sp,
                 style = TextStyle(textIndent = TextIndent(restLine = (block.indent * 9).sp)))
