@@ -2,7 +2,7 @@
 
 The web chat now uses the text baseline rather than a 4px top margin. Metadata follows the last word with a 12px gap or wraps as a unit if it does not fit. The [visual language](../hub-visual-language/README.md) still sets 16px messages and 13px metadata. Delivery ticks belong to the Android client.
 
-| Chromium fixture | Before (`6ba8f0de`) | Live after (`46a17e02`) |
+| Chromium fixture | Before (`6ba8f0de`) | Live after (SHA-256 below) |
 | --- | --- | --- |
 | Desktop | [1280](before-1280-13.png) | [1280](after-1280-13.png) |
 | Phone | [390](before-390-13.png) | [390](after-390-13.png) |
