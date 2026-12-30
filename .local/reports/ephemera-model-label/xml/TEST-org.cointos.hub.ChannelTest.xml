@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ChannelTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:46:19.360Z" hostname="halomit" time="0.023">
+  <properties/>
+  <testcase name="encryptedSseCrossesRecordsAndResumeReplacesWindow" classname="org.cointos.hub.ChannelTest" time="0.02"/>
+  <testcase name="approvalShowsServerReview" classname="org.cointos.hub.ChannelTest" time="0.001"/>
+  <testcase name="controllerVectorAndFrameOrder" classname="org.cointos.hub.ChannelTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

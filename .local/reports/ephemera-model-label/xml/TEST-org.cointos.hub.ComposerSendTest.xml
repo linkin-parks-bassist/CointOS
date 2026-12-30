@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ComposerSendTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:46:23.742Z" hostname="halomit" time="0.012">
+  <properties/>
+  <testcase name="cancelAfterFailureRequiresNewSendId" classname="org.cointos.hub.ComposerSendTest" time="0.005"/>
+  <testcase name="sendSnapshotsReferenceSeparatelyFromText" classname="org.cointos.hub.ComposerSendTest" time="0.001"/>
+  <testcase name="attachReplaceAndCancelLeaveDraftUntouched" classname="org.cointos.hub.ComposerSendTest" time="0.0"/>
+  <testcase name="retryOfFailedPreviousSendLeavesNewTypingAlone" classname="org.cointos.hub.ComposerSendTest" time="0.002"/>
+  <testcase name="failedSendRestoresDraftAndRetryId" classname="org.cointos.hub.ComposerSendTest" time="0.001"/>
+  <testcase name="sendImmediatelyStartsANewDraft" classname="org.cointos.hub.ComposerSendTest" time="0.0"/>
+  <testcase name="acknowledgementCannotEraseEvenAnIdenticalFollowup" classname="org.cointos.hub.ComposerSendTest" time="0.001"/>
+  <testcase name="retryPreviousPreservesBothReplyTargets" classname="org.cointos.hub.ComposerSendTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
