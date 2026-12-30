@@ -296,19 +296,3 @@ internal fun visibleLines(blocks: List<TurnBlock>, expanded: Set<String> = empty
         addAll(block.body)
     }
 }
-
-internal fun rawLines(pages: List<JSONObject>): List<TurnLine> = buildList {
-    for (page in pages) {
-        val data = page.optJSONArray("messages") ?: page.getJSONArray("rows")
-        for (i in 0 until data.length()) {
-            val text = data.getJSONObject(i).toString(2)
-            var start = 0
-            while (start < text.length) {
-                var end = minOf(start + 3000, text.length)
-                if (end < text.length && text[end - 1].isHighSurrogate()) end--
-                add(TurnLine("raw:$size", TuiKind.Detail, text.substring(start, end)))
-                start = end
-            }
-        }
-    }
-}

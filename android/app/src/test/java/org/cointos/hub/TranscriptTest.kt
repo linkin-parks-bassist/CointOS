@@ -125,14 +125,13 @@ class TranscriptTest {
         assertTrue(lines.none { it.text.last().isHighSurrogate() })
     }
 
-    @Test fun missingReasoningIsQuietButRawKeepsItAndRunningInputIsLiteral() {
+    @Test fun missingReasoningIsQuietAndRunningInputIsLiteral() {
         val page = org.json.JSONObject("""{"messages":[{"role":"assistant","timestamp":"now","parts":[
             {"kind":"reasoning","text":""},{"kind":"tool-call","name":"shell","status":"running",
             "text":"{\"job_ID\": 12345678901234567891}"}]}]}""")
         val blocks = transcriptBlocks(page, 30)
         assertEquals(TuiKind.Tool, visibleLines(blocks).single().kind)
         assertEquals("""{"job_ID": 12345678901234567891}""", visibleLines(blocks, setOf("30:2")).last().text)
-        assertTrue(rawLines(listOf(page)).single().text.contains("reasoning"))
     }
 
     @Test fun markdownBlocksKeepCodeLiteralAndAlignTableCells() {

@@ -160,10 +160,8 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     val owner = LocalLifecycleOwner.current
     var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
     var append by remember { mutableStateOf<TailAppend?>(null) }
-    var raw by remember { mutableStateOf(false) }
-    var pages by remember { mutableStateOf(emptyList<JSONObject>()) }
     var expanded by remember { mutableStateOf(emptySet<String>()) }
-    val lines by remember { derivedStateOf { if (raw) rawLines(pages) else visibleLines(rows, expanded) } }
+    val lines by remember { derivedStateOf { visibleLines(rows, expanded) } }
     var before by remember { mutableIntStateOf(0) }
     var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
@@ -179,7 +177,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     }
     var history by remember { mutableStateOf(false) }
     LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) history = false }
-    val following = !raw && !away && !history && !list.isScrollInProgress
+    val following = !away && !history && !list.isScrollInProgress
     LaunchedEffect(append, following) {
         if (following) append?.play() else append = null
     }
@@ -200,7 +198,6 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             val batch = transcriptBlocks(page, offset)
             val sameExecution = execution == page.getString("execution")
             if (!sameExecution) expanded = emptySet()
-            pages = if (older != null) listOf(page) + pages else listOf(page)
             execution = page.getString("execution")
             before = offset
             error = null
@@ -239,23 +236,6 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     Column(Modifier.fillMaxSize().background(TuiPage)) {
         ConnectionBanner(error) { Notice(it, if (away) null else ({ attempt++ }), terminal = true) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (pages.isNotEmpty()) Row(Modifier.fillMaxWidth().background(TuiPage).padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            val modeColor = when {
-                raw -> TuiStatus
-                following -> TuiGreen
-                else -> TuiAmber
-            }
-            Text(if (raw) "Record" else if (following) "● Live" else "History", Modifier.weight(1f),
-                color = modeColor, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(if (raw) "‹ Log" else "{ } Raw", Modifier
-                .background(TuiToolSurface)
-                .clickable {
-                    raw = !raw
-                    list.requestScrollToItem(0)
-                }.padding(vertical = 6.dp, horizontal = 10.dp),
-                color = TuiAffordance, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        }
         if (!loading && error == null && lines.isEmpty() && !hub.connection.offline)
             Text("No transcript yet", Modifier.padding(16.dp),
                 style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiTimestamp)
