@@ -61,6 +61,7 @@ internal class ConversationCache(private val read: (String) -> String?,
             val item = JSONObject().put("id", m.id).put("publisher", m.from).put("recipient", m.to)
                 .put("text", m.text).put("at", m.at / 1000.0).put("mine", m.mine)
                 .put("seq", m.seq).put("attachments", files)
+            if (m.dictated) item.put("dictated", true)
             m.reply?.let { reply ->
                 val preview = JSONObject().put("publisher", reply.publisher).put("snippet", reply.snippet)
                 reply.image?.let { preview.put("attachments", JSONArray(listOf(fileJson(it)))) }

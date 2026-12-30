@@ -25,7 +25,6 @@ import kotlin.math.roundToInt
 internal fun SettingsPage(hub: Hub, server: () -> Unit) {
     var system by remember { mutableStateOf(false) }
     var agent by remember { mutableStateOf<Agent?>(null) }
-    val prefs = LocalContext.current.getSharedPreferences("hub", Context.MODE_PRIVATE)
     if (system) ControlSheet(hub, null) { system = false }
     agent?.let { ControlSheet(hub, hub.index[it.id] ?: it) { agent = null } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -41,13 +40,6 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
             }
         }
         Text("On this phone", style = type.titleMedium, color = colors.primary)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Show message previews on agent pages", Modifier.weight(1f), style = type.bodyLarge)
-            Switch(hub.previews, { enabled ->
-                hub.previews = enabled
-                prefs.edit().putBoolean(hub.server.origin + "/previews", enabled).apply()
-            })
-        }
         MessageSettings()
         Text("On your computer", style = type.titleMedium, color = colors.primary)
         FilledTonalButton({ system = true }, Modifier.fillMaxWidth()) {

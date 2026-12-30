@@ -124,6 +124,7 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGe
                     }
                     Text(status.joinToString(" · "), style = type.bodySmall, color = colors.onSurfaceVariant)
                 }
+                AgentModel(phase)
             }
             Action(Glyph.Chat, "Message ${agent.displayName}") { open(true) }
         }

@@ -106,6 +106,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     StatusDot(indicator.state)
                     Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
                 }
+                if (section != Section.Chat) AgentModel(phase)
             }
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
@@ -222,17 +223,6 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
                 phase?.desired?.takeIf { it in setOf("paused", "stopped") && it != phase.actual }?.let {
                     Text("Requested: ${phaseName(it)}", style = type.bodyMedium)
                 }
-                val model = phase?.modelLabel
-                val description = when (phase?.locality) {
-                    "local" -> when {
-                        model == null -> "Local model"
-                        model.endsWith("-Halogen") -> "${model.removeSuffix("-Halogen")} · Halogen (local)"
-                        else -> "$model (local)"
-                    }
-                    "hosted" -> model?.let { "Hosted model: $it" } ?: "Hosted model"
-                    else -> model?.let { "Model: $it" }
-                }
-                description?.let { Text(it, style = type.bodyMedium) }
             }
         }
         item { ConnectionBanner(hub.summaryError) { Notice(it, hub::loadSummary) } }
@@ -270,9 +260,19 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
     }
 }
 
+internal fun Phase.modelDescription(): String? = when (locality) {
+    "local" -> when {
+        modelLabel == null -> "Local model"
+        modelLabel.endsWith("-Halogen") -> "${modelLabel.removeSuffix("-Halogen")} · Halogen (local)"
+        else -> "$modelLabel (local)"
+    }
+    "hosted" -> modelLabel?.let { "Hosted model: $it" } ?: "Hosted model"
+    else -> modelLabel
+}
+
 @Composable
 internal fun AgentModel(phase: Phase?) {
-    phase?.modelLabel?.let {
+    phase?.modelDescription()?.let {
         Text(it, style = type.bodySmall, color = colors.onSurfaceVariant,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }

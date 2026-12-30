@@ -201,7 +201,7 @@ internal fun JSONArray.messages() = rows().map {
                 ?.map(::decodeFile)?.firstInlineImage()
             ReplyReference(id, preview?.optString("publisher").orEmpty(),
                 preview?.optString("snippet") ?: "Original message unavailable", previewImage)
-        })
+        }, dictated = it.optBoolean("dictated"))
 }
 
 // Shared SSE pump: hand each `data:` payload to the parser, react to removals.
@@ -260,7 +260,7 @@ internal fun <T> Server.liveFeed(route: String, parse: (okio.BufferedSource, (T)
 }
 
 internal fun Submission.payload() = JSONObject().put("id", id).put("to", to).put("text", text)
-    .put("reply_to", replyTo)
+    .put("reply_to", replyTo).apply { if (dictated) put("dictated", true) }
 
 fun Server.publish(body: Submission): String = publishMessage(body) { request("messages", it) }
 

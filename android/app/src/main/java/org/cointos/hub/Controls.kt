@@ -42,6 +42,7 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
     var config by remember { mutableStateOf(agent?.let { hub.agentSettings[it.id] }) }
     var syncing by remember { mutableStateOf(config != null) }
     val state = remember { ChangeState() }
+    val orientation = remember { mutableStateOf<Pair<String, String>?>(null) }
     val busy = state.busy
     var revision by remember { mutableIntStateOf(0) }
     LaunchedEffect(server, revision, busy) {
@@ -80,7 +81,7 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
             else if (data == null) TextButton({ state.notice = null; revision++ }) { Text("Try again") }
             else if (agent == null) key(data) { SchedulerEditor(data) { state.pending = it } }
             // Keep open sections and drafts mounted when the background sync completes.
-            else AgentEditor(agent, data) { state.pending = it }
+            else AgentEditor(agent, data, orientation) { state.pending = it }
         }
     }
     ConfirmChange(hub, agent, state) {
@@ -156,12 +157,35 @@ internal fun Agent.workChange() = if (state in setOf("paused", "stopped"))
     Change("Resume", "Allow this agent to continue working.", JSONObject().put("action", "resume"))
 else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", JSONObject().put("action", "pause"))
 
+internal fun orientationChange(source: String, revision: String) = Change(
+    "Save orientation", "Replace where/am/i.md for the next startup?\n\n$source",
+    JSONObject().put("action", "orientation").put("source", source).put("revision", revision))
+
 @Composable
-internal fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit) {
+internal fun AgentEditor(agent: Agent, data: JSONObject,
+                         orientation: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
+                         change: (Change) -> Unit) {
     val persistent = data.optBoolean("persistent")
     fun request(action: String) = JSONObject().put("action", action)
     @Composable fun heading(title: String) {
         Text(title, style = type.titleMedium, color = colors.primary)
+    }
+    data.optJSONObject("orientation")?.let { leaf ->
+        val source = leaf.getString("source")
+        var draft by orientation
+        val revision = leaf.getString("revision")
+        LaunchedEffect(revision) { if (draft?.first == source) draft = null }
+        Disclosure("Orientation") {
+            OutlinedTextField(draft?.first ?: source, {
+                draft = it to (draft?.second ?: revision)
+            }, Modifier.fillMaxWidth(), label = { Text("where/am/i.md") }, minLines = 5, maxLines = 14)
+            if (draft != null && draft?.second != revision) {
+                Text("Orientation changed on the server. Copy your edits before reloading.")
+                TextButton({ draft = null }) { Text("Reload orientation") }
+            }
+            Button({ draft?.let { change(orientationChange(it.first, it.second)) } },
+                enabled = draft?.second == revision && draft?.first != source) { Text("Save orientation") }
+        }
     }
     heading("Work")
     val work = agent.workChange()

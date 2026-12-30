@@ -43,8 +43,20 @@ class AgentMenuTest {
     @get:Rule val compose = createComposeRule()
     private val agent = Agent("planner", null, "Planner", "active", false, "Plan a workshop")
 
+    @Test fun upgradeClearsRetiredSwitchForEveryServerWithoutChangingAlerts() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("hub", 0)
+        prefs.edit().putBoolean("https://one/previews", true).putBoolean("https://two/previews", false)
+            .putLong(ENABLED_AT, 123L).apply()
+        val model = HubModel(app)
+        try {
+            assertFalse(prefs.all.keys.any { it.endsWith("/previews") })
+            assertEquals(123L, prefs.getLong(ENABLED_AT, 0L))
+        } finally { model.hub.close() }
+    }
+
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun ephemeralHeaderShowsCurrentHostedOrLocalModelWithoutOpeningOverview() {
+    @Test fun ephemeralHeaderShowsCurrentModelExceptInChat() {
         val scope = MainScope()
         val child = Agent("helper", agent.id, "Helper", "active", false)
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[
@@ -62,6 +74,7 @@ class AgentMenuTest {
             compose.setContent { view = LocalView.current; Surface { AgentPage(hub, child) } }
             fun checkHeader(label: String, name: String) {
                 compose.onNodeWithText("Running").assertIsDisplayed()
+                compose.onNodeWithText(label).assertDoesNotExist()
                 compose.onNodeWithText("retired").assertDoesNotExist()
                 System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
                     val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
@@ -69,25 +82,27 @@ class AgentMenuTest {
                     File(dir, "model-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 } }
             }
-            checkHeader("openai/gpt-6.3-astra", "hosted")
+            checkHeader("Hosted model: openai/gpt-6.3-astra", "hosted")
             compose.runOnIdle { hub.openOverview() }
             compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertIsDisplayed()
+            compose.runOnIdle { hub.section = Section.Calendar }
+            compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertIsDisplayed()
             compose.runOnIdle { hub.section = Section.Chat }
-            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
+            compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertDoesNotExist()
             compose.runOnIdle {
                 hub.summary = sample(""","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
-            checkHeader("Qwen4-35B", "local")
+            checkHeader("Qwen4-35B (local)", "local")
             compose.runOnIdle { hub.openOverview() }
             compose.onNodeWithText("Qwen4-35B (local)").assertIsDisplayed()
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.runOnIdle { hub.section = Section.Chat }
-            compose.onNodeWithText("Qwen4-35B").assertDoesNotExist()
+            compose.onNodeWithText("Qwen4-35B (local)").assertDoesNotExist()
         } finally { scope.cancel() }
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun directoryRowAndHeaderDropModelWhileOverviewKeepsItAlongsideDelegatedWorkAndContextHolds() {
+    @Test fun rowAndOverviewHeaderShowModelAlongsideDelegatedWorkAndContextHolds() {
         val scope = MainScope()
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
         val first = parseOverview(JSONObject("""{"identities":[
@@ -121,12 +136,11 @@ class AgentMenuTest {
                 } }
             }
             both("Running")
-            // The model line lives only on the overview card now, not the row or header.
-            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
+            both("openai/gpt-6.3-astra")
             compose.runOnIdle {
                 hub.summary = sample(""""actual_phase":"running","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
-            compose.onNodeWithText("Qwen4-35B (local)").assertIsDisplayed()
+            both("Qwen4-35B (local)")
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.onNodeWithText("Idle").assertDoesNotExist()

@@ -79,6 +79,8 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(process.returncode, 0, result[:512])
             return result
 
+        prompt = await self.post("/dashboard/chat/messages", dict(id="image-request", to=job["id"],
+                                  text="Send the artwork"), {"Origin": self.url})
         receipts = await asyncio.gather(*(curl('/tools/send_message', request) for _ in range(4)))
         receipt = json.loads(receipts[0])
         self.assertTrue(all(json.loads(r) == receipt for r in receipts))
@@ -86,7 +88,8 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         source.unlink()  # Neither a lost acknowledgement nor delivery may reopen the path.
         self.assertEqual(json.loads(await curl('/tools/send_message', request)), receipt)
         history = await curl('/dashboard/chat/messages?to=' + job['id'])
-        message, = json.loads(history)
+        incoming, message = json.loads(history)
+        self.assertEqual(incoming["id"], prompt["id"])
         self.assertEqual((message['id'], message['text'], message['mine']), (receipt['id'], 'Hub artwork', False))
         info, = message['attachments']
         served = await curl(info['url'])

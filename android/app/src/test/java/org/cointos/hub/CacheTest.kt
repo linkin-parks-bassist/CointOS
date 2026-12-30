@@ -8,6 +8,18 @@ import org.json.JSONObject
 class CacheTest {
     private fun row(seq: Long) = Message("id$seq", "a", "user", "message $seq", 1234, false, seq = seq)
 
+    @Test fun dictatedSurvivesQueuePayloadHistoryAndCache() {
+        val voice = Submission("a", "Meet at noon", "v", "previous", dictated = true)
+        assertEquals(voice, restoreVoiceBody(JSONObject(voice.payload().toString())))
+        assertFalse(Submission("a", "Typed").payload().has("dictated"))
+        val sent = voice.payload().put("publisher", "user").put("recipient", "a")
+            .put("mine", true).put("at", 2).put("seq", 9)
+        val decoded = org.json.JSONArray().put(sent).messages().single()
+        assertTrue(decoded.dictated)
+        cache().storeThread("a", listOf(decoded, row(10)))
+        assertEquals(listOf(true, false), cache().thread("a").map { it.dictated })
+    }
+
     @Test fun delayedSnapshotCannotRollBackNewerMessages() {
         val current = listOf(row(11), row(12))
         assertEquals(current, ChatFrame(true, listOf(row(11))).merge(current))

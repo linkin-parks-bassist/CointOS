@@ -1,10 +1,12 @@
 """Paired operator projections; existing controller methods own every change."""
+import asyncio
 from collections import Counter
 from contextlib import closing
 import time
 
 from aiohttp import web
 
+from . import context, knowledge
 from . import backend_access, chat, context_control, hub_labels, priorities, self_wake, spawning, storage, telemetry
 
 
@@ -65,6 +67,27 @@ def context_summary(db, state, agent):
                 diagnostics=privacy.get('diagnostics') if type(privacy.get('diagnostics')) is bool else None)
 
 
+ORIENTATION = 'local:where/am/i.md'
+
+
+def _orientation(state, identity, agent, change=None):
+    directory = (context.identity_directory(state['root'], identity) if identity is not None
+                 else state['root'] / 'ephemera' / (agent.get('origin') or agent['id']))
+    if not (directory / '.knowledge/where/am/i.md').is_file():
+        if change is None:
+            return None
+        raise ValueError('Orientation unavailable')
+    global_tree = state['config'].get('global_tree')
+    if change is None:
+        leaf = knowledge.read(directory, ORIENTATION, global_tree)
+        return {key: leaf[key] for key in ('source', 'revision')}
+    revision, source = change['revision'], change['source']
+    if not isinstance(revision, str) or not isinstance(source, str):
+        raise ValueError('Expected orientation revision and source')
+    knowledge.run(directory, 'rewrite', '--print-revision', '--', ORIENTATION, revision, source,
+                  global_tree=global_tree)
+
+
 async def settings(state, ident):
     from . import service
     with closing(storage.reader(state['root'])) as db:
@@ -112,6 +135,7 @@ async def settings(state, ident):
                         local_exempt=definition.get('local_agent_exempt') is True,
                         stations=[hub_labels.human_name(s) for s in definition.get('spawn_stations', [])
                                   if isinstance(s, str)])
+    info['orientation'] = await asyncio.to_thread(_orientation, state, identity, agent)
     if identity is not None:
         try:
             catalog = await service.runtime(state, 'backends')
@@ -138,6 +162,8 @@ async def apply(state, ident, body):
             await service.control_identity(state, ident, action, operation, hereditary=cascade)
         else:
             await service._control_ephemeral_impl(state, agent, action, operation, agent['parent'], hereditary=cascade)
+    elif action == 'orientation':
+        await asyncio.to_thread(_orientation, state, identity, agent, body)
     elif identity is None:
         raise web.HTTPBadRequest()
     elif action in ('pause_schedule', 'resume_schedule'):

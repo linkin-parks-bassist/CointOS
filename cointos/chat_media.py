@@ -144,7 +144,10 @@ def files(db, row):
 def replay(db, sender, body, legacy):
     owner = origin(db, sender)
     op = 'hub:' + dbs.digest([owner, body['id']])
-    shape = dbs.digest([origin(db, body['to']), body['text'], body.get('reply_to'), body.get('attachments', [])])
+    fields = [origin(db, body['to']), body['text'], body.get('reply_to'), body.get('attachments', [])]
+    if sender == chat.ADDRESS and body.get('dictated') is True:
+        fields.append('dictated')  # Preserve existing typed-message replay hashes.
+    shape = dbs.digest(fields)
     row = db.execute('SELECT * FROM events WHERE operation=?', (op,)).fetchone()
     if row:
         event = dbs.event(row)

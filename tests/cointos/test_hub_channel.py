@@ -53,6 +53,28 @@ def test_operator_routes_require_pairing_and_reuse_existing_controller(tmp_path)
     asyncio.run(run())
 
 
+def test_orientation_follows_job_origin_and_never_changes_parent(tmp_path):
+    from cointos import hub_settings, knowledge
+    state = dict(root=storage.initialize(tmp_path), config={})
+    with storage.transaction(tmp_path) as db:
+        for key in ('first', 'current'):
+            job = dict(id=key, origin='first', parent='owner', state='active')
+            if key == 'first':
+                job['successor'] = 'current'
+            storage.put(db, 'ephemera', key, job)
+    folder = tmp_path / 'ephemera' / 'first'
+    knowledge.bootstrap(folder, 'Job instructions')
+    parent = tmp_path / 'identities' / 'owner'
+    knowledge.bootstrap(parent, 'Owner instructions')
+    before = knowledge.read(parent, hub_settings.ORIENTATION)
+    leaf = knowledge.read(folder, hub_settings.ORIENTATION)
+    change = dict(id='edit-job', action='orientation', revision=leaf['revision'],
+                  source=leaf['source'].replace('Job instructions', 'Updated instructions'))
+    assert asyncio.run(hub_settings.apply(state, 'first', change))['accepted']
+    assert knowledge.read(folder, hub_settings.ORIENTATION)['source'] == change['source']
+    assert knowledge.read(parent, hub_settings.ORIENTATION)['revision'] == before['revision']
+
+
 def test_rates_push_phase_changes_and_strip_instance_data():
     async def run():
         calls = []
@@ -162,6 +184,8 @@ def test_android_owner_session_and_transfer(tmp_path):
                     stream='other', token='private'))
         storage.put(db, 'streams', 'agent.messages', {'id': 'agent.messages'})
         storage.put(db, 'sinks', 'sink', dict(id='sink', credentials='private'))
+    from cointos import knowledge
+    knowledge.bootstrap(tmp_path / 'identities' / 'reader', 'Fixture orientation')
     folder = tmp_path / 'hub-app'
     folder.mkdir()
     (folder / 'app-debug.apk').write_bytes(b'fixture')
@@ -266,6 +290,15 @@ def test_android_owner_session_and_transfer(tmp_path):
                     assert info['access']['forbidden_roots'] == info['access']['mcp'] == 1
                     assert 'telegram' not in info['connections']
                     assert info['delegation'] == ['desktop']
+                    leaf = info['orientation']
+                    assert '![[how/to/handle/events.md]]' in leaf['source']
+                    assert set(leaf) == {'source', 'revision'}
+                    change = dict(leaf, action='orientation', id='edit',
+                                  source=leaf['source'].replace('Fixture orientation', 'New orientation'))
+                    assert json.loads(await exchange('settings?to=reader', json.dumps(change).encode()))['accepted']
+                    updated = json.loads(await exchange('settings?to=reader'))['orientation']
+                    assert updated['source'] == change['source'] and updated['revision'] != leaf['revision']
+                    await exchange('settings?to=reader', json.dumps(dict(change, source='stale')).encode(), expected=400)
                 with patch.object(telemetry, 'snapshot', return_value={
                         'scheduler': {'available': True}, 'generation': {'running': 2}, 'memory': {}}), \
                      patch.object(service, 'runtime', return_value={'max_local_agents': 4, 'password': 'private'}):
@@ -288,5 +321,11 @@ def test_android_owner_session_and_transfer(tmp_path):
                 await exchange(info['url'].removeprefix('/dashboard/chat/'), expected=404)
                 await exchange('messages', json.dumps(dict(id='upload', to='reader', text=info['url'])).encode())
                 assert await exchange(info['url'].removeprefix('/dashboard/chat/')) == data
+                voice = dict(id='spoken', to='reader', text='Fixture phrase', dictated=True)
+                receipt = await exchange('messages', json.dumps(voice).encode())
+                assert await exchange('messages', json.dumps(voice).encode()) == receipt
+                await exchange('messages', json.dumps(dict(voice, dictated=False)).encode(), expected=400)
+                typed, spoken = json.loads(await exchange('messages?to=reader'))
+                assert 'dictated' not in typed and spoken['dictated'] is True and spoken['mine']
                 assert not (tmp_path / channel.KEY).exists()
     asyncio.run(run())

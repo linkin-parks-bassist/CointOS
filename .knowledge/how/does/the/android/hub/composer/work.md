@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T16:01:40+00:00"
+revised_at: "2026-12-30T19:09:48+00:00"
 ---
 
 The message field uses 4 dp horizontal and 12 dp vertical padding. Attach and Voice retain 48 dp targets while Send measures 52 dp.
@@ -15,4 +15,4 @@ To run the regression loop from the repository root, start `ADB_LIBUSB=1 ~/Andro
 
 Hold the mic to record with permission; a late grant never starts capture. The mic turns red in place, with nothing floating above the input. Release to stop and send, or slide up 90 dp to lock and tap the mic to stop and send. Sliding left 70 dp before locking discards uncommitted speech without retracting earlier messages. Speech previews leave typing editable. A pause of about 1.3 s sends a phrase without stopping capture. Blank results preserve the draft.
 
-Hub.queueVoice takes the draft, attachments and reply for the first phrase. VoiceDrafts stores ordinary submissions in private SharedPreferences by server origin. One coroutine per recipient retries in order with stable IDs until acknowledged, including after reopening the app. [[what/are/the/hub/voice/recording/limits.md]] owns capture and replay.
+Hub.queueVoice takes the draft, attachments and reply for the first phrase. VoiceDrafts stores submissions with `dictated: true` in private SharedPreferences by server origin. History and the thread cache preserve the flag so sent bubbles show a mic. Typed messages omit it. One coroutine per recipient retries in order with stable IDs until acknowledged, including after reopening the app. [[what/are/the/hub/voice/recording/limits.md]] owns capture and replay.

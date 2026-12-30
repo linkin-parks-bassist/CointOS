@@ -10,7 +10,7 @@ fun String.displayName(): String {
 }
 val Agent.displayName get() = title.displayName()
 data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean,
-                   val files: List<ChatFile> = emptyList(), val seq: Long = 0, val reply: ReplyReference? = null)
+                   val files: List<ChatFile> = emptyList(), val seq: Long = 0, val reply: ReplyReference? = null, val dictated: Boolean = false)
 private val USER_ENDPOINTS = setOf("mailbox:dashboard-chat", "user", "dashboard")
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in USER_ENDPOINTS
@@ -41,7 +41,7 @@ internal fun Agent.status(phase: Phase?): AgentStatus {
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
 fun Overview.calendar(agent: String) = timers.filter { it.ownerId == agent }.sortedBy { it.due ?: Long.MAX_VALUE }
 data class Submission(val to: String, val text: String, val id: String = UUID.randomUUID().toString(),
-                      val replyTo: String? = null)
+                      val replyTo: String? = null, val dictated: Boolean = false)
 
 fun submission(to: String, text: String, pending: Submission?, replyTo: String? = null): Submission =
     pending?.takeIf { it.to == to && it.text == text && it.replyTo == replyTo }

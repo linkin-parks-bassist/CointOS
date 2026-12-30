@@ -87,9 +87,11 @@ private data class VoiceDraft(val body: Submission, val parts: MutableList<Pick>
     }
 }
 
+internal fun restoreVoiceBody(row: JSONObject) = Submission(row.getString("to"), row.getString("text"), row.getString("id"),
+        if (row.has("reply_to")) row.getString("reply_to") else null, row.optBoolean("dictated"))
+
 private fun restore(row: JSONObject): VoiceDraft {
-    val body = Submission(row.getString("to"), row.getString("text"), row.getString("id"),
-        if (row.has("reply_to")) row.getString("reply_to") else null)
+    val body = restoreVoiceBody(row)
     val files = row.getJSONArray("files")
     return VoiceDraft(body, MutableList(files.length()) { i ->
         val item = files.getJSONObject(i)

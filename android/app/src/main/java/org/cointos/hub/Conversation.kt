@@ -593,6 +593,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                     Column(Modifier.weight(1f, fill = false).alignBy(LastBaseline)) {
                         if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                             style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (mine && m.dictated) Symbol(Glyph.Mic, "Dictated", fg, size = 14)
                         m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
                         if (m.text.isNotEmpty()) Text(m.text, style = type.bodyMedium, color = fg)
                         CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {

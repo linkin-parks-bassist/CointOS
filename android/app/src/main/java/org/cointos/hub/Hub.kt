@@ -10,12 +10,14 @@ import kotlinx.coroutines.flow.Flow
 
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
+    init {
+        val obsolete = prefs.all.keys.filter { it.endsWith("/previews") }
+        if (obsolete.isNotEmpty()) prefs.edit().apply { obsolete.forEach { remove(it) } }.apply()
+    }
     private fun session(server: Server) = Hub(server, viewModelScope,
         getApplication<Application>().conversationCache(server.origin), voiceContext = getApplication<Application>())
     var hub by mutableStateOf(session(Server.restore(prefs.getString("server", null),
-        prefs.getBoolean("byIp", false))).also {
-            it.previews = prefs.getBoolean(it.server.origin + "/previews", true)
-        })
+        prefs.getBoolean("byIp", false))))
         private set
 
     fun connect(server: Server) {
@@ -28,7 +30,7 @@ class HubModel(app: Application) : AndroidViewModel(app) {
         hub.close()
         getApplication<Application>().clearAlerts()
         chatImageCache.clear()
-        hub = session(server).also { it.previews = prefs.getBoolean(server.origin + "/previews", true) }
+        hub = session(server)
     }
 }
 
@@ -39,7 +41,6 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     private val summarySource: (Server) -> Overview = Server::overview,
     voiceContext: Context? = null,
     private val liveSource: (Server, String) -> Flow<ChatFrame> = { endpoint, target -> endpoint.liveChat(target) }) {
-    var previews by mutableStateOf(true)
     var server by mutableStateOf(initial)
         private set
 
@@ -239,7 +240,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
 
     internal fun queueVoice(to: String, words: String) {
         val text = appendSpeech(drafts.remove(to).orEmpty(), words)
-        voiceQueue.enqueue(Submission(to, text, replyTo = replies.remove(to)?.id), picks.remove(to))
+        voiceQueue.enqueue(Submission(to, text, replyTo = replies.remove(to)?.id, dictated = true), picks.remove(to))
     }
 
     fun attachReply(to: String, message: Message) { replies[to] = message.reference() }

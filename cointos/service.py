@@ -486,6 +486,7 @@ def _replayed_message(db, sender, body):
     prior = dbs.event(row)
     payload = prior.get('payload') or {}
     if (prior.get('type') != 'message.sent' or prior.get('publisher') != sender
+            or (sender == chat.ADDRESS and payload.get('dictated', False) != body.get('dictated', False))
             or payload.get('text') != body.get('text') or payload.get('reply_to') != body.get('reply_to')):
         return None
 

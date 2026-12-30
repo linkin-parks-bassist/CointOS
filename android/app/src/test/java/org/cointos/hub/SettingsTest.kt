@@ -7,6 +7,15 @@ import org.junit.Test
 class SettingsTest {
     private val data = JSONObject().put("chunk_tokens", 32).put("read_chunk_tokens", 256).put("slice_seconds", 2)
 
+    @Test fun orientationSendsUnexpandedSourceAndOriginalRevision() {
+        val source = "# Agent\n\n![[how/to/handle/events.md]]\n"
+        val body = orientationChange(source, "a".repeat(64)).body
+        assertEquals(setOf("action", "revision", "source"), body.keys().asSequence().toSet())
+        assertEquals("orientation", body.getString("action"))
+        assertEquals(source, body.getString("source"))
+        assertEquals("a".repeat(64), body.getString("revision"))
+    }
+
     @Test fun reviewOnlyChangesTheEditedSetting() {
         val (patch, summary) = schedulerEdits(data, "32", "256", "1,5")!!
         assertEquals(setOf("slice_seconds"), patch.keys().asSequence().toSet())

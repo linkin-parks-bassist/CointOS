@@ -151,6 +151,11 @@ class BubbleTimestampTest {
             compose.setContent {
                 HubTheme { Conversation(hub, agent, timestamps) }
             }
+            compose.onNodeWithContentDescription("Dictated").assertDoesNotExist()
+            compose.runOnIdle { hub.messages = hub.messages.dropLast(1) + sent.copy(dictated = true) }
+            compose.onNodeWithContentDescription("Dictated", useUnmergedTree = true).assertIsDisplayed()
+            compose.runOnIdle { hub.messages = hub.messages.dropLast(1) + sent }
+            compose.waitForIdle()
             fun bounds() = compose.onAllNodes(!tick, useUnmergedTree = true).fetchSemanticsNodes()
                 .associate { it.id to it.boundsInRoot }
             for (showTime in listOf(true, false)) {

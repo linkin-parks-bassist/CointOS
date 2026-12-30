@@ -1,12 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-30T19:04:22+00:00"
+revised_at: "2026-12-30T19:13:11+00:00"
 ---
 
 The Android Hub APK's version ledger: each published versionCode/versionName and what shipped to phones. Update this leaf at publish time (see `how/to/publish/the/android/hub/apk.md`). OTA compares versionCode only, so an unchanged code never reaches phones; since commit 70727c0e the publisher refuses a code that does not exceed the published manifest unless `--force` is given. Codes 50-52 were skipped when gradle jumped from 49 to 53 to align versionName with the code.
 
 | Code | versionName | Shipped |
 |---|---|---|
+| 58 | 0.55 | Removes the unused agent-page preview switch without changing notifications. Dictated messages carry a mic. Directory rows and non-Chat headers identify the model. Configure edits the agent’s orientation through paired settings. |
 | 57 | 0.54 | Dictation retries a lost chunk without rewinding. Missing streams replay unpublished audio without previews while new audio can arrive during recognition. Chunk timings correlate by stream and offset. |
 | 56 | 0.53 | Overview shares Configure’s pause/resume action. Transcript shows nested event fields and numbered batches, including message.sent bodies. A spinner replaces running status text while static marks show outcomes. |
 | 55 | 0.52 | Animated scrolling for live transcript updates, earlier turns, returning to latest and chat pinning. User drags take priority while growing assistant text keeps its paced reveal. |
