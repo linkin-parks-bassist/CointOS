@@ -1,0 +1,21 @@
+commit 89e91df93b506078199af2b3a45dfa6e0f94daa3
+Author: David Farrell <davidjfarrell96+2@gmail.com>
+Date:   Wed Dec 30 23:18:27 2026 +1100
+
+    Bump Android Hub to 0.38 (41) for bubble timestamps
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index ff5894c3..2cd1b752 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -17,8 +17,8 @@ android {
+         applicationId = "org.cointos.hub"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 39
+-        versionName = "0.36"
++        versionCode = 41
++        versionName = "0.38"
+     }
+     buildFeatures {
+         compose = true

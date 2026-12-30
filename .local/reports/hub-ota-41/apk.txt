@@ -1,0 +1,20 @@
+package: name='org.cointos.hub' versionCode='41' versionName='0.38' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+c12b1fb5986ccbf69ee2326a7f8080f53d9f601120ef8ea3da1c69c2eee70cb5  android/app/build/outputs/apk/debug/app-debug.apk
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+V2 Signer: certificate DN: CN=Android Debug, O=Android, C=US
+V2 Signer: certificate SHA-256 digest: 5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91
+V2 Signer: certificate SHA-1 digest: bad1f2c946e6ea98efb51d7497483a84d92e4dfc
+V2 Signer: certificate MD5 digest: c2a60f6036f6abb8167ccc5252fa7bef
+V2 Signer: key algorithm: RSA
+V2 Signer: key size (bits): 2048
+V2 Signer: public key SHA-256 digest: 7f75ebdd1cfa1803d7a68aced5853bb82d2c80f0b611115862ddbd61268b6b46
+V2 Signer: public key SHA-1 digest: 928682f3fe705e94b7af76213b66d3d3d200f7c0
+V2 Signer: public key MD5 digest: 5293c1322622c9b5b5fc9915137be1a7

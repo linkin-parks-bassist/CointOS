@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.UpdateTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:18:54.802Z" hostname="halomit" time="0.241">
+  <properties/>
+  <testcase name="backgroundChecksAnnounceOnlyWhatNeedsTheUser" classname="org.cointos.hub.UpdateTest" time="0.008"/>
+  <testcase name="strictlyNewerOnly" classname="org.cointos.hub.UpdateTest" time="0.0"/>
+  <testcase name="badDigestOrLengthLeavesNoFile" classname="org.cointos.hub.UpdateTest" time="0.002"/>
+  <testcase name="onlyDigestDeterminesPath" classname="org.cointos.hub.UpdateTest" time="0.001"/>
+  <testcase name="backgroundSelfUpdateRequiresAnEligibleBuildAndGrant" classname="org.cointos.hub.UpdateTest" time="0.0"/>
+  <testcase name="fullApkSizedTransferIsVerifiedBeforeReplacement" classname="org.cointos.hub.UpdateTest" time="0.228"/>
+  <testcase name="malformedIsRejected" classname="org.cointos.hub.UpdateTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
