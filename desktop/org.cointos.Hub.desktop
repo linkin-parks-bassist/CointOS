@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CointOS Hub
+Comment=Chat with local agents and their jobs
+Exec="@HUB@"
+Icon=org.cointos.Hub
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=Chat;Agents;
+StartupNotify=true
+StartupWMClass=org.cointos.Hub

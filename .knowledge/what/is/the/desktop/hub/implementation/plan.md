@@ -1,11 +1,11 @@
 ---
 status: green
-revised_at: "2026-12-30T10:29:02+00:00"
+revised_at: "2026-12-30T11:48:12+00:00"
 ---
 
 [[what/is/the/cointos/desktop/hub/design.md]] defines the Android-first target. The native Kotlin/Compose build in `android/` uses Android 8+ and the Gradle wrapper. Read versionCode and versionName from `android/app/build.gradle.kts`. From `android/` run `ANDROID_HOME=$HOME/Android/Sdk ./gradlew --offline testDebugUnitTest assembleDebug lint` with SDK 36 and JDK 21 on halomit. Debug builds use the public `android/debug.keystore` across machines (signer SHA-256 `5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91`). Never use this key for releases. If the installed app has a different signer, uninstall it once first (this clears app data). Install `app/build/outputs/apk/debug/app-debug.apk` with `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk` on an authorized USB device. Connect Tailscale as the configured owner.
 
-Home opens first and connects automatically via [[how/to/pair/the/android/hub.md]]. See [[what/is/the/cointos/desktop/hub/design.md]] for navigation and [[how/does/the/desktop/hub/chat/work.md]] for live messaging. The GTK4 prototype runs separately with `/usr/bin/python3 -m cointos.hub` against loopback.
+Home opens first and connects automatically via [[how/to/pair/the/android/hub.md]]. See [[what/is/the/cointos/desktop/hub/design.md]] for navigation and [[how/does/the/desktop/hub/chat/work.md]] for live messaging. See [[how/to/install/the/desktop/hub.md]] for the standalone GTK4 app. Next for desktop: verify presentation with David and extend history when shared paging lands.
 
 For OTA publication see [[how/to/publish/the/android/hub/apk.md]]. From build 12 onward, Hub supports direct upgrades to newer builds with the same package and debug key. AppUpdate.newer accepts any higher versionCode. Earlier builds require the old installer flow or an owner download. On Android 12+ first launch opens Install unknown apps for CointOS Hub. Enable Allow from this source once. Settings → Allow Hub updates reopens that screen. JobScheduler checks on resume and periodically (15-minute requested interval, subject to Android scheduling and network access). It uses the built-in owner HTTPS origin even if chat points elsewhere because the shared debug signer is public. The APK must match the newer manifest’s size, SHA-256, package and build. Android verifies the signature. PackageInstaller handles self-update with USER_ACTION_NOT_REQUIRED and UPDATE_PACKAGES_WITHOUT_USER_ACTION. Android may still require confirmation. On a veto or Android 8–11, use Settings → Confirm installation. Settings also shows status and Check now.
 

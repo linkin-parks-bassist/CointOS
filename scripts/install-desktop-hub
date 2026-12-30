@@ -1,0 +1,24 @@
+#!/bin/bash
+# Install only the standalone GTK client. No services or checkout needed at runtime.
+set -eu
+cd "$(dirname "$0")/.."
+/usr/bin/python3 -I -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk'
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+app=org.cointos.Hub
+exe=$HOME/.local/bin/cointos-hub
+install -Dm755 cointos/hub.py "$exe"
+install -Dm644 desktop/$app.svg "$data/icons/hicolor/scalable/apps/$app.svg"
+install -Dm644 desktop/$app.desktop "$data/applications/$app.desktop"
+/usr/bin/python3 - "$data/applications/$app.desktop" "$exe" <<'PY'
+from pathlib import Path
+import sys
+entry = Path(sys.argv[1])
+path = sys.argv[2].replace('%', '%%')
+for char in ('\\', '"', '`', '$'):
+    path = path.replace(char, '\\' + char)
+entry.write_text(entry.read_text().replace('@HUB@', path.replace('\\', '\\\\')))
+PY
+if command -v gtk-update-icon-cache >/dev/null; then
+    gtk-update-icon-cache -qt "$data/icons/hicolor"
+fi
+printf 'Installed CointOS Hub: %s\n' "$exe"

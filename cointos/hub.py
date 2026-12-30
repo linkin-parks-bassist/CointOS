@@ -1,3 +1,4 @@
+#!/usr/bin/python3 -I
 """Native CointOS operator hub. Run with /usr/bin/python3 -m cointos.hub."""
 from collections import defaultdict
 from datetime import datetime
@@ -167,7 +168,7 @@ def window_type():
 
     class Hub(Gtk.ApplicationWindow):
         def __init__(self, app):
-            super().__init__(application=app, title="CointOS", default_width=1024, default_height=680)
+            super().__init__(application=app, title="CointOS Hub", icon_name="org.cointos.Hub", default_width=1024, default_height=680)
             self.target = None
             self.drafts = {}
             self.pending = {}
@@ -183,15 +184,27 @@ def window_type():
             self.split = Gtk.Paned(position=280, shrink_start_child=False)
             self.set_child(self.split)
             self.nav = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            self.split.set_start_child(Gtk.ScrolledWindow(child=self.nav))
+            sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8,
+                              margin_start=8, margin_end=8, margin_bottom=8)
+            self.search = Gtk.SearchEntry(placeholder_text="Search conversations")
+            self.search.connect("search-changed", self.filter_rows)
+            sidebar.append(self.search)
+            sidebar.append(Gtk.ScrolledWindow(child=self.nav, vexpand=True,
+                                               hscrollbar_policy=Gtk.PolicyType.NEVER))
+            self.rows = {}
+            self.split.set_start_child(sidebar)
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=24,
                            margin_bottom=20, margin_start=24, margin_end=24)
             self.split.set_end_child(page)
-            self.heading = Gtk.Label(xalign=0, wrap=True, css_classes=["title-1"])
+            self.heading = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["title-1"])
             page.append(self.heading)
             self.content = Gtk.Label(xalign=0, yalign=0, selectable=True, wrap=True,
                                      wrap_mode=Pango.WrapMode.WORD_CHAR)
-            self.scroll = Gtk.ScrolledWindow(child=self.content, vexpand=True)
+            self.timeline = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.timeline.append(self.content)
+            self.bubbles = {}
+            self.scroll = Gtk.ScrolledWindow(child=self.timeline, vexpand=True,
+                                               hscrollbar_policy=Gtk.PolicyType.NEVER)
             page.append(self.scroll)
             self.follow = False
             adj = self.scroll.get_vadjustment()
@@ -210,9 +223,15 @@ def window_type():
             keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             keys.connect("key-pressed", self.key_pressed)
             self.entry.add_controller(keys)
-            self.composer = Gtk.ScrolledWindow(child=self.entry, min_content_height=72,
-                                               max_content_height=160, propagate_natural_height=True,
-                                               visible=False)
+            self.composer = Gtk.Box(spacing=10, visible=False)
+            self.entry.set_tooltip_text("Enter sends · Shift+Enter adds a line")
+            self.composer.append(Gtk.ScrolledWindow(
+                child=self.entry, min_content_height=56, max_content_height=160,
+                hexpand=True, propagate_natural_height=True, has_frame=True))
+            self.send_button = Gtk.Button(label="Send", css_classes=["suggested-action"],
+                                          valign=Gtk.Align.CENTER)
+            self.send_button.connect("clicked", lambda *_: self.send())
+            self.composer.append(self.send_button)
             page.append(self.composer)
             self.refresh()
 
@@ -271,17 +290,73 @@ def window_type():
         def roster(self, agents):
             while child := self.nav.get_first_child():
                 self.nav.remove(child)
-            self.link("Where am I?  ·  Overview", None, 0)
+            self.rows.clear()
+            self.link("Overview", None, 0)
             self.agents = {a["id"]: a for a in agents}
-            for agent, depth in branches(agents):
-                self.link(agent["title"] or agent["name"], agent["id"], depth + 1)
+            # Keep persistent conversations within reach above long job histories.
+            ordered = list(branches(agents))
+            for agent, depth in sorted(ordered, key=lambda pair: bool(pair[0].get("temporary"))):
+                self.link(agent["title"] or agent["name"], agent["id"], depth)
+            self.filter_rows()
 
         def link(self, title, target, depth):
-            label = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                              margin_start=12 * depth)
-            button = Gtk.Button(child=label, tooltip_text=target or title, css_classes=["flat"])
+            row = Gtk.Box(spacing=10, margin_top=5, margin_bottom=5)
+            icon = "user-available-symbolic" if target else "view-grid-symbolic"
+            row.append(Gtk.Image(icon_name="go-next-symbolic" if depth else icon, pixel_size=20))
+            labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            row.append(labels)
+            labels.append(Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END))
+            terms = [title]
+            if target:
+                agent = self.agents[target]
+                parent = self.agents.get(agent["parent"], {})
+                owner = parent.get("name") or agent["parent"]
+                detail = agent["state"] + (f" · {owner}" if owner else "")
+                terms.extend([target, agent["name"], detail])
+                labels.append(Gtk.Label(label=detail, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                        css_classes=["dim-label"]))
+            button = Gtk.Button(child=row, tooltip_text=target or title, css_classes=["flat"])
             button.connect("clicked", lambda *_: self.select(target))
             self.nav.append(button)
+            self.rows[target] = button, " ".join(terms).casefold()
+            if self.target == target:
+                button.add_css_class("selected-chat")
+
+        def filter_rows(self, *_):
+            query = self.search.get_text().strip().casefold()
+            for button, terms in self.rows.values():
+                button.set_visible(query in terms)
+
+        def render_messages(self, messages):
+            # Retain surviving widgets across stream deltas to preserve text selection.
+            remaining = {m["id"] for m in messages}
+            for key in self.bubbles.keys() - remaining:
+                self.timeline.remove(self.bubbles.pop(key)[0])
+            self.content.set_visible(not messages)
+            self.content.set_text("" if messages else "No messages in the current window.")
+            previous = self.content
+            for message in messages:
+                key = message["id"]
+                bubble, old = self.bubbles.get(key, (None, None))
+                if old != message:
+                    if bubble:
+                        self.timeline.remove(bubble)
+                    mine = message.get("mine", message["publisher"] == "mailbox:dashboard-chat")
+                    bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                                     halign=Gtk.Align.END if mine else Gtk.Align.START,
+                                     css_classes=["bubble", "outgoing" if mine else "incoming"])
+                    route, body = conversation([message]).split("\n", 1)
+                    if message.get("attachments"):
+                        body += f"\nAttachments: {len(message['attachments'])} · open in web chat"
+                    for text, style in ((route, ["caption"]), (body, [])):
+                        bubble.append(Gtk.Label(label=text, selectable=True, wrap=True, xalign=0,
+                                                wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                                max_width_chars=64, css_classes=style))
+                    self.timeline.insert_child_after(bubble, previous)
+                    self.bubbles[key] = bubble, message
+                elif bubble.get_prev_sibling() != previous:
+                    self.timeline.reorder_child_after(bubble, previous)
+                previous = bubble
 
         def text(self):
             return self.buffer.get_text(*self.buffer.get_bounds(), True)
@@ -289,24 +364,29 @@ def window_type():
         def select(self, target):
             if self.target:
                 self.drafts[self.target] = self.text()
+            if self.target in self.rows:
+                self.rows[self.target][0].remove_css_class("selected-chat")
+            self.rows[target][0].add_css_class("selected-chat")
             self.target = target
             self.stream.select(target)
             self.composer.set_visible(bool(target))
             self.buffer.set_text(self.drafts.get(target, ""))
             self.messages = []
             self.unread = 0
-            self.more.hide()
+            self.more.set_visible(False)
             self.live.set_text("")
+            self.render_messages([])
             self.content.set_text("")
-            self.follow = bool(target)
             self.scroll.get_vadjustment().set_value(0)
+            self.follow = bool(target)
             if target is None:
-                self.heading.set_text("Where am I?")
+                self.heading.set_text("Overview")
+                self.heading.set_tooltip_text(None)
                 self.content.set_text(self.summary)
                 self.status.set_text("Snapshot · refresh for changes. Select an agent or job to chat.")
                 return
             self.show_agent()
-            self.live.set_text("Connecting…")
+            self.live.set_text(self.agent_status + " · Connecting…")
             self.status.set_text("Enter sends · Shift+Enter adds a line.")
             self.entry.grab_focus()
 
@@ -314,7 +394,9 @@ def window_type():
             agent = self.agents[self.target]
             title = agent.get("title") or agent["name"]
             warning = " · Archived: sending may create a successor." if agent.get("archived") else ""
-            self.heading.set_text(f"{title} · {self.target} · {agent['state']}{warning}")
+            self.heading.set_text(title)
+            self.heading.set_tooltip_text(self.target)
+            self.agent_status = agent["state"] + warning
 
         def receive(self, kind, update):
             if kind in ("removed", "unavailable"):
@@ -325,29 +407,29 @@ def window_type():
                 self.live.set_text("Address removed." if kind == "removed" else "Chat unavailable · check access.")
                 return
             if kind == "reconnecting":
-                self.live.set_text("Reconnecting… · messages may be stale.")
+                self.live.set_text(self.agent_status + " · Reconnecting… · messages may be stale.")
                 return
             if "agents" in update:
                 self.roster(update["agents"])
                 self.show_agent()
             messages = merge(self.messages, update)
-            self.live.set_text("Live · latest 100 only; older messages may be missing."
-                               if len(messages) == 100 else "Live")
+            self.live.set_text(self.agent_status + " · Live" +
+                               (" · latest 100 only; older messages may be missing." if len(messages) == 100 else ""))
             if update["reset"] or messages != self.messages:
                 if not self.follow:
                     previous = {m["id"] for m in self.messages}
                     self.unread += sum(m["id"] not in previous for m in messages)
                     if self.unread:
                         self.more.set_label(f"{self.unread} new · jump to latest")
-                        self.more.show()
+                        self.more.set_visible(True)
                 self.messages = messages
-                self.content.set_text(conversation(messages))
+                self.render_messages(messages)
 
         def scrolled(self, adj):
             self.follow = adj.get_upper() - adj.get_page_size() - adj.get_value() < 32
             if self.follow:
                 self.unread = 0
-                self.more.hide()
+                self.more.set_visible(False)
 
         def scroll_to_end(self, *_):
             adjustment = self.scroll.get_vadjustment()
@@ -360,12 +442,13 @@ def window_type():
                 return
             body = self.pending[target] = submission(target, text, self.pending.get(target))
 
-            def accepted(event):
+            def accepted(_event):
                 del self.pending[target]
                 self.drafts.pop(target, None)
                 if self.target == target:
                     self.buffer.set_text("")
-                    self.status.set_text(f"Accepted {event} · delivery unconfirmed.")
+                    self.status.set_text("Accepted · delivery unconfirmed.")
+                    self.entry.grab_focus()
 
             def publish():
                 result = request("chat/messages", body)
@@ -380,8 +463,22 @@ def window_type():
 
 def main():
     Hub = window_type()
-    from gi.repository import Gtk
+    from gi.repository import Gdk, GLib, Gtk
+    GLib.set_application_name("CointOS Hub")
+    GLib.set_prgname("org.cointos.Hub")
     app = Gtk.Application(application_id="org.cointos.Hub")
+    def style(*_):
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+            .bubble { border-radius: 14px; padding: 10px 14px; }
+            .incoming { background-color: alpha(currentColor, 0.08); }
+            .outgoing, button.selected-chat { background-color: alpha(@theme_selected_bg_color, 0.24); }
+            .caption { font-size: 0.88em; font-weight: bold; }
+        """)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    app.connect("startup", style)
     app.connect("activate", lambda app: (app.get_active_window() or Hub(app)).present())
     app.run()
 

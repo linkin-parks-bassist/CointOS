@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-30T11:25:06+00:00"
+revised_at: "2026-12-30T11:48:12+00:00"
 ---
 
-Native Android is the primary CointOS hub. Build it in Kotlin with Jetpack Compose. David should be able to trace a failed timer to a nested job, ask what happened and return to the schedule without losing his draft. The GTK4 prototype remains optional. Keep Telegram, the browser preview and the local dashboard usable in parallel.
+Native Android is the primary CointOS hub. Build it in Kotlin with Jetpack Compose. David should be able to trace a failed timer to a nested job, ask what happened and return to the schedule without losing his draft. The standalone GTK4 app pairs a searchable conversation sidebar with a live text timeline. Keep persistent agents above temporary jobs, show job ownership and distinguish outgoing bubbles by placement while retaining explicit message routes. Keep Telegram, the browser preview and the local dashboard usable in parallel.
 
 ## Phone navigation
 
