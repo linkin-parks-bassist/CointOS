@@ -34,6 +34,32 @@ class SectionMotionTest {
     }
     @get:Rule val compose = createComposeRule()
 
+    @Config(sdk = [35], qualifiers = "w320dp-h720dp-xhdpi")
+    @Test fun narrowTab() {
+        val scope = MainScope()
+        val agent = Agent("sample", null, "Sample", "active", false, "Workshop")
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
+            summarySource = { Overview(emptyMap(), emptyList()) })
+        lateinit var view: View
+        try {
+            hub.section = Section.Transcript
+            compose.setContent {
+                view = LocalView.current
+                Surface { AgentPage(hub, agent) }
+            }
+            compose.waitForIdle()
+            System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(image))
+                File(dir, "tabs.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } }
+            val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText("Transcript", useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(results) }
+            assertFalse(results.single().hasVisualOverflow)
+        } finally { scope.cancel() }
+    }
+
     @Test fun sectionDrag() {
         val scope = MainScope()
         val agent = Agent("sample", null, "Sample", "active", false, "Plan the next workshop")

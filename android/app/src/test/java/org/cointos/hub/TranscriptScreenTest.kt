@@ -32,6 +32,51 @@ class TranscriptScreenTest {
     }
     @get:Rule val compose = createComposeRule()
 
+    @Test fun eventsAndReturnToTail() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
+            rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
+        val rows = org.json.JSONArray()
+        fun row(label: String, text: String) { rows.put(JSONObject().put("label", label).put("text", text)) }
+        repeat(16) { row("assistant", "09:10"); row("text", "Earlier turn $it") }
+        row("user", "09:12")
+        row("text", "[#101 2026-12-30T09:12:27+00:00 agent.messages message.sent @reviewer] Ready for review.")
+        row("user", "09:13")
+        row("text", """[#102 2026-12-30T09:13:02+00:00 builds build.finished @runner] {"subject":"Dashboard","branch":"main","passed":42,"failed":0}""")
+        row("user", "09:14")
+        row("text", "[#103 2026-12-30T09:14:41+00:00 Job result @runtime] Review\n\nAll checks passed.")
+        val page = JSONObject().put("execution", "e").put("before", 0).put("total", 19).put("rows", rows)
+        lateinit var view: View
+        fun capture(name: String) {
+            System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(image))
+                File(dir, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } }
+        }
+        try {
+            compose.setContent {
+                view = LocalView.current
+                Transcript(hub, "sample", 0) { page }
+            }
+            compose.waitForIdle()
+            capture("events")
+            val jump = compose.onNodeWithContentDescription("Jump to latest")
+            jump.assertDoesNotExist()
+            compose.onNodeWithText("retained turns", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("build.finished").assertIsDisplayed()
+            compose.onNodeWithText("subject: Dashboard", substring = true).assertIsDisplayed()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(5)
+            compose.waitForIdle()
+            capture("history")
+            compose.onNodeWithText("paused", substring = true).assertDoesNotExist()
+            jump.assertIsDisplayed().performClick()
+            compose.waitForIdle()
+            jump.assertDoesNotExist()
+            compose.onNodeWithText("All checks passed.", substring = true).assertIsDisplayed()
+        } finally { scope.cancel() }
+    }
+
     @Test fun transcriptUpdatesAndDisclosure() {
         val scope = MainScope()
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
@@ -118,12 +163,7 @@ class TranscriptScreenTest {
             compose.onNodeWithText(hint).assertIsDisplayed()
             compose.onNodeWithText("Retained answer").assertIsDisplayed()
             offline.set(false)
-            repeat(12) {
-                if (compose.onAllNodesWithText("sync failed").fetchSemanticsNodes().isNotEmpty()) advance(48)
-            }
-            compose.onNodeWithText("sync failed").assertDoesNotExist()
-            compose.onNodeWithText(hint).assertExists()
-            advance(400)
+            advance(1000)
             compose.onNodeWithText(hint).assertDoesNotExist()
         } finally { scope.cancel() }
     }

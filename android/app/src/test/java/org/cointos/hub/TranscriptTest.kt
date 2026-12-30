@@ -9,6 +9,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranscriptTest {
+    @Test fun briefsAreStructuredOnlyInIncomingText() {
+        fun lines(text: String, role: String = "user") = transcriptBlocks(JSONArray()
+            .put(org.json.JSONObject().put("label", role))
+            .put(org.json.JSONObject().put("label", "text").put("text", text)), 8).last().body
+        val header = "[#41 2026-12-30T09:12:27+11:00 agent.messages message.sent @reviewer unread=true] "
+        val body = "First line\nSecond line"
+        val event = lines(header + body)
+        assertEquals(TuiKind.Event, event.first().kind)
+        assertEquals(listOf("message.sent", "@reviewer · agent.messages · #41 · unread=true",
+            "2026-12-30 09:12:27+11:00", body), event.map { it.text })
+        assertEquals(header + body, lines(header + body, "assistant").single().text)
+        assertEquals("Voice transcription", lines("[#7 time-unknown] User (via voice transcription): Hey").first().text)
+        assertEquals("Job result", lines("[#8 time-unknown Job result @runtime] Done").first().text)
+        for (partial in listOf("{truncated...", "{} trailing text")) assertEquals(partial, lines(header + partial).last().text)
+        assertEquals("[#12 ordinary text]", lines("[#12 ordinary text]").single().text)
+    }
+
     @Test fun followOnlyWithinBottomThreshold() {
         assertTrue(atTail(0, 56, 56))
         assertFalse(atTail(0, 57, 56))

@@ -160,7 +160,6 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     var before by remember { mutableIntStateOf(0) }
     var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
-    var total by remember { mutableIntStateOf(0) }
     val notice = rememberReconnectNotice(address)
     val error = notice.banner
     var loading by remember { mutableStateOf(true) }
@@ -185,14 +184,13 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             if (older == null && (away || list.isScrollInProgress)) return
             if (older != null && page.getString("execution") != execution) {
                 cursor = null
-                notice.unavailable("Execution changed. Tap Live to see the current transcript.")
+                notice.unavailable("Execution changed. Jump to latest to see the current transcript.")
                 return
             }
             val batch = transcriptBlocks(page.getJSONArray("rows"), page.getInt("before"))
             if (execution != page.getString("execution")) expanded.clear()
             execution = page.getString("execution")
             before = page.getInt("before")
-            total = page.optInt("total", 0)
             notice.reset()
             if (older != null) {
                 // A short page may expose the history button even at the tail.
@@ -225,36 +223,34 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     Column(Modifier.fillMaxSize().background(TuiPage)) {
         ConnectionBanner(error) { Notice(it, if (away) null else ({ attempt++ }), terminal = true) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!away && !history && error == null) Text("●", color = TuiGreen, style = type.labelSmall)
-            Text(when {
-                history -> "reading history"
-                away -> "paused · scroll down to follow"
-                error != null -> "sync failed"
-                else -> "live · $total retained turns"
-            }, style = type.labelSmall, fontFamily = FontFamily.Monospace, color = TuiDim)
-            Spacer(Modifier.weight(1f))
-            if (away || history) TextButton({
-                history = false
-                cursor = null
-                list.requestScrollToItem(0)
-            }) { Text("Live") }
-        }
         if (!loading && error == null && rows.isEmpty())
             Text("No retained turns", Modifier.padding(16.dp),
                 style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiDim)
-        LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-            items(lines.asReversed(), key = { it.key }) { line ->
-                TuiLine(line) { expanded[line.key] = line.open != true }
-            }
-            if (before > 0) item {
-                TextButton({ cursor = before }, enabled = !loading) {
-                    Text("Load earlier turns", color = TuiDim, fontFamily = FontFamily.Monospace)
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                items(lines.asReversed(), key = { it.key }) { line ->
+                    TuiLine(line) { expanded[line.key] = line.open != true }
+                }
+                if (before > 0) item {
+                    TextButton({ cursor = before }, enabled = !loading) {
+                        Text("Load earlier turns", color = TuiDim, fontFamily = FontFamily.Monospace)
+                    }
                 }
             }
+            if (away || history) JumpToLatest {
+                history = false
+                cursor = null
+                list.requestScrollToItem(0)
+            }
         }
+    }
+}
+
+@Composable
+private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
+    SmallFloatingActionButton(onClick, Modifier.align(Alignment.BottomEnd).padding(12.dp), shape = CircleShape) {
+        Symbol(Glyph.Latest, "Jump to latest")
     }
 }
 
@@ -262,12 +258,14 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
 private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
     val ink = when (line.kind) {
         TuiKind.User -> TuiBlue
+        TuiKind.Event -> TuiGreen
         TuiKind.Thinking -> TuiAmber
         TuiKind.Tool -> TuiInk
         TuiKind.Error -> TuiRed
         TuiKind.System, TuiKind.Detail -> TuiThinking
         else -> TuiInk
     }
+    val event = line.kind == TuiKind.Event
     val header = line.open != null
     val modifier = Modifier.fillMaxWidth().then(if (header)
         Modifier.background(TuiPage).clickable(onClick = toggle).heightIn(min = 48.dp)
@@ -276,11 +274,11 @@ private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
         Text(when (line.open) {
             true -> "▾"
             false -> "▸"
-            null -> if (line.kind == TuiKind.User) "┃" else if (line.kind == TuiKind.Assistant) "◆" else ""
+            null -> if (event) "◇" else if (line.kind == TuiKind.User) "┃" else if (line.kind == TuiKind.Assistant) "◆" else ""
         }, Modifier.width(24.dp), color = ink, fontFamily = FontFamily.Monospace, fontSize = 17.sp)
         Text(line.text, Modifier.weight(1f), color = ink, fontSize = if (header) 17.sp else 18.sp,
             lineHeight = 25.sp, fontFamily = FontFamily.Monospace,
-            fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal)
+            fontWeight = if (header || event) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
@@ -362,7 +360,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced
             if (unseen != 0) ExtendedFloatingActionButton(
                 text = { Text(if (unseen > 0) "$unseen" else "•") },
                 icon = { Symbol(Glyph.Latest, "Jump to new messages") }, onClick = ::settleTail, modifier = position)
-            else SmallFloatingActionButton(::settleTail, position, shape = CircleShape) { Symbol(Glyph.Latest, "Jump to latest") }
+            else JumpToLatest(::settleTail)
         }
     }
 }

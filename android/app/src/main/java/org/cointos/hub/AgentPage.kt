@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -133,9 +135,11 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     if (page != Section.Chat) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         PrimaryTabRow(index, containerColor = colors.surface, divider = {}) {
                             tabs.forEach { tab ->
-                                Tab(page == tab, { open(tab) }, text = {
-                                    Text(tab.name, style = type.labelMedium, maxLines = 1)
-                                }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
+                                Tab(page == tab, { open(tab) }, modifier = Modifier.heightIn(min = 48.dp),
+                                    selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant) {
+                                    Text(tab.name, style = type.labelMedium, maxLines = 1,
+                                        autoSize = remember { TextAutoSize.StepBased(9.sp, 12.sp) })
+                                }
                             }
                         }
                     }
