@@ -97,9 +97,10 @@ class BubbleTimestampTest {
                 assertEquals(1, time.textLayout().lineCount)
                 val ink = time.textLayout().layoutInput.style.color
                 assertEquals(if (message.mine) Color(0xFFE8B7B8) else Color(0xFF766D71), ink)
-                assertEquals(13.sp, time.textLayout().layoutInput.style.fontSize)
-                assertEquals(16.sp, layout.layoutInput.style.fontSize)
-                assertEquals(24.sp, layout.layoutInput.style.lineHeight)
+                assertEquals(12.sp, time.textLayout().layoutInput.style.fontSize)
+                assertEquals(17.sp, time.textLayout().layoutInput.style.lineHeight)
+                assertEquals(14.sp, layout.layoutInput.style.fontSize)
+                assertEquals(20.sp, layout.layoutInput.style.lineHeight)
                 assertEquals(if (message.mine) Color(0xFFFFF5EF) else Color(0xFF28262B), layout.layoutInput.style.color)
                 val bg = if (message.mine) Color(0xFF29272C) else Color(0xFFFFFDFB)
                 assertEquals(bg.toArgb(), frame.getPixel(bounds.left.toInt() - 8, bounds.top.toInt()))
@@ -115,6 +116,13 @@ class BubbleTimestampTest {
             val longBody = compose.onNodeWithText(full.text).fetchSemanticsNode().boundsInRoot
             val wrapped = compose.onNodeWithText(clock(full.at)).fetchSemanticsNode().boundsInRoot
             assertEquals(longBody.bottom, wrapped.top, 1f)
+            val draft = compose.onNodeWithText("Draft").textLayout().layoutInput.style
+            assertEquals(14.sp, draft.fontSize)
+            assertEquals(20.sp, draft.lineHeight)
+            compose.runOnIdle { hub.drafts[agent.id] = "" }
+            val hint = compose.onNodeWithText("Message", useUnmergedTree = true).textLayout().layoutInput.style
+            assertEquals(draft.fontSize, hint.fontSize)
+            assertEquals(draft.lineHeight, hint.lineHeight)
         } finally {
             scope.cancel()
         }

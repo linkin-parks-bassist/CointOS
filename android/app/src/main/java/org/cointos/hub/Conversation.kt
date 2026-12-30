@@ -464,12 +464,12 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                 if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                     style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
-                if (m.text.isNotEmpty()) Text(m.text, style = type.bodyLarge, color = fg)
+                if (m.text.isNotEmpty()) Text(m.text, style = type.bodyMedium, color = fg)
                 CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
                     documents.forEach { file -> FileLink(hub.server, file) }
                 }
                 Box(Modifier.align(Alignment.End).semantics { contentDescription = route }) {
-                    if (timestamps) Text(clock(m.at), style = type.bodySmall,
+                    if (timestamps) Text(clock(m.at), style = type.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
                         color = if (mine) Site.TranscriptShadow else Site.Faint)
                 }
             }
@@ -732,7 +732,8 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                                 maxLines = 4,
                                 keyboardOptions = composerKeyboardOptions, singleLine = false,
                                 keyboardActions = KeyboardActions(onSend = { if (canSend()) send() }),
-                                placeholder = { Text("Message", color = colors.onSurfaceVariant) },
+                                textStyle = type.bodyMedium,
+                                placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
                                 shape = RectangleShape, colors = fieldColors())
                         }
                     }
