@@ -859,13 +859,16 @@ def observe(root, ident, url, password, session=None):
 
 
 def prepare_native_context(directory, request, backend):
-    """Publish prepared instructions before admitting a direct-provider prompt."""
+    """Publish prepared instructions and bounded event history before admitting a direct-provider prompt."""
     if backend.get('mode') != 'opencode' or request.get('context') is None:
         return
     from . import context
     packet = context.validate(request['context'])
-    store.atomic_json(Path(directory) / 'native-context.json',
-                      {'version': 1, 'instructions': packet.get('instructions', '')})
+    store.atomic_json(Path(directory) / 'native-context.json', {
+        'version': 1,
+        'instructions': packet.get('instructions', ''),
+        'history': packet.get('history', []),
+    })
 
 
 def admit_and_inject(root, ident, url, password, session, active_injected):

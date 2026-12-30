@@ -134,6 +134,17 @@ export default {
       if (packet.instructions && !event.system.some(p => p.text === packet.instructions)) {
         event.system.push({ type: 'text', text: packet.instructions });
       }
+      if (Array.isArray(packet.history) && packet.history.length > 0) {
+        const lines = packet.history
+          .filter(m => m && typeof m.content === 'string' && m.content.trim())
+          .map(m => m.content.trim());
+        if (lines.length > 0) {
+          const histBlock = 'Recent event history (retained across refresh; handled=true events were already answered):\n\n' + lines.join('\n\n');
+          if (!event.system.some(p => p.text === histBlock)) {
+            event.system.push({ type: 'text', text: histBlock });
+          }
+        }
+      }
     });
   },
 };
