@@ -1,0 +1,26 @@
+....................................                                    [100%]
+=============================== warnings summary ===============================
+tests/cointos/test_chat.py: 18 warnings
+  /home/david/Projects/status-active-children/cointos/service.py:5388: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = service
+
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only
+  /home/david/Projects/status-active-children/tests/cointos/test_chat.py:337: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation
+  /home/david/Projects/status-active-children/tests/cointos/test_hub_channel.py:92: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer
+  /home/david/Projects/status-active-children/tests/cointos/test_hub_channel.py:171: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = dict(root=tmp_path, config={})
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+   0.3s  tests/cointos/test_chat.py::Chat::test_concurrent_sends_and_offline_retry
+36 passed, 21 warnings, 1 subtests passed in 2.09s
