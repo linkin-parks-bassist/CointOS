@@ -185,10 +185,13 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
                 phase?.desired?.takeIf { it in setOf("paused", "stopped") && it != phase.actual }?.let {
                     Text("Requested: ${phaseName(it)}", style = type.bodyMedium)
                 }
-                when (phase?.locality) {
-                    "local" -> Text("Runs on your computer", style = type.bodyMedium)
-                    "hosted" -> Text("Uses a hosted model", style = type.bodyMedium)
+                val model = phase?.modelLabel
+                val description = when (phase?.locality) {
+                    "local" -> model?.let { "Local model: $it" } ?: "Runs on your computer"
+                    "hosted" -> model?.let { "Hosted model: $it" } ?: "Hosted model name unavailable"
+                    else -> model?.let { "Model: $it" }
                 }
+                description?.let { Text(it, style = type.bodyMedium) }
             }
         }
         agent.warning(phase)?.let { item { Notice(it) } }

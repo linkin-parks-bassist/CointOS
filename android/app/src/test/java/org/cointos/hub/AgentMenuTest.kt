@@ -71,10 +71,14 @@ class AgentMenuTest {
                 } }
             }
             checkHeader("openai/gpt-6.3-astra", "hosted")
+            compose.runOnIdle { hub.openOverview() }
+            compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertIsDisplayed()
+            checkHeader("openai/gpt-6.3-astra", "hosted-overview")
             compose.runOnIdle {
                 hub.summary = sample(""","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
             checkHeader("Qwen4-35B", "local")
+            compose.onNodeWithText("Local model: Qwen4-35B").assertIsDisplayed()
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.runOnIdle { hub.summary = sample("") }
