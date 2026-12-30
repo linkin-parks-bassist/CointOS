@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ServerTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-30T11:49:03.983Z" hostname="halomit" time="0.002">
+  <properties/>
+  <testcase name="caseOnlyEditKeepsTheExistingServerKey" classname="org.cointos.hub.ServerTest" time="0.0"/>
+  <testcase name="distinctConnectionErrors" classname="org.cointos.hub.ServerTest" time="0.001"/>
+  <testcase name="rejectInvalidOrigins" classname="org.cointos.hub.ServerTest" time="0.0"/>
+  <testcase name="defaultAndCustomRoutes" classname="org.cointos.hub.ServerTest" time="0.001"/>
+  <testcase name="freshOrLegacyPreferencesUseCertificateHostOnlyForKnownServeOrigin" classname="org.cointos.hub.ServerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
