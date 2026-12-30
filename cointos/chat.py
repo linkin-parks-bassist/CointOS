@@ -76,8 +76,8 @@ def restrict(request):
         raise web.HTTPForbidden(text='Chat origin mismatch')
 
 
-def page():
-    return web.Response(text=Path(__file__).with_name('chat.html').read_text(), content_type='text/html',
+def page(template="chat.html"):
+    return web.Response(text=Path(__file__).with_name(template).read_text(), content_type='text/html',
                         headers={**HEADERS, 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; "
                                  "manifest-src 'self'; worker-src 'self'; img-src 'self'; "
                                  "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
@@ -146,14 +146,15 @@ def readable(value):
     return str(value) if value is not None else 'None'
 
 
-async def transcript(service, runtime, address, before=None):
+async def transcript(service, runtime, address, before=None, *, browser=False):
     """Page backwards through one retained execution; reasoning exports as Thinking text."""
-    from . import transcript_cli
+    from . import transcript_cli, transcript_tail
     with contextlib.closing(dbs.reader(service['root'])) as db:
         agent = target(db, address)
         if agent.get('driver') == 'external':
             raise web.HTTPNotFound()
         execution = agent.get('instance') or agent['id']
+    tail = transcript_tail.watch(service, execution) if before is None else None
     try:
         snapshot = await runtime(service, f'instances/{execution}/transcript')
     except ValueError as error:
@@ -162,11 +163,20 @@ async def transcript(service, runtime, address, before=None):
         raise web.HTTPServiceUnavailable() from None
     data = (snapshot.get('data') or snapshot) if isinstance(snapshot, dict) else snapshot
     messages = transcript_cli._unwrap_messages(data)
+    if tail:
+        tail.overlay(messages)
     end = len(messages) if before is None else min(len(messages), max(0, int(before)))
     start = max(0, end - 30)
+    page = [transcript_cli._normalize_message(messages[i], i) for i in range(start, end)]
+    if browser:
+        for message in page:
+            message['parts'] = [p for p in message['parts'] if p['type'] in
+                                ('text', 'file', 'tool', 'reasoning', 'thinking')]
+        return web.json_response({'execution': execution, 'before': start, 'total': len(messages),
+                                  'name': agent.get('name') or agent.get('title') or address,
+                                  'messages': page}, headers=HEADERS)
     rows = []
-    for i in range(start, end):
-        message = transcript_cli._normalize_message(messages[i], i)
+    for message in page:
         rows.append({'label': message['role'], 'text': message['created'] or ''})
         for part in message['parts']:
             kind = part['type']

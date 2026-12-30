@@ -892,7 +892,8 @@ table.grid{width:100%;min-width:960px;table-layout:fixed;border-collapse:separat
 .actions{display:flex;gap:5px;justify-content:flex-end;}
 .btn.chat-link{width:30px;padding:0;}
 .now .actions{display:grid;grid-template-columns:72px 30px;}
-.now .chat-link{grid-column:2;}
+.now .chat-link{grid-column:2;grid-row:1;}
+.now .transcript{grid-column:1/-1;}
 .copy-id{font:500 11.5px/18px var(--mono);color:var(--ink-3);cursor:pointer;border-radius:4px;padding:0 3px;}
 .copy-id:hover{background:var(--line);color:var(--ink);}
 #agents-body{height:232px;}
@@ -1855,6 +1856,12 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
         const acts = el('div', 'actions');
         if (w.kind === 'agent') acts.append(btn('Console', 'sm', () => openViewer({ identity: r.id }), 'Open the native console in a terminal'));
         if (w.kind === 'job') acts.append(btn('View', 'sm', () => openViewer({ job: r.id }), 'Open this agent in a terminal'));
+        if (w.kind !== 'session') {
+          const transcript = el('a', 'btn sm transcript');
+          transcript.href = '/dashboard/transcript?' + new URLSearchParams({to:r.origin || r.id});
+          transcript.textContent = 'Transcript';
+          acts.append(transcript);
+        }
         acts.append(chatLink(r, names[r.id] || 'Agent'));
         cells.push(acts);
       }

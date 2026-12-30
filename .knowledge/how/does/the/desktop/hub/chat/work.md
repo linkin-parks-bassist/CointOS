@@ -1,12 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-30T10:37:06+00:00"
+revised_at: "2026-12-30T11:25:19+00:00"
 ---
 
 Use [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] as the shared messaging contract. Android presentation follows [[what/is/the/cointos/desktop/hub/design.md]].
 
 1. Select an agent or nested job from /dashboard/chat/agents. Keep the stable origin internal. Show the human name, status and supervising agent. Show holds before sending. Give archived jobs a clear explanation of possible successor creation. Follow server replacement links rather than treating a new execution as a new conversation.
-2. Show the latest 100 addressed events from /dashboard/chat/messages?to=ID. Label publisher → recipient and time on each group. Keep other agents' exchanges distinguishable from David's messages. The current projection can map a bound Telegram update to the dashboard mailbox; accurate channel badges need explicit source metadata. Link to event detail where authorized. Android Hub's Transcript toggle pages backward 30 retained messages at a time from the scheduler's current execution and displays tool calls, results and thinking markers. Switching back preserves the chat draft. Browser chat has no transcript route.
+2. Show the latest 100 addressed events from /dashboard/chat/messages?to=ID. Label publisher → recipient and time on each group. Keep other agents' exchanges distinguishable from David's messages. The current projection can map a bound Telegram update to the dashboard mailbox; accurate channel badges need explicit source metadata. Link to event detail where authorized. See [[how/do/live/transcript/pages/work.md]] for the Android and local dashboard transcript readers. Switching back preserves the chat draft.
 3. Pin a composer below the timeline. Enter sends and Shift+Enter inserts a newline in the full design. Keep in-memory drafts by address. Post {id,to,text?,attachments?} to /dashboard/chat/messages with the matching HTTPS Origin on Tailscale or loopback Origin locally. The durable publisher is mailbox:dashboard-chat. Keep the operation ID on uncertain retry and create another for changed content. Keep the accepted event ID internal and distinguish acceptance from admission, transport confirmation and a reply. Sending does not release holds.
 4. The live design uses /dashboard/chat/stream?to=ID. Replace the visible window on reset, merge later events by ID and sequence, and stop on removed. Ignore late frames after selection changes. Show a new-message count instead of stealing scroll while David reads older entries. Expose gaps when history exceeds the window until the shared service supports paging.
 5. For "Ask about this leaf", preview the exact selected text, revision and recipient before insertion. Respect disclosure and provider policy. Never send a whole root implicitly.

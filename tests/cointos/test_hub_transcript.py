@@ -33,3 +33,36 @@ def test_transcript_is_paired_paged_and_exports_thinking(tmp_path):
         request.query['before'] = '1'
         first = asyncio.run(service._chat(request, state, route, {}, paired=True))
         assert json.loads(first.text)['rows'][-1]['text'] == '0'
+
+
+def test_unfinished_part_is_shared_with_paired_rows_but_not_history(tmp_path):
+    from cointos import chat, transcript_tail
+    state = dict(root=storage.initialize(tmp_path), config={'scheduler_token_file': 'fixture', 'scheduler_url': 'fixture'})
+    with storage.transaction(tmp_path) as db:
+        storage.put(db, 'identities', 'worker', {'id': 'worker', 'instance': 'session'})
+
+    async def run():
+        events = asyncio.Queue()
+        async def observe(*args):
+            while True:
+                yield await events.get()
+        async def snapshot(*args):
+            await asyncio.sleep(0)
+            return {'data': {'messages': [{'role': 'user', 'text': 'start'}]}}
+        async def read(browser=False, before=None):
+            return json.loads((await chat.transcript(state, snapshot, 'worker', before, browser=browser)).text)
+        with patch.object(transcript_tail.client, 'viewer_deltas', observe):
+            assert (await read())['total'] == 1
+            data = dict(assistantMessageID='m', ordinal=0)
+            await events.put(('session.reasoning.delta', dict(data, delta='abc')))
+            assert (await read())['rows'][-1] == {'label': 'Thinking', 'text': 'abc'}
+            await events.put(('session.reasoning.delta', dict(data, delta=' def')))
+            assert (await read(True))['messages'][-1]['parts'][0]['text'] == 'abc def'
+            assert (await read(before='1'))['total'] == 1
+            await events.put(('session.reasoning.ended', data))
+            assert (await read())['total'] == 1
+            tail = state['transcript_tails']['session']
+            tail.task.cancel()
+            await asyncio.gather(tail.task, return_exceptions=True)
+            assert not state['transcript_tails']
+    asyncio.run(run())

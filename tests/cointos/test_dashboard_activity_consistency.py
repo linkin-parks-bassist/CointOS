@@ -94,6 +94,7 @@ renderNow({});
 assert.equal(table.cols.at(-1).w,'136px');
 for (const [i,cells] of table.rows.entries()) {
   const actions = cells.at(-1).children, link = actions.at(-1);
+  if (i < 2) assert.equal(actions.splice(1,1)[0].href, '/dashboard/transcript?to=' + ['id','first%2Bjob'][i]);
   assert.deepEqual(actions.slice(0,-1), [['Console'],['View'],[]][i]);
   assert.equal(link.tag,'a');
   assert.equal(link.href, '/dashboard/chat?to=' + ['id','first%2Bjob','a%26b'][i]);

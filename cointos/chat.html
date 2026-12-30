@@ -70,7 +70,7 @@ form button{background:#a43e24;color:white;font-weight:bold;padding:0 17px;font-
 <rect x="2" y="2" width="7" height="7" rx="2"/><rect x="13" y="2" width="7" height="7" rx="2"/><rect x="2" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>
 </svg></a><strong>Agents</strong><button id="fold" hidden>Collapse all</button>
 </header><div id="notice" role="status">Loading agents…</div><div id="tree"><ul id="active"></ul><details hidden><summary></summary><ul id="archive"></ul></details></div></nav>
-<main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong><button id="latest" hidden>Latest ↓</button></header>
+<main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong><a hidden id="transcript">Transcript</a><button id="latest" hidden>Latest ↓</button></header>
 <div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
 <form><textarea aria-label="Message" rows="1" enterkeyhint="send" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
 <script>
@@ -224,6 +224,8 @@ function select(agent) {
   restoring = null;
   latest.hidden = true;
   selected = agent?.id || '';
+  $('#transcript').hidden = !selected || !['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  $('#transcript').href = '/dashboard/transcript?' + new URLSearchParams({to:selected});
   history.replaceState(null, '', location.pathname + (selected ? '?' + new URLSearchParams({to:selected}) : ''));
   document.body.classList.toggle('open', !!agent);
   $('#title').textContent = agent ? displayName(agent) : 'Select an agent';

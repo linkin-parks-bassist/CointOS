@@ -4772,6 +4772,14 @@ async def handle(request):
         if request.path in ('/sudo/request', '/dashboard/authenticate'):
             from . import sudo_auth
             return await sudo_auth.handle(service, request, body, admin)
+        if parts[:2] == ['dashboard', 'transcript'] and request.method == 'GET':
+            chat.restrict(request)
+            if len(parts) == 2:
+                return chat.page('transcript.html')
+            if parts[2:] == ['data']:
+                return await chat.transcript(service, runtime, named(request.query['to']),
+                                             request.query.get('before'), browser=True)
+            raise web.HTTPNotFound()
         if parts[:2] == ['dashboard', 'chat']:
             chat.restrict(request)
             return await _chat(request, service, parts, body)
@@ -5683,6 +5691,7 @@ def application(root, config, url):
         for waiter in list(service.get('source_waiters') or ()):
             waiter.set()
         tasks = [service['task'], *service.get('viewer_tasks',{}).values(), *service.get('work_tasks',[]), *service['source_tasks'].values(), *([service['push_task']] if service.get('push_task') else []), *([service['context_pressure_task']] if service.get('context_pressure_task') else [])]
+        tasks.extend(tail.task for tail in service.get('transcript_tails', {}).values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

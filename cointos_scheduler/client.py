@@ -130,3 +130,29 @@ input = inputs
 
 def transcript(url, token, instance, *, timeout=30):
     return call(url, token, 'instances/' + urllib.parse.quote(instance, safe='') + '/transcript', timeout=timeout)
+
+
+async def viewer_deltas(url, token_file, instance):
+    """Observe the local viewer's native session without enabling diagnostic logs."""
+    import asyncio
+    from pathlib import Path
+    import aiohttp
+
+    token_path = Path(token_file).expanduser()
+    binding = await asyncio.to_thread(call, url, token_path.read_text().strip(),
+                                      'instances/' + urllib.parse.quote(instance, safe=''), timeout=3)
+    if not binding.get('server_url') or binding['state'] in ('deleted', 'complete', 'stopped', 'failed'):
+        return
+    password = (token_path.parent / 'instances' / instance / 'password').read_text()
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=3)
+    async with aiohttp.ClientSession(timeout=timeout, read_bufsize=2**22) as session:
+        async with session.get(binding['server_url'] + '/api/event', allow_redirects=False,
+                               auth=aiohttp.BasicAuth('opencode', password)) as response:
+            response.raise_for_status()
+            async for line in response.content:
+                if not line.startswith(b'data:'):
+                    continue
+                event = json.loads(line[5:])
+                kind, data = event.get('type', ''), event.get('data') or {}
+                if kind.startswith(('session.text.', 'session.reasoning.')) and data.get('sessionID') == binding['session']:
+                    yield kind, data

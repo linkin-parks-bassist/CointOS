@@ -14,6 +14,9 @@ class LocalDashboardControls(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(service.dashboard,'snapshot',new=AsyncMock(return_value={'counts':{}})), patch.object(service,'control_identity',new=AsyncMock()) as control:
                 async with ClientSession() as http:
+                    async with http.get(url+'/dashboard/transcript?to=worker') as response:
+                        self.assertEqual(response.status,200)
+                        self.assertIn('/dashboard/transcript/data?', await response.text())
                     async with http.get(url+'/dashboard/data') as response:
                         self.assertEqual(response.status,200);self.assertTrue((await response.json())['can_control'])
                     async with http.post(url+'/dashboard/control/generated/pause',json={'id':'pause'},headers={'Origin':url}) as response:self.assertEqual(response.status,200)
@@ -22,6 +25,8 @@ class LocalDashboardControls(unittest.IsolatedAsyncioTestCase):
                     async with http.post(url+'/dashboard/control/generated/resume',json={'id':'resume'},headers={'Origin':'http://foreign.invalid'}) as response:self.assertEqual(response.status,403)
                     self.assertEqual(control.await_count,1)
                     for host in ('foreign.invalid:'+url.rsplit(':',1)[1], '127.0.0.1:1', 'localhost.evil:'+url.rsplit(':',1)[1]):
+                        async with http.get(url+'/dashboard/transcript/data?to=worker', headers={'Host':host}) as response:
+                            self.assertEqual(response.status,401)
                         async with http.get(url+'/dashboard/data',headers={'Host':host}) as response:
                             self.assertEqual(response.status,200);self.assertFalse((await response.json())['can_control'])
                         async with http.post(url+'/dashboard/control/generated/resume',json={'id':'forged'},headers={'Host':host,'Origin':'http://'+host}) as response:self.assertEqual(response.status,401)
