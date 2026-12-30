@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.TranscriptTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:44:51.916Z" hostname="halomit" time="0.138">
+  <properties/>
+  <testcase name="boundedTailAndEarlyWake" classname="org.cointos.hub.TranscriptTest" time="0.009"/>
+  <testcase name="sseWakesIdleTailAndCoalescesMessagesDuringRequest" classname="org.cointos.hub.TranscriptTest" time="0.013"/>
+  <testcase name="followOnlyWithinBottomThreshold" classname="org.cointos.hub.TranscriptTest" time="0.001"/>
+  <testcase name="chunksAndDisclosureSurvivePagingAndStatusChanges" classname="org.cointos.hub.TranscriptTest" time="0.0"/>
+  <testcase name="slowSnapshotsFinishAndRefreshWithoutChatTraffic" classname="org.cointos.hub.TranscriptTest" time="0.114"/>
+  <testcase name="briefsAreStructuredOnlyInIncomingText" classname="org.cointos.hub.TranscriptTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
