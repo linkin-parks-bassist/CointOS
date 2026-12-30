@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -102,7 +103,7 @@ class AgentMenuTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun rowAndOverviewHeaderShowModelAlongsideDelegatedWorkAndContextHolds() {
+    @Test fun rowAndOverviewShareStatusButOnlyOverviewShowsModel() {
         val scope = MainScope()
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
         val first = parseOverview(JSONObject("""{"identities":[
@@ -121,9 +122,13 @@ class AgentMenuTest {
             hub.section = Section.Overview
             lateinit var view: View
             compose.setContent { view = LocalView.current; Surface { Column {
-                Column(Modifier.weight(1f)) { Directory(hub, androidx.compose.foundation.lazy.rememberLazyListState()) {} }
-                Column(Modifier.weight(1f)) { AgentPage(hub, agent) }
+                Column(Modifier.weight(1f).testTag("home")) { Directory(hub, androidx.compose.foundation.lazy.rememberLazyListState()) {} }
+                Column(Modifier.weight(1f).testTag("overview")) { AgentPage(hub, agent) }
             } } }
+            fun overviewOnly(label: String) {
+                compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("home"))).assertDoesNotExist()
+                compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("overview"))).assertIsDisplayed()
+            }
             fun both(label: String) {
                 val nodes = compose.onAllNodesWithText(label)
                 nodes.assertCountEquals(2)
@@ -136,11 +141,11 @@ class AgentMenuTest {
                 } }
             }
             both("Running")
-            both("openai/gpt-6.3-astra")
+            overviewOnly("openai/gpt-6.3-astra")
             compose.runOnIdle {
                 hub.summary = sample(""""actual_phase":"running","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
-            both("Qwen4-35B (local)")
+            overviewOnly("Qwen4-35B (local)")
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.onNodeWithText("Idle").assertDoesNotExist()
