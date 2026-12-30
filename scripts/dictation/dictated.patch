@@ -23,18 +23,25 @@
          c.silero_vad.max_speech_duration = 25
          c.silero_vad.window_size = WINDOW
          c.sample_rate = RATE
-@@ -168,10 +168,20 @@
+@@ -168,10 +168,27 @@
          return " ".join(t.strip() for t in out if t.strip())
 
 
 +def recorder(source):
-+    return subprocess.Popen(
-+        # pw-record otherwise buffers 4096 bytes (128 ms of mono s16 at 16 kHz).
-+        [*(["stdbuf", "-o0"] if source.startswith("voice") else []),
-+         "pw-record", "--rate", str(RATE), "--channels", "1", "--format", "s16",
-+         *(["--latency", "5ms"] if source.startswith("voice") else []),
-+         "-P", "media.role=Communication", "-P", "node.name=dictate", "-P", "media.name=Dictation", "-"],
-+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++    # pw-record otherwise buffers 4096 bytes (128 ms of mono s16 at 16 kHz).
++    command = [
++        *(["stdbuf", "-o0"] if source.startswith("voice") else []),
++        "pw-record", "--rate", str(RATE), "--channels", "1", "--format", "s16",
++        *(["--latency", "5ms"] if source.startswith("voice") else []),
++        "-P", "media.role=Communication", "-P", "node.name=dictate", "-P", "media.name=Dictation", "-"]
++    if os.environ.get("DICTATE_AEC") == "1":
++        import select
++        proc = subprocess.Popen([sys.executable, "-m", "cointos.dictation_aec", *command],
++                                stdout=subprocess.PIPE)
++        # Delay the start cue until PCM arrives, without consuming the first packet.
++        select.select([proc.stdout], [], [], 0.35)
++        return proc
++    return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 +
 +
  class Session:
@@ -45,7 +52,7 @@
          self.engine, self.kb, self.enter, self.source = engine, kb, enter, source
          self.auto_send = auto_send               # press Enter after AUTO_SEND s of silence
          self.phrases = []                        # exact text typed per finished phrase (for "scratch that")
-@@ -180,6 +190,7 @@
+@@ -180,6 +197,7 @@
          self.discard = False                     # set when the user pressed Enter: type nothing more
          self.dropped = []
          self.buf = np.zeros(RATE * 30, dtype=np.float32)
@@ -53,7 +60,7 @@
          self.total = 0
          self.buf_lock = threading.Lock()
          self.q = queue.Queue()            # finished segments (start, end) or None at end
-@@ -191,41 +202,160 @@
+@@ -191,41 +209,160 @@
          self.stop_evt = threading.Event()
          self.done = threading.Event()
          self.t0 = time.time()
@@ -226,7 +233,7 @@
                  pending += chunk
                  n = (len(pending) // frame) * frame
                  if not n:
-@@ -244,6 +374,9 @@
+@@ -244,6 +381,9 @@
                              self.speech_start = max(0, self.total - LEAD)
                      self._drain_vad()
          finally:
@@ -236,9 +243,13 @@
              time.sleep(0.15)  # tail of last word
              if self.proc.poll() is None:
                  self.proc.send_signal(signal.SIGINT)
-@@ -254,8 +387,12 @@
+@@ -252,10 +392,15 @@
+                 except subprocess.TimeoutExpired:
+                     self.proc.kill()
              if self.proc.returncode not in (0, None, -2, 130) and not self.total:
-                 err = self.proc.stderr.read().decode(errors="replace").strip()
+-                err = self.proc.stderr.read().decode(errors="replace").strip()
++                err = (self.proc.stderr.read().decode(errors="replace").strip()
++                       if self.proc.stderr else "see dictate.service journal")
                  notify(f"Recording failed: {err[:200] or self.proc.returncode}", urgent=True)
 -            self.vad.flush()
 -            self._drain_vad()
@@ -251,7 +262,7 @@
              self.q.put(None)
 
      # ------------------------------------------------------------------ text
-@@ -271,12 +408,14 @@
+@@ -271,12 +416,14 @@
              self.dropped.extend(words)
              return
          text = " ".join(words)
@@ -268,7 +279,7 @@
              text = text[0].upper() + text[1:]  # a phrase that lost a leading "Um," still starts a sentence
          chunk = (" " if self.last_char and self.last_char != "\n" else "") + text
          self.kb.type(chunk)
-@@ -322,8 +461,16 @@
+@@ -322,8 +469,16 @@
                      item = self.q.get(timeout=PARTIAL_EVERY)
                  except queue.Empty:
                      item = "partial"
@@ -286,7 +297,7 @@
                              and time.time() - self.last_speech > LATCH_SILENCE:
                          print(f"{time.strftime('%T')} latched session ended by silence"
                                f"{' (send)' if self.enter else ''}", flush=True)
-@@ -339,8 +486,20 @@
+@@ -339,8 +494,20 @@
                          continue
                      if start != cur_start:
                          cur_start, committed, prev = start, [], []
@@ -309,7 +320,7 @@
                      if not committed and could_be_command(hyp):
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
-@@ -356,11 +515,35 @@
+@@ -356,11 +523,35 @@
                      continue
                  if item is None:
                      break
@@ -348,7 +359,7 @@
                  cut = align_cut(committed, final) if committed else 0
                  action = command_of(raw_final)
                  if not action and ends_with_scratch(raw_final) and not self.discard:
-@@ -386,8 +569,11 @@
+@@ -386,8 +577,11 @@
                       "asr_s": round(time.time() - t, 3), "streamed_words": len(committed),
                       "text": " ".join(final), **({"command": action} if action else {})})
                  committed, prev, cur_start = [], [], None
@@ -362,7 +373,7 @@
              if self.discard:  # user pressed Enter: the prompt is already submitted, type nothing more
                  if self.dropped:
                      to_clipboard(" ".join([self.text()] + self.dropped).strip())
-@@ -401,12 +587,22 @@
+@@ -401,12 +595,22 @@
              elif self.peak < 200:
                  notify("No speech captured (check the input device / mute).")
          except Exception as ex:
@@ -386,7 +397,7 @@
          if enter:
              self.enter = True
          self.stop_evt.set()
-@@ -429,6 +625,50 @@
+@@ -429,6 +633,50 @@
      def handle(self, req):
          cmd = req.get("cmd")
          with self.lock:
@@ -437,7 +448,7 @@
              if cmd == "toggle":
                  print(f"{time.strftime('%T')} toggle{' (enter)' if req.get('enter') else ''}", flush=True)
                  if self.recording():
-@@ -478,6 +718,8 @@
+@@ -478,6 +726,8 @@
                                  print(f"{time.strftime('%T')} hold session stopped", flush=True)
                      threading.Thread(target=later, daemon=True).start()
                  return {"ok": True}
