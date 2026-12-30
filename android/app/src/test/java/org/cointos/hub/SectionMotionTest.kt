@@ -81,6 +81,7 @@ class SectionMotionTest {
                     File(dir, "composer-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 } }
                 println("$name surface=$surface send=$send")
+                assertEquals(name, surface.center.y, send.center.y, 1f)
                 return surface
             }
             val single = frame("single", "One line")
@@ -178,6 +179,8 @@ class SectionMotionTest {
             assertTrue("Input should be inside the composer surface: $input vs $surface", insideSurface(input))
             assertTrue("Quote should be inside the composer surface: $quote vs $surface", insideSurface(quote))
             assertTrue("Quote should be above the input: $quote vs $input", quote.bottom <= input.top)
+            val send = compose.onNodeWithContentDescription("Send message").fetchSemanticsNode().boundsInRoot
+            assertEquals("Quote must not shift Send", input.center.y, send.center.y, 1f)
             compose.mainClock.autoAdvance = false
             frame("inline-quote")
             compose.mainClock.autoAdvance = true

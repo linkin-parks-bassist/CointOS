@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextLayoutResult
@@ -701,6 +702,8 @@ private val composerInput = PlatformTextInputInterceptor { request, session ->
     }
 }
 
+private val TypingRowCentre = HorizontalAlignmentLine { a, b -> minOf(a, b) }
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() }, send: () -> Unit) {
@@ -730,13 +733,17 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
     Column {
         if (voice.listening && !voice.finishing) VoiceHoldHint()
         Row(Modifier.fillMaxWidth().paperBar(topRule = true).padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Keep the input mounted while the quote unfolds inside its surface. The send
-            // button stays at the typing edge rather than travelling with the quote.
-            Column(Modifier.weight(1f).testTag("Composer surface")
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Align Send with the growing input, excluding the animated quote above it.
+            Column(Modifier.weight(1f).alignBy(TypingRowCentre).testTag("Composer surface")
                 .background(colors.surface).border(1.dp, colors.outlineVariant)) {
                 InlineReply(hub, id, replyDrag)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().layout { measurable, constraints ->
+                    val row = measurable.measure(constraints)
+                    layout(row.width, row.height, mapOf(TypingRowCentre to row.height / 2)) {
+                        row.placeRelative(0, 0)
+                    }
+                }, verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
                     Column(Modifier.weight(1f)) {
                         if (pick != null) {
@@ -794,7 +801,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                     }
                 }
             }
-            FilledIconButton(send, Modifier.padding(bottom = 2.dp).size(52.dp), shape = RectangleShape, enabled = canSend()) {
+            FilledIconButton(send, Modifier.alignBy { it.measuredHeight / 2 }.size(52.dp), shape = RectangleShape, enabled = canSend()) {
                 Crossfade(sending, animationSpec = tween(120)) { busy ->
                     when {
                         busy -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
