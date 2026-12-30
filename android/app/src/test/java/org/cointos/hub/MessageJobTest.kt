@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat.MessagingStyle
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.os.PowerManager
 import android.os.SystemClock
@@ -98,6 +99,35 @@ class MessageJobTest {
             assertEquals(if (tag == "a") listOf("First", "Next") else listOf("Ready"), messages.map { it.text.toString() })
             assertEquals(if (tag == "a") "Alice" else "Bob", messages.last().person!!.name.toString())
             assertEquals(listOf("https://fixture.invalid", tag), shadowOf(notice.contentIntent).savedIntent.data!!.pathSegments)
+        }
+    }
+
+    @Test fun senderIconsFollowStableIdsNotDisplayNames() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        app.preferences.edit().putLong(ENABLED_AT, 1234).putString("server", "https://fixture.invalid").commit()
+        app.checkInbox { _, _ -> JSONObject("""{"cursor":4,"messages":[
+            {"seq":1,"agent":"cointelamateur","name":"Same","text":"One","at":1},
+            {"seq":2,"agent":"cointelpersonal","name":"Same","text":"Two","at":2},
+            {"seq":3,"agent":"cointelprofessional","name":"Same","text":"Three","at":3},
+            {"seq":4,"agent":"other","name":"cointelamateur","text":"Four","at":4}]}""") }
+        val notices = app.getSystemService(NotificationManager::class.java)!!.activeNotifications
+            .associate { it.tag to it.notification }
+        assertNull(notices.getValue(null).getLargeIcon())
+        for ((agent, resource) in mapOf("cointelamateur" to R.drawable.coin_amateur,
+            "cointelpersonal" to R.drawable.coin_personal, "cointelprofessional" to R.drawable.coin_professional,
+            "other" to null)) {
+            val notice = notices.getValue(agent)
+            val person = MessagingStyle.extractMessagingStyleFromNotification(notice)!!.messages.single().person!!
+            assertEquals(agent, person.key)
+            val large = notice.getLargeIcon()!!
+            if (resource == null) {
+                assertEquals(Icon.TYPE_BITMAP, large.type)
+                assertEquals(Icon.TYPE_BITMAP, person.icon!!.type)
+            } else {
+                assertEquals(resource, large.resId)
+                assertEquals(resource, person.icon!!.resId)
+            }
         }
     }
 

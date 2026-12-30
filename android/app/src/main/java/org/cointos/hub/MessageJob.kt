@@ -5,6 +5,10 @@ import android.app.*
 import android.app.job.*
 import android.content.*
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
@@ -15,6 +19,7 @@ import androidx.core.app.NotificationCompat.MessagingStyle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.edit
+import androidx.core.graphics.drawable.IconCompat
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -184,6 +189,22 @@ internal fun parseInbox(page: JSONObject, after: Long, seen: (String) -> Long): 
         .distinctBy { it.seq }.sortedBy { it.seq }.groupBy { it.agent })
 }
 
+private fun Context.senderIcon(agent: String, name: String): IconCompat {
+    coinAvatarRes(agent)?.let { return IconCompat.createWithResource(this, it) }
+    // The inbox has no photo field. Use a stable sender color and display initial.
+    val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = Color.HSVToColor(floatArrayOf(Math.floorMod(agent.hashCode(), 360).toFloat(), .65f, .56f))
+    canvas.drawCircle(48f, 48f, 48f, paint)
+    paint.color = Color.WHITE
+    paint.textSize = 52f
+    paint.textAlign = Paint.Align.CENTER
+    val initial = String(Character.toChars(Character.toUpperCase(name.trim().codePointAt(0))))
+    canvas.drawText(initial, 48f, 48f - (paint.ascent() + paint.descent()) / 2, paint)
+    return IconCompat.createWithBitmap(bitmap)
+}
+
 private fun Context.postAlerts(origin: String, inbox: Inbox) {
     if (inbox.chats.isEmpty()) return
     val channel = manager.messageChannel()
@@ -206,13 +227,15 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
         .setContentTitle("$count conversations").setContentText("${latest.name}: ${latest.text}").build())
     for ((agent, rows) in inbox.chats) {
         val item = rows.last()
-        val sender = Person.Builder().setKey(agent).setName(item.name.ifBlank { agent.displayName() }).build()
+        val name = item.name.ifBlank { agent.displayName() }.ifBlank { "?" }
+        val icon = senderIcon(agent, name)
+        val sender = Person.Builder().setKey(agent).setName(name).setIcon(icon).build()
         val style = MessagingStyle(Person.Builder().setName("You").build()).setGroupConversation(false)
         val previous = active[agent]?.notification?.let { MessagingStyle.extractMessagingStyleFromNotification(it) }
         previous?.messages?.takeLast((5 - rows.size).coerceAtLeast(0))?.forEach { style.addMessage(it) }
         rows.takeLast(5).forEach { style.addMessage(it.text, it.time, sender) }
         manager.notify(agent, MESSAGE, notification(item).setContentTitle(sender.name).setContentText(item.text)
-            .setStyle(style).build())
+            .setLargeIcon(icon.toIcon(this)).setStyle(style).build())
     }
 }
 
