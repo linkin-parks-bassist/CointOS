@@ -12,8 +12,14 @@ def _payload(kind, value, **fields):
 
 
 def _parts(message, role):
+    if role in ('idle', 'running', 'paused', 'stopped'):
+        yield _payload('text', role)
+        return
     if role == 'model-switched':
-        yield _payload('text', message.get('model'))
+        model = message.get('model') or {}
+        if isinstance(model, dict):
+            model = '/'.join(str(model[key]) for key in ('providerID', 'id') if model.get(key))
+        yield _payload('text', 'Model · ' + str(model))
     content = message.get('parts') or message.get('content') or []
     if not isinstance(content, list):
         content = [content]
@@ -47,7 +53,14 @@ def _parts(message, role):
                 yield dict(kind='tool-call', **call)
             for source, key in ((state, 'output'), (state, 'content'), (part, 'output'), (part, 'result'), (part, 'content')):
                 if key in source:
-                    yield _payload('error' if part.get('isError') else 'tool-output', source[key])
+                    value = source[key]
+                    result = _payload('error' if part.get('isError') else 'tool-output', value)
+                    if key == 'content' and isinstance(value, list) and value and all(
+                        isinstance(p, dict) and set(p) == {'type', 'text'} and p['type'] == 'text'
+                        and isinstance(p['text'], str) for p in value
+                    ):
+                        result['display'] = [p['text'] for p in value]
+                    yield result
             if 'error' in state or 'error' in part:
                 yield _payload('error', state.get('error', part.get('error')))
         else:

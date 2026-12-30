@@ -101,4 +101,5 @@ def test_full_paired_rows_keep_native_structure_and_refresh_a_racing_tool(tmp_pa
     assert [p['kind'] for p in parts] == ['tool-call', 'tool-output', 'reasoning', 'text', 'error']
     assert json.loads(parts[0]['text']) == args and json.loads(parts[1]['text']) == output
     assert 'not-display-text' not in page.text and parts[2]['text'] == '' and parts[3]['text'] == 'hello'
+    assert parts[1]['display'] == [item['text'] for item in output]
     assert json.loads(parts[4]['text']) == message['error']

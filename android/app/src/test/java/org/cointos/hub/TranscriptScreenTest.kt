@@ -86,14 +86,14 @@ class TranscriptScreenTest {
             rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
         val rows = org.json.JSONArray()
         fun row(label: String, text: String) { rows.put(JSONObject().put("label", label).put("text", text)) }
-        repeat(16) { row("assistant", "09:10"); row("text", "Earlier turn $it") }
+        repeat(40) { row("assistant", "09:10"); row("text", "Earlier turn $it") }
         row("user", "09:12")
         row("text", "[#101 2026-12-30T09:12:27+00:00 agent.messages message.sent @reviewer] Ready for review.")
         row("user", "09:13")
         row("text", """[#102 2026-12-30T09:13:02+00:00 builds build.finished @runner] {"subject":"Dashboard","branch":"main","passed":42,"failed":0}""")
         row("user", "09:14")
         row("text", "[#103 2026-12-30T09:14:41+00:00 Job result @runtime] Review\n\nAll checks passed.")
-        val page = JSONObject().put("execution", "e").put("before", 0).put("total", 19).put("rows", rows)
+        val page = JSONObject().put("execution", "e").put("before", 0).put("total", 43).put("rows", rows)
         lateinit var view: View
         fun capture(name: String) {
             System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
@@ -114,7 +114,7 @@ class TranscriptScreenTest {
             compose.onNodeWithText("retained turns", substring = true).assertDoesNotExist()
             compose.onNodeWithText("build.finished").assertIsDisplayed()
             compose.onNodeWithText("subject: Dashboard", substring = true).assertIsDisplayed()
-            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(5)
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(14)
             compose.waitForIdle()
             capture("history")
             compose.onNodeWithText("paused", substring = true).assertDoesNotExist()
@@ -125,11 +125,11 @@ class TranscriptScreenTest {
         } finally { scope.cancel() }
     }
 
-    @Test fun fullTranscriptUpdatesWithoutDisclosure() {
+    @Test fun compactTranscriptOpensFullCallAndRawRecord() {
         val scope = MainScope()
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
             rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
-        val answer = AtomicReference("The file")
+        val answer = AtomicReference("The file contains 128 bytes.")
         lateinit var view: View
         try {
             compose.setContent {
@@ -137,13 +137,16 @@ class TranscriptScreenTest {
                 HubTheme {
                     Transcript(hub, "sample", 0) { route ->
                         check(route.contains("&full=1"))
-                        JSONObject(if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"earlier"}]}"""
-                        else """{"format":"cointos.transcript.v1","execution":"e","cursor":1,"total":3,"messages":[
-                            {"role":"assistant","timestamp":"11:19 UTC","parts":[]},
+                        JSONObject(if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"then"},{"label":"text","text":"earlier"}]}"""
+                        else """{"format":"cointos.transcript.v1","execution":"e","cursor":1,"total":6,"messages":[
+                            {"role":"system","timestamp":"11:18 UTC","parts":[{"kind":"text","text":"idle"}]},
+                            {"role":"user","timestamp":"11:19 UTC","parts":[{"kind":"text","text":"How big is the file?"}]},
+                            {"role":"user","timestamp":"11:19 UTC","parts":[{"kind":"text","text":"[#150236 2026-12-31T00:51:27+11:00 agent.messages message.sent @event_d5927b17f519] The report is ready."}]},
+                            {"role":"assistant","timestamp":"11:19 UTC","parts":[{"kind":"reasoning","text":""}]},
                             {"role":"assistant","timestamp":"11:20 UTC","parts":[
                             {"kind":"reasoning","text":"Check the file size."},
                             {"kind":"tool-call","name":"read","status":"completed","text":"{\"file_name\": \"notes.txt\"}"},
-                            {"kind":"tool-output","text":"128 bytes"},{"kind":"error","text":"retry failed"},
+                            {"kind":"tool-output","text":"**128 bytes**"},{"kind":"error","text":"retry failed"},
                             {"kind":"text","text":"${answer.get()}"}]}]}""")
                     }
                 }
@@ -153,27 +156,73 @@ class TranscriptScreenTest {
                 compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
-            waitFor("The file")
+            waitFor(answer.get())
             compose.onNodeWithText("Check the file size.").assertIsDisplayed()
-            compose.onNodeWithText("assistant  11:19 UTC").assertDoesNotExist()
-            compose.onNodeWithText("Thought").assertHasNoClickAction()
-            compose.onNodeWithText("read · completed").assertHasNoClickAction()
+            fun frame(name: String) {
+                compose.waitForIdle()
+                System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(image))
+                    File(dir, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } }
+            }
+            for (noise in listOf("11:19 UTC", "@event_", "#150236", "agent.messages", "OUTPUT"))
+                compose.onNodeWithText(noise, substring = true).assertDoesNotExist()
+            compose.onNodeWithText("idle").assertIsDisplayed()
+            compose.onNodeWithText("The report is ready.").assertIsDisplayed()
+            frame("compact")
+            compose.onNodeWithText("read  notes.txt").performClick()
             compose.onNodeWithText("""{"file_name": "notes.txt"}""").assertIsDisplayed()
             compose.onNodeWithText("128 bytes").assertIsDisplayed()
             compose.onNodeWithText("retry failed").assertIsDisplayed()
-            answer.set("The file contains 128 bytes.")
+            answer.set("The file contains 128 bytes. Verified.")
             waitFor(answer.get())
-            compose.onNodeWithText("Check the file size.").assertIsDisplayed()
             compose.onNodeWithText("128 bytes").assertIsDisplayed()
+            frame("expanded")
+            compose.onNodeWithText("{ } Raw").performClick()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("#150236", substring = true))
+            compose.onNodeWithText("#150236", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("‹ Log").performClick()
+            compose.onNodeWithText("Load earlier turns").performClick()
+            compose.mainClock.advanceTimeBy(250)
+            waitFor("earlier")
+        } finally { scope.cancel() }
+    }
+
+    @Test fun terminalMarkdown() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
+            rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
+        val sample = """# Build report
+## Checks
+**All passed** with *one warning* in `app`.
+- Validate inputs
+  - Compare the XML
+1. Build the app
+2. Run the tests
+```kotlin
+val total = tests.size
+println(total)
+```
+| Suite | Passed |
+| --- | ---: |
+| Hub | 42 |
+| Channels | 18 |"""
+        val page = JSONObject("""{"execution":"e","cursor":0,"messages":[{"role":"assistant","parts":[{"kind":"text","text":${JSONObject.quote(sample)}}]}]}""")
+        lateinit var view: View
+        try {
+            compose.setContent {
+                view = LocalView.current
+                HubTheme { Transcript(hub, "sample", 0) { page } }
+            }
             compose.waitForIdle()
+            for (label in listOf("Build report", "Checks", "All passed with one warning in app.", "• Compare", "val total", "Channels"))
+                compose.onNodeWithText(label, substring = true).assertIsDisplayed()
             System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
                 val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                 view.draw(Canvas(image))
-                File(dir, "transcript.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                File(dir, "markdown.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
             } }
-            compose.onNodeWithText("Load earlier turns").performClick()
-            compose.mainClock.advanceTimeBy(250)
-            waitFor("user  earlier")
         } finally { scope.cancel() }
     }
 

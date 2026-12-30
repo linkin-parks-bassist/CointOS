@@ -8,14 +8,16 @@ import org.json.JSONObject
 internal val TuiPage = Site.Ink
 internal val TuiPanel = Site.Dark
 internal val TuiInk = Site.DarkText
-internal val TuiThinking = Site.Supporting
+internal val TuiThinking = Color(0xFFB5A8C5)
+internal val TuiOutput = Color(0xFF92D7E7)
+internal val TuiStatus = Color(0xFFB0BCFF)
 internal val TuiDim = Site.TranscriptShadow
 internal val TuiPrompt = Site.Prompt
-internal val TuiAmber = Color(0xFFC98A45)
+internal val TuiAmber = Color(0xFFFFCC80)
 internal val TuiGreen = Color(0xFF9EE77A)
-internal val TuiRed = Color(0xFFFF7B72)
+internal val TuiRed = Color(0xFFFF8475)
 
-enum class TuiKind { User, Assistant, System, Event, Thinking, Tool, Detail, Error, Text }
+enum class TuiKind { User, Assistant, System, Event, Thinking, Tool, Output, Detail, Error, Text }
 
 // Classify one transcript row label from cointos/chat.py for TUI-style rendering.
 internal fun tuiKind(label: String): TuiKind = when {
@@ -29,7 +31,7 @@ internal fun tuiKind(label: String): TuiKind = when {
     else -> TuiKind.Tool // Tool headers arrive as "name · status".
 }
 
-internal data class TurnLine(val key: String, val kind: TuiKind, val text: String, val header: Boolean = false)
+internal data class TurnLine(val key: String, val kind: TuiKind, val text: String, val open: Boolean? = null)
 internal data class TurnBlock(val key: String, val kind: TuiKind, val title: String, val body: List<TurnLine>)
 
 // context.brief and the OpenCode inbox prefix incoming events with an occurrence clock.
@@ -37,17 +39,19 @@ private val eventHeader = Regex("""^\[(#\S+) (time-unknown|\d{4}-\d\d-\d\dT[^\s\
 
 private fun eventLines(text: String, emit: (String, TuiKind) -> Unit): Boolean {
     val match = eventHeader.find(text) ?: return false
-    val (ref, clock, heading, publisher, flags, voiceFlags) = match.destructured
+    val (_, _, heading, publisher) = match.destructured
     val title = when {
         heading.isEmpty() -> "Voice transcription"
-        heading.startsWith("Job ") -> heading
+        heading.startsWith("Job ") -> heading.substringBefore(" @")
         else -> heading.substringAfter(' ')
     }
-    val stream = if (title == heading) "" else heading.substringBefore(' ', "")
-    emit(title, TuiKind.Event)
-    emit(listOf(publisher, stream, ref, (flags + voiceFlags).trim()).filter { it.isNotEmpty() }.joinToString(" · "), TuiKind.Detail)
-    emit(clock.replace('T', ' '), TuiKind.Detail)
     val body = text.substring(match.range.last + 1)
+    if (title == "message.sent" && body.isNotBlank()) {
+        val sender = publisher.takeUnless { it.startsWith("@event_") || it == "@user" }
+        emit(if (sender == null) body else "$sender  $body", if (publisher == "@user") TuiKind.User else TuiKind.Event)
+        return true
+    }
+    emit(title, TuiKind.Event)
     val fields = if (body.trimStart().startsWith('{')) try {
         val parser = org.json.JSONTokener(body)
         (parser.nextValue() as? org.json.JSONObject)?.takeIf { parser.nextClean() == 0.toChar() && it.length() > 0 }
@@ -78,14 +82,18 @@ internal fun transcriptBlocks(page: JSONObject, before: Int): List<TurnBlock> {
             val part = parts.getJSONObject(j)
             val text = part.optString("text")
             when (val kind = part.getString("kind")) {
-                "reasoning" -> row("Thinking", text.ifBlank { "No reasoning text supplied." })
+                "reasoning" -> row("Thinking", text)
                 "tool-call" -> {
                     val name = part.getString("name")
                     val status = part.optString("status")
                     row(if (status.isBlank()) "$name · tool" else "$name · $status", part.optString("title"))
                     if (part.has("text")) row("input", text)
                 }
-                "tool-output" -> row("output", text)
+                "tool-output" -> {
+                    val display = part.optJSONArray("display")
+                    if (display == null) row("output", text)
+                    else for (k in 0 until display.length()) row("output", display.getString(k))
+                }
                 "text", "error", "file" -> row(kind, text)
                 else -> row("text", part.toString(2))
             }
@@ -96,7 +104,7 @@ internal fun transcriptBlocks(page: JSONObject, before: Int): List<TurnBlock> {
 
 // Preserve turn offsets even when a still-empty assistant has nothing to draw.
 internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = buildList {
-    var incoming = false
+    var role = TuiKind.Text
     var turn = before - 1
     var part = 0
     var i = 0
@@ -106,7 +114,7 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
         val text = raw.optString("text", "")
         val kind = tuiKind(label)
         if (kind in listOf(TuiKind.User, TuiKind.Assistant, TuiKind.System)) {
-            incoming = kind == TuiKind.User
+            role = kind
             turn++
             part = 0
         }
@@ -121,34 +129,45 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
                 start = end
             }
         }
-        if (incoming && kind == TuiKind.Text && eventLines(text, ::chunks)) {
+        if (role == TuiKind.User && kind == TuiKind.Text && eventLines(text, ::chunks)) {
             add(TurnBlock(key, TuiKind.Event, "", body))
             continue
         }
         val title = when (kind) {
             TuiKind.Tool -> {
+                var hint = ""
+                chunks(label, TuiKind.Detail)
+                chunks(text, TuiKind.Detail)
                 while (i < data.length()) {
                     val field = data.getJSONObject(i)
                     val name = field.getString("label")
                     if (name !in listOf("input", "output", "error")) break
                     i++
-                    val style = if (name == "error") TuiKind.Error else TuiKind.Detail
+                    val style = when (name) {
+                        "error" -> TuiKind.Error
+                        "output" -> TuiKind.Output
+                        else -> TuiKind.Detail
+                    }
                     chunks(name.uppercase(), style)
-                    chunks(field.optString("text", "").ifEmpty { "(empty)" }, style)
+                    val value = field.optString("text", "")
+                    if (name == "input") hint = argumentHint(value)
+                    chunks(value.ifEmpty { "(empty)" }, style)
                 }
-                listOf(label, text).filter { it.isNotBlank() }.joinToString("\n")
+                val status = label.substringAfter(" · ", "")
+                val detail = hint.ifBlank { text }.ifBlank { status }
+                listOf(label.substringBefore(" · "), detail).filter { it.isNotBlank() }.joinToString("  ")
             }
             TuiKind.Thinking -> {
                 if (text.isBlank()) continue
                 chunks(text, TuiKind.Thinking)
-                "Thought"
+                ""
             }
             else -> {
                 chunks(when (kind) {
-                    TuiKind.User, TuiKind.Assistant, TuiKind.System -> "$label  $text"
+                    TuiKind.User, TuiKind.Assistant, TuiKind.System -> if (label == "idle") "idle" else "$label  $text"
                     TuiKind.Detail -> "$label · $text"
                     else -> text
-                }, kind)
+                }, if (kind == TuiKind.Text) role else kind)
                 ""
             }
         }
@@ -156,11 +175,44 @@ internal fun transcriptBlocks(data: JSONArray, before: Int): List<TurnBlock> = b
     }
 }
 
-internal fun visibleLines(blocks: List<TurnBlock>): List<TurnLine> = buildList {
-    for ((index, block) in blocks.withIndex()) {
-        if (block.kind == TuiKind.Assistant && blocks.getOrNull(index + 1)?.kind in
-            listOf(null, TuiKind.User, TuiKind.Assistant, TuiKind.System)) continue
-        if (block.title.isNotEmpty()) add(TurnLine(block.key, block.kind, block.title, header = true))
+private fun argumentHint(value: String): String {
+    val candidate = if (value.trimStart().startsWith('{')) runCatching {
+        val fields = JSONObject(value)
+        val key = listOf("command", "path", "file_path", "query", "description", "code").firstOrNull(fields::has)
+            ?: fields.keys().asSequence().firstOrNull()
+        key?.let { fields.optString(it) }
+    }.getOrNull() else null
+    return (candidate ?: value).trim().lineSequence().first().take(80)
+}
+
+internal fun visibleLines(blocks: List<TurnBlock>, expanded: Set<String> = emptySet()): List<TurnLine> = buildList {
+    for (block in blocks) {
+        when (block.kind) {
+            TuiKind.User, TuiKind.Assistant -> continue
+            TuiKind.System -> if (block.body.firstOrNull()?.text != "idle") continue
+            TuiKind.Tool -> {
+                val open = block.key in expanded
+                add(TurnLine(block.key, block.kind, block.title, open))
+                if (!open) continue
+            }
+            else -> Unit
+        }
         addAll(block.body)
+    }
+}
+
+internal fun rawLines(pages: List<JSONObject>): List<TurnLine> = buildList {
+    for (page in pages) {
+        val data = page.optJSONArray("messages") ?: page.getJSONArray("rows")
+        for (i in 0 until data.length()) {
+            val text = data.getJSONObject(i).toString(2)
+            var start = 0
+            while (start < text.length) {
+                var end = minOf(start + 3000, text.length)
+                if (end < text.length && text[end - 1].isHighSurrogate()) end--
+                add(TurnLine("raw:$size", TuiKind.Detail, text.substring(start, end)))
+                start = end
+            }
+        }
     }
 }

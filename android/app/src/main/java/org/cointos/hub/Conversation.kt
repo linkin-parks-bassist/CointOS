@@ -158,7 +158,10 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     val owner = LocalLifecycleOwner.current
     var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
     var append by remember { mutableStateOf<TailAppend?>(null) }
-    val lines by remember { derivedStateOf { visibleLines(rows) } }
+    var raw by remember { mutableStateOf(false) }
+    var pages by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var expanded by remember { mutableStateOf(emptySet<String>()) }
+    val lines by remember { derivedStateOf { if (raw) rawLines(pages) else visibleLines(rows, expanded) } }
     var before by remember { mutableIntStateOf(0) }
     var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
@@ -175,7 +178,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     }
     var history by remember { mutableStateOf(false) }
     LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) history = false }
-    val following = !away && !history && !list.isScrollInProgress
+    val following = !raw && !away && !history && !list.isScrollInProgress
     LaunchedEffect(append, following) {
         if (following) append?.play() else append = null
     }
@@ -195,6 +198,8 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             val offset = if (page.has("cursor")) page.getInt("cursor") else page.getInt("before")
             val batch = transcriptBlocks(page, offset)
             val sameExecution = execution == page.getString("execution")
+            if (!sameExecution) expanded = emptySet()
+            pages = if (older != null) listOf(page) + pages else listOf(page)
             execution = page.getString("execution")
             before = offset
             notice.reset()
@@ -210,6 +215,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 // Compare against the last complete snapshot, not the animated prefix.
                 // An early SSE wake therefore catches up instead of queuing more work.
                 append = if (sameExecution) tailAppend(rows, batch) else null
+                expanded = expanded.intersect(batch.map { it.key }.toSet())
                 rows = batch
                 list.requestScrollToItem(0)
             }
@@ -232,14 +238,25 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     Column(Modifier.fillMaxSize().background(TuiPage)) {
         ConnectionBanner(error) { Notice(it, if (away) null else ({ attempt++ }), terminal = true) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (!loading && error == null && rows.isEmpty())
+        if (pages.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (raw) "Record" else if (following) "● Live" else "History", Modifier.weight(1f),
+                color = if (following) TuiGreen else TuiDim, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            Text(if (raw) "‹ Log" else "{ } Raw", Modifier.clickable {
+                raw = !raw
+                list.requestScrollToItem(0)
+            }.padding(vertical = 9.dp, horizontal = 6.dp), color = TuiOutput, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        }
+        if (!loading && error == null && lines.isEmpty())
             Text("No transcript yet", Modifier.padding(16.dp),
                 style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiDim)
         Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
                 items(lines.asReversed(), key = { it.key }) { line ->
-                    TuiLine(line, append?.takeIf { it.line == line })
+                    TuiLine(line, append?.takeIf { it.line == line }) {
+                        expanded = if (line.open == true) expanded - line.key else expanded + line.key
+                    }
                 }
                 if (before > 0) item {
                     TextButton({ cursor = before }, enabled = !loading) {
@@ -264,30 +281,30 @@ private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
 }
 
 @Composable
-private fun TuiLine(line: TurnLine, append: TailAppend?) {
-    val ink = when (line.kind) {
-        TuiKind.Event -> TuiGreen
-        TuiKind.User -> TuiPrompt
-        TuiKind.Thinking -> TuiAmber
-        TuiKind.Tool -> TuiInk
-        TuiKind.Error -> TuiRed
-        TuiKind.System, TuiKind.Detail -> TuiThinking
-        else -> TuiInk
+private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
+    val (glyph, ink) = when (line.kind) {
+        TuiKind.Event -> "◇" to TuiGreen
+        TuiKind.User -> "›" to TuiPrompt
+        TuiKind.Thinking -> "┊" to TuiThinking
+        TuiKind.Tool -> (if (line.open == true) "▾" else "▸") to TuiAmber
+        TuiKind.Output -> "│" to TuiOutput
+        TuiKind.Error -> "!" to TuiRed
+        TuiKind.System -> "·" to TuiStatus
+        TuiKind.Detail -> "│" to TuiDim
+        else -> "╷" to TuiInk
     }
-    val event = line.kind == TuiKind.Event
-    val header = line.header
-    val modifier = Modifier.fillMaxWidth().then(if (header) Modifier.background(TuiPage) else Modifier)
-    Row(modifier.padding(vertical = if (header || line.kind in listOf(TuiKind.User, TuiKind.Assistant)) 10.dp else 3.dp)) {
-        Text(when {
-            header -> if (line.kind == TuiKind.Thinking) "◌" else "›"
-            event -> "◇"
-            line.kind == TuiKind.User -> "┃"
-            line.kind == TuiKind.Assistant -> "◆"
-            else -> ""
-        }, Modifier.width(24.dp), color = ink, fontFamily = FontFamily.Monospace, fontSize = 17.sp)
-        Text(append?.shown ?: line.text, Modifier.weight(1f), color = ink, fontSize = if (header) 17.sp else 18.sp,
-            lineHeight = 25.sp, fontFamily = FontFamily.Monospace,
-            fontWeight = if (header || event) FontWeight.SemiBold else FontWeight.Normal)
+    val tool = line.open != null
+    val modifier = if (tool) Modifier.background(TuiPage).clickable(onClick = toggle) else Modifier
+    Row(Modifier.fillMaxWidth().then(modifier).padding(vertical = if (tool) 6.dp else 2.dp)) {
+        Text(glyph, Modifier.width(18.dp), color = ink, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
+        val text = append?.shown ?: line.text
+        if (line.kind in listOf(TuiKind.Assistant, TuiKind.Text, TuiKind.Output, TuiKind.Event)) {
+            TerminalMarkdown(text, ink, Modifier.weight(1f))
+        } else {
+            Text(text, Modifier.weight(1f), color = ink, fontFamily = FontFamily.Monospace,
+                fontSize = if (line.kind in listOf(TuiKind.System, TuiKind.Thinking)) 13.sp else 15.sp,
+                lineHeight = 19.sp, maxLines = if (tool) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

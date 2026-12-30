@@ -40,12 +40,11 @@ class TranscriptTest {
         val body = "First line\nSecond line"
         val event = lines(header + body)
         assertEquals(TuiKind.Event, event.first().kind)
-        assertEquals(listOf("message.sent", "@reviewer · agent.messages · #41 · unread=true",
-            "2026-12-30 09:12:27+11:00", body), event.map { it.text })
+        assertEquals(listOf("@reviewer  $body"), event.map { it.text })
         assertEquals(header + body, lines(header + body, "assistant").single().text)
         assertEquals("Voice transcription", lines("[#7 time-unknown] User (via voice transcription): Hey").first().text)
         assertEquals("Job result", lines("[#8 time-unknown Job result @runtime] Done").first().text)
-        for (partial in listOf("{truncated...", "{} trailing text")) assertEquals(partial, lines(header + partial).last().text)
+        for (partial in listOf("{truncated...", "{} trailing text")) assertEquals("@reviewer  $partial", lines(header + partial).last().text)
         assertEquals("[#12 ordinary text]", lines("[#12 ordinary text]").single().text)
     }
 
@@ -106,11 +105,11 @@ class TranscriptTest {
             {"label":"output","text":"b"}, {"label":"error","text":"c"}, {"label":"text","text":"done"}]"""), 31)
         val first = page("running")
         assertEquals(listOf(3000,3000,1500), first[1].body.map { it.text.length })
-        assertEquals(6, first[2].body.size)
+        assertEquals(8, first[2].body.size)
         assertEquals("31:2", first[2].key)
-        val lines = visibleLines(page("completed"))
-        assertEquals("x".repeat(7500), lines.filter { !it.header && it.kind == TuiKind.Thinking }.joinToString("") { it.text })
-        assertEquals(listOf("assistant  now", "Thought", "read · completed\nnotes", "INPUT", "a", "OUTPUT", "b", "ERROR", "c", "done"), lines.filterNot { !it.header && it.kind == TuiKind.Thinking }.map { it.text })
+        val lines = visibleLines(page("completed"), setOf("31:2"))
+        assertEquals("x".repeat(7500), lines.filter { it.kind == TuiKind.Thinking }.joinToString("") { it.text })
+        assertEquals(listOf("read  a", "read · completed", "notes", "INPUT", "a", "OUTPUT", "b", "ERROR", "c", "done"), lines.filterNot { it.kind == TuiKind.Thinking }.map { it.text })
         assertEquals(lines.size, lines.map { it.key }.distinct().size)
     }
 
@@ -119,20 +118,31 @@ class TranscriptTest {
         val rows = JSONArray("""[{"label":"assistant","text":"empty"},{"label":"Thinking","text":" "},
             {"label":"assistant","text":"now"},{"label":"run · completed"},{"label":"output","text":"$output"},
             {"label":"assistant","text":"pending"}]""")
-        val lines = visibleLines(transcriptBlocks(rows, 4))
-        assertEquals(listOf("assistant  now", "run · completed", "OUTPUT"), lines.take(3).map { it.text })
-        assertEquals("5:0:0", lines.first().key)
+        val lines = visibleLines(transcriptBlocks(rows, 4), setOf("5:1"))
+        assertEquals(listOf("run  completed", "run · completed", "OUTPUT"), lines.take(3).map { it.text })
+        assertEquals("5:1", lines.first().key)
         assertEquals(output, lines.drop(3).joinToString("") { it.text })
         assertTrue(lines.none { it.text.last().isHighSurrogate() })
     }
 
-    @Test fun missingReasoningIsExplicitAndRunningInputIsLiteral() {
+    @Test fun missingReasoningIsQuietButRawKeepsItAndRunningInputIsLiteral() {
         val page = org.json.JSONObject("""{"messages":[{"role":"assistant","timestamp":"now","parts":[
             {"kind":"reasoning","text":""},{"kind":"tool-call","name":"shell","status":"running",
             "text":"{\"job_ID\": 12345678901234567891}"}]}]}""")
-        val lines = visibleLines(transcriptBlocks(page, 30))
-        assertEquals(listOf("assistant  now", "Thought", "No reasoning text supplied.",
-            "shell · running", "INPUT", """{"job_ID": 12345678901234567891}"""), lines.map { it.text })
-        assertEquals(TuiKind.Thinking, lines[2].kind)
+        val blocks = transcriptBlocks(page, 30)
+        assertEquals(TuiKind.Tool, visibleLines(blocks).single().kind)
+        assertEquals("""{"job_ID": 12345678901234567891}""", visibleLines(blocks, setOf("30:2")).last().text)
+        assertTrue(rawLines(listOf(page)).single().text.contains("reasoning"))
+    }
+
+    @Test fun markdownBlocksKeepCodeLiteralAndAlignTableCells() {
+        val blocks = terminalBlocks("# Start\n## Next\n  1. first\n  - next\n```sh\n**literal**\n```\n| A | B |\n|---|---|\n| word | 2 |")
+        assertEquals(listOf(1, 2), blocks.take(2).map { it.level })
+        assertEquals(listOf(5, 4), blocks.subList(2, 4).map { it.indent })
+        assertEquals("**literal**", blocks.single { it.code }.text)
+        assertEquals("A    │ B\n─────┼──\nword │ 2", blocks.single { it.table }.text)
+        val spans = terminalSpans("**bold** and *italic* or `code`")
+        assertEquals("bold and italic or code", spans.text)
+        assertEquals(3, spans.spanStyles.size)
     }
 }
