@@ -139,7 +139,7 @@ internal suspend fun followTranscript(
 
 @Composable
 internal fun Transcript(hub: Hub, address: String, syncId: Int,
-                        fetch: (String) -> String = { hub.server.request(it) }) {
+                        fetch: suspend (String) -> JSONObject = { route -> hub.request { JSONObject(hub.server.request(route)) } }) {
     val owner = LocalLifecycleOwner.current
     var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
@@ -165,11 +165,9 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
         val startedAtTail = !away
         loading = rows.isEmpty() || older != null
         try {
-            val page = hub.request {
-                val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") +
-                    (older?.let { "&before=$it" } ?: "")
-                JSONObject(fetch(route))
-            }
+            val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") +
+                (older?.let { "&before=$it" } ?: "")
+            val page = fetch(route)
             if (older == null && (away || list.isScrollInProgress)) return
             if (older != null && page.getString("execution") != execution) {
                 cursor = null

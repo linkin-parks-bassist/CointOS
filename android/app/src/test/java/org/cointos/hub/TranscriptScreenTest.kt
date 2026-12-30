@@ -12,7 +12,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
-import org.junit.Assert.*
+import org.json.JSONObject
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,11 +42,11 @@ class TranscriptScreenTest {
             compose.setContent {
                 view = LocalView.current
                 Transcript(hub, "sample", 0) { route ->
-                    if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"earlier"}]}"""
+                    JSONObject(if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"earlier"}]}"""
                     else """{"execution":"e","before":1,"total":2,"rows":[{"label":"assistant","text":"11:20 UTC"},
                         {"label":"Thinking","text":"Check the file size."},{"label":"read · completed","text":""},
                         {"label":"input","text":"notes.txt"},{"label":"output","text":"128 bytes"},
-                        {"label":"text","text":"${answer.get()}"}]}"""
+                        {"label":"text","text":"${answer.get()}"}]}""")
                 }
             }
             fun waitFor(text: String) = compose.waitUntil(5000) {
