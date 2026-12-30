@@ -130,6 +130,7 @@ class TranscriptScreenTest {
             rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
         val offline = java.util.concurrent.atomic.AtomicBoolean(false)
         val failures = java.util.concurrent.atomic.AtomicInteger()
+        val successes = java.util.concurrent.atomic.AtomicInteger()
         val hint = java.io.IOException().connectionHint()
         try {
             compose.mainClock.autoAdvance = false
@@ -139,6 +140,7 @@ class TranscriptScreenTest {
                         failures.incrementAndGet()
                         throw java.io.IOException()
                     }
+                    successes.incrementAndGet()
                     JSONObject("""{"execution":"e","before":0,"total":1,"rows":[{"label":"text","text":"Retained answer"}]}""")
                 }
             }
@@ -162,8 +164,12 @@ class TranscriptScreenTest {
             advance(1100)
             compose.onNodeWithText(hint).assertIsDisplayed()
             compose.onNodeWithText("Retained answer").assertIsDisplayed()
+            val beforeRecovery = successes.get()
             offline.set(false)
-            advance(1000)
+            repeat(12) { if (successes.get() == beforeRecovery) advance(48) }
+            org.junit.Assert.assertTrue(successes.get() > beforeRecovery)
+            compose.onNodeWithText(hint).assertExists()
+            advance(400)
             compose.onNodeWithText(hint).assertDoesNotExist()
         } finally { scope.cancel() }
     }

@@ -224,7 +224,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
         ConnectionBanner(error) { Notice(it, if (away) null else ({ attempt++ }), terminal = true) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!loading && error == null && rows.isEmpty())
-            Text("No retained turns", Modifier.padding(16.dp),
+            Text("No transcript yet", Modifier.padding(16.dp),
                 style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiDim)
         Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
