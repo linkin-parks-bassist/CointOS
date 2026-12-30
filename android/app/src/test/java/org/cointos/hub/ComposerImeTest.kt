@@ -51,13 +51,18 @@ class ComposerImeTest {
                     val type = info.inputType
                     assertEquals(InputType.TYPE_CLASS_TEXT, type and InputType.TYPE_MASK_CLASS)
                     assertEquals(InputType.TYPE_TEXT_VARIATION_NORMAL, type and InputType.TYPE_MASK_VARIATION)
-                    assertTrue(type and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
+                    // Match Telegram's EditText: multiline text without AUTO_CORRECT,
+                    // leaving corrections and completions to the keyboard.
+                    assertEquals(0, type and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
                     assertTrue(type and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0)
-                    // Leave completions to the IME; AUTO_COMPLETE signals an app-supplied list.
                     assertEquals(0, type and InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE)
                     assertTrue(type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
-                    assertEquals(EditorInfo.IME_ACTION_UNSPECIFIED, info.imeOptions and EditorInfo.IME_MASK_ACTION)
+                    assertEquals(0x24001, type)
+                    assertEquals(0x50000006, info.imeOptions)
+                    assertEquals(EditorInfo.IME_ACTION_DONE, info.imeOptions and EditorInfo.IME_MASK_ACTION)
                     assertTrue(info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0)
+                    assertTrue(info.imeOptions and EditorInfo.IME_FLAG_NO_EXTRACT_UI != 0)
+                    assertEquals(0, info.imeOptions and EditorInfo.IME_FLAG_NO_FULLSCREEN)
                     assertEquals(0, type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
                 }
             }
@@ -122,6 +127,68 @@ class ComposerImeTest {
                 compose.runOnIdle {
                     assertEquals(listOf("The \n", "Second message\n", "The", "Hello"), sent)
                     assertTrue(hub.drafts[id].isNullOrEmpty())
+                }
+            } finally {
+                compose.runOnIdle { connection.closeConnection() }
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun composerUsesTelegramsExactInputAndImeFlags() {
+        assertEquals(0x24001, COMPOSER_INPUT_TYPE)
+        assertEquals(0x50000006, COMPOSER_IME_OPTIONS)
+    }
+
+    @Test fun doubleSpacePeriodIsRemovedWhileTypedPeriodsStay() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore(null, false), scope, rosterSource = { emptyList() },
+            summarySource = { Overview(emptyMap(), emptyList()) })
+        val id = "test"
+        lateinit var view: View
+        try {
+            compose.setContent {
+                view = LocalView.current
+                Composer(hub, id) {}
+            }
+            compose.onNodeWithContentDescription("Message").performClick()
+            val connection = compose.runOnIdle {
+                checkNotNull(view.onCreateInputConnection(EditorInfo()))
+            }
+            try {
+                // HeliBoard/Gboard double-space period: delete the space then commit ". ".
+                compose.runOnIdle { assertTrue(connection.commitText("hello", 1)) }
+                compose.runOnIdle { assertTrue(connection.commitText(" ", 1)) }
+                compose.runOnIdle {
+                    assertEquals("hello ", hub.drafts[id])
+                    assertTrue(connection.deleteSurroundingText(1, 0))
+                    assertTrue(connection.commitText(". ", 1))
+                }
+                compose.runOnIdle {
+                    assertEquals("hello ", hub.drafts[id])
+                }
+                // A real period is preserved: "hello." must not grow a second dot.
+                compose.runOnIdle {
+                    assertTrue(connection.deleteSurroundingText(6, 0))
+                    assertTrue(connection.commitText("hello.", 1))
+                }
+                compose.runOnIdle {
+                    assertEquals("hello.", hub.drafts[id])
+                    assertTrue(connection.commitText(".", 1))
+                }
+                compose.runOnIdle {
+                    assertEquals("hello..", hub.drafts[id])
+                }
+                // Undo one period: a correction suggestion never appends a stray dot.
+                compose.runOnIdle {
+                    assertTrue(connection.deleteSurroundingText(1, 0))
+                    assertTrue(connection.deleteSurroundingText(6, 0))
+                    assertTrue(connection.setComposingText("teh", 1))
+                    assertTrue(connection.commitText("The ", 1))
+                }
+                compose.runOnIdle {
+                    assertEquals("The ", hub.drafts[id])
                 }
             } finally {
                 compose.runOnIdle { connection.closeConnection() }

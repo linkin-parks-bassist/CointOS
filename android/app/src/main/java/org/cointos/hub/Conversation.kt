@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnectionWrapper
 import androidx.compose.ui.text.input.ImeAction
@@ -529,14 +530,29 @@ private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
     }
 }
 
+// Match Telegram's Android composer: multiline text with sentence caps, no
+// app-supplied AUTO_CORRECT bit, and the IME_NO_EXTRACT_UI/DONE options its
+// EditText reports. Compose's defaults (AUTO_CORRECT + NO_FULLSCREEN +
+// UNSPECIFIED action) are not what HeliBoard treats as a normal chat field.
+internal const val COMPOSER_INPUT_TYPE = InputType.TYPE_CLASS_TEXT or
+    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+internal const val COMPOSER_IME_OPTIONS = EditorInfo.IME_FLAG_NO_ENTER_ACTION or
+    EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+
 // Compose buffers commitText until the outer batch ends, but dispatches editor
 // actions immediately. Let the correction reach the draft before Hub snapshots it.
+// Also remove the double-space period that HeliBoard/Gboard insert by deleting
+// the preceding space and committing ". ": restore the single space instead.
 @OptIn(ExperimentalComposeUiApi::class)
 private val composerInput = PlatformTextInputInterceptor { request, session ->
     session.startInputMethod { info ->
-        object : InputConnectionWrapper(request.createInputConnection(info), false) {
+        val target = request.createInputConnection(info)
+        info.inputType = COMPOSER_INPUT_TYPE
+        info.imeOptions = COMPOSER_IME_OPTIONS
+        object : InputConnectionWrapper(target, false) {
             private var depth = 0
             private var pendingSend = false
+            private var deletedSpace = false
 
             override fun beginBatchEdit(): Boolean =
                 super.beginBatchEdit().also { if (it) depth++ }
@@ -555,6 +571,43 @@ private val composerInput = PlatformTextInputInterceptor { request, session ->
                     super.performEditorAction(EditorInfo.IME_ACTION_SEND)
                 }
                 return result
+            }
+
+            private fun deletedOneSpace(beforeLength: Int, afterLength: Int): Boolean =
+                beforeLength == 1 && afterLength == 0 &&
+                    target.getTextBeforeCursor(1, 0)?.toString() == " "
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                val spaces = deletedOneSpace(beforeLength, afterLength)
+                val result = super.deleteSurroundingText(beforeLength, afterLength)
+                deletedSpace = result && spaces
+                return result
+            }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                val spaces = deletedOneSpace(beforeLength, afterLength)
+                val result = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+                deletedSpace = result && spaces
+                return result
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                deletedSpace = false
+                return super.setComposingText(text, newCursorPosition)
+            }
+
+            override fun finishComposingText(): Boolean {
+                deletedSpace = false
+                return super.finishComposingText()
+            }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val restoreSpace = deletedSpace
+                deletedSpace = false
+                val value = text?.toString()
+                if (restoreSpace && (value == ". " || value == ".\u00A0"))
+                    return super.commitText(" ", newCursorPosition)
+                return super.commitText(text, newCursorPosition)
             }
         }
     }

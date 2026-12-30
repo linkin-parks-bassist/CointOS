@@ -31,6 +31,9 @@ class ChatAppearanceTest {
         assertEquals(KeyboardType.Text, composerKeyboardOptions.keyboardType)
         assertEquals(KeyboardCapitalization.Sentences, composerKeyboardOptions.capitalization)
         assertEquals(true, composerKeyboardOptions.autoCorrectEnabled)
+        // Telegram Android's EditText reports these exact values for its composer.
+        assertEquals(0x24001, COMPOSER_INPUT_TYPE)
+        assertEquals(0x50000006, COMPOSER_IME_OPTIONS)
     }
 
     @Test fun messageBubblesUseTheSmallestAgreedFontSize() {
