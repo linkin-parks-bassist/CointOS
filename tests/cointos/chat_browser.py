@@ -17,6 +17,23 @@ class Browser(unittest.IsolatedAsyncioTestCase):
     child_headers = test_chat.Chat.child_headers
     spawn = test_chat.Chat.spawn
 
+    async def test_images(self):
+        self.app['service']['config']['dashboard_local_controls'] = True
+        path = '/dashboard/chat/'
+        origin = {'Origin': self.url}
+        png = Path(service.__file__).with_name('chat-512.png').read_bytes()
+        async with self.http.post(self.url + path + 'attachments?name=icon.png', data=png,
+                                  headers=origin) as response:
+            file = await response.json()
+        await self.post('/tools/send_message', {'to': 'user', 'text': 'Here is the icon.\n' + file['url']},
+                        self.actor_headers('planner'))
+        original, = await test_chat.Chat.get(self, path + 'messages?to=planner')
+        await self.post(path + 'messages', {'id': 'answer', 'to': 'planner', 'text': 'Looks good!',
+                                           'reply_to': original['id']}, origin)
+        process = await asyncio.create_subprocess_exec('node', Path(__file__).with_suffix('.cjs'),
+                                                       self.url, 'images')
+        self.assertEqual(await asyncio.wait_for(process.wait(), 30), 0)
+
     async def test_tabs(self):
         state = self.app['service']
         state['config']['dashboard_local_controls'] = True

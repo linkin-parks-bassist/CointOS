@@ -1,0 +1,8 @@
+...............                                                         [100%]
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+   9.6s  tests/cointos/chat_browser.py::Browser::test_tabs
+   3.1s  tests/cointos/chat_browser.py::Browser::test_images
+   0.1s  tests/cointos/test_chat.py::Chat::test_live_unified_thread_and_reconnect
+   0.1s  tests/cointos/test_chat.py::Chat::test_archive_and_expiry_on_open_feed
+   0.1s  tests/cointos/test_chat.py::Chat::test_retry_and_thread_across_job_replacement
+15 passed, 16 warnings, 1 subtests passed in 14.39s

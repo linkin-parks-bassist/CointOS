@@ -18,6 +18,23 @@ const [, , url, job] = process.argv;
       await page.fill('textarea', text);
       await page.click('form button');
     };
+    if (job === 'images') {
+      await open(a, 'planner', 2);
+      await a.waitForFunction(() => document.querySelectorAll('#feed img').length === 2);
+      const photo = a.locator('article div img'), thumbnail = a.locator('article.mine small img');
+      assert.equal(await photo.getAttribute('src'), await thumbnail.getAttribute('src'));
+      assert.equal(await photo.evaluate(img => img.naturalWidth), 512);
+      assert.doesNotMatch(await a.locator('#feed').innerText(), /attachments\//);
+      for (const width of [1200, 375]) {
+        await a.setViewportSize({width, height:850});
+        const full = await photo.boundingBox(), mini = await thumbnail.boundingBox();
+        assert(full.width > 200 && full.width <= 420 && full.height <= 440);
+        assert(mini.width > 32 && mini.width <= 104 && mini.height <= 76);
+        assert(await a.locator('#feed').evaluate(el => el.scrollWidth === el.clientWidth));
+        if (process.env.CHAT_SCREENSHOT) await a.screenshot({path:`${process.env.CHAT_SCREENSHOT}-${width}.png`});
+      }
+      return;
+    }
     await Promise.all(tabs.map(page => open(page, 'planner', 100)));
     await a.click('#feed button');
     await a.waitForFunction(() => document.querySelectorAll('#feed article').length === 103);

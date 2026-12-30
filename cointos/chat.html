@@ -56,6 +56,9 @@ summary{cursor:pointer;padding:18px 12px;border-top:1px solid #e8dcd4;margin-top
 article{width:fit-content;max-width:92%;margin-bottom:16px;background:#fffdf9;border-radius:20px 20px 20px 5px;padding:13px 17px;overflow-wrap:anywhere;box-shadow:0 2px 4px #50253d0c}
 article.mine{margin-left:auto;background:#582b4a;color:#fffaf3;border-radius:20px 20px 5px 20px}
 article div{white-space:pre-wrap}small{display:block;margin-top:7px;font-size:13px}article.mine small{color:#f4cdbd}
+#feed a.image{display:block;width:fit-content;max-width:100%;min-height:0;padding:0;margin:5px 0;background:none;color:inherit}
+.image img{display:block;max-width:min(100%,420px);max-height:min(48dvh,440px);border-radius:12px}
+small .image img{max-width:min(100%,104px);max-height:76px;border-radius:7px}
 form{border-top:1px solid #e8dcd4;padding-bottom:max(12px,env(safe-area-inset-bottom))}
 textarea{flex:1;min-width:0;resize:none;background:#f6efe6;padding:11px 14px;max-height:25dvh;field-sizing:content}
 form button{background:#a43e24;color:white;font-weight:bold;padding:0 17px;font-size:16px}
@@ -234,10 +237,39 @@ function select(agent) {
   $('#status').textContent = agent ? 'Loading…' : ''; draw(); connect();
 }
 $('#back').onclick = () => select(null);
+function imageLink(file) {
+  const link = element('a', file.name), img = element('img');
+  link.className = 'image'; link.href = file.url;
+  img.alt = file.name;
+  // Keep the download link on decode failure. Measure before the image changes layout.
+  img.onload = () => {
+    const follow = nearEnd(), above = link.getBoundingClientRect().bottom <= feed.getBoundingClientRect().top;
+    const height = feed.scrollHeight;
+    link.replaceChildren(img);
+    if (follow) feed.scrollTop = feed.scrollHeight;
+    else if (above) feed.scrollTop += feed.scrollHeight - height;
+  };
+  img.src = file.url;
+  return link;
+}
+function images(message) {
+  return (message.attachments || []).filter(file => file.mime.startsWith('image/') ||
+    /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(file.name));
+}
+function messageBody(m) {
+  const files = new Map(images(m).map(f => [f.url, f]));
+  if (!files.size) return element('div', m.text);
+  const body = element('div');
+  for (const part of m.text.split(/(?<![\w/])(\/dashboard\/chat\/attachments\/[a-f0-9]{32})(?![\w/])/)) {
+    body.append(files.has(part) ? imageLink(files.get(part)) : part);
+  }
+  return body;
+}
 function messageRow(m) {
   const date = new Date(m.at*1000);
   const label = id => ['mailbox:dashboard-chat', 'user', 'dashboard'].includes(id) ? 'You' : displayName(agents.find(a => a.id === id) || {name:id});
   const preview = m.reply_preview && element('small', `${label(m.reply_preview.publisher)}: ${m.reply_preview.snippet}`);
+  if (preview) preview.append(...images(m.reply_preview).map(imageLink));
   const endpoint = id => id && !['user', 'dashboard'].includes(id) && !id.startsWith('mailbox:');
   if (!m.mine && !m.to_chat && endpoint(m.publisher) && endpoint(m.recipient)) {
     const row = element('details'), summary = element('summary');
@@ -249,7 +281,7 @@ function messageRow(m) {
       element('span', m.text.trimStart().split(/\r?\n/, 1)[0]), time);
     row.append(summary);
     if (preview) row.append(preview);
-    row.append(element('div', m.text));
+    row.append(messageBody(m));
     row.dataset.seq = m.seq;
     return row;
   }
@@ -257,7 +289,7 @@ function messageRow(m) {
   const time = date.toLocaleString([], {dateStyle:'short',timeStyle:'short'});
   const who = m.mine ? 'You' : m.to_chat ? label(m.publisher) : `${label(m.publisher)} → ${label(m.recipient)}`;
   if (preview) bubble.append(preview);
-  bubble.append(element('div', m.text), element('small', `${who} · ${time}`));
+  bubble.append(messageBody(m), element('small', `${who} · ${time}`));
   bubble.dataset.seq = m.seq;
   return bubble;
 }

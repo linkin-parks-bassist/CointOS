@@ -227,15 +227,19 @@ def download(root, key):
         'Content-Disposition': "attachment; filename*=UTF-8''" + quote(info['name'], safe='')})
 
 
+ATTACHMENT_REF = re.compile(r'(?<![\w/])' + ATTACHMENTS + r'([0-9a-f]{32})(?![\w/])')
+
+
+def message_files(root, text):
+    keys = dict.fromkeys(ATTACHMENT_REF.findall(text))
+    return [info for key in keys if (info := attachment(root, key))]
+
+
 def project_message(root, row):
-    # Agents can reply with the upload URL on its own line via ordinary send_message.
     message = dict(row, mine=row['publisher'] in (ADDRESS, 'dashboard'),
                    to_chat=row['recipient'] in (ADDRESS, 'user'))
-    if ATTACHMENTS in row['text']:
-        urls = re.findall('^' + ATTACHMENTS + '([0-9a-f]{32})$', row['text'], re.MULTILINE)
-        files = [info for key in dict.fromkeys(urls) if (info := attachment(root, key))]
-        if files:
-            message['attachments'] = files
+    if files := message_files(root, row['text']):
+        message['attachments'] = files
     return message
 
 
@@ -294,7 +298,7 @@ def history(root, address, after, before=None):
     with contextlib.closing(dbs.reader(root)) as db:
         rows = _thread_rows(db, address, bounds, cursors)
         messages = [project_message(root, row) for row in reversed(rows)]
-        previews = _reply_previews(db, address, {m['reply_to'] for m in messages if m['reply_to']})
+        previews = _reply_previews(db, address, {m['reply_to'] for m in messages if m['reply_to']}, root=root)
         for message in messages:
             if message['reply_to'] in previews:
                 message['reply_preview'] = previews[message['reply_to']]
@@ -327,17 +331,19 @@ def _thread_rows(db, address, bounds, cursors):
         (*cursors, STREAM, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
 
 
-def _reply_previews(db, address, ids):
+def _reply_previews(db, address, ids, *, root=None):
     if not ids:
         return {}
     marks = ','.join('?' for _ in ids)
     rows = _thread_rows(db, address, f'e.id IN ({marks})', tuple(ids))
     previews = {}
     for row in rows:
-        text = re.sub('^' + ATTACHMENTS + '[0-9a-f]{32}$', '', row['text'], flags=re.MULTILINE)
+        text = ATTACHMENT_REF.sub('', row['text'])
         line = ' '.join(text.split()) or '[Attachment]'
         previews[row['id']] = {'publisher': row['publisher'],
                                'snippet': line[:160] + ('…' if len(line) > 160 else '')}
+        if root is not None and (files := message_files(root, row['text'])):
+            previews[row['id']]['attachments'] = files
     return previews
 
 

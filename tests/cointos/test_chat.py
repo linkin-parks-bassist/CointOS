@@ -283,6 +283,33 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer['reply_preview'], {'publisher': 'planner', 'snippet': 'Which option?'})
         self.assertEqual(answer['text'], 'Second')
 
+    async def test_reply_preview_image_attachment_across_history_pages(self):
+        state = self.app['service']
+        state['config']['dashboard_local_controls'] = True
+        path = '/dashboard/chat/'
+        origin = {'Origin': self.url}
+        png = Path(service.__file__).with_name('chat-512.png').read_bytes()
+        async with self.http.post(self.url + path + 'attachments?name=icon.png', data=png,
+                                  headers={**origin, 'Content-Type': 'image/png'}) as response:
+            file = await response.json()
+        await self.post('/tools/send_message', {'to': 'user', 'text': 'Icon: ' + file['url']},
+                        self.actor_headers('planner'))
+        original, = await self.get(path + 'messages?to=planner')
+        self.assertEqual(original['attachments'], [file])
+        receipt = await self.post(path + 'messages', {'id': 'answer', 'to': 'planner', 'text': 'Looks good!',
+                                                      'reply_to': original['id']}, origin)
+        reply, = await self.get(path + f"messages?to=planner&after={original['seq']}")
+        self.assertEqual(reply['id'], receipt['id'])
+        self.assertEqual(reply['reply_preview']['attachments'], [file])
+        with storage.transaction(state['root']) as db:
+            for i in range(99):
+                service.publish_tx(db, 'user.messages', 'message.sent',
+                                   {'to': 'user', 'text': f'filler-{i}'}, 'planner', f'filler-{i}')
+        page = await self.get(path + 'messages?to=planner')
+        self.assertNotIn(original['id'], [m['id'] for m in page])
+        outside, = [m for m in page if m['id'] == receipt['id']]
+        self.assertEqual(outside['reply_preview']['attachments'], [file])
+
     async def test_tree_and_bidirectional_chat(self):
         first = await self.spawn()
         second = await self.spawn(first, 'second')
