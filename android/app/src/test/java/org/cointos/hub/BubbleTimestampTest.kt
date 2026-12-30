@@ -46,12 +46,12 @@ class BubbleTimestampTest {
         return results.single()
     }
 
-    @Test fun singleLineStampRow() = checkStampRow("single", "Are you ready?", "On my way now.")
+    @Test fun singleLineStamp() = checkStamp("single", "Are you ready?", "On my way now.")
 
-    @Test fun multiLineStampRow() = checkStampRow("multi",
-        "Open the application from your app grid and poke at it.", "Please check the connection\nbanners")
+    @Test fun fourLineStamp() = checkStamp("multi",
+        "Open the application\nfrom your app grid\nand check the\nconnection.", "I checked the link\non my phone.\nIt works again.\nThanks!")
 
-    private fun checkStampRow(name: String, incoming: String, outgoing: String) {
+    private fun checkStamp(name: String, incoming: String, outgoing: String) {
         val scope = MainScope()
         val agent = Agent("atlas", null, "Atlas", "active", false)
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
@@ -88,12 +88,18 @@ class BubbleTimestampTest {
                 val body = compose.onNodeWithText(message.text)
                 val bounds = body.fetchSemanticsNode().boundsInRoot
                 val layout = body.textLayout()
-                assertEquals(name == "single", layout.lineCount == 1)
+                assertEquals(if (name == "single") 1 else 4, layout.lineCount)
                 val time = compose.onNodeWithText(clock(message.at))
                 val stamp = time.fetchSemanticsNode().boundsInRoot
-                println("$name ${message.id} lines=${layout.lineCount} body=$bounds stamp=$stamp")
-                assertEquals(bounds.bottom, stamp.top, 1f)
-                assertEquals(bounds.right, stamp.right, 1f)
+                val bubble = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) and
+                    hasAnyDescendant(hasText(message.text))).fetchSemanticsNode().boundsInRoot
+                val last = bounds.top + layout.lastBaseline
+                val baseline = stamp.top + time.textLayout().firstBaseline
+                println("$name ${message.id} lines=${layout.lineCount} height=${bubble.height} body=$bounds stamp=$stamp baselines=$last/$baseline")
+                assertEquals(last, baseline, 1f)
+                assertTrue(bounds.right < stamp.left)
+                assertEquals(bubble.right - 32f, stamp.right, 1f)
+                assertEquals(bounds.bottom + 24f, bubble.bottom, 1f)
                 assertEquals(1, time.textLayout().lineCount)
                 val ink = time.textLayout().layoutInput.style.color
                 assertEquals(if (message.mine) Color(0xFFE8B7B8) else Color(0xFF766D71), ink)
@@ -115,7 +121,9 @@ class BubbleTimestampTest {
             }
             val longBody = compose.onNodeWithText(full.text).fetchSemanticsNode().boundsInRoot
             val wrapped = compose.onNodeWithText(clock(full.at)).fetchSemanticsNode().boundsInRoot
-            assertEquals(longBody.bottom, wrapped.top, 1f)
+            assertTrue(longBody.right < wrapped.left)
+            assertEquals(longBody.top + compose.onNodeWithText(full.text).textLayout().lastBaseline,
+                wrapped.top + compose.onNodeWithText(clock(full.at)).textLayout().firstBaseline, 1f)
             val draft = compose.onNodeWithText("Draft").textLayout().layoutInput.style
             assertEquals(14.sp, draft.fontSize)
             assertEquals(20.sp, draft.lineHeight)

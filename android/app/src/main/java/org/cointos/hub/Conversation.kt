@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clipToBounds
 import kotlin.math.roundToInt
@@ -465,16 +466,21 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                 .padding(start = 16.dp, end = 16.dp, top = if (mine && m.reply != null) 6.dp else 12.dp, bottom = 12.dp)) {
                 MessageMenu(hub, m, menu, { menu = false })
                 val route = "${name(m.from)} to ${name(m.to)}"
-                if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
-                    style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
-                if (m.text.isNotEmpty()) Text(m.text, style = type.bodyMedium, color = fg)
-                CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
-                    documents.forEach { file -> FileLink(hub.server, file) }
-                }
-                Box(Modifier.align(Alignment.End).semantics { contentDescription = route }) {
-                    if (timestamps) Text(clock(m.at), style = type.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                        color = if (mine) Site.TranscriptShadow else Site.Faint)
+                // Measure the clock first so wrapping cannot push it below the last line.
+                Row {
+                    Column(Modifier.weight(1f, fill = false).alignBy(LastBaseline)) {
+                        if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
+                            style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
+                        if (m.text.isNotEmpty()) Text(m.text, style = type.bodyMedium, color = fg)
+                        CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
+                            documents.forEach { file -> FileLink(hub.server, file) }
+                        }
+                    }
+                    Box(Modifier.alignBy(LastBaseline).semantics { contentDescription = route }) {
+                        if (timestamps) Text(clock(m.at), Modifier.padding(start = 8.dp), style = type.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = if (mine) Site.TranscriptShadow else Site.Faint)
+                    }
                 }
             }
         }
