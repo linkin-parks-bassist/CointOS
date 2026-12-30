@@ -259,7 +259,7 @@ def test_work_station_never_selects_opencode(backends):
     )
 
 
-@pytest.mark.parametrize('directory', [NEUTRAL_DIR, HOME / 'Work-other', None])
+@pytest.mark.parametrize('directory', [HOME, HOME / 'Personal', HOME / 'Work-other', None])
 def test_copilot_cannot_be_selected_outside_work_even_when_allowlisted(backends, directory):
     from cointos_router import policy
     from cointos_scheduler.service import station_backend_error
@@ -272,10 +272,11 @@ def test_copilot_cannot_be_selected_outside_work_even_when_allowlisted(backends,
     assert name not in permitted and name in excluded
 
 
-def test_copilot_allowed_in_cointos_repo(backends):
+@pytest.mark.parametrize('directory', [HOME / 'Projects' / 'CointOS', HOME / 'Projects' / 'hub-banner-calm', HOME / 'Projects'])
+def test_copilot_allowed_in_cointos_repo(backends, directory):
     from cointos_router import policy
     from cointos_scheduler.service import station_backend_error
-    cointos_dir = str(HOME / 'Projects' / 'CointOS')
+    cointos_dir = str(directory)
     station = {'directory': cointos_dir, 'allowed_providers': ALL_PROVIDERS}
     name = 'github-copilot/claude-sonnet-5.5'
     assert station_backend_error(station, name, backends[name]) is None
