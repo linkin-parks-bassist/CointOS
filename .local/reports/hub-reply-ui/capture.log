@@ -1,0 +1,45 @@
+* daemon not running; starting now at tcp:5037
+* daemon started successfully
+Physical size: 1080x1920
+before
+Performing Streamed Install
+Success
+Stopping: org.cointos.hub.imetest
+Starting: Intent { cmp=org.cointos.hub.imetest/org.cointos.hub.ImeActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: org.cointos.hub.imetest/org.cointos.hub.ImeActivity
+TotalTime: 2471
+WaitTime: 2509
+Complete
+Stopping: org.cointos.hub.imetest
+Starting: Intent { cmp=org.cointos.hub.imetest/org.cointos.hub.ImeActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: org.cointos.hub.imetest/org.cointos.hub.ImeActivity
+TotalTime: 1964
+WaitTime: 1973
+Complete
+after
+Performing Streamed Install
+Success
+Stopping: org.cointos.hub.imetest
+Starting: Intent { cmp=org.cointos.hub.imetest/org.cointos.hub.ImeActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: org.cointos.hub.imetest/org.cointos.hub.ImeActivity
+TotalTime: 1824
+WaitTime: 1827
+Complete
+Stopping: org.cointos.hub.imetest
+Starting: Intent { cmp=org.cointos.hub.imetest/org.cointos.hub.ImeActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: org.cointos.hub.imetest/org.cointos.hub.ImeActivity
+TotalTime: 1282
+WaitTime: 1284
+Complete
+Dismiss at 995 1603
+OK: killing emulator, bye bye
+OK
+adb stopped; pgrep -ax adb empty
