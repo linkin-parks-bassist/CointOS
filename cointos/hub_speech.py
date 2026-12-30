@@ -8,7 +8,7 @@ import wave
 from aiohttp import web
 
 from .chat import HEADERS
-from .telegram_voice import transcribe_audio
+from .local_asr import transcribe_audio
 
 FRAME = 1024  # 512 mono PCM16 samples, 32 ms
 PAUSE = 37  # plus Silero's 100 ms hangover

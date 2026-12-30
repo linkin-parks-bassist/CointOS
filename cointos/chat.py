@@ -258,7 +258,7 @@ MAX_DICTATION_BYTES = 16000 * 2 * 30 * 60  # 30 minutes of mono PCM16
 
 
 async def dictate(request):
-    from .telegram_voice import transcribe_audio
+    from .local_asr import transcribe_audio
 
     if request.content_type != 'audio/pcm':
         raise web.HTTPUnsupportedMediaType()

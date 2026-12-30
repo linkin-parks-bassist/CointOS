@@ -222,7 +222,7 @@ def test_android_owner_session_and_transfer(tmp_path):
                         assert audio.readframes(len(pcm)) == pcm
                     return {'status': 'ok', 'text': 'Keep this in my draft.'}
 
-                with patch('cointos.telegram_voice.transcribe_audio', side_effect=recognize) as asr:
+                with patch('cointos.local_asr.transcribe_audio', side_effect=recognize) as asr:
                     await exchange('dictate', expected=404)
                     await exchange('dictate', b'xx', expected=415)
                     await exchange('dictate', b'', expected=400, mime='audio/pcm')
