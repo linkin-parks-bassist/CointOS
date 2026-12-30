@@ -897,7 +897,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
 
     async def test_dashboard_chat_excludes_inter_agent_parent_child_messages(self):
         self.app['service']['config']['dashboard_local_controls'] = True
-        with storage.transaction(self.root) as db:
+        with storage.transaction(self.app['service']['root']) as db:
             storage.put(db, 'ephemera', 'event_worker_1', {
                 'id': 'event_worker_1', 'name': 'Worker', 'parent': 'planner',
                 'state': 'active', 'station': 'st', 'created_at': 100.0,
