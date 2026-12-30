@@ -1,0 +1,16 @@
+1798627215.418
+34
+10
+    versionCode=30 minSdk=26 targetSdk=36
+    versionName=0.27
+        android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+      topResumedActivity=ActivityRecord{8179f34 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t28}
+  mWakefulness=Awake
+  mIsPowered=false
+  mIsPowered=false
+  JOB #u0a193/1203: 6144719 org.cointos.hub/.MessageJob
+    Standby bucket: ACTIVE
+    Run time: earliest=+14m38s631ms, latest=+29m38s631ms, original latest=+29m38s631ms
+  JOB #u0a193/1204: 9545647 org.cointos.hub/.MessageJob
+    Standby bucket: ACTIVE
+    Run time: earliest=+38s666ms, latest=+1m38s666ms, original latest=+1m38s666ms

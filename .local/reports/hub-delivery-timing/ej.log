@@ -1,0 +1,289 @@
+adb: device 'emulator-5586' not found
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+adb: device offline
+Performing Streamed Install
+Success
+Success
+Broadcasting: Intent { flg=0x400020 cmp=org.cointos.hub/.Seed }
+Broadcast completed: result=0
+10
+1798626997.136
+1798626997.118
+{"seq": 1, "agent": "probe1", "name": "Probe", "text": "Synthetic 1", "at": 1798626997.4796946}
+1798627003.885
+1798627003.623
+ACTIVE
+    ELAPSED_WAKEUP #7: Alarm{466ea24 type 2 origWhen 72467 whenElapsed 72467 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+29s332ms window=+22s499ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+29s332ms app_standby=-658ms device_idle=-- battery_saver=-658ms tare=-658ms
+      whenElapsed=+29s332ms maxWhenElapsed=+51s831ms
+  JOB #u0a193/1203: a77f070 org.cointos.hub/.MessageJob
+    Satisfied constraints: CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x1b400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+14m48s491ms, latest=+29m48s491ms, original latest=+29m48s491ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+  JOB #u0a193/1205: d5a6510 org.cointos.hub/.MessageJob
+    Satisfied constraints: CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x1b400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+9s198ms, latest=+14s198ms, original latest=+14s198ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+           -1s019ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+      Satisfied constraints: TIMING_DELAY CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9b400000]
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-1s354ms, latest=+3s646ms, original latest=+3s646ms
+    NotificationRecord(0x022496c3: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe1 importance=4 key=0|org.cointos.hub|31|probe1|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 1)
+                inbox.seq=Long (1)
+1798627008.300
+1798627008.043
+{"seq": 2, "agent": "probe2", "name": "Probe", "text": "Synthetic 2", "at": 1798627008.3685122}
+1798627013.649
+1798627013.378
+ACTIVE
+    ELAPSED_WAKEUP #8: Alarm{4d54e88 type 2 origWhen 82686 whenElapsed 82686 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+29s844ms window=+22s499ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+29s844ms app_standby=-155ms device_idle=-- battery_saver=-155ms tare=-155ms
+      whenElapsed=+29s844ms maxWhenElapsed=+52s343ms
+  JOB #u0a193/1203: a77f070 org.cointos.hub/.MessageJob
+    Satisfied constraints: CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x1b400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+14m38s891ms, latest=+29m38s891ms, original latest=+29m38s891ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+  JOB #u0a193/1204: 588276a org.cointos.hub/.MessageJob
+    Satisfied constraints: CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x1b400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+9s817ms, latest=+14s817ms, original latest=+14s817ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+          -10s606ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+             -280ms   START: #u0a193/1205 org.cointos.hub/.MessageJob
+      Satisfied constraints: TIMING_DELAY CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9b400000]
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-402ms, latest=+4s598ms, original latest=+4s598ms
+      Satisfied constraints: TIMING_DELAY CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9b400000]
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-10s954ms, latest=-5s954ms, original latest=-5s954ms
+    NotificationRecord(0x04e89f03: pkg=org.cointos.hub user=UserHandle{0} id=32 tag=null importance=4 key=0|org.cointos.hub|32|null|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Probe: Synthetic 2)
+                inbox.seq=Long (2)
+    NotificationRecord(0x08b9c8fe: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe2 importance=4 key=0|org.cointos.hub|31|probe2|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 2)
+                inbox.seq=Long (2)
+    NotificationRecord(0x022496c3: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe1 importance=4 key=0|org.cointos.hub|31|probe1|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 1)
+                inbox.seq=Long (1)
+1798627017.788
+1798627017.557
+{"seq": 3, "agent": "probe3", "name": "Probe", "text": "Synthetic 3", "at": 1798627017.9083903}
+1798627038.558
+1798627038.284
+ACTIVE
+    ELAPSED_WAKEUP #6: Alarm{aac61e type 2 origWhen 107625 whenElapsed 107625 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+29s872ms window=+22s499ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+29s872ms app_standby=-127ms device_idle=-- battery_saver=-127ms tare=-127ms
+      whenElapsed=+29s872ms maxWhenElapsed=+52s371ms
+  JOB #u0a193/1203: a77f070 org.cointos.hub/.MessageJob
+    Satisfied constraints: CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x1b400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+14m13s976ms, latest=+29m13s976ms, original latest=+29m13s976ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+  JOB #u0a193/1205: b1ac821 org.cointos.hub/.MessageJob
+    Satisfied constraints: CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x1b400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+9s841ms, latest=+14s841ms, original latest=+14s841ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+          -35s525ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+          -25s199ms   START: #u0a193/1205 org.cointos.hub/.MessageJob
+             -693ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+      Satisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0xdb400000]
+      Unsatisfied constraints:
+      Run time: earliest=-15s98ms, latest=-10s98ms, original latest=-10s98ms
+      Satisfied constraints: TIMING_DELAY CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9b400000]
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-25s317ms, latest=-20s317ms, original latest=-20s317ms
+    NotificationRecord(0x074a84c8: pkg=org.cointos.hub user=UserHandle{0} id=32 tag=null importance=4 key=0|org.cointos.hub|32|null|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Probe: Synthetic 3)
+                inbox.seq=Long (3)
+    NotificationRecord(0x0ddee947: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe3 importance=4 key=0|org.cointos.hub|31|probe3|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 3)
+                inbox.seq=Long (3)
+    NotificationRecord(0x08b9c8fe: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe2 importance=4 key=0|org.cointos.hub|31|probe2|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 2)
+                inbox.seq=Long (2)
+    NotificationRecord(0x022496c3: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe1 importance=4 key=0|org.cointos.hub|31|probe1|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 1)
+                inbox.seq=Long (1)
+Now forced in to deep idle mode
+cold
+1798627038.914
+1798627038.650
+{"seq": 4, "agent": "probe4", "name": "Probe", "text": "Synthetic 4", "at": 1798627038.9684465}
+1798627038.976
+1798627038.702
+IDLE
+    ELAPSED_WAKEUP #2: Alarm{aac61e type 2 origWhen 107625 whenElapsed 107625 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+29s453ms window=+22s499ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+29s453ms app_standby=-546ms device_idle=-205ms battery_saver=-546ms tare=-546ms
+      whenElapsed=+29s453ms maxWhenElapsed=+51s952ms
+  JOB #u0a193/1203: a77f070 org.cointos.hub/.MessageJob
+    Satisfied constraints: BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY [0xd0000000]
+    Run time: earliest=+14m13s561ms, latest=+29m13s561ms, original latest=+29m13s561ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+  JOB #u0a193/1205: b1ac821 org.cointos.hub/.MessageJob
+    Satisfied constraints: BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY [0xd0000000]
+    Run time: earliest=+9s426ms, latest=+14s426ms, original latest=+14s426ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+          -35s938ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+          -25s612ms   START: #u0a193/1205 org.cointos.hub/.MessageJob
+           -1s106ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+      Satisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0xdb400000]
+      Unsatisfied constraints:
+      Run time: earliest=-15s513ms, latest=-10s513ms, original latest=-10s513ms
+      Satisfied constraints: TIMING_DELAY CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9b400000]
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-25s732ms, latest=-20s732ms, original latest=-20s732ms
+    NotificationRecord(0x074a84c8: pkg=org.cointos.hub user=UserHandle{0} id=32 tag=null importance=4 key=0|org.cointos.hub|32|null|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Probe: Synthetic 3)
+                inbox.seq=Long (3)
+    NotificationRecord(0x0ddee947: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe3 importance=4 key=0|org.cointos.hub|31|probe3|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 3)
+                inbox.seq=Long (3)
+    NotificationRecord(0x08b9c8fe: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe2 importance=4 key=0|org.cointos.hub|31|probe2|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 2)
+                inbox.seq=Long (2)
+    NotificationRecord(0x022496c3: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe1 importance=4 key=0|org.cointos.hub|31|probe1|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 1)
+                inbox.seq=Long (1)
+1798627109.117
+1798627108.846
+IDLE
+    ELAPSED_WAKEUP #1: Alarm{74fb067 type 2 origWhen 161187 whenElapsed 161187 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+12s880ms window=+22s500ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+12s880ms app_standby=-17s120ms device_idle=-17s120ms battery_saver=-17s120ms tare=-17s120ms
+      whenElapsed=+12s880ms maxWhenElapsed=+35s380ms
+  JOB #u0a193/1203: a77f070 org.cointos.hub/.MessageJob
+    Satisfied constraints: BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY [0xd0000000]
+    Run time: earliest=+13m3s404ms, latest=+28m3s404ms, original latest=+28m3s404ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+  JOB #u0a193/1205: b1ac821 org.cointos.hub/.MessageJob
+    Satisfied constraints: TIMING_DELAY BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x89400000]
+    Unsatisfied constraints: DEADLINE CONNECTIVITY [0x50000000]
+    Run time: earliest=-1m0s731ms, latest=-55s731ms, original latest=-55s731ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+        -1m46s096ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+        -1m35s770ms   START: #u0a193/1205 org.cointos.hub/.MessageJob
+        -1m11s264ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+          -17s722ms   START: #u0a193/1206 org.cointos.hub/.MessageJob
+      Satisfied constraints: CONNECTIVITY BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x19400000]
+      Unsatisfied constraints:
+      Run time: earliest=none, latest=none, original latest=none
+      Satisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0xdb400000]
+      Unsatisfied constraints:
+      Run time: earliest=-1m25s670ms, latest=-1m20s670ms, original latest=-1m20s670ms
+      Satisfied constraints: TIMING_DELAY CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9b400000]
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-1m35s889ms, latest=-1m30s889ms, original latest=-1m30s889ms
+    NotificationRecord(0x07d1def1: pkg=org.cointos.hub user=UserHandle{0} id=32 tag=null importance=4 key=0|org.cointos.hub|32|null|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Probe: Synthetic 4)
+                inbox.seq=Long (4)
+    NotificationRecord(0x09ccc444: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe4 importance=4 key=0|org.cointos.hub|31|probe4|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 4)
+                inbox.seq=Long (4)
+    NotificationRecord(0x0ddee947: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe3 importance=4 key=0|org.cointos.hub|31|probe3|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 3)
+                inbox.seq=Long (3)
+    NotificationRecord(0x08b9c8fe: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe2 importance=4 key=0|org.cointos.hub|31|probe2|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 2)
+                inbox.seq=Long (2)
+    NotificationRecord(0x022496c3: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe1 importance=4 key=0|org.cointos.hub|31|probe1|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 1)
+                inbox.seq=Long (1)
+1798627109.277
+1798627109.010
+Light state: OVERRIDE, deep state: IDLE
+1798627109.398
+1798627109.151
+1798627109.487
+1798627109.226
+ACTIVE
+    ELAPSED_WAKEUP #2: Alarm{74fb067 type 2 origWhen 161187 whenElapsed 161187 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+12s420ms window=+22s500ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+12s420ms app_standby=-17s580ms device_idle=-124ms battery_saver=-17s580ms tare=-17s580ms
+      whenElapsed=+12s420ms maxWhenElapsed=+34s920ms
+  JOB #u0a193/1203: a77f070 org.cointos.hub/.MessageJob
+    Satisfied constraints: CONNECTIVITY BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x19400000]
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+13m2s944ms, latest=+28m2s944ms, original latest=+28m2s944ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+  JOB #u0a193/1205: b1ac821 org.cointos.hub/.MessageJob
+    Satisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0xd9400000]
+    Unsatisfied constraints:
+    Run time: earliest=-1m1s191ms, latest=-56s191ms, original latest=-56s191ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+        -1m46s561ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+        -1m36s235ms   START: #u0a193/1205 org.cointos.hub/.MessageJob
+        -1m11s729ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+          -18s187ms   START: #u0a193/1206 org.cointos.hub/.MessageJob
+      Satisfied constraints: CONNECTIVITY BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x19400000]
+      Unsatisfied constraints:
+      Run time: earliest=none, latest=none, original latest=none
+      Satisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0xdb400000]
+      Unsatisfied constraints:
+      Run time: earliest=-1m26s130ms, latest=-1m21s130ms, original latest=-1m21s130ms
+      Satisfied constraints: TIMING_DELAY CONNECTIVITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED TARE_WEALTH WITHIN_QUOTA [0x9b400000]
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-1m36s349ms, latest=-1m31s349ms, original latest=-1m31s349ms
+    NotificationRecord(0x07d1def1: pkg=org.cointos.hub user=UserHandle{0} id=32 tag=null importance=4 key=0|org.cointos.hub|32|null|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Probe: Synthetic 4)
+                inbox.seq=Long (4)
+    NotificationRecord(0x09ccc444: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe4 importance=4 key=0|org.cointos.hub|31|probe4|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 4)
+                inbox.seq=Long (4)
+    NotificationRecord(0x0ddee947: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe3 importance=4 key=0|org.cointos.hub|31|probe3|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 3)
+                inbox.seq=Long (3)
+    NotificationRecord(0x08b9c8fe: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe2 importance=4 key=0|org.cointos.hub|31|probe2|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 2)
+                inbox.seq=Long (2)
+    NotificationRecord(0x022496c3: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=probe1 importance=4 key=0|org.cointos.hub|31|probe1|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+                android.text=String (Synthetic 1)
+                inbox.seq=Long (1)
+         1798626981.161   554   554 I device_idle: [0,boot]
+         1798626990.866   554   585 I am_proc_start: [0,2698,10193,org.cointos.hub,broadcast,{org.cointos.hub/org.cointos.hub.Seed}]
+         1798627002.996   554   554 I notification_enqueue: [10193,2698,org.cointos.hub,31,probe1,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 c
+         1798627013.253   554   554 I notification_enqueue: [10193,2698,org.cointos.hub,32,NULL,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 co
+         1798627013.254   554   554 I notification_enqueue: [10193,2698,org.cointos.hub,31,probe2,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 c
+         1798627038.193   554   554 I notification_enqueue: [10193,2698,org.cointos.hub,32,NULL,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 co
+         1798627038.195   554   554 I notification_enqueue: [10193,2698,org.cointos.hub,31,probe3,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 c
+         1798627038.519   554  1853 I device_idle: [1,no activity]
+         1798627038.520   554  1853 I device_idle: [2,s:shell]
+         1798627038.520   554  1853 I device_idle: [3,s:shell]
+         1798627038.523   554  1853 I device_idle: [4,s:shell]
+         1798627038.541   554  1853 I device_idle: [5,s:shell]
+         1798627090.714   554   585 I am_proc_start: [0,5247,10193,org.cointos.hub,broadcast,{org.cointos.hub/org.cointos.hub.InboxAlarm}]
+         1798627091.751   554   554 I notification_enqueue: [10193,5247,org.cointos.hub,32,NULL,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x210 co
+         1798627091.758   554   554 I notification_enqueue: [10193,5247,org.cointos.hub,31,probe4,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 c
+         1798627109.217   554   554 I device_idle: [0,screen]
+--------- beginning of main
+         1798627091.214  5247  5247 I HubInbox: expedited result=1
+OK: killing emulator, bye bye
+OK

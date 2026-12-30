@@ -1,6 +1,7 @@
 package org.cointos.hub
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +10,8 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.os.PowerManager
+import android.os.SystemClock
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -23,6 +26,55 @@ import java.io.IOException
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class MessageJobTest {
+    @Test fun screenOffJobsRearmOneIdleWakeupUntilOptOut() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app.getSystemService(PowerManager::class.java)!!).turnScreenOn(false)
+        val scheduler = app.getSystemService(JobScheduler::class.java)!!
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java)!!)
+        app.preferences.edit().putLong(ENABLED_AT, 1234).commit()
+        app.syncAlerts()
+        val next = scheduler.getPendingJob(1204)!!
+        assertEquals(30_000L, next.minLatencyMillis)
+        assertEquals(45_000L, next.maxExecutionDelayMillis)
+        val first = alarms.scheduledAlarms.single()
+        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, first.getType())
+        assertTrue(first.isAllowWhileIdle)
+        assertEquals(SystemClock.elapsedRealtime() + 60_000L, first.triggerAtMs)
+        SystemClock.sleep(1000L)
+        app.runInboxJob(1204) { _, _ -> throw IOException("network changed") }
+        assertEquals(first.triggerAtMs + 1000L, alarms.scheduledAlarms.single().triggerAtMs)
+        shadowOf(app.getSystemService(PowerManager::class.java)!!).setIsDeviceIdleMode(true)
+        val receiver = InboxAlarm()
+        shadowOf(scheduler).failExpeditedJob(true)
+        receiver.onReceive(app, Intent())
+        assertNull(scheduler.getPendingJob(1206))
+        assertNotNull(scheduler.getPendingJob(1205))
+        assertEquals(SystemClock.elapsedRealtime() + 540_000L, alarms.scheduledAlarms.single().triggerAtMs)
+        shadowOf(scheduler).failExpeditedJob(false)
+        receiver.onReceive(app, Intent())
+        val idle = scheduler.getPendingJob(1206)!!
+        assertTrue(idle.isExpedited)
+        assertNotNull(idle.requiredNetwork)
+        receiver.onReceive(app, Intent())
+        assertSame(idle, scheduler.getPendingJob(1206))
+        app.preferences.edit().remove(ENABLED_AT).commit()
+        app.syncAlerts()
+        InboxAlarm().onReceive(app, Intent())
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        assertTrue(scheduler.allPendingJobs.isEmpty())
+    }
+
+    @Test @Config(sdk = [30]) fun olderAndroidUsesRegularChecksOnly() {
+        val app = RuntimeEnvironment.getApplication()
+        app.preferences.edit().putLong(ENABLED_AT, 1234).commit()
+        app.syncAlerts()
+        InboxAlarm().onReceive(app, Intent())
+        val jobs = app.getSystemService(JobScheduler::class.java)!!.allPendingJobs
+        assertEquals(setOf(1203, 1204), jobs.map { it.id }.toSet())
+        assertTrue(shadowOf(app.getSystemService(AlarmManager::class.java)!!).scheduledAlarms.isEmpty())
+    }
+
     @Test fun upgradesDefaultChannelAndAlertsPerConversationAcrossPolls() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val manager = app.getSystemService(NotificationManager::class.java)!!
@@ -97,8 +149,8 @@ class MessageJobTest {
             assertEquals(id, next.id)
             assertEquals(job.service, next.service)
             assertNotNull(next.requiredNetwork)
-            assertEquals(60_000L, next.minLatencyMillis)
-            assertEquals(120_000L, next.maxExecutionDelayMillis)
+            assertEquals(10_000L, next.minLatencyMillis)
+            assertEquals(15_000L, next.maxExecutionDelayMillis)
         }
         rapid(1204)
         app.runInboxJob(1204) { after, enabled ->

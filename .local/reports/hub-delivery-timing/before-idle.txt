@@ -1,0 +1,17 @@
+--------- beginning of events
+         1798627339.492   546   617 I device_idle: [5,s:shell]
+1798627339.520
+IDLE
+  JOB #u0a193/1203: 6144719 org.cointos.hub/.MessageJob
+    Unsatisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY [0xd0000000]
+    Run time: earliest=+12m34s797ms, latest=+27m34s797ms, original latest=+27m34s797ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+  JOB #u0a193/1204: dbb1783 org.cointos.hub/.MessageJob
+    Unsatisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY [0xd0000000]
+    Run time: earliest=+59s4ms, latest=+1m59s4ms, original latest=+1m59s4ms
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-22s894ms, latest=+37s106ms, original latest=+37s106ms
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-1m25s168ms, latest=-25s168ms, original latest=-25s168ms
+  UID=10193 state=null blocked_state={blocked=DOZE,allowed=NONE,effective=DOZE}

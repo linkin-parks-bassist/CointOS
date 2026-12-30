@@ -1,0 +1,39 @@
+--------- beginning of events
+         1798627286.397   544   544 I notification_enqueue: [10193,5375,org.cointos.hub,31,probe3,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE),0]
+1798627286.409
+IDLE
+    Unsatisfied constraints: TIMING_DELAY DEADLINE CONNECTIVITY [0xd0000000]
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+    Unsatisfied constraints: CONNECTIVITY [0x10000000]
+    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
+             -549ms   START: #u0a193/1206 org.cointos.hub/.MessageJob
+              -21ms    STOP: #u0a193/1206 org.cointos.hub/.MessageJob app called jobFinished
+      9cc779e #u0a193/1206 org.cointos.hub/.MessageJob
+      u0a193 tag=*job*/org.cointos.hub/.MessageJob#1206
+      Unsatisfied constraints:
+        expeditedQuotaApproved: true expeditedTareApproved: true (started as EJ: true)
+      Unsatisfied constraints:
+      Unsatisfied constraints:
+  UID=10193 state={procState=SVC ,seq=20000,cap=------} blocked_state={blocked=DOZE,allowed=NONE,effective=DOZE}
+    callback_info={uid=10193,proc_state=SVC ,seq=20000,cap=------,pending=false}
+  2026-12-30T21:41:26:400 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:41:26:400 - App idle whitelist state of uid 10193: false
+  2026-12-30T21:41:26:400 - Firewall rule changed: 10193-dozable-default
+  2026-12-30T21:41:26:399 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:41:25:870 - Firewall rule changed: 10193-dozable-allow
+  2026-12-30T21:41:25:870 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:41:25:869 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:41:25:869 - App idle whitelist state of uid 10193: true
+  2026-12-30T21:40:33:350 - Firewall rule changed: 10193-dozable-default
+  2026-12-30T21:40:17:791 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:40:17:791 - App idle whitelist state of uid 10193: false
+  2026-12-30T21:40:16:303 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:40:16:303 - App idle whitelist state of uid 10193: true
+  2026-12-30T21:40:05:955 - Firewall rule changed: 10193-standby-default
+    ELAPSED_WAKEUP #4: Alarm{244c67c type 2 origWhen 659595 whenElapsed 659595 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+8m59s939ms window=+6m45s0ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+8m59s939ms app_standby=-61ms device_idle=-61ms battery_saver=-61ms tare=-61ms
+      whenElapsed=+8m59s939ms maxWhenElapsed=+15m44s939ms
+      operation=PendingIntent{baa7b05: PendingIntentRecord{7e46462 org.cointos.hub broadcastIntent}}
+      idle-options=Bundle[{android.pendingIntent.backgroundActivityAllowed=false, android:broadcast.temporaryAppAllowlistReasonCode=-1, android:broadcast.temporaryAppAllowlistDuration=10000, android:broadcast.temporaryAppAllowlistReason=, android:broadcast.temporaryAppAllowlistType=1, android:broadcast.flags=8}]

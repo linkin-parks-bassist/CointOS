@@ -1,0 +1,32 @@
+--- direct/MessageJob.kt
++++ expedited/MessageJob.kt
+@@ -84,16 +84,10 @@
+         val app = context.applicationContext
+         if (!app.alertsEnabled()) return
+         app.armIdleCheck()
+-        val pending = goAsync()
+-        CoroutineScope(Dispatchers.Main).launch {
+-            try {
+-                // Doze can defer jobs even past their deadlines. Read directly
+-                // within the alarm's temporary exemption and broadcast budget.
+-                withTimeoutOrNull(8_000L) { delay(1000); Log.i("HubInbox", "network=" + app.getSystemService(ConnectivityManager::class.java)!!.activeNetwork); app.runInboxJob(JOB) }
+-            } finally {
+-                pending.finish()
+-            }
+-        }
++        val scheduler = app.getSystemService(JobScheduler::class.java)!!
++        val job = JobInfo.Builder(1206, ComponentName(app, MessageJob::class.java))
++            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setExpedited(true).build()
++        Log.i("HubInbox", "expedited result=" + scheduler.schedule(job))
+     }
+ }
+
+@@ -236,7 +230,7 @@
+ internal suspend fun Context.runInboxJob(id: Int, fetch: suspend Server.(Long, Long) -> JSONObject = Server::inboxBatch) {
+     try {
+         // A deadline can override the network constraint.
+-        checkInbox(fetch)
++        if (getSystemService(ConnectivityManager::class.java)!!.activeNetwork != null) checkInbox(fetch)
+     } catch (e: CancellationException) {
+         throw e
+     } catch (e: Exception) {

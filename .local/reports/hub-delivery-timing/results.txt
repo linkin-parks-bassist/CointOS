@@ -1,0 +1,15 @@
+direct 1 delay_s 1.9 relative_to_wake_s -101.9
+direct 2 delay_s 10.5 relative_to_wake_s -86.5
+direct 3 delay_s 11.0 relative_to_wake_s -71.1
+direct 4 delay_s 73.9 relative_to_wake_s 3.4
+ej 1 delay_s 5.5 relative_to_wake_s -106.2
+ej 2 delay_s 5.1 relative_to_wake_s -96.0
+ej 3 delay_s 20.5 relative_to_wake_s -71.0
+ej 4 delay_s 53.1 relative_to_wake_s -17.5
+before 1 delay_s 49.8 relative_to_wake_s -218.4
+before 2 delay_s 77.2 relative_to_wake_s -136.5
+before 3 delay_s 138.7 relative_to_wake_s 3.4
+after 1 delay_s 2.2 relative_to_wake_s -151.0
+after 2 delay_s 10.1 relative_to_wake_s -135.6
+after 3 delay_s 53.0 relative_to_wake_s -82.4
+after 4 delay_s 3.3 relative_to_wake_s 3.2

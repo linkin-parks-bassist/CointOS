@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat.MessagingStyle
 import androidx.core.app.NotificationCompat
@@ -21,6 +23,7 @@ import java.io.IOException
 private const val JOB = 1203
 private const val RAPID_A = 1204
 private const val RAPID_B = 1205
+private const val IDLE_CHECK = 1206
 private const val LEGACY_CHANNEL = "direct_messages"
 private const val CHANNEL = "direct_messages_v2"
 private const val GROUP = "hub.messages"
@@ -54,6 +57,8 @@ internal fun Context.syncAlerts() {
         scheduler.cancel(JOB)
         scheduler.cancel(RAPID_A)
         scheduler.cancel(RAPID_B)
+        scheduler.cancel(IDLE_CHECK)
+        getSystemService(AlarmManager::class.java)!!.cancel(inboxAlarm())
         clearAlerts()
         return
     }
@@ -63,6 +68,41 @@ internal fun Context.syncAlerts() {
             .setPeriodic(15 * 60_000L).build())
     }
     ensureNextCheck(scheduler)
+    armIdleCheck()
+}
+
+private fun Context.inboxAlarm() = PendingIntent.getBroadcast(this, 0,
+    Intent(this, InboxAlarm::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+// Keep one inexact wakeup behind the normal jobs. Each completed job pushes
+// it back, so it only needs to fire when Android delays the chain.
+private fun Context.armIdleCheck() {
+    if (Build.VERSION.SDK_INT < 31) return
+    val power = getSystemService(PowerManager::class.java)!!
+    val delay = when {
+        // Spread the idle allowance across the hour instead of spending it
+        // all at the start of a long sleep.
+        power.isDeviceIdleMode -> 9 * 60_000L
+        power.isInteractive -> 30_000L
+        else -> 60_000L
+    }
+    getSystemService(AlarmManager::class.java)!!.setAndAllowWhileIdle(
+        AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delay, inboxAlarm())
+}
+
+class InboxAlarm : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (Build.VERSION.SDK_INT < 31 || !context.alertsEnabled()) return
+        context.armIdleCheck()
+        // The alarm wakes the process but does not lift the Doze network
+        // firewall. Only spend expedited quota when normal jobs have stalled.
+        val scheduler = context.getSystemService(JobScheduler::class.java)!!
+        if (scheduler.getPendingJob(IDLE_CHECK) != null) return
+        val job = JobInfo.Builder(IDLE_CHECK, ComponentName(context, MessageJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setExpedited(true).build()
+        if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS)
+            Log.w("HubInbox", "Expedited check unavailable; keeping scheduled checks")
+    }
 }
 
 // A running job is still pending. Alternate IDs so scheduling its successor
@@ -71,9 +111,11 @@ private fun Context.ensureNextCheck(scheduler: JobScheduler, completing: Int = J
     if (completing != RAPID_A && scheduler.getPendingJob(RAPID_A) != null) return
     if (completing != RAPID_B && scheduler.getPendingJob(RAPID_B) != null) return
     val next = if (completing == RAPID_A) RAPID_B else RAPID_A
+    val interactive = getSystemService(PowerManager::class.java)!!.isInteractive
     val result = scheduler.schedule(JobInfo.Builder(next, ComponentName(this, MessageJob::class.java))
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-        .setMinimumLatency(60_000L).setOverrideDeadline(120_000L).build())
+        .setMinimumLatency(if (interactive) 10_000L else 30_000L)
+        .setOverrideDeadline(if (interactive) 15_000L else 45_000L).build())
     if (result != JobScheduler.RESULT_SUCCESS) Log.w("HubInbox", "Periodic check will restore inbox polling")
 }
 
@@ -209,7 +251,10 @@ internal suspend fun Context.runInboxJob(id: Int, fetch: suspend Server.(Long, L
         Log.w("HubInbox", "Will retry next scheduled check: ${e.connectionHint()}")
     }
     currentCoroutineContext().ensureActive()
-    if (alertsEnabled()) ensureNextCheck(getSystemService(JobScheduler::class.java)!!, id)
+    if (alertsEnabled()) {
+        ensureNextCheck(getSystemService(JobScheduler::class.java)!!, id)
+        armIdleCheck()
+    }
 }
 
 class MessageJob : JobService() {

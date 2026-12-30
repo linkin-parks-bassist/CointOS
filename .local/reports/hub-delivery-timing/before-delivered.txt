@@ -1,0 +1,22 @@
+--------- beginning of events
+         1798627478.448   546   546 I notification_enqueue: [10193,6074,org.cointos.hub,31,probe3,0,Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE),0]
+1798627478.459
+ACTIVE
+  JOB #u0a193/1203: 6144719 org.cointos.hub/.MessageJob
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+10m15s897ms, latest=+25m15s897ms, original latest=+25m15s897ms
+  JOB #u0a193/1205: b5cafbf org.cointos.hub/.MessageJob
+    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
+    Run time: earliest=+59s984ms, latest=+1m59s984ms, original latest=+1m59s984ms
+        -3m41s918ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+        -3m41s796ms    STOP: #u0a193/1204 org.cointos.hub/.MessageJob app called jobFinished
+        -2m19s954ms   START: #u0a193/1205 org.cointos.hub/.MessageJob
+        -2m19s898ms    STOP: #u0a193/1205 org.cointos.hub/.MessageJob app called jobFinished
+             -348ms   START: #u0a193/1204 org.cointos.hub/.MessageJob
+              -19ms    STOP: #u0a193/1204 org.cointos.hub/.MessageJob app called jobFinished
+      Unsatisfied constraints:
+      Run time: earliest=-1m19s896ms, latest=-19s896ms, original latest=-19s896ms
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-2m41s794ms, latest=-1m41s794ms, original latest=-1m41s794ms
+      Unsatisfied constraints: DEADLINE [0x40000000]
+      Run time: earliest=-3m44s68ms, latest=-2m44s68ms, original latest=-2m44s68ms

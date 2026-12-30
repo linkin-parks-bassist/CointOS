@@ -1,0 +1,23 @@
+1798626857.575
+IDLE
+  UID=10193 state={procState=RCVR,seq=19174,cap=------} blocked_state={blocked=DOZE,allowed=NONE,effective=DOZE}
+    callback_info={uid=10193,proc_state=RCVR,seq=19174,cap=------,pending=false}
+  2026-12-30T21:31:32:915 - Firewall rule changed: 10193-dozable-default
+  2026-12-30T21:31:03:923 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:31:03:923 - App idle whitelist state of uid 10193: false
+  2026-12-30T21:30:59:139 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:30:59:139 - App idle whitelist state of uid 10193: true
+  2026-12-30T21:30:58:044 - Firewall rule changed: 10193-standby-default
+  2026-12-30T21:30:58:044 - App idle state of uid 10193: false
+  2026-12-30T21:33:17:850 - 10193-{blocked=DOZE,allowed=NONE,effective=DOZE}
+  2026-12-30T21:31:32:084 - 10193-{blocked=NONE,allowed=NONE,effective=NONE}
+  2026-12-30T21:31:21:999 - 10193-{blocked=NONE,allowed=NONE,effective=NONE}
+  2026-12-30T21:33:17:393 - 10193:RCVR:------:19174
+  2026-12-30T21:30:56:803 - 10193:CEM :------:1288
+    ELAPSED_WAKEUP #1: Alarm{ef36e7a type 2 origWhen 232168 whenElapsed 232168 org.cointos.hub}
+      tag=*walarm*:org.cointos.hub/.InboxAlarm
+      type=ELAPSED_WAKEUP origWhen=+257ms window=+44s998ms repeatInterval=0 count=0 flags=0x20
+      policyWhenElapsed: requester=+257ms app_standby=-59s741ms device_idle=-59s741ms battery_saver=-59s741ms tare=-59s741ms
+      whenElapsed=+257ms maxWhenElapsed=+45s255ms
+      operation=PendingIntent{5ab662b: PendingIntentRecord{4dbae06 org.cointos.hub broadcastIntent}}
+      idle-options=Bundle[{android.pendingIntent.backgroundActivityAllowed=false, android:broadcast.temporaryAppAllowlistReasonCode=-1, android:broadcast.temporaryAppAllowlistDuration=10000, android:broadcast.temporaryAppAllowlistReason=, android:broadcast.temporaryAppAllowlistType=1, android:broadcast.flags=8}]
