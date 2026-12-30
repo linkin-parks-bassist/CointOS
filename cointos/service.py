@@ -4668,8 +4668,11 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
 
 
 async def _chat(request, service, parts, body, *, paired=False):
-    if paired and request.method == 'POST' and parts[2:] == ['dictate']:
-        if 'live' in request.query:
+    if request.method == 'POST' and parts[2:] == ['dictate']:
+        if not paired:
+            if not dashboard_session.authorized(service, request):
+                raise web.HTTPUnauthorized()
+        if paired and 'live' in request.query:
             from . import hub_speech
             return await hub_speech.dictate(request, service.setdefault('hub_speech', {}))
         return await chat.dictate(request)
@@ -4753,7 +4756,7 @@ async def _chat(request, service, parts, body, *, paired=False):
 async def handle(request):
     service = request.app['service']
     try:
-        upload = request.method == 'POST' and request.path.rstrip('/') == '/dashboard/chat/attachments'
+        upload = request.method == 'POST' and request.path.rstrip('/') in ('/dashboard/chat/attachments', '/dashboard/chat/dictate')
         if chat.preview(request, service.get('config', {})):
             if request.path == '/dashboard/chat/paired':
                 from . import hub_channel
