@@ -262,6 +262,49 @@ class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('handled=false] Telegram message received from 7 (telegram message_id 402):', hist_after[1])
             self.assertNotIn('handled=', hist_after[2])
 
+    async def test_mailbox_reply_tool_first_retry_batch_and_send_message_receipts(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'subscriptions', 'messages.coin', {
+                'id': 'messages.coin', 'stream': 'agent.messages', 'target': 'coin', 'enabled': True,
+            })
+
+        def publish_hub_msg(op_id, text):
+            return service.publish(self.svc, {
+                'stream': 'agent.messages', 'type': 'message.sent', 'id': op_id,
+                'payload': {'to': 'coin', 'text': text, 'reply_via': 'mailbox:dashboard-chat'},
+            }, 'mailbox:dashboard-chat')
+
+        e1 = publish_hub_msg('hub-op-1', 'First hub question')
+        e2 = publish_hub_msg('hub-op-2', 'Batch hub question A')
+        e3 = publish_hub_msg('hub-op-3', 'Batch hub question B')
+        e4 = publish_hub_msg('hub-op-4', 'Direct send_message question')
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            # 1. First reply() must report e1 in handled (NOT already_handled!)
+            r1 = await service.tool(self.svc, self.actor, 'reply', {'message_ids': [e1['id']], 'text': 'Answer 1'})
+            self.assertTrue(r1['ok'])
+            self.assertEqual(r1['handled'], [e1['id']])
+            self.assertEqual(r1['already_handled'], [])
+
+            # 2. Retry / second reply() on e1 reports already_handled=[e1]
+            r1_again = await service.tool(self.svc, self.actor, 'reply', {'message_ids': [e1['id']], 'text': 'Follow-up 1'})
+            self.assertEqual(r1_again['handled'], [])
+            self.assertEqual(r1_again['already_handled'], [e1['id']])
+
+            # 3. Batch reply() on [e2, e3] marks both handled in one call
+            r_batch = await service.tool(self.svc, self.actor, 'reply', {'message_ids': [e2['id'], e3['id']], 'text': 'Batch answer'})
+            self.assertEqual(r_batch['handled'], [e2['id'], e3['id']])
+            self.assertEqual(r_batch['already_handled'], [])
+
+            # 4. Standalone send_message(..., reply_to=e4) also marks e4 handled
+            await service.tool(self.svc, self.actor, 'send_message', {
+                'to': 'mailbox:dashboard-chat', 'text': 'Direct reply', 'reply_to': e4['id'],
+            })
+            with contextlib.closing(dbs.connect(self.root)) as db:
+                flags = telegram_replies.event_flags(db, 'coin', [e1, e2, e3, e4])
+            for ev in (e1, e2, e3, e4):
+                self.assertEqual(flags[ev['id']], {'handled': True})
+
 
 if __name__ == '__main__':
     unittest.main()

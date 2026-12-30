@@ -2807,7 +2807,7 @@ async def _tool(service, actor, name, body):
                 reply_to, recipient = next(iter(routes.items()))
                 sent = await _tool(service, actor, 'send_message', {
                     **({'id': body['id']} if body.get('id') else {}),
-                    'to': recipient, 'text': text, 'reply_to': reply_to,
+                    'to': recipient, 'text': text, 'reply_to': reply_to, '_skip_reply_mark': True,
                 })
                 with dbs.transaction(service['root']) as db:
                     marked = telegram_replies.mark_handled(
@@ -2856,7 +2856,8 @@ async def _tool(service, actor, name, body):
         if body['to'] == chat.ADDRESS:
             event = await _hub_send(service, sender, body, binding,
                                     ephemeral.get('name') if actor['ephemeral'] else None)
-            if not actor['ephemeral'] and isinstance(body.get('reply_to'), str) and body['reply_to'].strip():
+            if (not actor['ephemeral'] and not body.get('_skip_reply_mark')
+                    and isinstance(body.get('reply_to'), str) and body['reply_to'].strip()):
                 with dbs.transaction(service['root']) as db:
                     telegram_replies.mark_handled(
                         db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
