@@ -1,0 +1,170 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/david/Projects/chat-polish/../CointOS/.venv/bin/python
+rootdir: /home/david/Projects/chat-polish
+configfile: pyproject.toml
+plugins: xdist-3.8.0
+collecting ... collected 83 items
+
+tests/cointos/chat_browser.py::Browser::test_header PASSED               [  1%]
+tests/cointos/chat_browser.py::Browser::test_images PASSED               [  2%]
+tests/cointos/chat_browser.py::Browser::test_media PASSED                [  3%]
+tests/cointos/chat_browser.py::Browser::test_tabs PASSED                 [  4%]
+tests/cointos/test_chat_files.py::ChatFiles::test_default_directory_and_read_write_extra_grants PASSED [  6%]
+tests/cointos/test_chat_files.py::ChatFiles::test_exclusive_creation_preserves_existing_and_creates_parents_safely PASSED [  7%]
+tests/cointos/test_chat_files.py::ChatFiles::test_explicit_filesystem_roots_ceiling_and_empty_list_deny PASSED [  8%]
+tests/cointos/test_chat_files.py::ChatFiles::test_forbidden_roots_deny_even_inside_an_allowed_root PASSED [  9%]
+tests/cointos/test_chat_files.py::ChatFiles::test_remote_paths_never_resolve_on_controller PASSED [ 10%]
+tests/cointos/test_chat_files.py::ChatFiles::test_returned_files_close_with_context PASSED [ 12%]
+tests/cointos/test_chat_files.py::ChatFiles::test_sandbox_is_confined_to_its_workspace 
+tests/cointos/test_chat_files.py::ChatFiles::test_sandbox_is_confined_to_its_workspace PASSED [ 13%]
+tests/cointos/test_chat_files.py::ChatFiles::test_sources_must_be_regular_and_inputs_are_validated PASSED [ 14%]
+tests/cointos/test_chat_files.py::ChatFiles::test_symlink_paths_and_ancestor_swaps_are_refused 
+tests/cointos/test_chat_files.py::ChatFiles::test_symlink_paths_and_ancestor_swaps_are_refused PASSED [ 15%]
+tests/cointos/test_chat_files.py::ChatFiles::test_write_paths_is_not_an_effective_grant PASSED [ 16%]
+tests/cointos/test_chat.py::Chat::test_archive_and_expiry_on_open_feed PASSED [ 18%]
+tests/cointos/test_chat.py::Chat::test_atomic_chat_reply PASSED          [ 19%]
+tests/cointos/test_chat.py::Chat::test_chart_projection PASSED           [ 20%]
+tests/cointos/test_chat.py::Chat::test_chat_media_both_directions PASSED [ 21%]
+tests/cointos/test_chat.py::Chat::test_chat_media_curl_worker PASSED     [ 22%]
+tests/cointos/test_chat.py::Chat::test_chat_media_interrupted_gc_and_atomic_publish PASSED [ 24%]
+tests/cointos/test_chat.py::Chat::test_chat_media_order_rollback_and_legacy PASSED [ 25%]
+tests/cointos/test_chat.py::Chat::test_concurrent_sends_and_offline_retry PASSED [ 26%]
+tests/cointos/test_chat.py::Chat::test_history_before PASSED             [ 27%]
+tests/cointos/test_chat.py::Chat::test_hub_app PASSED                    [ 28%]
+tests/cointos/test_chat.py::Chat::test_live_phases_follow_handoff_without_exposing_control_data PASSED [ 30%]
+tests/cointos/test_chat.py::Chat::test_live_unified_thread_and_reconnect PASSED [ 31%]
+tests/cointos/test_chat.py::Chat::test_operator_boundaries PASSED        [ 32%]
+tests/cointos/test_chat.py::Chat::test_paired_inbox_pages_only_incoming_chat PASSED [ 33%]
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only 
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only PASSED       [ 34%]
+tests/cointos/test_chat.py::Chat::test_reply_preview_image_attachment_across_history_pages PASSED [ 36%]
+tests/cointos/test_chat.py::Chat::test_retry_and_thread_across_job_replacement PASSED [ 37%]
+tests/cointos/test_chat.py::Chat::test_tree_and_bidirectional_chat PASSED [ 38%]
+tests/cointos/test_dashboard_activity_consistency.py::test_dashboard_activity_consistency PASSED [ 39%]
+tests/cointos/test_dashboard_activity_consistency.py::test_working_now_chat_links PASSED [ 40%]
+tests/cointos/test_dashboard_local_controls.py::LocalDashboardControls::test_local_operator_needs_no_cookie_and_other_admin_routes_stay_private PASSED [ 42%]
+tests/cointos/test_dashboard_local_controls.py::LocalDashboardControls::test_mode_is_opt_in_and_remote_or_non_dashboard_requests_are_not_authorized PASSED [ 43%]
+tests/cointos/test_dashboard.py::DashboardTests::test_event_tail_drives_activity_alerts_probe_and_finished_timers PASSED [ 44%]
+tests/cointos/test_dashboard.py::DashboardTests::test_external_session_projects_live_and_dead_pid_phases PASSED [ 45%]
+tests/cointos/test_dashboard.py::DashboardTests::test_fresh_snapshot_bypasses_the_short_cache_for_pushed_events PASSED [ 46%]
+tests/cointos/test_dashboard.py::DashboardTests::test_human_schedule_projection PASSED [ 48%]
+tests/cointos/test_dashboard.py::DashboardTests::test_metrics_explicit_unavailable_when_no_counters PASSED [ 49%]
+tests/cointos/test_dashboard.py::DashboardTests::test_metrics_lifecycle_and_schedules_metadata_with_generated_sentinels PASSED [ 50%]
+tests/cointos/test_dashboard.py::DashboardTests::test_page_contract_and_security_constraints PASSED [ 51%]
+tests/cointos/test_dashboard.py::DashboardTests::test_public_metadata_does_not_expand_arbitrary_nested_grant_fields PASSED [ 53%]
+tests/cointos/test_dashboard.py::DashboardTests::test_schedule_labels PASSED [ 54%]
+tests/cointos/test_dashboard.py::DashboardTests::test_snapshot_handles_unavailable_runtime PASSED [ 55%]
+tests/cointos/test_dashboard.py::DashboardTests::test_snapshot_projects_metadata_and_redacts_sensitive_fields PASSED [ 56%]
+tests/cointos/test_dashboard.py::DashboardTests::test_turn_triggers_extracts_id_from_json_delivery_request_without_keyerror PASSED [ 57%]
+tests/cointos/test_dashboard.py::DashboardTests::test_working_agents_carry_content_free_activity_and_the_trigger_of_their_running_turn PASSED [ 59%]
+tests/cointos/test_dashboard_session.py::DashboardSession::test_one_time_login_scoped_cookie_origin_and_logout PASSED [ 60%]
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_relay_forwards_scheduler_activity_wakes PASSED [ 61%]
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_relay_whitelists_frames_and_reports_offline_while_the_scheduler_stream_is_down PASSED [ 62%]
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_service_close_ends_a_relay_parked_on_the_upstream_stream PASSED [ 63%]
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_snapshot_and_rollback_do_not_trigger_refresh PASSED [ 65%]
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_upper_database_commit_pushes_a_state_wake PASSED [ 66%]
+tests/cointos/test_dashboard_telemetry.py::HostTelemetry::test_local_generation_is_wall_clock_throughput_not_a_sum_of_slice_speeds PASSED [ 67%]
+tests/cointos/test_dashboard_telemetry.py::HostTelemetry::test_runtime_projection_omits_unrelated_fields PASSED [ 68%]
+tests/cointos/test_dashboard_telemetry.py::HostTelemetry::test_whitelisted_host_files_and_gateway_values_do_not_leak_content PASSED [ 69%]
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_admin_authorization_preserves_request_mode_control_capability PASSED [ 71%]
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_authenticated_dashboard_controls_use_the_runtime_only PASSED [ 72%]
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_host_memory_reports_resident_bytes_including_file_cache_and_single_active_model PASSED [ 73%]
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_localhost_metrics_endpoint_exposes_decode_and_prefill_without_auth PASSED [ 74%]
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_prefill_speed_and_progress_percentage_projected_to_dashboard PASSED [ 75%]
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_sparse_samples_never_dip_chart_tip_toward_zero_between_updates PASSED [ 77%]
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_unavailable_runtime_has_no_gateway_fallback_and_cache_is_shared PASSED [ 78%]
+tests/cointos/test_hub_channel.py::test_operator_routes_require_pairing_and_reuse_existing_controller PASSED [ 79%]
+tests/cointos/test_hub_channel.py::test_rates_push_phase_changes_and_strip_instance_data PASSED [ 80%]
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation PASSED [ 81%]
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer PASSED [ 83%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_control_socket_completes_with_unusable_optional_settings PASSED [ 84%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_control_socket_optional_sampling_fallback_emits_visible_receipt_and_preserves_kv PASSED [ 85%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_control_socket_step_emits_final_trailing_newlines_without_tool_call PASSED [ 86%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_control_socket_step_keeps_content_monotonic_when_tool_call_follows_newlines PASSED [ 87%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_control_socket_step_streams_qwen4_bare_dialect_monotonically PASSED [ 89%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_control_socket_step_suspends_live_stream_at_split_utf8_boundary PASSED [ 90%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_control_socket_unrelated_error_is_never_swallowed_by_optional_fallback PASSED [ 91%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_native_http_tokenize_sends_allow_special_only_for_markers_never_bos_or_data PASSED [ 92%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_qwen38_legacy_angle_bracket_dialect_preserved PASSED [ 93%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_qwen4_bare_dialect_split_close_optional_angle_and_markdown_quote PASSED [ 95%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_real_qwen4_text_codec_when_available SKIPPED [ 96%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_reasoning_budget_rejects_tokenizer_without_single_close_token PASSED [ 97%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_reasoning_off_and_resumed_assistant_for_both_dialects PASSED [ 98%]
+tests/scheduler/test_chat_dialects.py::ChatDialectTests::test_typed_xml_tools_ignored_inside_reasoning_and_parsed_outside PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/cointos/chat_browser.py: 4 warnings
+tests/cointos/test_chat.py: 18 warnings
+  /home/david/Projects/chat-polish/cointos/service.py:5388: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = service
+
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only
+  /home/david/Projects/chat-polish/tests/cointos/test_chat.py:337: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_dashboard_local_controls.py::LocalDashboardControls::test_local_operator_needs_no_cookie_and_other_admin_routes_stay_private
+  /home/david/Projects/chat-polish/tests/cointos/test_dashboard_local_controls.py:12: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+
+tests/cointos/test_dashboard_session.py::DashboardSession::test_one_time_login_scoped_cookie_origin_and_logout
+  /home/david/Projects/chat-polish/tests/cointos/test_dashboard_session.py:12: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+
+tests/cointos/test_dashboard_session.py::DashboardSession::test_one_time_login_scoped_cookie_origin_and_logout
+  /home/david/Projects/CointOS/.venv/lib/python3.12/site-packages/aiohttp/web_protocol.py:595: DeprecationWarning: returning HTTPException object is deprecated (#2415) and will be removed, please raise the exception instead
+    warnings.warn(
+
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_relay_forwards_scheduler_activity_wakes
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_relay_forwards_scheduler_activity_wakes
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_relay_whitelists_frames_and_reports_offline_while_the_scheduler_stream_is_down
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_relay_whitelists_frames_and_reports_offline_while_the_scheduler_stream_is_down
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_service_close_ends_a_relay_parked_on_the_upstream_stream
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_service_close_ends_a_relay_parked_on_the_upstream_stream
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_upper_database_commit_pushes_a_state_wake
+tests/cointos/test_dashboard_stream.py::DashboardStream::test_upper_database_commit_pushes_a_state_wake
+  /home/david/Projects/CointOS/.venv/lib/python3.12/site-packages/aiohttp/web_urldispatcher.py:193: DeprecationWarning: Bare functions are deprecated, use async ones
+    warnings.warn(
+
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_admin_authorization_preserves_request_mode_control_capability
+  /home/david/Projects/chat-polish/tests/cointos/test_dashboard_telemetry.py:47: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_authenticated_dashboard_controls_use_the_runtime_only
+  /home/david/Projects/chat-polish/tests/cointos/test_dashboard_telemetry.py:67: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_localhost_metrics_endpoint_exposes_decode_and_prefill_without_auth
+  /home/david/Projects/chat-polish/tests/cointos/test_dashboard_telemetry.py:143: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app = web.Application(); app['service'] = state; app.router.add_route('*', '/{tail:.*}', service.handle)
+
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation
+  /home/david/Projects/chat-polish/tests/cointos/test_hub_channel.py:90: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer
+  /home/david/Projects/chat-polish/tests/cointos/test_hub_channel.py:169: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = dict(root=tmp_path, config={})
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+   8.8s  tests/cointos/chat_browser.py::Browser::test_header
+   3.4s  tests/cointos/chat_browser.py::Browser::test_media
+   1.4s  tests/cointos/chat_browser.py::Browser::test_tabs
+   0.8s  tests/cointos/chat_browser.py::Browser::test_images
+   0.3s  tests/cointos/test_dashboard_stream.py::DashboardStream::test_upper_database_commit_pushes_a_state_wake
+   0.2s  tests/cointos/test_chat.py::Chat::test_concurrent_sends_and_offline_retry
+   0.2s  tests/cointos/test_chat.py::Chat::test_live_unified_thread_and_reconnect
+   0.1s  tests/cointos/test_chat.py::Chat::test_retry_and_thread_across_job_replacement
+   0.1s  tests/cointos/test_chat.py::Chat::test_archive_and_expiry_on_open_feed
+   0.1s  tests/cointos/test_chat.py::Chat::test_tree_and_bidirectional_chat
+   0.1s  tests/cointos/test_chat.py::Chat::test_chat_media_both_directions
+======== 82 passed, 1 skipped, 39 warnings, 8 subtests passed in 18.15s ========
