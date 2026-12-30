@@ -14,7 +14,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.UUID
 
-private data class Change(val label: String, val explanation: String, val body: JSONObject)
+internal data class Change(val label: String, val explanation: String, val body: JSONObject)
 
 private fun JSONObject.labels(key: String): String? {
     val names = optJSONArray(key) ?: return null
@@ -111,38 +111,19 @@ internal fun Disclosure(title: String, content: @Composable ColumnScope.() -> Un
 }
 
 @Composable
-private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit) {
+internal fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit) {
     val persistent = data.optBoolean("persistent")
     val paused = agent.state in setOf("paused", "stopped")
     fun request(action: String) = JSONObject().put("action", action)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        FilledTonalButton({
-            change(if (paused) Change("Resume", "Allow this agent to continue working.", request("resume"))
-            else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", request("pause")))
-        }) { Text(if (paused) "Resume" else "Pause") }
-        if (agent.state != "stopped") OutlinedButton({
-            change(Change("Stop", "Stop this agent until you resume it. It won’t wake for messages.", request("stop")))
-        }) { Text("Stop") }
+    @Composable fun heading(title: String) {
+        Text(title, style = type.titleMedium, color = colors.primary)
     }
+    heading("Work")
+    FilledTonalButton({
+        change(if (paused) Change("Resume", "Allow this agent to continue working.", request("resume"))
+        else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", request("pause")))
+    }) { Text(if (paused) "Resume" else "Pause") }
     if (persistent) {
-        val schedules = data.optJSONArray("schedules")
-        if (schedules != null && schedules.length() > 0) Disclosure("Manage schedules") {
-            for (i in 0 until schedules.length()) {
-                val item = schedules.getJSONObject(i)
-                val pausedSchedule = item.getBoolean("paused")
-                val label = if (pausedSchedule) "Resume schedule" else "Pause schedule"
-                val purpose = item.getString("purpose")
-                Text(purpose, style = type.titleMedium)
-                Text((if (pausedSchedule) "Paused · " else "") + item.getString("timing"),
-                    style = type.bodyMedium, color = colors.onSurfaceVariant)
-                OutlinedButton({
-                    change(Change(label, purpose + if (pausedSchedule) "\nMissed runs may start now."
-                        else "\nThis also cancels pending deliveries.",
-                        request(if (pausedSchedule) "resume_schedule" else "pause_schedule")
-                            .put("schedule", item.getString("id"))))
-                }) { Text(label) }
-            }
-        }
         if (data.optBoolean("models_unavailable")) Text("Model choices are temporarily unavailable.")
         Disclosure("Delegate a task") {
             var task by remember { mutableStateOf("") }
@@ -172,6 +153,40 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
                 request("delegate").put("task", task).apply { if (model.isNotEmpty()) put("model", model) })) },
                 enabled = task.isNotBlank()) { Text("Start an ephemeral agent") }
         }
+        heading("Schedule")
+        val schedules = data.optJSONArray("schedules")
+        if (schedules != null && schedules.length() > 0) Disclosure("Manage schedules") {
+            for (i in 0 until schedules.length()) {
+                val item = schedules.getJSONObject(i)
+                val pausedSchedule = item.getBoolean("paused")
+                val label = if (pausedSchedule) "Resume schedule" else "Pause schedule"
+                val purpose = item.getString("purpose")
+                Text(purpose, style = type.titleMedium)
+                Text((if (pausedSchedule) "Paused · " else "") + item.getString("timing"),
+                    style = type.bodyMedium, color = colors.onSurfaceVariant)
+                OutlinedButton({
+                    change(Change(label, purpose + if (pausedSchedule) "\nMissed runs may start now."
+                        else "\nThis also cancels pending deliveries.",
+                        request(if (pausedSchedule) "resume_schedule" else "pause_schedule")
+                            .put("schedule", item.getString("id"))))
+                }) { Text(label) }
+            }
+        }
+        Disclosure("Automatic check-ins") {
+            var wake by remember { mutableStateOf(data.getBoolean("wake")) }
+            var budget by remember { mutableStateOf(data.getInt("budget").toString()) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Check for work without a message", Modifier.weight(1f))
+                Switch(wake, { wake = it })
+            }
+            NumberField("Maximum per day", budget) { budget = it }
+            Text("${data.optInt("used")} check-ins in the past 24 hours", style = type.bodySmall)
+            Button({
+                change(Change("Save check-ins", if (wake) "Allow up to $budget checks per day." else "Turn off automatic checks.",
+                    request("wake").put("enabled", wake).put("budget", budget.toInt())))
+            }, enabled = budget.toIntOrNull() in 0..1440) { Text("Save") }
+        }
+        heading("Model and resources")
         Disclosure("Model") {
             val current = data.optString("model")
             Text("Current: ${modelLabel(current)}", color = colors.primary)
@@ -189,21 +204,19 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
                 }, enabled = current != id) { Text("${modelLabel(id)} · $provider") }
             }
         }
-        Disclosure("Automatic check-ins") {
-            var wake by remember { mutableStateOf(data.getBoolean("wake")) }
-            var budget by remember { mutableStateOf(data.getInt("budget").toString()) }
+        Disclosure("Local scheduling") {
+            if (!data.isNull("priority")) Text("Configured priority weight: ${reading(data, "priority")}")
+            val exempt = data.getBoolean("local_exempt")
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Check for work without a message", Modifier.weight(1f))
-                Switch(wake, { wake = it })
+                Text("Use a reserved local slot", Modifier.weight(1f))
+                Switch(exempt, { value ->
+                    change(Change("Change slot", if (value) "Use the reserved pool for local inference." else "Return to the shared local pool.",
+                        request("local_exempt").put("enabled", value)))
+                })
             }
-            NumberField("Maximum per day", budget) { budget = it }
-            Text("${data.optInt("used")} check-ins in the past 24 hours", style = type.bodySmall)
-            Button({
-                change(Change("Save check-ins", if (wake) "Allow up to $budget checks per day." else "Turn off automatic checks.",
-                    request("wake").put("enabled", wake).put("budget", budget.toInt())))
-            }, enabled = budget.toIntOrNull() in 0..1440) { Text("Save") }
         }
     }
+    heading("Usage and access")
     AgentInsights(data)
     Disclosure("Workspace and permissions") {
         Text("Workspace: ${data.getString("station")}")
@@ -219,23 +232,14 @@ private fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Unit
             if (it.has("trim_events")) Text("Events retained after trimming: ${it.getInt("trim_events")}")
         }
     }
-    Disclosure("Advanced") {
-        OutlinedButton({
-            change(Change("Pause together", "Pause this agent and the agents it supervises.",
-                request("pause").put("children", true)))
-        }) { Text("Pause with ephemeral agents") }
-        if (persistent) Disclosure("Expert · local scheduling") {
-            if (!data.isNull("priority")) Text("Configured priority weight: ${reading(data, "priority")}")
-            val exempt = data.getBoolean("local_exempt")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Use a reserved local slot", Modifier.weight(1f))
-                Switch(exempt, { value ->
-                    change(Change("Change slot", if (value) "Use the reserved pool for local inference." else "Return to the shared local pool.",
-                        request("local_exempt").put("enabled", value)))
-                })
-            }
-        }
-    }
+    heading("Pause or stop work")
+    OutlinedButton({
+        change(Change("Pause together", "Pause this agent and the agents it supervises.",
+            request("pause").put("children", true)))
+    }) { Text("Pause with supervised agents") }
+    if (agent.state != "stopped") OutlinedButton({
+        change(Change("Stop", "Stop this agent until you resume it. It won’t wake for messages.", request("stop")))
+    }) { Text("Stop agent", color = colors.error) }
 }
 
 @Composable

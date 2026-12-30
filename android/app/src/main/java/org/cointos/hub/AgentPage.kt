@@ -99,13 +99,16 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
                 DropdownMenu(options, { options = false }) {
-                    DropdownMenuItem({ Text("Manage agent") }, { options = false; controls = true })
+                    if (section != Section.Overview) DropdownMenuItem({ Text("Manage agent") }, { options = false; controls = true })
                     DropdownMenuItem({ Text("Sync now") }, {
                         options = false
                         sync++
                         hub.readThread()
                         hub.loadRoster()
                     })
+                    HorizontalDivider()
+                    Text("On this phone", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = type.labelMedium, color = colors.primary)
                     DropdownMenuItem({ Text(if (times) "Hide message times" else "Show message times") }, {
                         times = !times
                         prefs.edit().putBoolean(key + "times", times).apply()
@@ -182,8 +185,40 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         }
         agent.warning(phase)?.let { item { Notice(it) } }
         item { ConnectionBanner(hub.summaryBanner) { Notice(it, hub::loadSummary) } }
+        item {
+            val last = hub.messages.lastOrNull()
+            val draft = hub.drafts[agent.id]
+            val preview = when {
+                !hub.previews -> if (draft.isNullOrBlank()) "Message previews off" else "Unsent draft"
+                !draft.isNullOrBlank() -> "Draft · $draft"
+                last == null -> if (hub.reading) "Loading messages…" else "No messages yet"
+                else -> "${hub.participant(last.from)} → ${hub.participant(last.to)}\n" +
+                    last.text.ifBlank { "Attachment" }
+            }
+            val count = hub.summary?.calendar(agent.id)?.size
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Recent activity", style = type.titleMedium, color = colors.primary)
+                Text(preview, style = type.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(when (count) {
+                    null -> "Schedule unavailable"
+                    0 -> "Nothing scheduled"
+                    1 -> "One scheduled task"
+                    else -> "$count scheduled tasks"
+                }, style = type.bodyMedium, color = colors.onSurfaceVariant)
+            }
+        }
+        item {
+            Destination(Glyph.Settings, "Manage agent",
+                if (agent.temporary) "Run controls and access" else "Tasks, schedules, model and access", action = manage)
+        }
+        if (parent != null || !ephemera.isNullOrEmpty()) item {
+            Text("Related agents", style = type.titleMedium, color = colors.primary)
+        }
+        if (parent != null) item {
+            Destination(Glyph.Branch, parent.displayName, "Supervising agent") { hub.select(parent) }
+        }
         ephemera?.let { children ->
-            item { Text("Ephemera", style = type.titleMedium, color = colors.primary) }
+            item { Text("Working for this agent", style = type.labelLarge) }
             items(children, key = { it.id }) { related ->
                 val status = phaseName(phases[related.id]?.actual ?: related.state)
                 val latest = hub.messages.lastOrNull { it.from == related.id || it.to == related.id }
@@ -194,34 +229,6 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
                     hub.select(related)
                 }
             }
-        }
-        item {
-            val last = hub.messages.lastOrNull()
-            val draft = hub.drafts[agent.id]
-            val preview = when {
-                !hub.previews -> if (draft.isNullOrBlank()) "Open conversation" else "Unsent draft"
-                !draft.isNullOrBlank() -> "Draft · $draft"
-                last == null -> if (hub.reading) "Loading messages…" else "Open conversation"
-                else -> "${hub.participant(last.from)} → ${hub.participant(last.to)}\n" +
-                    last.text.ifBlank { "Attachment" }
-            }
-            Destination(Glyph.Chat, "Chat", preview) { open(Section.Chat) }
-        }
-        item {
-            val count = hub.summary?.calendar(agent.id)?.size
-            Destination(Glyph.Clock, "Calendar", when (count) {
-                null -> "Check upcoming activity"
-                0 -> "Nothing scheduled"
-                1 -> "One scheduled task"
-                else -> "$count scheduled tasks"
-            }) { open(Section.Calendar) }
-        }
-        if (!agent.archived) item {
-            Destination(Glyph.Settings, "Manage agent",
-                if (agent.temporary) "Run controls and access" else "Run controls, delegation and model settings", action = manage)
-        }
-        if (parent != null) item {
-            Destination(Glyph.Branch, parent.displayName, "Supervising agent") { hub.select(parent) }
         }
     }
 }

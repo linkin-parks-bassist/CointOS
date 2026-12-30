@@ -1,0 +1,91 @@
+package org.cointos.hub
+
+import android.content.ComponentName
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.flow
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w390dp-h800dp-xhdpi")
+class AgentMenuTest {
+    init {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
+    }
+    @get:Rule val compose = createComposeRule()
+    private val agent = Agent("planner", null, "Planner", "active", false, "Plan a workshop")
+
+    @Test fun overviewHasOneRoutePerDestinationAndKeepsChildrenBelowManagement() {
+        val scope = MainScope()
+        val child = Agent("helper", agent.id, "Helper", "active", false)
+        val roster = listOf(agent, child)
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { roster },
+            summarySource = { Overview(emptyMap(), emptyList()) }, liveSource = { _, _ -> flow { awaitCancellation() } })
+        try {
+            hub.index = roster.associateBy { it.id }
+            hub.select(agent)
+            hub.openOverview()
+            hub.drafts[agent.id] = "agenda"
+            compose.setContent { Surface { AgentPage(hub, agent) } }
+            for (label in listOf("Chat", "Calendar", "Transcript", "Manage agent")) {
+                compose.onNodeWithText(label).assertHasClickAction()
+            }
+            compose.onNodeWithContentDescription("Agent options").performClick()
+            compose.onAllNodesWithText("Manage agent").assertCountEquals(1)
+            compose.onNodeWithText("On this phone").assertExists()
+            compose.onNodeWithText("Open chat first").performClick()
+            compose.onNodeWithContentDescription("Agent options").performClick()
+            compose.onNodeWithText("Open overview first").performClick()
+            compose.onNodeWithText("Calendar").performClick()
+            compose.waitForIdle()
+            assertEquals(Section.Calendar, hub.section)
+            compose.onNodeWithText("Overview").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Related agents").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Helper").performScrollTo().performClick()
+            compose.runOnIdle { assertEquals(child.id, hub.selected?.id) }
+        } finally { scope.cancel() }
+    }
+
+    @Test fun controlsGroupScheduleEditsAndPutStopLast() {
+        val data = JSONObject("""{"persistent":true,"schedules":[{"id":"daily","paused":false,
+            "purpose":"Review","timing":"Daily"}],"station":"office","local_exempt":false}""")
+        val changes = mutableListOf<JSONObject>()
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) { AgentEditor(agent, data) { changes.add(it.body) } }
+        }
+        val order = listOf("Work", "Pause", "Delegate a task", "Schedule", "Manage schedules", "Automatic check-ins",
+            "Model and resources", "Model", "Local scheduling", "Usage and access", "Workspace and permissions",
+            "Pause or stop work", "Pause with supervised agents", "Stop agent")
+        val positions = order.map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
+        assertTrue(positions.zipWithNext().all { (a, b) -> a < b })
+        fun tap(label: String) { compose.onNodeWithText(label).performScrollTo().performClick() }
+        tap("Manage schedules")
+        tap("Pause schedule")
+        tap("Pause with supervised agents")
+        tap("Stop agent")
+        compose.runOnIdle {
+            assertEquals(listOf("pause_schedule", "pause", "stop"), changes.map { it.getString("action") })
+            assertEquals("daily", changes.first().getString("schedule"))
+            assertTrue(changes[1].getBoolean("children"))
+        }
+    }
+}
