@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.AgentMenuTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:41:24.408Z" hostname="halomit" time="6.617">
+  <properties/>
+  <testcase name="homeAndAgentHeaderShowDelegatedWorkAndContextHolds" classname="org.cointos.hub.AgentMenuTest" time="3.733"/>
+  <testcase name="controlsGroupScheduleEditsAndPutStopLast" classname="org.cointos.hub.AgentMenuTest" time="0.293"/>
+  <testcase name="overviewHasOneRoutePerDestinationAndKeepsChildrenBelowManagement" classname="org.cointos.hub.AgentMenuTest" time="2.583"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>

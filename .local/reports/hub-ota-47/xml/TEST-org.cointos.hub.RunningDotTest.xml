@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.RunningDotTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:41:44.848Z" hostname="halomit" time="0.054">
+  <properties/>
+  <testcase name="runningBreathesAndSwitchingToIdleStopsIt" classname="org.cointos.hub.RunningDotTest" time="0.054"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
