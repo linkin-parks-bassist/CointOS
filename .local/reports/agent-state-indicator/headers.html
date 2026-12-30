@@ -1,0 +1,77 @@
+<!doctype html><meta charset="utf-8"><title>Fixture headers</title><style>
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:#f6efe6;color:#382436;font:18px/1.48 Georgia,"Noto Serif",serif;display:grid;grid-template-columns:100%}
+nav,main{display:flex;flex-direction:column;min-width:0;min-height:0}
+nav{background:#fffaf3;border-right:1px solid #e8dcd4}
+body:not(.open) main,body.open nav{display:none}
+header,form{display:flex;align-items:center;gap:12px;padding:12px 16px;background:#fffaf3}
+header{min-height:76px;padding-top:max(12px,env(safe-area-inset-top));border-bottom:1px solid #e8dcd4}
+header strong{flex:1;overflow-wrap:anywhere;font-size:21px;line-height:1.22}
+nav header strong{font-size:30px;letter-spacing:-1px}
+button,textarea,a{font:inherit;border:0;color:inherit;border-radius:16px;background:transparent}
+button,a{cursor:pointer;min-height:46px;padding:0 12px}
+button:disabled{opacity:.5;cursor:default}
+a,#back,#fold,#latest{background:#f4e5de;color:#843c30;display:grid;place-items:center}
+[hidden]{display:none!important}
+#back,#fold,small,.state,#notice,#status,summary,form button{font:500 14px/1.4 Arial,sans-serif}
+#back{flex-shrink:0}#title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+#tree,#feed{flex:1;overflow:auto;overscroll-behavior:contain;padding:10px 12px max(16px,env(safe-area-inset-bottom))}
+ul{padding:0;margin:0;list-style:none}
+.children{border-left:2px solid #e8dcd4;margin-left:21px;padding-left:6px}
+.children .children .children{margin-left:4px;padding-left:0}
+.row{display:flex;align-items:center;border-radius:18px;min-height:74px}
+.row:has([aria-current=true]){background:#f7ded1}
+@media(hover:hover){.row:hover,summary:hover{background:#faede3}}
+.toggle,.leaf{flex:0 0 44px;display:grid;place-items:center;color:#97422d}
+.toggle:before{content:"";width:9px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.toggle[aria-expanded=true]:before{transform:rotate(45deg)}
+.agent{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;text-align:left;gap:4px 12px;min-width:0;flex:1;min-height:74px;padding:10px 8px 10px 0;overflow-wrap:anywhere}
+.avatar{grid-row:span 2;display:grid;place-items:center;border-radius:50%;background:#582b4a;color:#fff4d8;width:44px;height:44px;font-size:22px}
+.name{line-height:1.24;font-weight:bold}
+.state,small,#status,#notice,summary{color:#785c62;overflow-wrap:anywhere}
+.state:before{content:"";display:inline-block;width:8px;height:8px;background:#b6a4a0;border-radius:50%;margin-right:6px}
+.state:is([data-state=active],[data-state=running]):before{background:#4d8152}
+.state[data-state=refreshing_context]{color:#994611;font-weight:bold}
+.state[data-state=refreshing_context]:before{background:#d57716}
+#heading{flex:1;min-width:0}
+#phase{display:block}
+.job .avatar{background:#ffd8bc;color:#823321;border-radius:14px;width:38px;height:38px}
+.job .name{font-size:17px;font-weight:normal}
+summary{cursor:pointer;padding:18px 12px;border-top:1px solid #e8dcd4;margin-top:12px;font-size:16px}
+#feed button{display:block;margin:0 auto 12px;background:#f4e5de;color:#843c30}
+#feed{overflow-anchor:none;padding:20px max(14px,calc((100% - 760px)/2))}
+#feed details{margin-bottom:5px;background:#fffaf3;border-radius:10px;overflow-wrap:anywhere}
+#feed summary{display:flex;align-items:center;gap:6px;padding:7px 9px;border:0;margin:0;border-radius:10px;font-size:14px;white-space:nowrap}
+#feed summary::before{content:"▸";color:#97422d}
+#feed details[open] summary::before{content:"▾"}
+#feed summary span,#feed summary b{overflow:hidden;text-overflow:ellipsis}
+#feed summary b{max-width:22%;color:#582b4a}
+#feed summary span{flex:1;min-width:3ch}
+#feed time{font-size:13px}
+#feed details div{padding:6px 14px 12px;white-space:pre-wrap}
+article{width:fit-content;max-width:92%;margin-bottom:16px;background:#fffdf9;border-radius:20px 20px 20px 5px;padding:13px 17px;overflow-wrap:anywhere;box-shadow:0 2px 4px #50253d0c}
+article.mine{margin-left:auto;background:#582b4a;color:#fffaf3;border-radius:20px 20px 5px 20px}
+article div{white-space:pre-wrap}small{display:block;margin-top:7px;font-size:13px}article.mine small{color:#f4cdbd}
+article:has(div .media){width:min(454px,92%)}
+.media{position:relative;display:block;width:min(100%,420px);margin:0 0 8px}
+.media :is(img,video){display:block;width:100%;height:auto;border-radius:12px}
+small .media{width:min(100%,76px);margin:5px 0}
+small .media img{border-radius:7px}
+#feed .media button{position:absolute;margin:0;padding:0;min-height:0;touch-action:manipulation}
+#feed .media .view{inset:0;background:transparent;-webkit-touch-callout:none}
+#feed video + .view{bottom:min(54px,40%)}
+#feed .media .options,#viewer button{top:4px;right:4px;width:40px;height:40px;background:#21151dbe;color:white;font:24px Arial;border-radius:50%}
+#save{margin:0;border:none;border-radius:16px;padding:0;box-shadow:0 3px 16px #23132440}
+#save a{min-width:108px;font:16px Arial}
+#viewer{padding:0;border:none;background:transparent;max-width:100vw;max-height:100dvh}
+#viewer::backdrop{background:#100810ed}
+#viewer :is(img,video){display:block;width:100vw;height:100dvh;object-fit:contain}
+#viewer button{position:fixed;top:max(10px,env(safe-area-inset-top));right:12px;min-height:0}
+form{border-top:1px solid #e8dcd4;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+textarea{flex:1;min-width:0;resize:none;background:#f6efe6;padding:11px 14px;max-height:25dvh;field-sizing:content}
+form button{background:#a43e24;color:white;font-weight:bold;padding:0 17px;font-size:16px}
+#status:not(:empty),#notice:not(:empty){padding:10px 18px}
+@media(min-width:721px){body{grid-template-columns:clamp(340px,34vw,440px) minmax(0,1fr)}body:not(.open) main,body.open nav{display:flex}#back{display:none}}
+body{display:block}</style><main><header><button id="back">‹ Agents</button><div id="heading"><strong id="title">Planner</strong><span id="phase" class="state" role="status" data-state="running">running</span></div><a id="transcript" href="/dashboard/transcript?to=planner">Transcript</a><button id="latest" hidden="">Latest ↓</button></header>
+<header><button id="back">‹ Agents</button><div id="heading"><strong id="title">Planner</strong><span id="phase" class="state" role="status" data-state="refreshing_context">refreshing context</span></div><a id="transcript" href="/dashboard/transcript?to=planner">Transcript</a><button id="latest" hidden="">Latest ↓</button></header>
+<header><button id="back">‹ Agents</button><div id="heading"><strong id="title">Planner</strong><span id="phase" class="state" role="status" data-state="idle">idle</span></div><a id="transcript" href="/dashboard/transcript?to=planner">Transcript</a><button id="latest" hidden="">Latest ↓</button></header></main>
