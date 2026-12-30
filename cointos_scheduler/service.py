@@ -1052,10 +1052,10 @@ async def _forward_request_mode(service, name, job):
         for line in bytes(raw).splitlines(keepends=True):
             stripped = line.strip()
             if stripped and not stripped.startswith(b':'):
-                if _is_prompt_progress_frame(stripped):
-                    progress[0] = time.monotonic()
-                    continue
                 progress[0] = time.monotonic()
+                if _is_prompt_progress_frame(stripped):
+                    job['observe'](stripped + b'\n')
+                    continue
             forwarded.append(line)
         if forwarded:
             await emit(b''.join(forwarded))
@@ -2190,10 +2190,10 @@ async def inference(request, service):
                     return []
                 return injection.pending(service, instance, started_at)
             next_progress = time.monotonic() + 30
-            async def emit(data):
-                nonlocal next_progress
+            def observe(data):
                 before = telemetry['live']['stream_tokens']
                 before_pf = telemetry['live'].get('prefill_tokens') or 0
+                before_ms = telemetry.get('_prefill_ms') if before_pf else 0
                 metrics.observe(telemetry, data, time.time() - started_at)
                 if request_metrics and service.get('throughput') is not None:
                     count = telemetry['live']['stream_tokens'] - before
@@ -2203,9 +2203,18 @@ async def inference(request, service):
                     pf_delta = after_pf - before_pf
                     if pf_delta > 0:
                         pos = (telemetry['live'].get('cache_tokens') or 0) + after_pf
+                        after_ms = telemetry.get('_prefill_ms')
+                        seconds = None
+                        if before_ms is not None and after_ms is not None and after_ms > before_ms:
+                            seconds = (after_ms - before_ms) / 1000
                         service['throughput'].record_prefill(
-                            instance['id'], int(pf_delta), position=pos, total=telemetry['live'].get('prompt_tokens'),
+                            instance['id'], int(pf_delta), seconds=seconds,
+                            position=pos, total=telemetry['live'].get('prompt_tokens'),
                         )
+
+            async def emit(data):
+                nonlocal next_progress
+                observe(data)
                 terminal = phase['terminal']
                 for line in data.splitlines():
                     if line.startswith(b'data:'):
@@ -2262,6 +2271,7 @@ async def inference(request, service):
                                            for m in body.get('messages', [])],
                         'client':scheduling_client,
                         'request_metrics': telemetry if request_metrics else None,
+                        'observe': observe,
                         **scheduling_tier(service, instance),
                         'future': future, 'emit': emit, 'yield_check': yield_check, 'native': None}
                     if backend.get('location') == 'local' and instance.get('local_admission') != 'active':

@@ -84,6 +84,7 @@ def _payload(metric, raw, elapsed):
     progress = message.get('prompt_progress')
     if isinstance(progress, dict):
         live['phase'] = 'prefill'
+        metric['_prefill_ms'] = _number(progress.get('time_ms'))
         for target, source in (('prompt_tokens', 'total'), ('cache_tokens', 'cache'),
                                ('prefill_tokens', 'processed')):
             value = _integer(progress.get(source))

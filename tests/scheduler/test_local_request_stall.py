@@ -1,9 +1,58 @@
 """Vision request-mode turns must not block forever on KV-pool kept states."""
 import asyncio
+import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from cointos_scheduler import service
+from cointos import dashboard
+from cointos_scheduler import service, store
+from tests.scheduler.test_inference_recovery import InferenceHTTPFixture, _sse_chunk
+
+
+class VisionTelemetryTests(InferenceHTTPFixture):
+    async def test_image_history_progress_reaches_paired_chart_only(self):
+        app, _, url = await self.start_runtime('http://unused', location='local')
+        svc = app['service']
+        svc['config']['backends']['fixture'].update(
+            mode='step', adapter='cointos_scheduler.control_socket',
+            model='Qwen3.8-Flash-Next-Halogen', pool='local-gpu')
+        self._create_instance(app)
+        meter = svc['throughput']
+        meter.record_prefill('previous', 7, seconds=1)
+        meter.set_phase('previous', None)
+        samples = []
+        output = _sse_chunk('ok') + _sse_chunk(finish='stop') + b'data: [DONE]\n\n'
+
+        async def forward(backend, body, emit):
+            self.assertEqual(backend['mode'], 'request')
+            self.assertTrue(body['return_progress'])
+            for processed, ms in [(40, 0), (60, 20), (90, 30)]:
+                progress = dict(processed=processed, cache=40, total=90, time_ms=ms)
+                await emit(('data: ' + json.dumps(dict(prompt_progress=progress, choices=[]))
+                            + '\n\n').encode())
+                state = meter.state()
+                samples.append((dashboard._chart_sample(state), state.get('prefill', {}).get('agent1')))
+            await emit(output)
+            samples.append((dashboard._chart_sample(meter.state()), None))
+
+        messages = [{'role': 'user', 'content': [
+            {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}]},
+            {'role': 'assistant', 'content': 'Image received.'},
+            {'role': 'user', 'content': 'Describe it.'}]
+        with patch.object(service.model, 'forward', side_effect=forward):
+            async with self.http.post(url + '/v1/chat/completions', headers=self._auth(app),
+                                      json={'stream': True, 'messages': messages}) as response:
+                wire = await response.read()
+                self.assertEqual(response.status, 200, wire)
+        self.assertNotIn(b'prompt_progress', wire)
+        self.assertIn(output, wire)
+        with store.transaction(svc['root']) as db:
+            receipts = ''.join(e['data']['chunk'] for e in store.events(db, kind='chunk'))
+        self.assertEqual(receipts.encode(), wire)
+        self.assertIsNone(samples[0][1])
+        self.assertEqual([s['prefill_tps'] for s, _ in samples], [0, 1000, 3000, 0])
+        self.assertEqual([(p['position'], p['total']) for _, p in samples[1:3]], [(60, 90), (90, 90)])
+        self.assertGreater(samples[-1][0]['decode_tps'], 0)
 
 
 class LocalRequestStallTests(unittest.IsolatedAsyncioTestCase):
@@ -16,7 +65,7 @@ class LocalRequestStallTests(unittest.IsolatedAsyncioTestCase):
                        url='http://127.0.0.1:8731/v1', pool='local-gpu',
                        namespace='cointel')
         job = dict(id='job-1', owner='event_1', backend=backend,
-                   body={'stream': True, 'messages': []}, emit=emit)
+                   body={'stream': True, 'messages': []}, emit=emit, observe=Mock())
         return job
 
     async def test_stalled_request_releases_resident_and_hides_progress_frames(self):
