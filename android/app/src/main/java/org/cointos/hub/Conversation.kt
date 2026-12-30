@@ -62,7 +62,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import android.os.SystemClock
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -856,9 +855,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
         }
     }
     Column {
-        hub.voiceDrafts[id]?.let { Notice("Voice draft: ${it.take(100)}") }
-        // Locked mode shows nothing above the input: the red mic in the bar is the whole state.
-        if (voice.listening && !voice.finishing && voice.phase != HoldPhase.Locked) VoiceHoldHint(voice)
+        if (!voice.listening) hub.voiceDrafts[id]?.let { Notice("Voice draft: ${it.take(100)}") }
         Row(Modifier.fillMaxWidth().paperBar(topRule = true).padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             // Align Send with the growing input, excluding the animated quote above it.
@@ -940,9 +937,8 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                     }, contentAlignment = Alignment.Center) {
                         when {
                             voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                            voice.phase == HoldPhase.Discarded -> Symbol(Glyph.Close, "Discarded", colors.error)
                             voice.phase == HoldPhase.Locked -> Symbol(Glyph.Mic, "Stop and send", colors.error)
-                            voice.listening -> Symbol(Glyph.Stop, "Recording", colors.error)
+                            voice.phase == HoldPhase.Recording -> Symbol(Glyph.Mic, "Recording", colors.error)
                             else -> Symbol(Glyph.Mic, "Voice message")
                         }
                     }
@@ -957,32 +953,6 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun VoiceHoldHint(voice: Dictation) {
-    val start = remember { SystemClock.elapsedRealtime() }
-    var seconds by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            seconds = ((SystemClock.elapsedRealtime() - start) / 1000).toInt()
-            delay(250)
-        }
-    }
-    val discarded = voice.phase == HoldPhase.Discarded
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)
-        .background(if (discarded) colors.errorContainer else colors.surfaceContainer)
-        .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (discarded) {
-            Symbol(Glyph.Close, tint = colors.error)
-            Text("Recording discarded", style = type.labelLarge, color = colors.onErrorContainer)
-        } else {
-            Symbol(Glyph.Mic, "Recording", colors.error)
-            Text("${seconds}s", style = type.labelLarge, color = colors.onSurfaceVariant)
-            Text("Release to send · ↑ Lock · ← Cancel", Modifier.weight(1f), style = type.labelLarge)
         }
     }
 }

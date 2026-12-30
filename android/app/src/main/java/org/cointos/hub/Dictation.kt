@@ -124,7 +124,7 @@ internal class Dictation(
         if (phase != HoldPhase.Recording) return
         when {
             left >= cancelPx -> {
-                // Stop immediately, but keep the discard indicator until lift.
+                // Ignore further travel until lift so the gesture cannot restart capture.
                 partial = ""
                 phase = HoldPhase.Discarded
                 job?.cancel()

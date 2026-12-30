@@ -66,10 +66,12 @@ class VoiceGestureTest {
             }
             val mic = compose.onNodeWithTag("Composer mic")
             mic.performTouchInput { down(center) }
-            compose.onNodeWithText("Release to send", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Release to send", substring = true).assertDoesNotExist()
+            compose.onNodeWithContentDescription("Recording").assertIsDisplayed()
             frame("hold")
             mic.performTouchInput { moveBy(Offset(-12f, -10f)) }
             compose.runOnIdle { assertEquals(HoldPhase.Recording, voice.phase) }
+            frame("drag")
             mic.performTouchInput { moveBy(Offset(0f, -190f)); up() }
             compose.onNodeWithText("Tap the mic to stop").assertDoesNotExist()
             compose.onNodeWithContentDescription("Stop and send").assertIsDisplayed()
@@ -78,10 +80,12 @@ class VoiceGestureTest {
             mic.performClick()
             compose.runOnIdle { assertEquals(listOf("speech"), sent) }
             mic.performTouchInput { down(center); moveBy(Offset(-150f, 0f)) }
-            compose.onNodeWithText("Recording discarded").assertIsDisplayed()
+            compose.runOnIdle { assertEquals(HoldPhase.Discarded, voice.phase) }
+            compose.onNodeWithText("Recording discarded").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Voice message").assertIsDisplayed()
             frame("cancel")
             mic.performTouchInput { moveBy(Offset(150f, 0f)); up() }
-            compose.onNodeWithText("Recording discarded").assertDoesNotExist()
+            compose.runOnIdle { assertEquals(HoldPhase.Idle, voice.phase) }
             mic.performTouchInput { down(center); up() }
             compose.runOnIdle {
                 assertEquals(listOf("speech", "speech"), sent)
