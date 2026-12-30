@@ -580,9 +580,9 @@ async def frames(service, router, address, *, include_roster=True, user_only=Fal
                 yield b': keepalive\n\n'
 
 
-async def stream(request, service, router, address):
+async def stream(request, service, router, address, *, user_only=True):
     response = web.StreamResponse(headers={**HEADERS, 'Content-Type': 'text/event-stream'})
-    async with contextlib.aclosing(frames(service, router, address)) as updates:
+    async with contextlib.aclosing(frames(service, router, address, user_only=user_only)) as updates:
         try:
             async for frame in updates:
                 if request.transport is None:

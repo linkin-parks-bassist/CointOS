@@ -895,6 +895,45 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertIs(rows[hub_receipt['id']]['handled'], True)
         self.assertNotIn('handled', rows[hub_reply['id']])
 
+    async def test_dashboard_chat_excludes_inter_agent_parent_child_messages(self):
+        self.app['service']['config']['dashboard_local_controls'] = True
+        with storage.transaction(self.root) as db:
+            storage.put(db, 'ephemera', 'event_worker_1', {
+                'id': 'event_worker_1', 'name': 'Worker', 'parent': 'planner',
+                'state': 'active', 'station': 'st', 'created_at': 100.0,
+            })
+        origin = {'Origin': self.url}
+        # Real user <-> planner conversation on mailbox:dashboard-chat
+        await self.post('/dashboard/chat/messages', {'id': 'u1', 'to': 'planner', 'text': 'User message'}, origin)
+        await self.post('/tools/send_message', {'to': chat.ADDRESS, 'text': 'Agent reply to user'}, self.actor_headers('planner'))
+        # Inter-agent chatter between parent ('planner') and ephemeral child ('event_worker_1')
+        service.publish(self.app['service'], {
+            'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': 'event_worker_1', 'text': 'Internal dispatch to child'},
+        }, 'planner')
+        service.publish(self.app['service'], {
+            'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': 'planner', 'text': 'Internal receipt from child'},
+        }, 'event_worker_1')
+
+        # Dashboard chat history for planner must show ONLY user <-> planner messages.
+        rows = await self.get('/dashboard/chat/messages?to=planner')
+        texts = [row['text'] for row in rows]
+        self.assertEqual(texts, ['User message', 'Agent reply to user'])
+        self.assertNotIn('Internal dispatch to child', texts)
+        self.assertNotIn('Internal receipt from child', texts)
+
+        # Dashboard chat SSE stream must also exclude inter-agent messages.
+        async with self.client.get('/dashboard/chat/stream?to=planner') as resp:
+            self.assertEqual(resp.status, 200)
+            frame = None
+            async for raw in resp.content:
+                if raw.startswith(b'data: '):
+                    frame = json.loads(raw[6:])
+                    break
+        self.assertIsNotNone(frame)
+        self.assertEqual([m['text'] for m in frame['messages']], ['User message', 'Agent reply to user'])
+
 
 async def expire_job(state):
     # Advance the retention clock without publishing another event to wake SSE.
