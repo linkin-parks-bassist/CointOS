@@ -1,0 +1,86 @@
+dictate: WebRTC capture active
+dictate.fixture.mic:capture_FL
+  |-> dictate.aec.6318.mic:input_FL
+  |-> dictate.aec.6318.raw:input_FL
+  |-> pw-record:input_FL
+dictate.fixture.mic:capture_FR
+  |-> dictate.aec.6318.mic:input_FR
+  |-> dictate.aec.6318.raw:input_FR
+  |-> pw-record:input_FR
+dictate.fixture.mic:input_FL
+  |<- pw-play:output_FL
+dictate.fixture.mic:input_FR
+  |<- pw-play:output_FL
+dictate.fixture.speaker:monitor_FL
+  |-> dictate.aec.6318.ref:input_FL
+  |-> dictate.aec.6318.monitor:input_FL
+dictate.fixture.speaker:monitor_FR
+  |-> dictate.aec.6318.ref:input_FR
+  |-> dictate.aec.6318.monitor:input_FR
+dictate.fixture.speaker:playback_FL
+  |<- pw-play:output_FR
+dictate.fixture.speaker:playback_FR
+  |<- pw-play:output_FR
+dictate.aec.6318.mic:input_FL
+  |<- dictate.fixture.mic:capture_FL
+dictate.aec.6318.mic:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.6318:capture_MONO
+  |-> dictate:input_MONO
+dictate.aec.6318.ref:input_FL
+  |<- dictate.fixture.speaker:monitor_FL
+dictate.aec.6318.ref:input_FR
+  |<- dictate.fixture.speaker:monitor_FR
+dictate.aec.6318.raw:input_FL
+  |<- dictate.fixture.mic:capture_FL
+dictate.aec.6318.raw:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.6318.monitor:input_FL
+  |<- dictate.fixture.speaker:monitor_FL
+dictate.aec.6318.monitor:input_FR
+  |<- dictate.fixture.speaker:monitor_FR
+dictate:input_MONO
+  |<- dictate.aec.6318:capture_MONO
+pw-record:input_FL
+  |<- dictate.fixture.mic:capture_FL
+pw-record:input_FR
+  |<- dictate.fixture.mic:capture_FR
+pw-play:output_FL
+  |-> dictate.fixture.mic:input_FL
+  |-> dictate.fixture.mic:input_FR
+pw-play:output_FR
+  |-> dictate.fixture.speaker:playback_FL
+  |-> dictate.fixture.speaker:playback_FR
+
+first drain ms from sequential launches (not startup delta) [92.47441892512143, 84.20986693818122]
+dictated: Parakeet loaded in 1.0s (8 threads)
+offsets [np.int64(33451), np.int64(34389)]
+relative packet arrival ms median/p95 [37.36876999 42.73050723]
+0 | [11, 0, 0] | Please move the meeting to Thursday afternoon instead of Friday morning. | Please move the meeting to Thursday afternoon, instead of Friday morning. | Please move the meeting to Thursday afternoon, instead of Friday morning.
+1 | [12, 4, 6] | The battery was nearly empty when the train arrived at the station. | The commentary was nearly eluded when the train arrived at her station hearing. | The constantly I had been when my train arrived at the station here.
+2 | [10, 1, 2] | Do not publish the changes until the review is complete. | Do not publish the changes until the menu is complete. | Don't publish the changes until the review is complete.
+3 | [9, 9, 9] | Which of these reports contains the latest temperature readings? | Richard Manny rights will ride Richard Louis Billy. |
+4 | [11, 0, 0] | I left my keys beside the coffee machine in the kitchen. | I left my keys beside the coffee machine in the kitchen. | I left my keys beside the coffee machine in the kitchen.
+5 | [10, 0, 1] | Compare the blue curve with the average from last week. | Compare the blue curve with the average from last week. | Compare the new curve with the average from last week.
+6 | [10, 0, 0] | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door.
+7 | [10, 10, 9] | Send the revised schedule to everyone on the waiting list. | A sentence replied I have you to everyone awaiting this how it | The honor is nice with a waiting list of the
+8 | [10, 4, 6] | We need a smaller box for the spare camera lenses. | We need a smaller monster to scare camera lenses. | We need a smaller obscure spirit and a lens.
+9 | [9, 10, 6] | The first attempt failed because the network was unavailable. | Across the valley rise the loom horizon the crowd below is cheering. | The first time he writes the network was a big cheering.
+10 | [9, 0, 0] | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper?
+11 | [11, 0, 0] | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge.
+words/raw/filtered by even and odd clip [[61  5  8]
+ [61 33 31]] total [122  38  39]
+12 | [11, 0, 0] | Please move the meeting to Thursday afternoon instead of Friday morning. | Please move the meeting to Thursday afternoon instead of Friday morning. | Please move the meeting to Thursday afternoon, instead of Friday morning.
+13 | [12, 3, 5] | The battery was nearly empty when the train arrived at the station. | The commentary was nearly eluded when the train arrived at the station hearing. | The company widely looted when the train arrived at the station hearing.
+14 | [10, 1, 10] | Do not publish the changes until the review is complete. | Do not publish the changes until the video is complete. |
+15 | [9, 7, 9] | Which of these reports contains the latest temperature readings? | Which is contained by this temperature. |
+16 | [11, 0, 5] | I left my keys beside the coffee machine in the kitchen. | I left my keys beside the coffee machine in the kitchen. | besides the coffee machine in the kitchen.
+17 | [10, 0, 2] | Compare the blue curve with the average from last week. | Compare the blue curve with the average from last week. | Compare the view curve with the animals from last week.
+18 | [10, 0, 0] | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door. | Turn off the lights before you lock the back door.
+19 | [10, 7, 6] | Send the revised schedule to everyone on the waiting list. | The sender revised heavy to everyone awaiting this power. | On the reminder of the waiting list.
+20 | [10, 3, 10] | We need a smaller box for the spare camera lenses. | We need a smaller monster to spare camera lenses. | Spirit can't relaxes.
+21 | [9, 12, 10] | The first attempt failed because the network was unavailable. | The first time it risked you guys to get with the crowd below and cheering. | The first time he writes the mood I like the network of his cheering.
+22 | [9, 0, 0] | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper? | Can you check whether the printer has enough paper?
+23 | [11, 0, 0] | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge. | After the storm we walked along the river to the bridge.
+words/raw/filtered by even and odd clip [[61  4 25]
+ [61 29 32]] total [122  33  57]

@@ -1,0 +1,54 @@
+dictate: WebRTC unavailable ([Errno 2] No such file or directory: 'pw-cli'); using raw capture
+missing pw-cli: raw capture OK
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+voice-hold first PCM raw/AEC ms [[ 18.07 153.82]
+ [ 15.44 105.98]
+ [ 15.2  165.18]
+ [ 17.06 142.34]
+ [ 15.36 158.64]
+ [  6.57 154.96]
+ [ 16.5  148.04]
+ [ 17.17 152.23]
+ [ 14.57 138.93]
+ [  9.79 163.61]
+ [ 17.12 149.66]
+ [ 14.87 162.97]
+ [ 15.72 162.13]
+ [ 10.62 112.19]
+ [ 19.94 169.74]
+ [ 16.24 174.78]
+ [ 15.62 170.41]
+ [  8.74 158.77]
+ [ 18.55 156.28]
+ [ 15.66 150.41]]
+paired startup delta median/p95 [140.50430653 154.9753165 ]
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+dictate: WebRTC capture active
+toggle first PCM raw/AEC ms [[143.51 152.65]
+ [143.34 170.22]
+ [147.19 127.24]]
+paired startup delta median/p95 [ 9.13621997 25.11037309]
+dictate: WebRTC capture active
+dictate: WebRTC unavailable (capture stalled); using raw capture
+dictate: WebRTC unavailable ('default.audio.sink'); using raw capture
+default preservation, teardown, SIGKILL, sink loss, missing sink OK

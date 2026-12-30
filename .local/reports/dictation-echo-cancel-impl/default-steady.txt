@@ -1,0 +1,86 @@
+dictate: WebRTC capture active
+dictate.fixture.mic:capture_FL
+  |-> dictate.aec.2296.mic:input_FL
+  |-> dictate.aec.2296.raw:input_FL
+  |-> pw-record:input_FL
+dictate.fixture.mic:capture_FR
+  |-> dictate.aec.2296.mic:input_FR
+  |-> dictate.aec.2296.raw:input_FR
+  |-> pw-record:input_FR
+dictate.fixture.mic:input_FL
+  |<- pw-play:output_FL
+dictate.fixture.mic:input_FR
+  |<- pw-play:output_FL
+dictate.fixture.speaker:monitor_FL
+  |-> dictate.aec.2296.ref:input_FL
+  |-> dictate.aec.2296.monitor:input_FL
+dictate.fixture.speaker:monitor_FR
+  |-> dictate.aec.2296.ref:input_FR
+  |-> dictate.aec.2296.monitor:input_FR
+dictate.fixture.speaker:playback_FL
+  |<- pw-play:output_FR
+dictate.fixture.speaker:playback_FR
+  |<- pw-play:output_FR
+dictate.aec.2296.mic:input_FL
+  |<- dictate.fixture.mic:capture_FL
+dictate.aec.2296.mic:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.2296:capture_MONO
+  |-> dictate:input_MONO
+dictate.aec.2296.ref:input_FL
+  |<- dictate.fixture.speaker:monitor_FL
+dictate.aec.2296.ref:input_FR
+  |<- dictate.fixture.speaker:monitor_FR
+dictate.aec.2296.raw:input_FL
+  |<- dictate.fixture.mic:capture_FL
+dictate.aec.2296.raw:input_FR
+  |<- dictate.fixture.mic:capture_FR
+dictate.aec.2296.monitor:input_FL
+  |<- dictate.fixture.speaker:monitor_FL
+dictate.aec.2296.monitor:input_FR
+  |<- dictate.fixture.speaker:monitor_FR
+dictate:input_MONO
+  |<- dictate.aec.2296:capture_MONO
+pw-record:input_FL
+  |<- dictate.fixture.mic:capture_FL
+pw-record:input_FR
+  |<- dictate.fixture.mic:capture_FR
+pw-play:output_FL
+  |-> dictate.fixture.mic:input_FL
+  |-> dictate.fixture.mic:input_FR
+pw-play:output_FR
+  |-> dictate.fixture.speaker:playback_FL
+  |-> dictate.fixture.speaker:playback_FR
+
+first drain ms from sequential launches (not startup delta) [158.50748401135206, 138.87095905374736]
+dictated: Parakeet loaded in 1.0s (8 threads)
+offsets [np.int64(33792), np.int64(34729)]
+relative packet arrival ms median/p95 [58.68063297 88.04489386]
+0 | [0, 6, 0] |  | He doesn't work at all. |
+1 | [0, 30, 0] |  | In fact, there is nothing he can do in these dominions as well as our gnomes, whose numbers are so great that it worries us to keep them all busy. |
+2 | [0, 4, 0] |  | Not exactly, returned Calico. |
+3 | [0, 5, 0] |  | Where is my brother now? |
+4 | [0, 6, 0] |  | inquired Shaggy. in the metal forest. |
+5 | [0, 3, 0] |  | Where is that? |
+6 | [0, 17, 0] |  | The Metal Forest is in the Great Domed Cavern, the largest in all our dominions, replied Calico. |
+7 | [0, 2, 0] |  | Caligo hesitated. |
+8 | [0, 16, 0] |  | However, if we look sharp, we may be able to discover one of these secret ways. |
+9 | [0, 9, 0] |  | Oh, no, I'm quite sure he didn't. |
+10 | [0, 6, 0] |  | That's funny, remarked Betsy thoughtfully. |
+11 | [0, 15, 0] |  | I don't believe Anne knew any magic, or she'd have worked it before. |
+words/raw/filtered by even and odd clip [[ 0 55  0]
+ [ 0 64  0]] total [  0 119   0]
+12 | [6, 10, 4] | I DO NOT KNOW CONFESSED SHAGGY | He was in a row sliding on borders of the | I do so because
+13 | [3, 8, 3] | TRUE AGREED KALIKO | consciousness through a green calico in the 20s. | True, a Greek calico.
+14 | [22, 9, 9] | KALIKO WENT TO THE BIG GONG AND POUNDED ON IT JUST AS RUGGEDO USED TO DO BUT NO ONE ANSWERED THE SUMMONS | Needed under the calico went to the big gong, there pounded on it just as Dorgador used to do it. But no one answered the summons, particularly so. | Calico to the big gong pounded on it. But no one answered the summons.
+15 | [39, 15, 7] | HAVING RETURNED TO THE ROYAL CAVERN KALIKO FIRST POUNDED THE GONG AND THEN SAT IN THE THRONE WEARING RUGGEDO'S DISCARDED RUBY CROWN AND HOLDING IN HIS HAND THE SCEPTRE WHICH RUGGEDO HAD SO OFTEN THROWN AT HIS HEAD | This last night, having returned to the royal cavern, first pounded the gong, sat on earth wearing Dargado's decarded ruby crown, holding in his hand a scepter which Dargado had so often thrown at his head. | having returned to the royal cavern, first pounded the gong, and then sat at the throne, wearing Riggado's discarded ruby crown, holding in his hand a scepter which Raggedo had so often thrown at his head.
+16 | [9, 11, 5] | A MAN SAID TO THE UNIVERSE SIR I EXIST | The matter is of a man universe and brand is the one seat. | I'm in such a universe, sir, I exist.
+17 | [17, 10, 13] | SWEAT COVERED BRION'S BODY TRICKLING INTO THE TIGHT LOINCLOTH THAT WAS THE ONLY GARMENT HE WORE | Aside, sweat covered Brian's body. Trickling into the tight glue clothes of war put that away. | covered everyone's body. trickling between people and classes.
+18 | [31, 14, 11] | THE CUT ON HIS CHEST STILL DRIPPING BLOOD THE ACHE OF HIS OVERSTRAINED EYES EVEN THE SOARING ARENA AROUND HIM WITH THE THOUSANDS OF SPECTATORS WERE TRIVIALITIES NOT WORTH THINKING ABOUT | There was silence the ache of his overstrained eyes even the soaring arena around him with the thousand spectators were the heavy need more thinking about | Cut on his chest, still dipping blood. The soaring arena around him with the thousands of spectators not worth thinking about.
+19 | [15, 10, 9] | HIS INSTANT OF PANIC WAS FOLLOWED BY A SMALL SHARP BLOW HIGH ON HIS CHEST | A red haired mountain panic was followed by a dull, sharp and exhausted high horsey. | Followed by a small, sharp, high in its chestnut.
+20 | [10, 16, 4] | ONE MINUTE A VOICE SAID AND THE TIME BUZZER SOUNDED | There could be a little bit in this place and the final round of fifteen time buzzer sounded. He was in reverie. | Admit it, he said. And the time buzzer sounded
+21 | [18, 7, 18] | A MINUTE IS NOT A VERY LARGE MEASURE OF TIME AND HIS BODY NEEDED EVERY FRACTION OF IT | Sliding along is not a very elaborate measure of time, and has every fraction of it undisturbed. |
+22 | [10, 6, 9] | THE BUZZER'S WHIRR TRIGGERED HIS MUSCLES INTO COMPLETE RELAXATION | The buzzer triggered the dominatories for relaxation. | The buzzers were
+23 | [12, 12, 9] | ONLY HIS HEART AND LUNGS WORKED ON AT A STRONG MEASURED RATE |  | Maria's heart worked on.
+words/raw/filtered by even and odd clip [[ 88  66  42]
+ [104  62  59]] total [192 128 101]

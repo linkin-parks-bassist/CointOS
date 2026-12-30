@@ -22,7 +22,10 @@ def check_clean():
 
 
 def start(enabled, mode):
-    os.environ['DICTATE_AEC'] = str(enabled)
+    if enabled:
+        os.environ.pop("DICTATE_AEC", None)
+    else:
+        os.environ["DICTATE_AEC"] = "0"
     before = time.monotonic()
     p = recorder(mode)
     assert select.select([p.stdout],[],[],2)[0] and p.stdout.read1(8192)
@@ -71,6 +74,9 @@ t = threading.Thread(target=lambda: started.append(start(1, 'voice-toggle')))
 t.start()
 t.join(3)
 p, _ = started[0]
+# Keep draining just as the session worker does; a full pipe blocks output.
+reader = threading.Thread(target=lambda: p.stdout.read(), daemon=True)
+reader.start()
 time.sleep(.7)
 assert (f'dictate.aec.{p.pid}', 'dictate') in graph(active=True)[1]
 # Remove the monitored output mid-recording; the helper must exec raw pw-record.
@@ -80,7 +86,11 @@ time.sleep(1)
 assert 'dictate.aec.' not in sp.check_output(['pw-link','-io'],text=True)
 assert 'dictate:input_FL' in sp.check_output(['pw-link','-l'],text=True)
 assert p.poll() is None
-stop(p)
+p.send_signal(signal.SIGINT)
+p.wait(2)
+reader.join(2)
+assert not reader.is_alive()
+check_clean()
 p, _ = start(1, 'hold')
 assert 'dictate.aec.' not in sp.check_output(['pw-link','-io'],text=True)
 stop(p)

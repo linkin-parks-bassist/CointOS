@@ -24,7 +24,7 @@ for path in sys.argv[1:]:
         row = [len(text), edits(text, raw), edits(text, filtered)]
         assert row == ast.literal_eval(counts)
         scores.append(row)
-    assert len(scores)==24
-    for start in (0,12):
+    assert len(scores) in (12,24)
+    for start in range(0,len(scores),12):
         n, a, b = map(sum,zip(*scores[start:start+12]))
         print(path, start, n, a, b, '%.1f%% → %.1f%%'%(a*100/n,b*100/n) if n else 'insertions')
