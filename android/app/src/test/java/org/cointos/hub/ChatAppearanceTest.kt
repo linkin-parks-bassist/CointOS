@@ -66,6 +66,14 @@ class ChatAppearanceTest {
         assertTrue("$fg on $bg: $ratio", ratio >= 4.5)
     }
 
+    @Test fun secondaryTranscriptTextRetainsAAWithoutCompetingWithProse() {
+        for (ink in listOf(TuiEvent, TuiThinking)) {
+            checkPair(ink, TuiPage)
+            checkPair(ink, TuiPanel)
+            assertTrue(luminance(ink) < luminance(TuiInk))
+        }
+    }
+
     @Test fun lightSurfacesRetainAAForLabelsControlsAndTimestamps() = with(Matte) {
         for (bg in listOf(surface, surfaceContainerLowest, surfaceContainerLow, surfaceContainer,
             surfaceContainerHigh, surfaceContainerHighest)) {

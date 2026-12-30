@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
@@ -314,9 +315,19 @@ internal fun ToolMark(status: String, failed: Boolean) {
 
 @Composable
 private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
+    if (line.kind == TuiKind.Event) {
+        TerminalMarkdown(
+            line.text, TuiEvent,
+            Modifier.fillMaxWidth().drawBehind {
+                val x = 7.dp.toPx()
+                drawLine(Site.Line, Offset(x, 0f), Offset(x, size.height), 1.5.dp.toPx())
+            }.padding(start = 18.dp, top = 2.dp, bottom = 2.dp),
+            compact = true,
+        )
+        return
+    }
     val tool = line.open != null
     val (glyph, glyphInk, ink) = when (line.kind) {
-        TuiKind.Event -> Triple("◇", TuiGreen, TuiGreen)
         TuiKind.User -> Triple("›", TuiPrompt, TuiPrompt)
         TuiKind.Thinking -> Triple("┊", TuiThinking, TuiThinking)
         TuiKind.Tool -> Triple(
@@ -411,7 +422,7 @@ private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
                         lineHeight = 16.sp,
                     )
                 }
-                line.kind in listOf(TuiKind.Assistant, TuiKind.Text, TuiKind.Output, TuiKind.Event) -> {
+                line.kind in listOf(TuiKind.Assistant, TuiKind.Text, TuiKind.Output) -> {
                     TerminalMarkdown(text, ink, Modifier.weight(1f))
                 }
                 else -> {

@@ -1,6 +1,7 @@
 package org.cointos.hub
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,7 +14,8 @@ internal val TuiErrorSurface = Color(0xFF3A2326)
 internal val TuiInk = Site.DarkText
 internal val TuiAssistant = Color(0xFF82D9C4)
 internal val TuiTimestamp = Color(0xFF9B95A6)
-internal val TuiThinking = Color(0xFFB5A8C5)
+internal val TuiThinking = Site.Supporting.copy(alpha = .74f).compositeOver(TuiPanel)
+internal val TuiEvent = Site.Supporting.copy(alpha = .84f).compositeOver(TuiPanel)
 internal val TuiOutput = Color(0xFF92D7E7)
 internal val TuiAffordance = Color(0xFF7FD4E6)
 internal val TuiStatus = Color(0xFFB0BCFF)
@@ -23,7 +25,6 @@ internal val TuiToolArg = Color(0xFFD0CAD8)
 internal val TuiCode = Color(0xFFE6EDF3)
 internal val TuiPrompt = Site.Prompt
 internal val TuiAmber = Color(0xFFFFCC80)
-internal val TuiGreen = Color(0xFF9EE77A)
 internal val TuiRed = Color(0xFFFF8475)
 
 enum class TuiKind { User, Assistant, System, Event, Thinking, Tool, Output, Detail, Error, Text }
@@ -106,7 +107,7 @@ private fun eventLines(text: String, emit: (String, TuiKind) -> Unit): Boolean {
         return true
     }
     emit(title, TuiKind.Event)
-    emit(body, TuiKind.Text)
+    emit(body, TuiKind.Event)
     return true
 }
 

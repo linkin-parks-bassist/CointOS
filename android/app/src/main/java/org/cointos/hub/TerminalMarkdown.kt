@@ -87,11 +87,11 @@ internal fun terminalBlocks(text: String): List<TerminalBlock> = buildList {
 }
 
 @Composable
-internal fun TerminalMarkdown(text: String, ink: Color, modifier: Modifier) {
+internal fun TerminalMarkdown(text: String, ink: Color, modifier: Modifier, compact: Boolean = false) {
     val blocks = remember(text) { terminalBlocks(text) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         for (block in blocks) {
-            val size = when (block.level) { 0 -> 15; 1 -> 22; 2 -> 19; else -> 16 }
+            val size = if (compact) 13 else when (block.level) { 0 -> 15; 1 -> 22; 2 -> 19; else -> 16 }
             val surface = if (block.table || block.code) Modifier.fillMaxWidth().background(TuiCodeSurface)
                 .horizontalScroll(rememberScrollState()).padding(8.dp) else Modifier
             val blockInk = when {
@@ -100,7 +100,8 @@ internal fun TerminalMarkdown(text: String, ink: Color, modifier: Modifier) {
                 else -> ink
             }
             val content = remember(block) { if (block.code) AnnotatedString(block.text) else terminalSpans(block.text) }
-            Text(content, surface, color = blockInk, fontFamily = FontFamily.Monospace,
+            val family = if (compact && !block.code && !block.table) FontFamily.SansSerif else FontFamily.Monospace
+            Text(content, surface, color = blockInk, fontFamily = family,
                 fontWeight = if (block.level > 0) FontWeight.Bold else FontWeight.Normal,
                 fontSize = size.sp, lineHeight = (size + 4).sp,
                 style = TextStyle(textIndent = TextIndent(restLine = (block.indent * 9).sp)))
