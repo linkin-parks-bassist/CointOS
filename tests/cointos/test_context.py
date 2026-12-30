@@ -361,8 +361,15 @@ def test_mailbox_outbound_replies_and_handled_flags_survive_history_rebuild(tmp_
         db.execute(
             "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
             ('evt_out1', 'mailbox.dashboard-chat', 'message.sent',
-             json.dumps({'to': 'mailbox:dashboard-chat', 'text': 'All green!'}),
+             json.dumps({'to': 'mailbox:dashboard-chat', 'text': 'All green!', 'reply_to': 'evt_in1'}),
              'coin', 110.0, 'evt_in1', 'op-out1', 'fp-out1'),
+        )
+        # 4. Agent's own proactive outbound message on user.messages (no Telegram outbox receipt!)
+        db.execute(
+            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('evt_user_out', 'user.messages', 'message.sent',
+             json.dumps({'to': 'user', 'text': 'Proactive heads-up'}),
+             'coin', 115.0, None, 'op-uout', 'fp-uout'),
         )
         marked = telegram_replies.mark_handled(db, 'coin', ['evt_in1'], reply_event_id='evt_out1', now=110.0)
         assert marked == {'handled': ['evt_in1'], 'already_handled': []}
@@ -370,8 +377,9 @@ def test_mailbox_outbound_replies_and_handled_flags_survive_history_rebuild(tmp_
     # Hosted rollover path: history_events(location='hosted', provider='github-copilot') -> packet(context.refreshed) -> scheduler.context.project
     with closing(storage.reader(root)) as db:
         delivered = context.delivered_event_ids(db, 'coin')
-        assert {'evt_in1', 'evt_in2', 'evt_out1'} <= delivered
+        assert {'evt_in1', 'evt_in2', 'evt_out1', 'evt_user_out'} <= delivered
         assert 'evt_out1' not in context.delivered_event_ids(db, 'coin', execution='event_child_1')
+        assert 'evt_user_out' not in context.delivered_event_ids(db, 'coin', execution='event_child_1')
         hist_cfg = {'max_events': 20, 'trim_events': 10}
         last_seq = db.execute('SELECT COALESCE(MAX(seq),0) FROM events').fetchone()[0]
         hosted_events = context.history_events(db, context.policy(hist_cfg), delivered, last_seq, 'hosted', 'github-copilot')
@@ -389,9 +397,10 @@ def test_mailbox_outbound_replies_and_handled_flags_survive_history_rebuild(tmp_
     projected = sched_context.project({'messages': [{'role': 'user', 'content': pkt['text']}]}, pkt)
     proj_text = '\n'.join(m['content'] for m in projected['messages'] if isinstance(m.get('content'), str))
 
-    # Answered evt_in1 has handled=true and NO "Reply here" nudge; outbound reply is present
+    # Answered evt_in1 has handled=true and NO "Reply here" nudge; both outbound delivery receipts are present
     assert 'handled=true] Check status?' in proj_text
-    assert 'mailbox.dashboard-chat message.sent @coin] All green!' in proj_text
+    assert 'mailbox.dashboard-chat message.sent @coin] Delivered to user (in reply to evt_in1): All green!' in proj_text
+    assert 'user.messages message.sent @coin] Delivered to user: Proactive heads-up' in proj_text
     # Unrelated pending evt_in2 stays handled=false (NOT falsely marked handled by later outbound send) and recommends reply(...)
     assert 'handled=false] Reply here with reply(message_ids=["evt_in2"], text=...) or send_message(to="mailbox:dashboard-chat", reply_to="evt_in2", text=...). Message: Unanswered second question?' in proj_text
     assert 'Context refreshed. Resume from this handoff: Continue work.' in proj_text

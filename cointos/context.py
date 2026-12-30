@@ -244,10 +244,11 @@ def delivered_event_ids(db, target, *, execution=None, origin=None):
             continue
         delivered.add(row['event'])
     if execution is None:
-        # Include the persistent identity's own outbound mailbox replies so rebuilt
-        # history after a context refresh shows what was already answered.
+        # Include the persistent identity's own outbound user/mailbox messages so
+        # rebuilt history after a context refresh always shows delivery receipts.
         for row in db.execute(
-            "SELECT id FROM events WHERE stream LIKE 'mailbox.%' AND publisher=? AND type='message.sent'",
+            "SELECT id FROM events WHERE (stream LIKE 'mailbox.%' OR stream='user.messages') "
+            "AND publisher=? AND type='message.sent'",
             (target,),
         ):
             delivered.add(row['id'])
@@ -625,6 +626,15 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
             description += f' [attempt {attempts}; earlier attempts may have been delivered too]'
     elif event.get('type') == 'context.refreshed' and isinstance(payload, dict) and isinstance(payload.get('handoff'), str):
         description = ('Context refreshed. Resume from this handoff: ' + payload['handoff']) if payload['handoff'] else 'Context reset.'
+    elif (event.get('type') == 'message.sent'
+          and (str(event.get('stream') or '').startswith('mailbox.') or event.get('stream') == 'user.messages')
+          and isinstance(payload, dict)):
+        reply_ref = payload.get('reply_to') or event.get('causation')
+        body_text = payload.get('text') if isinstance(payload.get('text'), str) else ''
+        attachments = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
+        att_note = f' [{len(attachments)} attachment(s)]' if attachments else ''
+        ref_note = f' (in reply to {reply_ref})' if isinstance(reply_ref, str) and reply_ref else ''
+        description = f'Delivered to user{ref_note}{att_note}: {body_text}' if body_text else f'Delivered to user{ref_note}{att_note}'
     elif isinstance(payload, dict) and isinstance(payload.get('text'), str):
         description = payload['text']
         sender = event.get('publisher') or ''
