@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.LayoutDirection
@@ -430,7 +431,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                 key(hub.server.origin, m.id, file) { InlineMedia(hub, m, file) }
                 Spacer(Modifier.height(4.dp))
             }
-            Column(Modifier
+            BubbleContent(accepted, fg, Modifier
                 .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
                 .semantics { onLongClick("Message actions") { menu = true; true } }
                 .pointerInput(m.id) {
@@ -460,14 +461,12 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                     style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 m.reply?.let { ReplyPreview(hub, it, fg, mine) }
                 val metadata: @Composable () -> Unit = {
-                    Row(Modifier.semantics { contentDescription = route },
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.semantics { contentDescription = route }) {
                         if (timestamps) Text(clock(m.at), style = type.labelSmall, color = Color(0xFF626565))
-                        if (accepted) Symbol(Glyph.Check, "Accepted by CointOS, delivery unconfirmed", fg, 15)
                     }
                 }
                 val bodyStyle = type.bodyLarge.copy(fontSize = 14.sp)
-                if (m.text.isNotEmpty() && documents.isEmpty() && (timestamps || accepted)) {
+                if (m.text.isNotEmpty() && documents.isEmpty() && timestamps) {
                     val lastLine = remember { BubbleLine() }
                     Layout(content = {
                         Text(m.text, style = bodyStyle, color = fg, onTextLayout = { lastLine.result = it })
@@ -480,12 +479,14 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                         val used = if (layoutDirection == LayoutDirection.Ltr) text.getLineRight(line)
                             else body.width - text.getLineLeft(line)
                         val needed = ceil(used).toInt() + 8.dp.roundToPx() + stamp.width
-                        val inline = needed <= constraints.maxWidth && stamp.height <= body.height - text.getLineTop(line)
+                        val stampTop = body[LastBaseline] - stamp[LastBaseline]
+                        val inline = needed <= constraints.maxWidth && stampTop >= text.getLineTop(line)
+                            && stampTop + stamp.height <= body.height
                         val width = maxOf(body.width, if (inline) needed else stamp.width)
                         val height = if (inline) body.height else body.height + stamp.height
                         layout(width, height) {
                             body.placeRelative(0, 0)
-                            stamp.placeRelative(width - stamp.width, height - stamp.height)
+                            stamp.placeRelative(width - stamp.width, if (inline) stampTop else body.height)
                         }
                     }
                 } else {
@@ -494,6 +495,18 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                     Box(Modifier.align(Alignment.End)) { metadata() }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BubbleContent(accepted: Boolean, tint: Color, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Box {
+        Column(modifier, content = content)
+        // Only the padded bubble sets the size. The check occupies its trailing inset.
+        if (accepted) Box(Modifier.matchParentSize().padding(end = 2.dp, bottom = 2.dp),
+            contentAlignment = Alignment.BottomEnd) {
+            Symbol(Glyph.Check, "Accepted by CointOS, delivery unconfirmed", tint, 13)
         }
     }
 }
