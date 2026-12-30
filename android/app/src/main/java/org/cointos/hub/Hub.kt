@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
 
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
@@ -33,7 +34,8 @@ class HubModel(app: Application) : AndroidViewModel(app) {
 class Hub internal constructor(initial: Server, parent: CoroutineScope,
     private val cache: ConversationCache? = null,
     private val rosterSource: (Server) -> List<Agent> = Server::roster,
-    private val summarySource: (Server) -> Overview = Server::overview) {
+    private val summarySource: (Server) -> Overview = Server::overview,
+    private val liveSource: (Server, String) -> Flow<ChatFrame> = { endpoint, target -> endpoint.liveChat(target) }) {
     var previews by mutableStateOf(true)
     var server by mutableStateOf(initial)
         private set
@@ -45,6 +47,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         loadRoster()
     }
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
+    private val reconnect = ReconnectNotice(scope)
     fun close() = scope.cancel()
     var agents by mutableStateOf<List<Pair<Agent, Int>>>(emptyList())
     var index by mutableStateOf<Map<String, Agent>>(emptyMap())
@@ -54,7 +57,8 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     var rosterTime by mutableStateOf<Long?>(null)
     var threadTime by mutableStateOf<Long?>(null)
     var rosterError by mutableStateOf<String?>(null)
-    var threadError by mutableStateOf<String?>(null)
+    val threadError: String? get() = reconnect.error
+    val threadBanner: String? get() = reconnect.banner
     var summaryError by mutableStateOf<String?>(null)
     val sendErrors = mutableStateMapOf<String, String>()
     var loading by mutableStateOf(false)
@@ -118,7 +122,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         selected = agent
         messages = agent?.let { cache?.thread(it.id) }.orEmpty()
         threadTime = null
-        threadError = null
+        reconnect.reset()
         if (agent == null) loadRoster()
     }
 
@@ -171,7 +175,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         if (merged != messages) cache?.storeThread(target, merged)
         messages = merged
         threadTime = System.currentTimeMillis()
-        threadError = null
+        reconnect.reset()
         reading = false
     }
 
@@ -180,7 +184,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         while (currentCoroutineContext().isActive && selected?.id == target && server === endpoint) {
             reading = messages.isEmpty()
             try {
-                endpoint.liveChat(target).collect { update ->
+                liveSource(endpoint, target).collect { update ->
                     currentCoroutineContext().ensureActive()
                     if (selected?.id != target || server !== endpoint) return@collect
                     receive(target, update)
@@ -195,10 +199,10 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
                 if (e is HttpFailure && e.status == 404) {
                     cache?.storeThread(target, emptyList())
                     messages = emptyList()
-                    threadError = "This conversation is no longer available."
+                    reconnect.unavailable("This conversation is no longer available.")
                     return
                 }
-                threadError = "Reconnecting… ${e.connectionHint()}"
+                reconnect.disconnect("Reconnecting… ${e.connectionHint()}")
                 delay(retry)
                 retry = (retry * 2).coerceAtMost(5000L)
             }

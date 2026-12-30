@@ -101,8 +101,9 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
         } else if (hub.uncertain(agent.id)) Notice(if (hub.retrying(agent.id)) "Send unconfirmed. Retry without editing to avoid duplicates."
             else "Send unconfirmed. Editing sends a new message.")
         agent.warning(phase)?.let { Notice(it) }
+        val banner = hub.threadBanner
+        if (banner != null && (hub.threadTime != null || hub.messages.isNotEmpty())) Notice("Messages may be stale. $banner", hub::readThread, hub::diagnose)
         val error = hub.threadError
-        if (error != null && (hub.threadTime != null || hub.messages.isNotEmpty())) Notice("Messages may be stale. $error", hub::readThread, hub::diagnose)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 hub.messages.isNotEmpty() -> Timeline(hub, timestamps)
