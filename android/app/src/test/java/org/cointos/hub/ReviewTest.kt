@@ -7,14 +7,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReviewTest {
-    @Test fun foregroundPollRequestsPendingAndReceiptsTogether() {
-        val (pending, receipts) = pollReviews { route ->
-            assertEquals("authenticate?receipts=1", route)
-            """{"pending":[{"id":"b","text":"Check uid"}],"receipts":{"a":"Denied by owner"}}"""
+    @Test fun foregroundPollRequestsPendingReviews() {
+        val pending = pollReviews { route ->
+            assertEquals("authenticate", route)
+            """[{"id":"b","text":"Check uid"}]"""
         }
         assertEquals(listOf(Review("b", "Check uid")), pending)
-        assertEquals("Denied by owner", receipts.getString("a"))
-        assertTrue(pollReviews { """{"pending":[],"receipts":{}}""" }.first.isEmpty())
+        assertTrue(pollReviews { "[]" }.isEmpty())
     }
 
     @Test fun failuresAreActionableWithoutShowingRawResponse() {
@@ -24,7 +23,7 @@ class ReviewTest {
             assertTrue(failure.reviewHint().contains(hint))
         }
         val malformed = assertThrows(JSONException::class.java) {
-            pollReviews { """{"pending":[{"text":"private"}],"receipts":{}}""" }
+            pollReviews { """[{"text":"private"}]""" }
         }
         assertTrue(malformed.reviewHint().contains("versions"))
         assertFalse(malformed.reviewHint().contains("private"))
