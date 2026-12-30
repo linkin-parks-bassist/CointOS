@@ -9,6 +9,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranscriptTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun boundedTailAndEarlyWake() = kotlinx.coroutines.test.runTest {
+        fun page(text: String, kind: String = "Thinking", role: String = "assistant") =
+            transcriptBlocks(JSONArray("""[{"label":"$role"},{"label":"$kind","text":"$text"}]"""), 2)
+        val start = page("Plan")
+        val target = "Plan" + "🚂".repeat(900)
+        val first = tailAppend(start, page(target))!!
+        val active = launch { first.play() }
+        testScheduler.advanceTimeBy(72)
+        assertEquals("Plan" + "🚂".repeat(200), first.shown)
+        active.cancelAndJoin()
+        val next = tailAppend(page(target), page(target + "abcdefghi"))!!
+        assertEquals(target, next.shown)
+        val began = testScheduler.currentTime
+        next.play()
+        assertEquals(384L, testScheduler.currentTime - began)
+        assertEquals(target + "abcdefghi", next.shown)
+        assertNull(tailAppend(emptyList(), start))
+        assertNull(tailAppend(start, page("Revised")))
+        assertNull(tailAppend(start, page("Plan updated", "text", "user")))
+        assertNull(tailAppend(start, page("Output", "read · completed")))
+    }
+
     @Test fun briefsAreStructuredOnlyInIncomingText() {
         fun lines(text: String, role: String = "user") = transcriptBlocks(JSONArray()
             .put(org.json.JSONObject().put("label", role))

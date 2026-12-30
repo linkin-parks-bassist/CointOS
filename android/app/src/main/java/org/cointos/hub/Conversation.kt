@@ -157,6 +157,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                         fetch: suspend (String) -> JSONObject = { route -> hub.request { JSONObject(hub.server.request(route)) } }) {
     val owner = LocalLifecycleOwner.current
     var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
+    var append by remember { mutableStateOf<TailAppend?>(null) }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val lines by remember { derivedStateOf { visibleLines(rows, expanded) } }
     var before by remember { mutableIntStateOf(0) }
@@ -176,6 +177,9 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     var history by remember { mutableStateOf(false) }
     LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) history = false }
     val following = !away && !history && !list.isScrollInProgress
+    LaunchedEffect(append, following) {
+        if (following) append?.play() else append = null
+    }
     suspend fun load(older: Int?) {
         val startedAtTail = !away
         loading = rows.isEmpty() || older != null
@@ -190,7 +194,8 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 return
             }
             val batch = transcriptBlocks(page.getJSONArray("rows"), page.getInt("before"))
-            if (execution != page.getString("execution")) expanded.clear()
+            val sameExecution = execution == page.getString("execution")
+            if (!sameExecution) expanded.clear()
             execution = page.getString("execution")
             before = page.getInt("before")
             notice.reset()
@@ -199,10 +204,14 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 if (startedAtTail && !away && !list.isScrollInProgress && batch.isNotEmpty())
                     list.requestScrollToItem(lines.size)
                 history = true
+                append = null
                 rows = batch + rows
                 cursor = null
             } else if (batch != rows) {
                 expanded.keys.retainAll(batch.map { it.key }.toSet())
+                // Compare against the last complete snapshot, not the animated prefix.
+                // An early SSE wake therefore catches up instead of queuing more work.
+                append = if (sameExecution) tailAppend(rows, batch) else null
                 rows = batch
                 list.requestScrollToItem(0)
             }
@@ -232,7 +241,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
                 items(lines.asReversed(), key = { it.key }) { line ->
-                    TuiLine(line) { expanded[line.key] = line.open != true }
+                    TuiLine(line, append?.takeIf { it.line == line }) { expanded[line.key] = line.open != true }
                 }
                 if (before > 0) item {
                     TextButton({ cursor = before }, enabled = !loading) {
@@ -257,7 +266,7 @@ private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
 }
 
 @Composable
-private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
+private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
     val ink = when (line.kind) {
         TuiKind.Event -> TuiGreen
         TuiKind.User -> TuiPrompt
@@ -278,7 +287,7 @@ private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
             false -> "▸"
             null -> if (event) "◇" else if (line.kind == TuiKind.User) "┃" else if (line.kind == TuiKind.Assistant) "◆" else ""
         }, Modifier.width(24.dp), color = ink, fontFamily = FontFamily.Monospace, fontSize = 17.sp)
-        Text(line.text, Modifier.weight(1f), color = ink, fontSize = if (header) 17.sp else 18.sp,
+        Text(append?.shown ?: line.text, Modifier.weight(1f), color = ink, fontSize = if (header) 17.sp else 18.sp,
             lineHeight = 25.sp, fontFamily = FontFamily.Monospace,
             fontWeight = if (header || event) FontWeight.SemiBold else FontWeight.Normal)
     }

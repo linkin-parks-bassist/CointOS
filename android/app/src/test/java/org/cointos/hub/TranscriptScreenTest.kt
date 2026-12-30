@@ -32,6 +32,54 @@ class TranscriptScreenTest {
     }
     @get:Rule val compose = createComposeRule()
 
+    @Test fun growingAssistantTail() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
+            rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
+        val answers = listOf("The train", "The train leaves at noon from platform six.",
+            "The train leaves at noon from platform six. We can walk there from the hotel.")
+        var reads = 0
+        lateinit var view: View
+        try {
+            compose.mainClock.autoAdvance = false
+            compose.setContent {
+                view = LocalView.current
+                HubTheme {
+                    Transcript(hub, "sample", 0) {
+                        val answer = answers[reads++.coerceAtMost(2)]
+                        JSONObject("""{"execution":"e","before":0,"total":2,"rows":[
+                            {"label":"user","text":"11:19"},{"label":"text","text":"When does the train leave?"},
+                            {"label":"assistant","text":"11:20"},{"label":"text","text":"$answer"}]}""")
+                    }
+                }
+            }
+            var elapsed = 0L
+            val changes = mutableListOf<Pair<Long, String>>()
+            val samples = (448L..1472L step 16).mapNotNull { time ->
+                compose.mainClock.advanceTimeBy(time - elapsed)
+                elapsed = time
+                val text = compose.onNodeWithText(answers.first(), substring = true)
+                    .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+                if (changes.lastOrNull()?.second != text) changes.add(time to text)
+                if ((time - 448) % 128 != 0L) return@mapNotNull null
+                System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(image))
+                    File(dir, "tail-$time.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } }
+                text
+            }
+            System.getenv("HUB_MOTION_FRAMES")?.let { dir ->
+                File(dir, "tail.tsv").writeText(changes.joinToString("\n") { (time, text) -> "$time\t$text" } + "\n")
+            }
+            org.junit.Assert.assertEquals(3, reads)
+            org.junit.Assert.assertEquals(samples.size, samples.distinct().size)
+            org.junit.Assert.assertEquals(answers.first(), samples.first())
+            org.junit.Assert.assertEquals(answers.last(), samples.last())
+            org.junit.Assert.assertTrue(samples.zipWithNext().all { (a, b) -> b.startsWith(a) })
+        } finally { scope.cancel() }
+    }
+
     @Test fun eventsAndReturnToTail() {
         val scope = MainScope()
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
