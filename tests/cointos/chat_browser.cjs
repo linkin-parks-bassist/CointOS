@@ -5,7 +5,7 @@ const [, , url, job] = process.argv;
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    const context = await browser.newContext({serviceWorkers:'block'});
+    const context = await browser.newContext({serviceWorkers:'block', hasTouch:job === 'media'});
     context.setDefaultTimeout(5000);
     const tabs = await Promise.all([context.newPage(), context.newPage()]);
     const [a, b] = tabs;
@@ -18,6 +18,48 @@ const [, , url, job] = process.argv;
       await page.fill('textarea', text);
       await page.click('form button');
     };
+    if (job === 'media') {
+      const fs = require('node:fs');
+      await open(a, 'planner', 1);
+      const tiles = a.locator('article .media');
+      await a.waitForSelector('article video');
+      await a.waitForSelector('article img');
+      await a.getByText('broken.jpg', {exact:true}).waitFor();
+      assert.deepEqual(await a.locator('article a').allTextContents(), ['notes.pdf', 'broken.jpg']);
+      assert.equal(await tiles.count(), 2);
+      assert(await a.locator('article div').evaluate(el => el.childNodes[2].textContent === 'Photo and video'));
+      for (const width of [1200, 375]) {
+        await a.setViewportSize({width, height:850});
+        const [photo, clip] = await Promise.all([a.locator('article img').boundingBox(), a.locator('article video').boundingBox()]);
+        assert(photo.width > 200 && photo.width <= 420 && photo.width === clip.width);
+        assert.equal(photo.height, photo.width);
+        assert(Math.abs(clip.height - clip.width * 9/16) < 1);
+        assert(await a.locator('#feed').evaluate(el => el.scrollWidth === el.clientWidth));
+      }
+      const cdp = await context.newCDPSession(a);
+      for (const [i, name] of ['photo.png','clip.webm'].entries()) {
+        const tile = tiles.nth(i), view = tile.locator('.view');
+        await view.tap();
+        await a.waitForSelector(i ? 'dialog video' : 'dialog img');
+        await a.keyboard.press('Escape');
+        await tile.locator('.options').click();
+        const [download] = await Promise.all([a.waitForEvent('download'), a.locator('#save a').click()]);
+        assert.equal(download.suggestedFilename(), name);
+        assert.deepEqual(fs.readFileSync(await download.path()), fs.readFileSync(`${process.argv[4]}/${name}`));
+        const {x, y} = await view.boundingBox();
+        await cdp.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x:x+18,y:y+18}]});
+        await a.waitForSelector('#save a');
+        await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+        assert(await a.locator('#save a').isVisible());
+        assert.equal(await a.locator('#save a').getAttribute('download'), name);
+        assert.equal(await a.locator('dialog[open]').count(), 0);
+        const [saved] = await Promise.all([a.waitForEvent('download'), a.locator('#save a').tap()]);
+        assert.deepEqual(fs.readFileSync(await saved.path()), fs.readFileSync(`${process.argv[4]}/${name}`));
+      }
+      await a.locator('article video').evaluate(v => v.play());
+      await a.waitForFunction(() => document.querySelector('article video').currentTime > 0.2);
+      return;
+    }
     if (job === 'images') {
       await open(a, 'planner', 2);
       await a.waitForFunction(() => document.querySelectorAll('#feed img').length === 2);

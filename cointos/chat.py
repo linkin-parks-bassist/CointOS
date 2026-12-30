@@ -79,7 +79,7 @@ def restrict(request):
 def page(template="chat.html"):
     return web.Response(text=Path(__file__).with_name(template).read_text(), content_type='text/html',
                         headers={**HEADERS, 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; "
-                                 "manifest-src 'self'; worker-src 'self'; img-src 'self'; "
+                                 "manifest-src 'self'; worker-src 'self'; img-src 'self'; media-src 'self'; "
                                  "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
 
 

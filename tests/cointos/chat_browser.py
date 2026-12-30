@@ -1,6 +1,8 @@
 """Run explicitly with pytest and Node Playwright (Chromium installed locally)."""
 import asyncio
 from pathlib import Path
+import shutil
+import subprocess
 import unittest
 
 import pytest
@@ -31,6 +33,21 @@ class Browser(unittest.IsolatedAsyncioTestCase):
                                            'reply_to': original['id']}, origin)
         process = await asyncio.create_subprocess_exec('node', Path(__file__).with_suffix('.cjs'),
                                                        self.url, 'images')
+        self.assertEqual(await asyncio.wait_for(process.wait(), 30), 0)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'Requires ffmpeg with libvpx')
+    async def test_media(self):
+        self.app['service']['config']['dashboard_local_controls'] = True
+        (self.work / 'photo.png').write_bytes(Path(service.__file__).with_name('chat-192.png').read_bytes())
+        (self.work / 'notes.pdf').write_bytes(b'%PDF-1.4')
+        (self.work / 'broken.jpg').write_bytes(b'not an image')
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10',
+                        '-t', '3', '-c:v', 'libvpx', '-threads', '2', str(self.work / 'clip.webm')], check=True)
+        files = ['photo.png', 'clip.webm', 'notes.pdf', 'broken.jpg']
+        await self.post('/tools/send_message', {'to': 'mailbox:dashboard-chat', 'text': 'Photo and video',
+                        'attachments': [{'path': str(self.work / name)} for name in files]}, self.actor_headers('planner'))
+        process = await asyncio.create_subprocess_exec('node', Path(__file__).with_suffix('.cjs'),
+                                                       self.url, 'media', self.work)
         self.assertEqual(await asyncio.wait_for(process.wait(), 30), 0)
 
     async def test_tabs(self):

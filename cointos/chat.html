@@ -56,9 +56,21 @@ summary{cursor:pointer;padding:18px 12px;border-top:1px solid #e8dcd4;margin-top
 article{width:fit-content;max-width:92%;margin-bottom:16px;background:#fffdf9;border-radius:20px 20px 20px 5px;padding:13px 17px;overflow-wrap:anywhere;box-shadow:0 2px 4px #50253d0c}
 article.mine{margin-left:auto;background:#582b4a;color:#fffaf3;border-radius:20px 20px 5px 20px}
 article div{white-space:pre-wrap}small{display:block;margin-top:7px;font-size:13px}article.mine small{color:#f4cdbd}
-#feed a.image{display:block;width:fit-content;max-width:100%;min-height:0;padding:0;margin:5px 0;background:none;color:inherit}
-.image img{display:block;max-width:min(100%,420px);max-height:min(48dvh,440px);border-radius:12px}
-small .image img{max-width:min(100%,104px);max-height:76px;border-radius:7px}
+article:has(div .media){width:min(454px,92%)}
+.media{position:relative;display:block;width:min(100%,420px);margin:0 0 8px}
+.media :is(img,video){display:block;width:100%;height:auto;border-radius:12px}
+small .media{width:min(100%,76px);margin:5px 0}
+small .media img{border-radius:7px}
+#feed .media button{position:absolute;margin:0;padding:0;min-height:0;touch-action:manipulation}
+#feed .media .view{inset:0;background:transparent;-webkit-touch-callout:none}
+#feed video + .view{bottom:min(54px,40%)}
+#feed .media .options,#viewer button{top:4px;right:4px;width:40px;height:40px;background:#21151dbe;color:white;font:24px Arial;border-radius:50%}
+#save{margin:0;border:none;border-radius:16px;padding:0;box-shadow:0 3px 16px #23132440}
+#save a{min-width:108px;font:16px Arial}
+#viewer{padding:0;border:none;background:transparent;max-width:100vw;max-height:100dvh}
+#viewer::backdrop{background:#100810ed}
+#viewer :is(img,video){display:block;width:100vw;height:100dvh;object-fit:contain}
+#viewer button{position:fixed;top:max(10px,env(safe-area-inset-top));right:12px;min-height:0}
 form{border-top:1px solid #e8dcd4;padding-bottom:max(12px,env(safe-area-inset-bottom))}
 textarea{flex:1;min-width:0;resize:none;background:#f6efe6;padding:11px 14px;max-height:25dvh;field-sizing:content}
 form button{background:#a43e24;color:white;font-weight:bold;padding:0 17px;font-size:16px}
@@ -73,6 +85,8 @@ form button{background:#a43e24;color:white;font-weight:bold;padding:0 17px;font-
 <main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong><a hidden id="transcript">Transcript</a><button id="latest" hidden>Latest ↓</button></header>
 <div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
 <form><textarea aria-label="Message" rows="1" enterkeyhint="send" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
+<dialog id="viewer" aria-label="Media viewer"><button aria-label="Close">×</button></dialog>
+<div id="save" popover="manual"><a download>Save</a></div>
 <script>
 if (location.protocol === 'https:') document.querySelector('a[href="/dashboard"]').remove();
 if ('serviceWorker' in navigator) {
@@ -239,46 +253,124 @@ function select(agent) {
   $('#status').textContent = agent ? 'Loading…' : ''; draw(); connect();
 }
 $('#back').onclick = () => select(null);
-function imageLink(file) {
-  const link = element('a', file.name), img = element('img');
-  link.className = 'image'; link.href = file.url;
-  img.alt = file.name;
-  // Keep the download link on decode failure. Measure before the image changes layout.
-  img.onload = () => {
-    const follow = nearEnd(), above = link.getBoundingClientRect().bottom <= feed.getBoundingClientRect().top;
+const viewer = $('#viewer'), menu = $('#save');
+// A native auto popover would dismiss on release of the opening long press.
+document.addEventListener('pointerdown', event => {
+  if (!menu.contains(event.target)) menu.hidePopover();
+});
+document.addEventListener('keydown', event => {if (event.key === 'Escape') menu.hidePopover();});
+feed.addEventListener('scroll', () => menu.hidePopover());
+$('#viewer button').onclick = () => viewer.close();
+viewer.onclick = event => {if (event.target === viewer) viewer.close();};
+function openMedia(media) {
+  const full = media.cloneNode();
+  if (media.tagName === 'VIDEO') {
+    media.pause();
+    full.currentTime = media.currentTime;
+  }
+  viewer.append(full);
+  viewer.onclose = () => {
+    if (full.tagName === 'VIDEO') {
+      full.pause();
+      media.currentTime = full.currentTime;
+    }
+    full.remove();
+  };
+  viewer.showModal();
+}
+function mediaKind(file) {
+  // Older snapshots use octet-stream even for movies. A suffix only selects
+  // a decoder; never embed arbitrary files as documents.
+  if (file.mime?.startsWith('image/')) return 'img';
+  if (file.mime?.startsWith('video/')) return 'video';
+  if (file.mime !== 'application/octet-stream') return;
+  if (/\.(png|jpe?g|webp|gif|avif|bmp|heic)$/i.test(file.name)) return 'img';
+  if (/\.(mp4|webm|m4v|mov|ogv|mkv)$/i.test(file.name)) return 'video';
+}
+function mediaTile(file, kind) {
+  const tile = element('span'), media = element(kind), view = element('button'), options = element('button', '⋮');
+  tile.className = 'media';
+  view.className = 'view'; view.ariaLabel = 'Open ' + file.name;
+  options.className = 'options'; options.ariaLabel = 'Options for ' + file.name;
+  options.onclick = () => {
+    const save = menu.querySelector('a'), rect = options.getBoundingClientRect();
+    save.href = file.url; save.download = file.name;
+    save.onclick = () => menu.hidePopover();
+    menu.showPopover();
+    menu.style.left = Math.max(0, rect.right - menu.offsetWidth) + 'px';
+    menu.style.top = Math.max(0, Math.min(innerHeight - menu.offsetHeight,
+      rect.bottom + menu.offsetHeight <= innerHeight ? rect.bottom : rect.top - menu.offsetHeight)) + 'px';
+    save.focus({preventScroll:true});
+  };
+  let timer, held;
+  view.onpointerdown = event => {
+    held = false;
+    if (!event.isPrimary || event.button !== 0) return;
+    timer = setTimeout(() => {held = true; options.click();}, 500);
+  };
+  view.onpointerup = view.onpointercancel = view.onpointerleave = () => clearTimeout(timer);
+  view.oncontextmenu = event => {
+    event.preventDefault(); clearTimeout(timer);
+    if (!held) options.click();
+    held = true;
+  };
+  view.onclick = event => {if (!held || !event.detail) openMedia(media);};
+  // Measure before inserting the decoded content so history keeps its anchor.
+  function ready() {
+    const follow = nearEnd(), above = tile.getBoundingClientRect().bottom <= feed.getBoundingClientRect().top;
     const height = feed.scrollHeight;
-    link.replaceChildren(img);
+    tile.replaceChildren(media, view, options);
     if (follow) feed.scrollTop = feed.scrollHeight;
     else if (above) feed.scrollTop += feed.scrollHeight - height;
+  }
+  if (kind === 'video') {
+    media.controls = media.playsInline = true;
+    media.preload = 'metadata';
+    media.onloadedmetadata = () => media.videoWidth ? ready() : media.onerror();
+  } else {
+    media.alt = file.name;
+    media.onload = ready;
+  }
+  media.onerror = () => {
+    tile.parentNode?.append(fileLink(file));
+    tile.remove();
   };
-  img.src = file.url;
-  return link;
+  media.src = file.url;
+  return tile;
 }
-function images(message) {
-  return (message.attachments || []).filter(file => ['image/png','image/jpeg','image/webp'].includes(file.mime));
+function fileLink(file) {
+  const link = element('a', file.name);
+  link.href = file.url;
+  return link;
 }
 function messageBody(m) {
   const files = new Map((m.attachments || []).map(f => [f.url, f]));
   if (!files.size) return element('div', m.text);
-  const body = element('div'), inline = new Set(images(m));
-  function attachment(file) {
-    if (inline.has(file)) return imageLink(file);
-    const link = element('a', file.name);
-    link.href = file.url;
-    return link;
+  const body = element('div');
+  const inline = new Set();
+  for (const file of files.values()) {
+    const kind = mediaKind(file);
+    if (kind) {
+      inline.add(file.url);
+      body.append(mediaTile(file, kind));
+      files.delete(file.url);
+    }
   }
   for (const part of m.text.split(/(?<![\w/])(\/dashboard\/chat\/attachments\/[a-f0-9]{32})(?![\w/])/)) {
-    body.append(files.has(part) ? attachment(files.get(part)) : part);
+    if (inline.has(part)) continue;
+    body.append(files.has(part) ? fileLink(files.get(part)) : part);
     files.delete(part);
   }
-  for (const file of files.values()) body.append(document.createElement('br'), attachment(file));
+  for (const file of files.values()) body.append(fileLink(file));
   return body;
 }
 function messageRow(m) {
   const date = new Date(m.at*1000);
   const label = id => ['mailbox:dashboard-chat', 'user', 'dashboard'].includes(id) ? 'You' : displayName(agents.find(a => a.id === id) || {name:id});
   const preview = m.reply_preview && element('small', `${label(m.reply_preview.publisher)}: ${m.reply_preview.snippet}`);
-  if (preview) preview.append(...images(m.reply_preview).map(imageLink));
+  if (preview) for (const file of m.reply_preview.attachments || []) {
+    if (mediaKind(file) === 'img') preview.append(mediaTile(file, 'img'));
+  }
   const endpoint = id => id && !['user', 'dashboard'].includes(id) && !id.startsWith('mailbox:');
   if (!m.mine && !m.to_chat && endpoint(m.publisher) && endpoint(m.recipient)) {
     const row = element('details'), summary = element('summary');
