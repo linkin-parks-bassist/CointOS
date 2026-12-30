@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T17:46:50+00:00"
+revised_at: "2026-12-30T17:50:32+00:00"
 ---
 
 User chat in CointOS uses backend-agnostic primitives — `reply`, `send_message`, handled tracking, `reply_to` threading, and burst consolidation — that work identically across Hub/dashboard-chat and Telegram so Telegram can be turned off with nothing lost. Backend-specific mechanisms keep explicit, distinct literal names:
@@ -11,7 +11,7 @@ User chat in CointOS uses backend-agnostic primitives — `reply`, `send_message
 
 When a bound `telegram.message` event (integer `message_id`) or inbound `mailbox:*` user message (`agent.messages` / `message.sent` with `reply_via == publisher`) is delivered to a persistent identity's model-facing subscription, `reply_tracking.track_delivery` records an unhandled `telegram_reply_state` entry in `events.sqlite3`.
 
-Persistent identities answer received user messages and mark them handled through the backend-agnostic `reply` MCP tool (`reply({"message_ids": [...], "text": "..."})`). Follow the ordered three-step flow: (1) reply first via `reply`, (2) record durable facts/tasks via `knowledgetrees.read/rewrite/add` at the owning path, and (3) delegate multi-step work via `spawn_ephemeral`. `message_ids` accepts CointOS `evt_...` IDs (Hub/dashboard-chat or agent messages) or integer Telegram `message_id` values. For `mailbox:*` or worker `evt_` IDs, `reply` routes via `send_message` with `reply_to` (and optional `attachments` on `mailbox:dashboard-chat`) and marks all requested IDs handled once; standalone `send_message(to="mailbox:dashboard-chat", reply_to=...)` also marks `reply_to` handled. Omitting `text` or passing `text: ""` marks IDs handled silently. Calling `send_message({"to": "user", ...})` or `telegram_*` tools alone never marks Telegram messages handled.
+Persistent identities answer received user messages and mark them handled through the backend-agnostic `reply` MCP tool (`reply({"message_ids": [...], "text": "..."})`). Follow the two-step wake flow: (1) reply first via `reply`, and (2) delegate multi-step work via `spawn_ephemeral` (the turn-end maintenance pass records durable facts). `message_ids` accepts CointOS `evt_...` IDs (Hub/dashboard-chat or agent messages) or integer Telegram `message_id` values. For `mailbox:*` or worker `evt_` IDs, `reply` routes via `send_message` with `reply_to` (and optional `attachments` on `mailbox:dashboard-chat`) and marks all requested IDs handled once; standalone `send_message(to="mailbox:dashboard-chat", reply_to=...)` also marks `reply_to` handled. Omitting `text` or passing `text: ""` marks IDs handled silently. Calling `send_message({"to": "user", ...})` or `telegram_*` tools alone never marks Telegram messages handled.
 
 Treat related user message bursts about the same in-flight task as one request: acknowledge the first promptly when work takes time, fold follow-ups into one consolidated `reply`, and silently mark incorporated follow-ups handled with `text: ""` before escalation.
 

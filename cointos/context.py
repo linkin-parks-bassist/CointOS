@@ -765,8 +765,8 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         current_text += (
             f'\n\n[ACTION REQUIRED — REPLY FIRST] You have {len(pending_reply_ids)} unhandled user message(s): {ids_json}. '
             f'Before any other tool call, call reply({{"message_ids": {ids_json}, "text": "..."}}) to acknowledge or answer '
-            f'(or text="" only if already answered). Then: record durable facts/tasks via knowledgetrees.read/rewrite/add '
-            f'at the owning path, and delegate multi-step work via spawn_ephemeral.'
+            f'(or text="" only if already answered). Then: delegate multi-step work via spawn_ephemeral; '
+            f'the turn-end maintenance pass records durable facts.'
         )
     context = {'version': 1, 'instructions': instructions, 'history': messages[:-1],
         'wake': '', 'preserve_native_history': False, 'continuation_seconds': continuation}
