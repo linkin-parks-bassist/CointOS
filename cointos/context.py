@@ -734,6 +734,7 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     ids = {event_display.job_id(item) for item in retained if item.get('publisher') == 'runtime'} - {None}
     settings = {}
     burst = Burst()
+    pending_reply_ids = []
     if job_root:
         with closing(dbs.reader(job_root)) as db:
             jobs = _by_ids(db, 'ephemera', ids)
@@ -742,6 +743,7 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
                 derived = conversation_reply_flags(db, flag_identity, retained)
                 tracked_flags = reply_tracking.event_flags(db, flag_identity, retained)
                 event_flags = {**derived, **tracked_flags, **(event_flags or {})}
+                pending_reply_ids = reply_tracking.unhandled_message_ids(db, flag_identity)
             settings = display_settings(db, retained)
     messages = []
     for event in retained:
@@ -758,6 +760,14 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     atomic(directory / 'context/window.json', json.dumps({'version': 1, 'policy': setting,
         'events': [event['id'] for event in retained]}, indent=2) + '\n')
     current_text = messages[-1]['content']
+    if pending_reply_ids:
+        ids_json = json.dumps(pending_reply_ids)
+        current_text += (
+            f'\n\n[ACTION REQUIRED — REPLY FIRST] You have {len(pending_reply_ids)} unhandled user message(s): {ids_json}. '
+            f'Before any other tool call, call reply({{"message_ids": {ids_json}, "text": "..."}}) to acknowledge or answer '
+            f'(or text="" only if already answered). Then: record durable facts/tasks via knowledgetrees.read/rewrite/add '
+            f'at the owning path, and delegate multi-step work via spawn_ephemeral.'
+        )
     context = {'version': 1, 'instructions': instructions, 'history': messages[:-1],
         'wake': '', 'preserve_native_history': False, 'continuation_seconds': continuation}
     return {'text': current_text, 'context': context}

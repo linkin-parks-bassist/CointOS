@@ -7,9 +7,23 @@ from . import storage as dbs
 
 
 KIND = 'telegram_reply_state'
-DEFAULT_TIMEOUT_SECONDS = 600.0
+DEFAULT_TIMEOUT_SECONDS = 180.0
 DEFAULT_ESCALATION_KIND = 'user_message.unhandled'
 LEGACY_ESCALATION_KIND = 'telegram.unhandled_messages'
+
+
+def unhandled_message_ids(db, identity_id):
+    """Return currently unhandled user message IDs (oldest first) for a persistent identity."""
+    if not identity_id:
+        return []
+    rows = db.execute(
+        "SELECT body FROM objects WHERE kind='telegram_reply_state' "
+        "AND json_extract(body,'$.identity')=? AND json_extract(body,'$.handled_at') IS NULL",
+        (identity_id,),
+    ).fetchall()
+    records = [json.loads(r[0]) for r in rows]
+    records.sort(key=lambda rec: (float(rec.get('received_at') or 0.0), str(rec.get('message_id') or '')))
+    return [rec['message_id'] for rec in records if rec.get('message_id') is not None]
 
 
 def _now_iso(ts):

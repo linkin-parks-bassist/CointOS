@@ -189,7 +189,7 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
     def test_timeout_config_precedence_and_helpers(self):
         self.assertEqual(reply_tracking.KIND, 'telegram_reply_state')
         self.assertEqual(telegram_replies.KIND, 'telegram_reply_state')
-        self.assertEqual(reply_tracking.reply_timeout_seconds({}), 600.0)
+        self.assertEqual(reply_tracking.reply_timeout_seconds({}), 180.0)
         self.assertEqual(reply_tracking.reply_timeout_seconds({'telegram_reply_timeout_seconds': 420}), 420.0)
         self.assertEqual(
             reply_tracking.reply_timeout_seconds({'reply_timeout_seconds': 180, 'telegram_reply_timeout_seconds': 420}),
