@@ -160,7 +160,13 @@ internal fun parseOverview(data: JSONObject): Overview {
         (it.optional("address") ?: it.getString("id")) to Phase(it.optional("actual_phase"), it.optional("desired_phase"),
             if (it.isNull("last_active")) null else (it.getDouble("last_active") * 1000).toLong(), it.optional("locality"),
             it.optInt("active_children", 0), it.optBoolean("refreshing_context", false),
-            it.optional("local_model")?.takeIf(String::isNotBlank) ?: it.optional("backend")?.takeIf(String::isNotBlank))
+            it.optional("local_model")?.takeIf(String::isNotBlank) ?: it.optional("backend")?.takeIf(String::isNotBlank),
+            it.optJSONObject("context")?.let { usage ->
+                val used = usage.optLong("used", -1)
+                val limit = usage.optLong("limit", -1)
+                val threshold = usage.optDouble("threshold").toFloat().takeIf { ratio -> ratio > 0 && ratio <= 1 }
+                if (used >= 0 && limit > 0) ContextUsage(used, limit, threshold) else null
+            })
     }
     val timers = data.getJSONArray("schedules").rows().map {
         Timer(it.getString("id"), it.getString("label"),

@@ -5,6 +5,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlin.math.ceil
+import kotlin.math.roundToInt
+import java.text.NumberFormat
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -151,7 +157,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                         Section.Chat -> Conversation(hub, agent, times)
                         Section.Transcript -> Transcript(hub, agent.id, sync)
                         Section.Calendar -> Calendar(hub, agent)
-                        Section.Overview -> OverviewPage(hub, agent, phase, { controls = true }, ::open)
+                        Section.Overview -> OverviewPage(hub, agent, phase) { controls = true }
                     }
                 }
             }
@@ -160,7 +166,36 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
 }
 
 @Composable
-private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Unit, open: (Section) -> Unit) {
+private fun ContextMeter(usage: ContextUsage) {
+    val ratio = usage.used.toFloat() / usage.limit
+    val numbers = NumberFormat.getIntegerInstance()
+    val scheme = colors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Context ${(ratio * 100).roundToInt()}%", Modifier.weight(1f),
+                style = type.titleMedium, color = scheme.primary)
+            Text("${numbers.format(usage.used)} / ${numbers.format(usage.limit)} tokens",
+                style = type.bodyMedium, color = scheme.onSurfaceVariant)
+        }
+        Canvas(Modifier.fillMaxWidth().height(20.dp).semantics {
+            usage.threshold?.let { contentDescription = "Rollover ${(it * 100).roundToInt()}%" }
+        }) {
+            val top = Offset(0f, 5.dp.toPx())
+            val track = Size(size.width, 10.dp.toPx())
+            drawRect(scheme.onSurface.copy(alpha = .18f), top, track)
+            drawRect(scheme.primary, top, track.copy(width = size.width * ratio.coerceIn(0f, 1f)))
+            usage.threshold?.let {
+                val x = size.width * it
+                // The contrasting keyline separates the tick from either side of the fill.
+                drawLine(scheme.surface, Offset(x, 0f), Offset(x, size.height), 6.dp.toPx())
+                drawLine(scheme.onSurface, Offset(x, 0f), Offset(x, size.height), 3.dp.toPx())
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Unit) {
     val parent = hub.index[agent.parent]
     val phases = hub.summary?.phases.orEmpty()
     val ephemera = remember(hub.index, agent.id, phases) {
@@ -168,14 +203,15 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        phase?.context?.let { item { ContextMeter(it) } }
         item {
             Column(Modifier.fillMaxWidth().paperCard()
                 .padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(when {
                     agent.archived -> "Finished agent"
-                    parent != null -> "Working with ${parent.displayName}"
+                    parent != null -> "Parent: ${parent.displayName}"
                     agent.parent != null -> "Ephemeral agent"
-                    else -> "Ongoing agent"
+                    else -> "Persistent agent"
                 }, style = type.labelMedium, color = colors.primary)
                 Text(agent.purpose ?: agent.displayName, style = type.titleLarge)
                 phase?.lastActive?.let {
@@ -187,49 +223,28 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
                 }
                 val model = phase?.modelLabel
                 val description = when (phase?.locality) {
-                    "local" -> model?.let { "Local model: $it" } ?: "Runs on your computer"
-                    "hosted" -> model?.let { "Hosted model: $it" } ?: "Hosted model name unavailable"
+                    "local" -> when {
+                        model == null -> "Local model"
+                        model.endsWith("-Halogen") -> "${model.removeSuffix("-Halogen")} · Halogen (local)"
+                        else -> "$model (local)"
+                    }
+                    "hosted" -> model?.let { "Hosted model: $it" } ?: "Hosted model"
                     else -> model?.let { "Model: $it" }
                 }
                 description?.let { Text(it, style = type.bodyMedium) }
             }
         }
-        agent.warning(phase)?.let { item { Notice(it) } }
         item { ConnectionBanner(hub.summaryBanner) { Notice(it, hub::loadSummary) } }
         item {
-            val last = hub.messages.lastOrNull()
-            val draft = hub.drafts[agent.id]
-            val preview = when {
-                !hub.previews -> if (draft.isNullOrBlank()) "Message previews off" else "Unsent draft"
-                !draft.isNullOrBlank() -> "Draft · $draft"
-                last == null -> if (hub.reading) "Loading messages…" else "No messages yet"
-                else -> "${hub.participant(last.from)} → ${hub.participant(last.to)}\n" +
-                    last.text.ifBlank { "Attachment" }
-            }
-            val count = hub.summary?.calendar(agent.id)?.size
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Recent activity", style = type.titleMedium, color = colors.primary)
-                Text(preview, style = type.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(when (count) {
-                    null -> "Schedule unavailable"
-                    0 -> "Nothing scheduled"
-                    1 -> "One scheduled task"
-                    else -> "$count scheduled tasks"
-                }, style = type.bodyMedium, color = colors.onSurfaceVariant)
-            }
-        }
-        item {
-            Destination(Glyph.Settings, "Manage agent",
-                if (agent.temporary) "Run controls and access" else "Tasks, schedules, resources and access", action = manage)
+            Destination(Glyph.Settings, "Manage agent", action = manage)
         }
         if (parent != null || !ephemera.isNullOrEmpty()) item {
-            Text("Related agents", style = type.titleMedium, color = colors.primary)
+            Text("Ephemera", style = type.titleMedium, color = colors.primary)
         }
         if (parent != null) item {
-            Destination(Glyph.Branch, parent.displayName, "Supervising agent", phase = phases[parent.id]) { hub.select(parent) }
+            Destination(Glyph.Branch, parent.displayName, phase = phases[parent.id]) { hub.select(parent) }
         }
         ephemera?.let { children ->
-            item { Text("Working for this agent", style = type.labelLarge) }
             items(children, key = { it.id }) { related ->
                 val status = related.status(phases[related.id]).label
                 val latest = hub.messages.lastOrNull { it.from == related.id || it.to == related.id }
@@ -253,7 +268,7 @@ internal fun AgentModel(phase: Phase?) {
 }
 
 @Composable
-private fun Destination(icon: Glyph, heading: String, detail: String, modifier: Modifier = Modifier,
+private fun Destination(icon: Glyph, heading: String, detail: String? = null, modifier: Modifier = Modifier,
                         phase: Phase? = null, action: () -> Unit) {
     Row(modifier.fillMaxWidth().paperCard()
         .clickable(onClick = action).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -261,7 +276,7 @@ private fun Destination(icon: Glyph, heading: String, detail: String, modifier: 
         Symbol(icon, tint = colors.secondary)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(heading, style = type.titleMedium)
-            Text(detail, style = type.bodyMedium, color = colors.onSurfaceVariant,
+            if (detail != null) Text(detail, style = type.bodyMedium, color = colors.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             AgentModel(phase)
         }

@@ -7,6 +7,7 @@ from . import context, disclosure, storage as dbs, priorities
 CONTINUE = ('Continue unfinished work from your knowledge tree and recent events. '
             'Read your current plan and verify completed effects before continuing.')
 HELD = frozenset({'draining', 'requested', 'creating', 'bound'})
+DEFAULT_WINDOW = 131072
 # A refresh notice is itself an outstanding request, so its own completion
 # cannot be the condition for completing it. Once the runtime has failed that
 # turn twice and the committed history has stopped growing for this long, the
@@ -50,13 +51,22 @@ def current(db, subject, owner):
     if legacy and legacy.get('instance') == owner:
         record = {'id': ident, 'instance': owner, 'state': 'draining',
                   'notice_admitted': True, 'used': legacy.get('used_tokens', 0),
-                  'limit': legacy.get('context_limit', 131072),
+                  'limit': legacy.get('context_limit', DEFAULT_WINDOW),
                   'ratio': legacy.get('ratio', 0), 'threshold': legacy.get('ratio', 0),
                   'at': legacy.get('at', time.time())}
         dbs.put(db, 'context_controls', ident, record)
         db.execute("DELETE FROM objects WHERE kind='context_resets' AND id=?", (ident,))
         return record
     return {'id': ident, 'instance': owner, 'state': 'open', 'used': 0}
+
+
+def native_usage(native):
+    return max(native.get('last_total_tokens') or 0, native.get('prompt_tokens') or 0,
+               (native.get('last_cache_tokens') or 0) + (native.get('last_prefill_tokens') or 0))
+
+
+def receipt_usage(latest):
+    return latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
 
 
 async def assess(service, subject, owner, threshold, api):
@@ -69,17 +79,16 @@ async def assess(service, subject, owner, threshold, api):
     try:
         telemetry = await api(service, 'telemetry') or {}
         native = ((telemetry.get('instances') or {}).get(owner) or {})
-        used = max(native.get('last_total_tokens') or 0, native.get('prompt_tokens') or 0,
-                   (native.get('last_cache_tokens') or 0) + (native.get('last_prefill_tokens') or 0))
+        used = native_usage(native)
         if not used:
             metrics = await api(service, 'metrics') or {}
             latest = (((metrics.get('instances') or {}).get(owner) or {}).get('tokens') or {}).get('latest') or {}
-            used = latest.get('total_tokens') or ((latest.get('prompt_tokens') or 0) + (latest.get('completion_tokens') or 0))
+            used = receipt_usage(latest)
         backends = await api(service, 'backends') or {}
         backend = backends.get(subject.get('backend')) or {}
     except Exception:
         return record if held else None
-    limit = backend.get('context') or 131072
+    limit = backend.get('context') or DEFAULT_WINDOW
     used = max(record['used'], used)
     ratio = used / float(limit)
     near_ceiling = used + 4096 >= limit - (backend.get('output') or 0)

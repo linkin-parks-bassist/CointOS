@@ -78,7 +78,7 @@ class AgentMenuTest {
                 hub.summary = sample(""","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
             checkHeader("Qwen4-35B", "local")
-            compose.onNodeWithText("Local model: Qwen4-35B").assertIsDisplayed()
+            compose.onNodeWithText("Qwen4-35B (local)").assertIsDisplayed()
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.runOnIdle { hub.summary = sample("") }
@@ -209,7 +209,6 @@ class AgentMenuTest {
             hub.index = roster.associateBy { it.id }
             hub.select(agent)
             hub.openOverview()
-            hub.drafts[agent.id] = "agenda"
             compose.setContent { Surface { AgentPage(hub, agent) } }
             for (label in listOf("Chat", "Calendar", "Transcript", "Manage agent")) {
                 compose.onNodeWithText(label).assertHasClickAction()
@@ -225,7 +224,7 @@ class AgentMenuTest {
             assertEquals(Section.Calendar, hub.section)
             compose.onNodeWithText("Overview").performClick()
             compose.waitForIdle()
-            compose.onNodeWithText("Related agents").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Ephemera").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("openai/gpt-6.3-astra").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Helper").performScrollTo().performClick()
             compose.runOnIdle { assertEquals(child.id, hub.selected?.id) }

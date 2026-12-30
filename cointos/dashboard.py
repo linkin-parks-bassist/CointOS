@@ -298,6 +298,26 @@ def _turn_triggers(service, running):
     return triggers
 
 
+def _context_reading(record, owner):
+    # A hold can span a handoff, but its token count belongs only to the predecessor.
+    if not record or record.get('instance') != owner:
+        return {}
+    return {key: telemetry.number(record.get(key)) for key in ('used', 'limit', 'threshold')}
+
+
+def _context_usage(service, reading, backend, native, metrics):
+    from .service import _context_guard_threshold
+    latest = metrics.get('tokens', {}).get('latest', {})
+    observed = context_control.native_usage(native) or context_control.receipt_usage(latest)
+    if not observed and reading.get('used') is None:
+        return None
+    limit = telemetry.number(backend.get('context')) or reading.get('limit') or context_control.DEFAULT_WINDOW
+    threshold = reading.get('threshold') or _context_guard_threshold(service)
+    if service.get('config', {}).get('context_guard_enabled', True) is False:
+        threshold = None
+    return dict(used=max(reading.get('used') or 0, observed), limit=limit, threshold=threshold)
+
+
 def _read_snapshot_db(root):
     with contextlib.closing(dbs.reader(root)) as db:
         identities = [item for item in dbs.objects(db, 'identities') if item.get('state') != 'deleted']
@@ -305,7 +325,9 @@ def _read_snapshot_db(root):
         holds = {row['id']: json.loads(row['body']) for row in db.execute(
             "SELECT id,body FROM objects WHERE kind='context_controls'")}
         for identity in identities:
-            identity['_refreshing'] = context_control.holds(holds.get(identity['id']), identity['instance'])
+            record = holds.get(identity['id'])
+            identity['_refreshing'] = context_control.holds(record, identity['instance'])
+            identity['_context'] = _context_reading(record, identity['instance'])
         jobs = []
         for row in db.execute(
             "SELECT id, json_remove(body, '$.history', '$.input') AS body "
@@ -316,11 +338,13 @@ def _read_snapshot_db(root):
             st = res.get('status') if isinstance(res, dict) and isinstance(res.get('status'), dict) else None
             inst = st.get('instance') if isinstance(st, dict) and isinstance(st.get('instance'), dict) else None
             counts = res.get('input_counts') if isinstance(res, dict) and isinstance(res.get('input_counts'), dict) else None
+            record = holds.get(context_control.key({}, row['id']))
             jobs.append({
                 'id': row['id'], 'origin': item.get('origin'), 'name': item.get('name'), 'title': item.get('title'),
                 'parent': item.get('parent'), 'station': item.get('station'),
                 'created_at': item.get('created_at'), 'state': item.get('state'), 'backend': item.get('backend'),
-                '_refreshing': context_control.holds(holds.get(context_control.key({}, row['id'])), row['id']),
+                '_refreshing': context_control.holds(record, row['id']),
+                '_context': _context_reading(record, row['id']),
                 'successor': item.get('successor'), 'parent_job': item.get('parent_job'),
                 '_driver': item.get('driver'),
                 '_pid': item.get('pid'),
@@ -390,6 +414,10 @@ async def _build_snapshot(service, runtime):
         for (_, ident), observed in zip(subjects, observations)
     }}
     executions = {ident: observed for (_, ident), observed in zip(subjects, observations)}
+    for subject, ident in subjects:
+        executions[ident]['context'] = _context_usage(
+            service, subject['_context'], backends.get(subject.get('backend'), {}),
+            live_instances.get(ident, {}), metrics['instances'].get(ident, {}))
     triggers = _turn_triggers(service, {request: ident for ident, observed in executions.items()
                                         for request in observed.pop('_running', [])})
     for ident, observed in executions.items():

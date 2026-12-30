@@ -1,0 +1,50 @@
+..................................................................... [ 72%]
+..........................                                             [100%]
+=============================== warnings summary ===============================
+tests/cointos/test_chat.py: 18 warnings
+  /home/david/Projects/hub-status-polish-context/cointos/service.py:5392: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = service
+
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only
+  /home/david/Projects/hub-status-polish-context/tests/cointos/test_chat.py:337: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation
+  /home/david/Projects/hub-status-polish-context/tests/cointos/test_hub_channel.py:92: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer
+  /home/david/Projects/hub-status-polish-context/tests/cointos/test_hub_channel.py:171: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = dict(root=tmp_path, config={})
+
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_admin_authorization_preserves_request_mode_control_capability
+  /home/david/Projects/hub-status-polish-context/tests/cointos/test_dashboard_telemetry.py:47: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_authenticated_dashboard_controls_use_the_runtime_only
+  /home/david/Projects/hub-status-polish-context/tests/cointos/test_dashboard_telemetry.py:67: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app=web.Application();app['service']=state;app.router.add_route('*','/{tail:.*}',service.handle)
+
+tests/cointos/test_dashboard_telemetry.py::SchedulerControls::test_localhost_metrics_endpoint_exposes_decode_and_prefill_without_auth
+  /home/david/Projects/hub-status-polish-context/tests/cointos/test_dashboard_telemetry.py:143: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app = web.Application(); app['service'] = state; app.router.add_route('*', '/{tail:.*}', service.handle)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+   0.2s  tests/cointos/test_flood_and_context_guard.py::ContextGuardTests::test_large_held_backlog_stays_cheap_and_enters_bounded_backoff
+   0.2s  tests/cointos/test_chat.py::Chat::test_concurrent_sends_and_offline_retry
+   0.2s  tests/cointos/test_chat.py::Chat::test_tree_and_bidirectional_chat
+   0.2s  tests/cointos/test_chat.py::Chat::test_live_unified_thread_and_reconnect
+   0.2s  tests/cointos/test_chat.py::Chat::test_retry_and_thread_across_job_replacement
+   0.1s  tests/cointos/test_live_telemetry.py::test_dashboard_curves_hold_between_samples_and_settle_while_hidden
+   0.1s  tests/cointos/test_dashboard_activity_consistency.py::test_working_now_chat_links
+   0.1s  tests/cointos/test_dashboard_activity_consistency.py::test_dashboard_activity_consistency
+   0.1s  tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer
+95 passed, 24 warnings, 5 subtests passed in 4.06s

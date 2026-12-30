@@ -1,8 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-30T14:24:16+00:00"
+revised_at: "2026-12-30T14:30:15+00:00"
 ---
 
 The directory row and agent header share `Agent.status` in `Model.kt`. A positive `active_children` count promotes idle, waiting, queued, active, ready and unknown to Running without displaying a count. Paused and terminal phases keep their own caption. The `refreshing_context` flag takes precedence: both the caption and dot description read “Refreshing”. See [[how/does/android/hub/animate/the/running/status/dot.md]] for motion.
 
-The paired `overview` route adds `active_children`, `refreshing_context` and `address` without changing `actual_phase`. The server snapshot counts distinct current running origins across a persistent identity’s jobs or an ephemeral agent’s immediate children. An explicit null address marks a superseded execution, whereas older servers omit the field so Hub uses the row ID. These projections share the existing snapshot lifetime and roster polling. `test_paired_overview_tracks_running_origins_and_matching_context_holds` and `AgentMenuTest.directoryRowAndPersistentHeaderShowModelAlongsideDelegatedWorkAndContextHolds` exercise the contract.
+The paired `overview` route projects `active_children`, `refreshing_context` and `address` without changing `actual_phase`. The server snapshot counts distinct current running origins across a persistent identity’s jobs or an ephemeral agent’s immediate children. An explicit null address marks a superseded execution, whereas older servers omit the field so Hub uses the row ID. These projections share the existing snapshot lifetime and roster polling.
+
+Each paired row can carry `context` with numeric `used`, `limit` and `threshold`. The snapshot uses the current execution’s controller reading and scheduler telemetry with receipt fallback. A hold can span replacement, but the predecessor’s token count cannot. The controller threshold takes precedence over the service default (`_context_guard_threshold`, normally 0.80). A disabled guard yields a null threshold. The marker denotes the ratio warning, not a guarantee of when a handoff will occur; see [[how/does/proactive/context/rollover/work.md]].
+
+`Mailbox.kt` parses usage for `AgentPage.kt`, which hides the meter without valid counts and draws a contrasting tick only for a valid threshold. The card formats the `-Halogen` suffix of `local_model` as a provider, falling back to the backend when the model is missing. `ContextOverviewTest` checks rendered marker pixels in both palettes. `AgentMenuTest` covers navigation and status. The paired handler tests in `tests/cointos/test_dashboard.py` cover owner matching and projection.

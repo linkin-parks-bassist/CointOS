@@ -265,6 +265,45 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(after['active_children'], 0)
         self.assertFalse(after['refreshing_context'])
 
+    def test_paired_context_follows_execution_and_reports_controller_readings_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cointos import service
+
+        self._seed_state()
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'context_controls', 'alpha', dict(state='open', instance='inst-alpha',
+                    used=65000, limit=100000, threshold=.72, notice='private notice'))
+            dbs.put(db, 'context_controls', 'beta', dict(state='bound', instance='retired',
+                    execution='inst-beta', used=98000, limit=100000, threshold=.65))
+
+        async def runtime(state, route, body=None):
+            if route == 'backends':
+                return {'local-ollama': {'context': 100000}, 'cloud-gpt': {'context': 200000}}
+            if route == 'metrics':
+                return {'totals': {'requests': 3}, 'instances': {
+                    'inst-beta': {'tokens': {'latest': {'prompt_tokens': 3100, 'completion_tokens': 25}}}}}
+            return {}
+
+        def overview():
+            self.service.pop('_dashboard_cache', None)
+            machine = {'instances': {'inst-alpha': {'last_total_tokens': 125},
+                                     'job-1': {'last_cache_tokens': 41000, 'last_prefill_tokens': 7000}}}
+            with patch.object(service, 'runtime', runtime), patch.object(dashboard.telemetry, 'snapshot', return_value=machine):
+                response = asyncio.run(service._chat(SimpleNamespace(method='GET'), self.service,
+                                     ['dashboard', 'chat', 'overview'], {}, paired=True))
+            self.assertNotIn('private notice', response.text)
+            return {row['id']: row['context'] for row in json.loads(response.text)['identities']}
+
+        rows = overview()
+        self.assertEqual(rows['alpha'], dict(used=65000, limit=100000, threshold=.72))
+        self.assertEqual(rows['beta'], dict(used=3125, limit=200000, threshold=.8))
+        self.assertEqual(rows['job-1'], dict(used=48000, limit=100000, threshold=.8))
+        self.service['config']['context_guard_threshold'] = .75
+        self.assertEqual(overview()['job-1']['threshold'], .75)
+        self.service['config']['context_guard_enabled'] = False
+        self.assertIsNone(overview()['alpha']['threshold'])
+
     def test_snapshot_projects_metadata_and_redacts_sensitive_fields(self):
         self._seed_state()
         snap = asyncio.run(dashboard.snapshot(self.service, self._fake_runtime()))
