@@ -9,6 +9,9 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.core.app.NotificationCompat.MessagingStyle
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.edit
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -18,7 +21,8 @@ import java.io.IOException
 private const val JOB = 1203
 private const val RAPID_A = 1204
 private const val RAPID_B = 1205
-private const val CHANNEL = "direct_messages"
+private const val LEGACY_CHANNEL = "direct_messages"
+private const val CHANNEL = "direct_messages_v2"
 private const val GROUP = "hub.messages"
 private const val MESSAGE = 31
 private const val SUMMARY = 32
@@ -27,14 +31,25 @@ internal const val ENABLED_AT = "alerts.enabledAt"
 internal val Context.preferences get() = getSharedPreferences("hub", Context.MODE_PRIVATE)
 private val Context.manager get() = getSystemService(NotificationManager::class.java)!!
 
+// Android cannot raise an existing channel's importance. Migrate the old
+// app default, but continue using channels whose importance the user chose.
+private fun NotificationManager.messageChannel(): String {
+    if (getNotificationChannel(CHANNEL) != null) return CHANNEL
+    val old = getNotificationChannel(LEGACY_CHANNEL)
+    if (old != null && (old.importance != NotificationManager.IMPORTANCE_DEFAULT ||
+            (Build.VERSION.SDK_INT >= 29 && old.hasUserSetImportance()))) return LEGACY_CHANNEL
+    createNotificationChannel(NotificationChannel(CHANNEL, "Direct messages", NotificationManager.IMPORTANCE_HIGH))
+    if (old != null) deleteNotificationChannel(LEGACY_CHANNEL)
+    return CHANNEL
+}
+
 internal fun Context.canNotify() =
     (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
         PackageManager.PERMISSION_GRANTED) && manager.areNotificationsEnabled() &&
-        manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+        manager.getNotificationChannel(manager.messageChannel())?.importance != NotificationManager.IMPORTANCE_NONE
 
 internal fun Context.syncAlerts() {
     val scheduler = getSystemService(JobScheduler::class.java)!!
-    manager.createNotificationChannel(NotificationChannel(CHANNEL, "Direct messages", NotificationManager.IMPORTANCE_DEFAULT))
     if (preferences.getLong(ENABLED_AT, 0) == 0L || !canNotify()) {
         scheduler.cancel(JOB)
         scheduler.cancel(RAPID_A)
@@ -129,18 +144,19 @@ internal fun parseInbox(page: JSONObject, after: Long, seen: (String) -> Long): 
 
 private fun Context.postAlerts(origin: String, inbox: Inbox) {
     if (inbox.chats.isEmpty()) return
-    val active = manager.activeNotifications.filter { it.id == MESSAGE }.map { it.tag }.toSet()
-    val count = (active + inbox.chats.keys).size
+    val channel = manager.messageChannel()
+    val active = manager.activeNotifications.filter { it.id == MESSAGE }.associateBy { it.tag }
+    val count = (active.keys + inbox.chats.keys).size
     val grouped = count > 1
-    fun notification(item: Alert): Notification.Builder {
+    fun notification(item: Alert): NotificationCompat.Builder {
         val link = Uri.Builder().scheme("hub").authority("chat").appendPath(origin).appendPath(item.agent).build()
         val intent = Intent(this, MainActivity::class.java).setAction(OPEN_CHAT).setData(link)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.mark)
+        return NotificationCompat.Builder(this, channel).setSmallIcon(R.drawable.mark)
             .setContentIntent(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
             .addExtras(android.os.Bundle().apply { putLong("inbox.seq", item.seq) })
             .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setGroup(GROUP).setGroupAlertBehavior(if (grouped) Notification.GROUP_ALERT_SUMMARY else Notification.GROUP_ALERT_ALL)
+            .setGroup(GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
             .setAutoCancel(true).setWhen(item.time)
     }
     val latest = inbox.chats.values.maxBy { it.last().seq }.last()
@@ -148,9 +164,13 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
         .setContentTitle("$count conversations").setContentText("${latest.name}: ${latest.text}").build())
     for ((agent, rows) in inbox.chats) {
         val item = rows.last()
-        val title = if (rows.size == 1) item.name else "${item.name} (${rows.size})"
-        manager.notify(agent, MESSAGE, notification(item).setContentTitle(title).setContentText(item.text)
-            .setStyle(Notification.BigTextStyle().bigText(rows.takeLast(5).joinToString("\n") { it.text })).build())
+        val sender = Person.Builder().setKey(agent).setName(item.name.ifBlank { agent.displayName() }).build()
+        val style = MessagingStyle(Person.Builder().setName("You").build()).setGroupConversation(false)
+        val previous = active[agent]?.notification?.let { MessagingStyle.extractMessagingStyleFromNotification(it) }
+        previous?.messages?.takeLast((5 - rows.size).coerceAtLeast(0))?.forEach { style.addMessage(it) }
+        rows.takeLast(5).forEach { style.addMessage(it.text, it.time, sender) }
+        manager.notify(agent, MESSAGE, notification(item).setContentTitle(sender.name).setContentText(item.text)
+            .setStyle(style).build())
     }
 }
 

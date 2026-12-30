@@ -1,0 +1,18 @@
+* daemon not running; starting now at tcp:5037
+* daemon started successfully
+34
+Performing Streamed Install
+Success
+Success
+Serving...
+All files should be loaded. Notifying the device.
+Performing Incremental Install
+Success
+Install command complete in 1922 ms
+INSTRUMENTATION_CODE: -1
+dump:    NotificationRecord(0x00f4af98: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=alice importance=4 key=0|org.cointos.hub|31|alice|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+dump:                android.title=String (Alice)
+dump:                android.text=String (The meeting starts in ten minutes.)
+OK: killing emulator, bye bye
+OK
+No adb processes

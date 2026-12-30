@@ -1,0 +1,2 @@
+[4]  0|org.cointos.hub|31|alice|10193 section=0:2:HeadsUp
+[0]  0|org.cointos.hub|31|alice|10193 (parent=<root>) rank=0 section=0:2:HeadsUp

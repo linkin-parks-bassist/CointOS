@@ -1,0 +1,66 @@
+    NotificationRecord(0x00f4af98: pkg=org.cointos.hub user=UserHandle{0} id=31 tag=alice importance=4 key=0|org.cointos.hub|31|alice|10193: Notification(channel=direct_messages_v2 shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg groupKey=hub.messages vis=PRIVATE))
+      uid=10193 userId=0
+      opPkg=org.cointos.hub
+      icon=Icon(typ=RESOURCE pkg=org.cointos.hub id=0x7f040009)
+      flags=0x10
+      originalFlags=0x10
+      pri=0
+      key=0|org.cointos.hub|31|alice|10193
+      seen=true
+      groupKey=0|org.cointos.hub|g:hub.messages
+      notification=
+            fullscreenIntent=null
+            contentIntent=PendingIntent{d3f43f1: PendingIntentRecord{cdefb6 org.cointos.hub startActivity (allowlist: 4b6b69f:+30s0ms/0/NOTIFICATION_SERVICE/NotificationManagerService)}}
+            deleteIntent=null
+            number=0
+            groupAlertBehavior=2
+            when=1798625913266
+            tickerText=null
+            vis=0
+            contentView=null
+            bigContentView=null
+            headsUpContentView=null
+            color=0x00000000
+            timeout=unknown
+            extras={
+                android.title=String (Alice)
+                android.hiddenConversationTitle=null
+                android.reduced.images=Boolean (true)
+                android.subText=null
+                android.template=String (android.app.Notification$MessagingStyle)
+                android.showChronometer=Boolean (false)
+                android.text=String (The meeting starts in ten minutes.)
+                android.progress=Integer (0)
+                androidx.core.app.extra.COMPAT_TEMPLATE=String (androidx.core.app.NotificationCompat$MessagingStyle)
+                android.progressMax=Integer (0)
+                android.selfDisplayName=String (You)
+                android.conversationUnreadMessageCount=Integer (0)
+                android.appInfo=ApplicationInfo (ApplicationInfo{8098bd6 org.cointos.hub})
+                android.messages=Parcelable[] (1)
+                  [0] Bundle[{extras=Bundle[{}], sender_person=android.app.Person@4ea72201, sender=Alice, text=The meeting starts in ten minutes., time=1798625913266}]
+                android.showWhen=Boolean (true)
+                android.largeIcon=null
+                android.messagingStyleUser=Bundle (Bundle[mParcelledData.dataSize=148])
+                android.messagingUser=Person (android.app.Person@9aa2142)
+                android.infoText=null
+                android.progressIndeterminate=Boolean (false)
+                android.remoteInputHistory=null
+                inbox.seq=Long (1)
+                android.isGroupConversation=Boolean (false)
+            }
+      publicNotification=
+            None
+      stats=SingleNotificationStats{posttimeElapsedMs=30518, posttimeToFirstClickMs=-1, posttimeToDismissMs=-1, airtimeCount=1, airtimeMs=0, currentAirtimeStartElapsedMs=31435, airtimeExpandedMs=0, posttimeToFirstVisibleExpansionMs=922, currentAirtimeExpandedStartElapsedMs=31440, requestedImportance=3, naturalImportance=4, isNoisy=true}
+      mContactAffinity=0.0
+      mRecentlyIntrusive=true
+      mPackagePriority=0
+      mPackageVisibility=-1000
+      mSystemImportance=UNSPECIFIED
+      mAsstImportance=UNSPECIFIED
+      mImportance=HIGH
+      mImportanceExplanation=app
+      mProposedImportance=UNSPECIFIED
+      mIsAppImportanceLocked=false
+      mSensitiveContent=false
+      mIntercept=false
+      mHidden==false

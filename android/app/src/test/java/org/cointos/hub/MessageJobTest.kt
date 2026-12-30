@@ -2,7 +2,9 @@ package org.cointos.hub
 
 import android.Manifest
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
+import androidx.core.app.NotificationCompat.MessagingStyle
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Intent
@@ -21,6 +23,43 @@ import java.io.IOException
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class MessageJobTest {
+    @Test fun upgradesDefaultChannelAndAlertsPerConversationAcrossPolls() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val manager = app.getSystemService(NotificationManager::class.java)!!
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        app.preferences.edit().putLong(ENABLED_AT, 1234).putString("server", "https://fixture.invalid").commit()
+        manager.createNotificationChannel(NotificationChannel("direct_messages", "Old", NotificationManager.IMPORTANCE_DEFAULT))
+        app.syncAlerts()
+        app.checkInbox { _, _ -> JSONObject("""{"cursor":1,"messages":[
+            {"seq":1,"agent":"a","name":"alice","text":"First","at":1}]}""") }
+        app.checkInbox { _, _ -> JSONObject("""{"cursor":3,"messages":[
+            {"seq":2,"agent":"a","name":"alice","text":"Next","at":2},
+            {"seq":3,"agent":"b","name":"Bob","text":"Ready","at":3}]}""") }
+        val notices = manager.activeNotifications.associate { it.tag to it.notification }
+        assertEquals(3, notices.size)
+        assertTrue(notices.getValue(null).flags and Notification.FLAG_GROUP_SUMMARY != 0)
+        for ((tag, notice) in notices) {
+            assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(notice.channelId).importance)
+            assertEquals(Notification.GROUP_ALERT_CHILDREN, notice.groupAlertBehavior)
+            if (tag == null) continue
+            val messages = MessagingStyle.extractMessagingStyleFromNotification(notice)!!.messages
+            assertEquals(if (tag == "a") listOf("First", "Next") else listOf("Ready"), messages.map { it.text.toString() })
+            assertEquals(if (tag == "a") "Alice" else "Bob", messages.last().person!!.name.toString())
+            assertEquals(listOf("https://fixture.invalid", tag), shadowOf(notice.contentIntent).savedIntent.data!!.pathSegments)
+        }
+    }
+
+    @Test fun blockedLegacyChannelStaysBlocked() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = app.getSystemService(NotificationManager::class.java)!!
+        manager.createNotificationChannel(NotificationChannel("direct_messages", "Old", NotificationManager.IMPORTANCE_NONE))
+        app.preferences.edit().putLong(ENABLED_AT, 1234).commit()
+        app.syncAlerts()
+        assertFalse(app.canNotify())
+        assertEquals(1, manager.notificationChannels.size)
+    }
+
     @Test fun offlineDeadlineDefersReadButPermissionLossStopsChecks() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val scheduler = app.getSystemService(JobScheduler::class.java)!!
@@ -86,7 +125,7 @@ class MessageJobTest {
         scheduler.cancel(1204)
         rapid(1205)
         val alert = manager.activeNotifications.single().notification
-        assertEquals("direct_messages", alert.channelId)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(alert.channelId).importance)
         assertEquals(Notification.CATEGORY_MESSAGE, alert.category)
         assertEquals("Ready", alert.extras.getString(Notification.EXTRA_TEXT))
         assertEquals(OPEN_CHAT, shadowOf(alert.contentIntent).savedIntent.action)
