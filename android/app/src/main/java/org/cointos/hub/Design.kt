@@ -1,10 +1,9 @@
 package org.cointos.hub
 
 import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -178,10 +177,20 @@ fun Sync(busy: Boolean, label: String, action: () -> Unit) = Action(Glyph.Sync, 
 fun StatusDot(state: String, role: String = "Status") {
     val description = phaseName(state)
     Hint("$role: $description") {
-        Spacer(Modifier.size(10.dp).background(tone(state).ink(), CircleShape).semantics {
+        val ink = tone(state).ink()
+        val pulse = if (state.equals("running", ignoreCase = true)) {
+            rememberInfiniteTransition(label = "Running dot").animateFloat(
+                initialValue = 1f, targetValue = .55f,
+                animationSpec = infiniteRepeatable(tween(1200, easing = EaseInOutSine), RepeatMode.Reverse),
+                label = "Opacity"
+            )
+        } else null
+        Canvas(Modifier.size(10.dp).semantics {
             contentDescription = role
             stateDescription = description
-        })
+        }) {
+            drawCircle(ink, alpha = pulse?.value ?: 1f)
+        }
     }
 }
 
