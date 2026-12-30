@@ -1,0 +1,7 @@
+2026-12-30T11:15:50.252959+00:00
+https://halomit.tail4e6fb2.ts.net/dashboard/chat/app/version HTTP 200 138 bytes
+{"versionCode": 33, "versionName": "0.30", "size": 12129539, "sha256": "7ab99ae1858ce356a0ba565a5fc27db209a8512498d9f561bc73ef55c77b5e01"}
+https://halomit.tail4e6fb2.ts.net/dashboard/chat/app/download HTTP 200 12129539 bytes
+local 12129539 bytes SHA-256 7ab99ae1858ce356a0ba565a5fc27db209a8512498d9f561bc73ef55c77b5e01
+HTTPS 12129539 bytes SHA-256 7ab99ae1858ce356a0ba565a5fc27db209a8512498d9f561bc73ef55c77b5e01
+Manifest matches. Download byte-identical to local APK.
