@@ -1,0 +1,21 @@
+commit e7f52c4bf860be7a925624ca1bda154002924bbe
+Author: David Farrell <davidjfarrell96+2@gmail.com>
+Date:   Wed Dec 30 22:53:35 2026 +1100
+
+    Bump Android Hub to 0.34 (37) for voice hold release-to-send
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 7ab73d8a..ad761702 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -17,8 +17,8 @@ android {
+         applicationId = "org.cointos.hub"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 34
+-        versionName = "0.31"
++        versionCode = 37
++        versionName = "0.34"
+     }
+     buildFeatures {
+         compose = true
