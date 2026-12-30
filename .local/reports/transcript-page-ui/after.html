@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcript · CointOS</title>
+<style>
+:root{color-scheme:dark;background:#0a0a0a;color:#e6e6e6;font:18px/1.55 ui-monospace,monospace}
+*{box-sizing:border-box}body{margin:0}header{position:sticky;top:0;background:#141414;border-bottom:1px solid #393939;z-index:1}
+nav,main{max-width:66rem;margin:auto;padding:12px clamp(10px,3vw,32px)}
+nav{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:.89rem}strong{flex:1;min-width:8rem;overflow-wrap:anywhere}
+a{color:#9bb7ff}button{font:inherit;background:#222;color:inherit;border:1px solid #505050;border-radius:6px;padding:6px 12px;cursor:pointer}
+#live{color:#9ee77a}#status,time{color:#b8b8b8;font-size:.83rem}#older{display:block;margin:auto}[hidden]{display:none!important}
+article{background:#141414;border-left:3px solid #494949;margin:16px 0;padding:12px 16px;overflow-wrap:anywhere}
+article.user{border-color:#7699fe}article.user b{color:#9bb7ff}time{margin-left:1em}
+pre{font:inherit;white-space:pre-wrap;margin:8px 0}details{margin:10px 0;background:#1e1e1e;border-radius:6px}
+summary{cursor:pointer;padding:10px 12px;color:#d6d6d6}summary:hover{background:#292929}
+details pre,small{display:block;padding:0 12px 10px;margin:0}small{color:#aaa;padding-bottom:2px}
+.thought summary{color:#edb168}.thought pre{color:#ccc}.error{color:#ff7b72}summary:focus-visible,button:focus-visible{outline:2px solid #7699fe}
+@media(max-width:600px){nav{gap:8px}strong{flex-basis:100%;order:-1}article{padding:10px}}
+</style>
+<header><nav><a href="/dashboard">Dashboard</a><a id="chat">Chat</a><strong>Transcript</strong><span id="status" role="status">Connecting…</span><button id="live">● Live</button></nav></header>
+<main><button hidden id="older">Load earlier turns</button><section></section></main>
+<script>
+const $ = s => document.querySelector(s), feed = $('section'), live = $('#live'), older = $('#older');
+const to = new URLSearchParams(location.search).get('to');
+$('#chat').href = '/dashboard/chat?' + new URLSearchParams({to});
+let before = 0, execution, busy = false, following = true, timer;
+function node(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text != null) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function update(row, m) {
+  const signature = JSON.stringify(m);
+  if (row.signature === signature) return;
+  row.signature = signature;
+  if (!row.firstChild) {
+    row.className = m.role;
+    row.append(node('b', m.role), node('time', m.created));
+  }
+  m.parts.forEach((part, i) => {
+    let block = row.children[i+2];
+    const tool = part.type === 'tool', thought = ['thinking','reasoning'].includes(part.type);
+    if (!block || block.kind !== part.type) {
+      const fresh = node(tool || thought ? 'details' : 'pre');
+      fresh.kind = part.type;
+      if (thought || tool) {
+        fresh.className = thought ? 'thought' : 'tool';
+        fresh.open = thought;
+        fresh.append(node('summary'), node('div'));
+      }
+      if (block) block.replaceWith(fresh); else row.append(fresh);
+      block = fresh;
+    }
+    const value = JSON.stringify(part);
+    if (block.valueKey === value) return;
+    block.valueKey = value;
+    if (tool) {
+      block.firstChild.textContent = [part.name, part.status, part.title].filter(Boolean).join(' · ');
+      const content = block.lastChild;
+      content.replaceChildren();
+      for (const field of ['input','output','error']) {
+        const data = part[field];
+        if (data != null) content.append(node('small', field), node('pre', typeof data === 'string' ? data : JSON.stringify(data,null,2), field));
+      }
+    } else if (thought) {
+      block.firstChild.textContent = 'Thought';
+      block.lastChild.replaceChildren(node('pre', part.text));
+      block.hidden = !part.text;
+    } else block.textContent = part.type === 'file' ? 'Attachment · ' + part.filename : part.text || '';
+  });
+  while (row.children.length > m.parts.length+2) row.lastChild.remove();
+}
+function follow(on) {
+  following = on;
+  live.textContent = on ? '● Live' : '↓ Resume live';
+}
+async function load(history = false) {
+  if (busy) return;
+  clearTimeout(timer);
+  busy = older.disabled = true;
+  try {
+    const query = new URLSearchParams({to});
+    if (history) query.set('before', before);
+    const res = await fetch('/dashboard/transcript/data?' + query);
+    if (!res.ok) throw Error(res.status === 404 ? 'No retained transcript' : `Retrying · ${res.status}`);
+    const page = await res.json();
+    if (history && execution !== page.execution) throw Error('Execution changed · resume live');
+    if (!history && !following) return;
+    const height = document.body.scrollHeight;
+    if (execution !== page.execution || (!history && (page.before > feed.lastChild?.index + 1 || page.total <= feed.lastChild?.index))) {
+      feed.replaceChildren(); execution = page.execution;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const m of page.messages) {
+      let row = feed.querySelector(`[data-index="${m.index}"]`);
+      if (!row) {
+        row = node('article'); row.index = m.index; row.dataset.index = m.index;
+        fragment.append(row);
+      }
+      update(row,m);
+    }
+    if (history) feed.prepend(fragment); else feed.append(fragment);
+    before = feed.firstChild?.index || 0;
+    older.hidden = !before;
+    $('strong').textContent = page.name;
+    $('#status').textContent = page.total + ' turns';
+    if (history) scrollBy(0,document.body.scrollHeight-height);
+    else scrollTo(0,document.body.scrollHeight);
+  } catch (e) { $('#status').textContent = e.message; }
+  finally { busy = older.disabled = false; timer = setTimeout(tick, 500); }
+}
+function tick() {
+  if (following && !document.hidden) load(); else timer = setTimeout(tick,500);
+}
+older.onclick = () => { follow(false); load(true); };
+live.onclick = () => { follow(true); scrollTo(0,document.body.scrollHeight); load(); };
+addEventListener('scroll', () => follow(innerHeight + scrollY >= document.documentElement.scrollHeight - 48));
+feed.addEventListener('toggle', e => {
+  if (e.target.open && e.target.matches('.tool') && innerHeight + scrollY < document.documentElement.scrollHeight - 48) follow(false);
+}, true);
+load();
+</script>
+</html>
