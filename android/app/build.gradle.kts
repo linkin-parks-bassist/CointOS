@@ -17,8 +17,8 @@ android {
         applicationId = "org.cointos.hub"
         minSdk = 26
         targetSdk = 36
-        versionCode = 47
-        versionName = "0.44"
+        versionCode = 48
+        versionName = "0.45"
     }
     buildFeatures {
         compose = true
