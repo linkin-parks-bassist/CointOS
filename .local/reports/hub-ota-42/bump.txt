@@ -1,0 +1,21 @@
+commit 1e59496a4571d0a251264f43ceb99d97d90c422c
+Author: David Farrell <davidjfarrell96+2@gmail.com>
+Date:   Wed Dec 30 23:21:20 2026 +1100
+
+    Bump Android Hub to 0.39 (42) for inline image previews and message menus
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index f02a1ed1..7263dd08 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -17,8 +17,8 @@ android {
+         applicationId = "org.cointos.hub"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 40
+-        versionName = "0.37"
++        versionCode = 42
++        versionName = "0.39"
+     }
+     buildFeatures {
+         compose = true

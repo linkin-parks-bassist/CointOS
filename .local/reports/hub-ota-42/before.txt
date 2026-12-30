@@ -1,0 +1,1 @@
+{"versionCode": 41, "versionName": "0.38", "size": 12162307, "sha256": "c12b1fb5986ccbf69ee2326a7f8080f53d9f601120ef8ea3da1c69c2eee70cb5"}

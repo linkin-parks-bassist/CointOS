@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ComposerImeTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:22:22.983Z" hostname="halomit" time="1.055">
+  <properties/>
+  <testcase name="correctingEditorSendsOnlyOnExplicitSend" classname="org.cointos.hub.ComposerImeTest" time="0.761"/>
+  <testcase name="composerUsesTelegramsExactInputAndImeFlags" classname="org.cointos.hub.ComposerImeTest" time="0.069"/>
+  <testcase name="doubleSpacePeriodIsRemovedWhileTypedPeriodsStay" classname="org.cointos.hub.ComposerImeTest" time="0.224"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
