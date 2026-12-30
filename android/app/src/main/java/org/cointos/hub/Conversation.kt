@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -71,9 +72,9 @@ import org.json.JSONObject
 
 @Composable
 fun fieldColors() = TextFieldDefaults.colors(
-    focusedContainerColor = colors.surfaceContainer,
-    unfocusedContainerColor = colors.surfaceContainer,
-    focusedIndicatorColor = Color.Transparent,
+    focusedContainerColor = colors.surface,
+    unfocusedContainerColor = colors.surface,
+    focusedIndicatorColor = colors.primary,
     unfocusedIndicatorColor = Color.Transparent,
     disabledIndicatorColor = Color.Transparent
 )
@@ -257,8 +258,8 @@ private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
 @Composable
 private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
     val ink = when (line.kind) {
-        TuiKind.User -> TuiBlue
         TuiKind.Event -> TuiGreen
+        TuiKind.User -> TuiPrompt
         TuiKind.Thinking -> TuiAmber
         TuiKind.Tool -> TuiInk
         TuiKind.Error -> TuiRed
@@ -347,7 +348,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced
                     translationY = remaining * minOf(size.height, 72.dp.toPx())
                 }) {
                     if (newDay) Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(day(message.at), Modifier.background(colors.surfaceContainerLow, CircleShape)
+                        Text(day(message.at), Modifier.background(colors.primaryContainer)
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                             style = type.labelMedium, color = colors.onSurfaceVariant)
                     }
@@ -376,10 +377,9 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
         hub.attachReply(thread, m)
     }
     val mine = m.mine || (!m.directWith(hub.selected?.id) && m.from == hub.selected?.id)
-    val shape = RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp)
-    val fg = if (mine) colors.onPrimaryContainer else colors.onSurface
+    val fg = if (mine) colors.inverseOnSurface else colors.onSurface
     val accepted = m.mine && hub.receipts.values.contains(m.id)
-    Box(Modifier.fillMaxWidth().padding(top = if (grouped) 4.dp else 12.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+    Box(Modifier.fillMaxWidth().padding(top = if (grouped) 10.dp else 18.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
             .pointerInput(m.id) {
                 // Measure in stationary coordinates; only the bubble below this modifier moves.
@@ -431,7 +431,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                 Spacer(Modifier.height(4.dp))
             }
             BubbleContent(accepted, fg, Modifier
-                .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
+                .paperCard(outgoing = mine)
                 .semantics { onLongClick("Message actions") { menu = true; true } }
                 .pointerInput(m.id, gesture) {
                     // Observe before child file links. Media tiles own their own Save + message menu.
@@ -458,13 +458,14 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                 val route = "${name(m.from)} to ${name(m.to)}"
                 if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
                     style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                m.reply?.let { ReplyPreview(hub, it, fg, mine) }
+                m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
                 val metadata: @Composable () -> Unit = {
                     Box(Modifier.semantics { contentDescription = route }) {
-                        if (timestamps) Text(clock(m.at), style = type.labelSmall, color = Color(0xFF626565))
+                        if (timestamps) Text(clock(m.at), style = type.bodySmall,
+                            color = if (mine) Site.TranscriptShadow else Site.Faint)
                     }
                 }
-                val bodyStyle = type.bodyLarge.copy(fontSize = 14.sp)
+                val bodyStyle = type.bodyLarge
                 if (m.text.isNotEmpty() && documents.isEmpty() && timestamps) {
                     val lastLine = remember { BubbleLine() }
                     Layout(content = {
@@ -490,7 +491,9 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                     }
                 } else {
                     if (m.text.isNotEmpty()) Text(m.text, style = bodyStyle, color = fg)
-                    documents.forEach { file -> FileLink(hub.server, file) }
+                    CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
+                        documents.forEach { file -> FileLink(hub.server, file) }
+                    }
                     Box(Modifier.align(Alignment.End)) { metadata() }
                 }
             }
@@ -539,7 +542,7 @@ private fun ReplyImage(hub: Hub, reply: ReplyReference) {
                 }
             }
             thumbnail?.let {
-                Image(it, file.name, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)),
+                Image(it, file.name, Modifier.size(40.dp),
                     contentScale = ContentScale.Crop)
             }
         }
@@ -548,7 +551,7 @@ private fun ReplyImage(hub: Hub, reply: ReplyReference) {
 
 @Composable
 private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, compact: Boolean) {
-    Row(Modifier.padding(bottom = if (compact) 2.dp else 4.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .08f))
+    Row(Modifier.padding(bottom = if (compact) 2.dp else 4.dp).background(tint.copy(alpha = .08f))
         .padding(start = if (compact) 6.dp else 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         ReplyImage(hub, reply)
         Column(Modifier.weight(1f, fill = false).padding(vertical = if (compact) 2.dp else 6.dp)) {
@@ -599,10 +602,10 @@ private fun InlineReply(hub: Hub, id: String, drag: ReplyDrag) {
 @Composable
 private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp)
-        .testTag("Inline reply").clip(RoundedCornerShape(12.dp))
-        .background(colors.primary.copy(alpha = .08f)),
+        .testTag("Inline reply")
+        .background(colors.primaryContainer),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Spacer(Modifier.size(3.dp, 48.dp).background(colors.primary))
+        Spacer(Modifier.size(5.dp, 48.dp).background(Site.Bright))
         ReplyImage(hub, reply)
         Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
             Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher),
@@ -726,12 +729,12 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
     }
     Column {
         if (voice.listening && !voice.finishing) VoiceHoldHint()
-        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+        Row(Modifier.fillMaxWidth().paperBar(topRule = true).padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             // Keep the input mounted while the quote unfolds inside its surface. The send
             // button stays at the typing edge rather than travelling with the quote.
-            Column(Modifier.weight(1f).testTag("Composer surface").clip(RoundedCornerShape(26.dp))
-                .background(colors.surfaceContainer)) {
+            Column(Modifier.weight(1f).testTag("Composer surface")
+                .background(colors.surface).border(1.dp, colors.outlineVariant)) {
                 InlineReply(hub, id, replyDrag)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
@@ -751,7 +754,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                                 keyboardOptions = composerKeyboardOptions, singleLine = false,
                                 keyboardActions = KeyboardActions(onSend = { if (canSend()) send() }),
                                 placeholder = { Text("Message", color = colors.onSurfaceVariant) },
-                                shape = RoundedCornerShape(24.dp), colors = fieldColors())
+                                shape = RectangleShape, colors = fieldColors())
                         }
                     }
                     Box(Modifier.size(48.dp).clip(CircleShape).pointerInput(sending, voice) {
@@ -791,7 +794,7 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                     }
                 }
             }
-            FilledIconButton(send, Modifier.padding(bottom = 2.dp).size(52.dp), enabled = canSend()) {
+            FilledIconButton(send, Modifier.padding(bottom = 2.dp).size(52.dp), shape = RectangleShape, enabled = canSend()) {
                 Crossfade(sending, animationSpec = tween(120)) { busy ->
                     when {
                         busy -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -815,7 +818,6 @@ private fun VoiceHoldHint() {
         }
     }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)
-        .clip(RoundedCornerShape(16.dp))
         .background(colors.surfaceContainer)
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {

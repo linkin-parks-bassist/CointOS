@@ -1,6 +1,6 @@
 <resources>
     <color name="ink">#15191C</color>
     <style name="HubTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F7F8F6</item>
+        <item name="android:windowBackground">#FFF9F5</item>
     </style>
 </resources>

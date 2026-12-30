@@ -5,12 +5,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,13 +42,13 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             }
         }
     }
-    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
+    Row(Modifier.fillMaxWidth().paperBar()
         .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (searching) {
             val request = remember { FocusRequester() }
             TextField(hub.query, { hub.query = it; top() }, Modifier.weight(1f).focusRequester(request),
-                singleLine = true, placeholder = { Text("Find an agent") }, shape = CircleShape,
+                singleLine = true, placeholder = { Text("Find an agent") }, shape = androidx.compose.ui.graphics.RectangleShape,
                 colors = fieldColors())
             Action(Glyph.Close, "Close search", action = ::closeSearch)
             LaunchedEffect(Unit) { request.requestFocus() }
@@ -100,15 +100,17 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGe
     var details by remember { mutableStateOf(false) }
     var manage by remember { mutableStateOf(false) }
     if (manage) ControlSheet(hub, agent) { manage = false }
-    val background by animateColorAsState(if (hub.selected?.id == agent.id) colors.primaryContainer else colors.surface)
+    val selected = hub.selected?.id == agent.id
+    val background by animateColorAsState(if (selected) colors.primaryContainer else colors.surface)
     if (details) AgentDetails(hub, agent, phase) { details = false }
     Box(modifier) {
         Row(Modifier.fillMaxWidth().background(background)
+            .drawBehind { if (selected) drawRect(Site.Bright, size = size.copy(width = 5.dp.toPx())) }
             .combinedClickable(onClickLabel = "Open agent", onLongClickLabel = "Agent options",
                 onLongClick = { if (gesture.allowsHold) menu = true }, onClick = { open(false) })
             .padding(horizontal = 20.dp, vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Avatar(agent, 40)
+            Avatar(agent, 40, selected)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(agent.displayName, style = type.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {

@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -53,9 +51,7 @@ class InlinePhotoReplyTest {
             hub.drafts[agent.id] = "I like the contrast."
             compose.setContent {
                 view = LocalView.current
-                MaterialTheme(colorScheme = Matte, typography = HubType) {
-                    Surface { Conversation(hub, agent, true) }
-                }
+                HubTheme { Conversation(hub, agent, true) }
             }
             val thumbnail = hasContentDescription(photo.name) and hasAnyAncestor(hasTestTag("Inline reply"))
             compose.waitUntil(5000) { compose.onAllNodes(thumbnail).fetchSemanticsNodes().size == 1 &&

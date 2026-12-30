@@ -54,24 +54,22 @@ class MainActivity : ComponentActivity() {
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         setContent {
-            MaterialTheme(colorScheme = Matte, typography = HubType) {
-                Surface(Modifier.fillMaxSize()) {
-                    val model: HubModel = viewModel()
-                    val hub = model.hub
-                    LaunchedEffect(chatLink, hub) {
-                        val path = chatLink?.data?.pathSegments ?: return@LaunchedEffect
-                        if (path.size == 2 && path[0] == hub.server.origin) hub.loadRoster()
-                    }
-                    LaunchedEffect(chatLink, hub.index) {
-                        val path = chatLink?.data?.pathSegments ?: return@LaunchedEffect
-                        if (path.size != 2 || path[0] != hub.server.origin) chatLink = null
-                        else hub.index[path[1]]?.let {
-                            hub.select(it, chat = true)
-                            chatLink = null
-                        }
-                    }
-                    key(hub.server.origin) { Screen(hub, model::connect, settingsLink) { settingsLink = false } }
+            HubTheme {
+                val model: HubModel = viewModel()
+                val hub = model.hub
+                LaunchedEffect(chatLink, hub) {
+                    val path = chatLink?.data?.pathSegments ?: return@LaunchedEffect
+                    if (path.size == 2 && path[0] == hub.server.origin) hub.loadRoster()
                 }
+                LaunchedEffect(chatLink, hub.index) {
+                    val path = chatLink?.data?.pathSegments ?: return@LaunchedEffect
+                    if (path.size != 2 || path[0] != hub.server.origin) chatLink = null
+                    else hub.index[path[1]]?.let {
+                        hub.select(it, chat = true)
+                        chatLink = null
+                    }
+                }
+                key(hub.server.origin) { Screen(hub, model::connect, settingsLink) { settingsLink = false } }
             }
         }
     }

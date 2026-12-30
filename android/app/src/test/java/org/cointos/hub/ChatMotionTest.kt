@@ -61,9 +61,7 @@ class ChatMotionTest {
             hub.messages = List(30) { reply.copy(id = "$it", text = "Workshop notes $it", at = 0) }
             compose.setContent {
                 view = LocalView.current
-                MaterialTheme(colorScheme = Matte, typography = HubType) {
-                    Surface { Box(Modifier.screenEntry(destination.value)) { Conversation(hub, agent, true) } }
-                }
+                HubTheme { Box(Modifier.screenEntry(destination.value)) { Conversation(hub, agent, true) } }
             }
             compose.waitForIdle()
             compose.mainClock.autoAdvance = false
@@ -132,7 +130,7 @@ class ChatMotionTest {
             hub.messages = List(50) { sent.copy(id = "$it", text = "Older message $it") }
             compose.setContent {
                 view = LocalView.current
-                Surface { Conversation(hub, agent, true) }
+                HubTheme { Conversation(hub, agent, true) }
             }
             compose.onRoot().performTouchInput { swipeDown() }
             compose.waitForIdle()
@@ -160,8 +158,10 @@ class ChatMotionTest {
         val message = Message("m", "atlas", "user", "Are you free?", 0, false)
         try {
             compose.setContent {
-                MessageMenu(hub, message, expanded.value, { expanded.value = false },
-                    extra = { view = LocalView.current })
+                HubTheme {
+                    MessageMenu(hub, message, expanded.value, { expanded.value = false },
+                        extra = { view = LocalView.current })
+                }
             }
             compose.waitForIdle()
             compose.mainClock.autoAdvance = false

@@ -96,8 +96,8 @@ class DirectoryTest {
         assertEquals("Cointelamateur", "cointelamateur".displayName())
         assertEquals("OpenAI", "OpenAI".displayName())
         assertTrue(HubType.bodyLarge.fontSize.isSp)
-        assertEquals(14f, HubType.bodyLarge.fontSize.value)
-        assertEquals(20f, HubType.titleLarge.fontSize.value)
+        assertEquals(16f, HubType.bodyLarge.fontSize.value)
+        assertEquals(22f, HubType.titleLarge.fontSize.value)
     }
 
     @Test fun calendarOnlyShowsSelectedOwnersNextRuns() {

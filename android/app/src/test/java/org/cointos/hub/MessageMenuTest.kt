@@ -56,7 +56,7 @@ class MessageMenuTest {
         hub.index = listOf(agent, other).associateBy { it.id }
         hub.messages = messages.toList()
         hub.drafts[agent.id] = "Existing draft"
-        compose.setContent { Surface { Conversation(hub, agent, true) } }
+        compose.setContent { HubTheme { Conversation(hub, agent, true) } }
     }
 
     private fun choose(text: String, action: String) {

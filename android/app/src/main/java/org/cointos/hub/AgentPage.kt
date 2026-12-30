@@ -8,13 +8,11 @@ import kotlin.math.ceil
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -87,12 +85,12 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
         val header = if (section == Section.Chat)
             swipe.clickable(onClickLabel = "Open agent overview", onClick = hub::openOverview)
         else swipe
-        Row(header.fillMaxWidth().background(colors.surfaceContainerLow).padding(vertical = 8.dp, horizontal = 4.dp),
+        Row(header.fillMaxWidth().paperBar().padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(agent.displayName, style = type.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(agent.displayName, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusDot(actual)
                     Text(phaseName(actual), style = type.labelMedium, color = colors.onSurfaceVariant)
@@ -165,7 +163,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
-            Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(24.dp))
+            Column(Modifier.fillMaxWidth().paperCard()
                 .padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(when {
                     agent.archived -> "Finished agent"
@@ -239,7 +237,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
 
 @Composable
 private fun Destination(icon: Glyph, heading: String, detail: String, modifier: Modifier = Modifier, action: () -> Unit) {
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainerLow)
+    Row(modifier.fillMaxWidth().paperCard()
         .clickable(onClick = action).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Symbol(icon, tint = colors.secondary)
@@ -268,7 +266,7 @@ private fun Calendar(hub: Hub, agent: Agent) {
                         Modifier.padding(top = 8.dp), style = type.titleSmall, color = colors.primary)
                 }
                 items(group, key = { it.id }) { timer ->
-                    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(18.dp))
+                    Column(Modifier.fillMaxWidth().paperCard()
                         .padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(timer.purpose, style = type.titleMedium)
                         timer.due?.let { Text(clock(it), style = type.titleSmall, color = colors.secondary) }

@@ -4,14 +4,14 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
-import androidx.compose.ui.platform.LocalView
 import java.io.File
-import androidx.activity.ComponentActivity
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.sp
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsActions
@@ -60,19 +60,22 @@ class BubbleTimestampTest {
             hub.index = mapOf(agent.id to agent)
             hub.messages = listOf(received, sent, full)
             hub.receipts[agent.id] = sent.id
+            hub.drafts[agent.id] = "Draft"
             compose.setContent {
                 view = LocalView.current
-                MaterialTheme(colorScheme = Matte, typography = HubType) {
-                    Surface { Conversation(hub, agent, true) }
-                }
+                HubTheme { Conversation(hub, agent, true) }
+            }
+            compose.waitForIdle()
+            val frame = compose.runOnIdle {
+                Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
             }
             System.getenv("HUB_BUBBLE_FRAME")?.let { path ->
-                compose.runOnIdle {
-                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-                    view.draw(Canvas(image))
-                    File(path).outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                }
+                File(path).outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
+            val composer = compose.onNodeWithTag("Composer surface").fetchSemanticsNode().boundsInRoot
+            assertEquals(Color(0xFFFFFDFB).toArgb(), frame.getPixel(composer.left.toInt() + 8, composer.top.toInt() + 8))
+            val send = compose.onNodeWithContentDescription("Send message").fetchSemanticsNode().boundsInRoot
+            assertEquals(Color(0xFF9F3B52).toArgb(), frame.getPixel(send.left.toInt() + 8, send.top.toInt() + 8))
             for (message in listOf(received, sent)) {
                 val body = compose.onNodeWithText(message.text)
                 val bounds = body.fetchSemanticsNode().boundsInRoot
@@ -87,9 +90,16 @@ class BubbleTimestampTest {
                 assertEquals(bounds.top + layout.lastBaseline, stamp.top + time.textLayout().lastBaseline, 1f)
                 assertTrue(stamp.bottom <= row.bottom && stamp.top >= row.top)
                 val ink = time.textLayout().layoutInput.style.color
-                assertEquals(Color(0xFF626565), ink)
-                val bg = if (message.mine) Matte.primaryContainer else Matte.surfaceContainer
-                assertTrue((bg.luminance() + .05f) / (ink.luminance() + .05f) >= 4.5f)
+                assertEquals(if (message.mine) Color(0xFFE8B7B8) else Color(0xFF766D71), ink)
+                assertEquals(13.sp, time.textLayout().layoutInput.style.fontSize)
+                assertEquals(16.sp, layout.layoutInput.style.fontSize)
+                assertEquals(24.sp, layout.layoutInput.style.lineHeight)
+                assertEquals(if (message.mine) Color(0xFFFFF5EF) else Color(0xFF28262B), layout.layoutInput.style.color)
+                val bg = if (message.mine) Color(0xFF29272C) else Color(0xFFFFFDFB)
+                assertEquals(bg.toArgb(), frame.getPixel(bounds.left.toInt() - 8, bounds.top.toInt()))
+                val light = maxOf(bg.luminance(), ink.luminance())
+                val dark = minOf(bg.luminance(), ink.luminance())
+                assertTrue((light + .05f) / (dark + .05f) >= 4.5f)
                 if (message.mine) {
                     val check = compose.onNodeWithContentDescription("Accepted by CointOS, delivery unconfirmed")
                         .fetchSemanticsNode().boundsInRoot
@@ -117,9 +127,7 @@ class BubbleTimestampTest {
             hub.messages = listOf(Message("in", agent.id, "user", "Still coming?", 0, false), sent)
             var timestamps by mutableStateOf(true)
             compose.setContent {
-                MaterialTheme(colorScheme = Matte, typography = HubType) {
-                    Surface { Conversation(hub, agent, timestamps) }
-                }
+                HubTheme { Conversation(hub, agent, timestamps) }
             }
             fun bounds() = compose.onAllNodes(!tick, useUnmergedTree = true).fetchSemanticsNodes()
                 .associate { it.id to it.boundsInRoot }

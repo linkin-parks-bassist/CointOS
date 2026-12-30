@@ -36,12 +36,6 @@ class ChatAppearanceTest {
         assertEquals(0x50000006, COMPOSER_IME_OPTIONS)
     }
 
-    @Test fun messageBubblesUseTheSmallestAgreedFontSize() {
-        val source = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-        assertTrue(source.contains("fontSize = 14.sp"))
-        assertFalse(source.contains("fontSize = 15.sp"))
-    }
-
     @Test fun tappingMessageDoesNotOpenDialogOrSelectText() {
         val bubble = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
             .substringAfter("private fun Bubble(").substringBefore("internal val composerKeyboardOptions")

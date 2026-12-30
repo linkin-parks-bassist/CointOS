@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
-import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalView
@@ -45,7 +44,7 @@ class SectionMotionTest {
             hub.section = Section.Transcript
             compose.setContent {
                 view = LocalView.current
-                Surface { AgentPage(hub, agent) }
+                HubTheme { AgentPage(hub, agent) }
             }
             compose.waitForIdle()
             System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
@@ -71,7 +70,7 @@ class SectionMotionTest {
             hub.messages = listOf(Message("m", agent.id, "user", "The agenda is ready.", 0, false))
             compose.setContent {
                 view = LocalView.current
-                Surface { AgentPage(hub, agent) }
+                HubTheme { AgentPage(hub, agent) }
             }
             compose.waitForIdle()
             compose.mainClock.autoAdvance = false

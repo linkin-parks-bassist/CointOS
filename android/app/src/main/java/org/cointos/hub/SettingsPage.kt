@@ -10,7 +10,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.core.content.edit
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +29,7 @@ internal fun SettingsPage(hub: Hub, server: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Settings", style = type.headlineMedium)
-        Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(22.dp))
+        Column(Modifier.fillMaxWidth().paperCard()
             .padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             UpdateLine()
             HorizontalDivider(color = colors.outlineVariant)

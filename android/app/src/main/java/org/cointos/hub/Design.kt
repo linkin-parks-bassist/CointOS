@@ -6,11 +6,14 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
@@ -32,37 +35,87 @@ import java.time.format.FormatStyle
 val colors @Composable get() = MaterialTheme.colorScheme
 val type @Composable get() = MaterialTheme.typography
 
-val Matte = lightColorScheme(
-    primary = Color(0xFF215B49), onPrimary = Color.White,
-    primaryContainer = Color(0xFFD1EAE0), onPrimaryContainer = Color(0xFF153D30),
-    secondary = Color(0xFF304F70), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD9E6F4), onSecondaryContainer = Color(0xFF19344F),
-    tertiary = Color(0xFF704B17), onTertiary = Color.White,
-    background = Color(0xFFF7F8F6), onBackground = Color(0xFF192125),
-    surface = Color(0xFFF7F8F6), onSurface = Color(0xFF192125),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF0F3F1),
-    surfaceContainer = Color(0xFFE8EDEB), surfaceContainerHigh = Color(0xFFE1E7E5),
-    surfaceContainerHighest = Color(0xFFD9E0DE), onSurfaceVariant = Color(0xFF424F53),
-    surfaceVariant = Color(0xFFD9E0DE), surfaceTint = Color.Transparent,
-    outline = Color(0xFF536064), outlineVariant = Color(0xFFBECAC6),
-    error = Color(0xFF922F32), onError = Color.White,
-    errorContainer = Color(0xFFFFE1DF), onErrorContainer = Color(0xFF661F23)
-)
+// Website tokens shared with dashboard chat (.local/reports/hub-visual-language).
+internal object Site {
+    val Canvas = Color(0xFFFFF9F5)
+    val Glow = Color(0xFFFFD8D8)
+    val Paper = Color(0xFFFFFDFB)
+    val Ink = Color(0xFF28262B)
+    val Soft = Color(0xFF5D565B)
+    val Faint = Color(0xFF766D71)
+    val Accent = Color(0xFF9F3B52)
+    val Bright = Color(0xFFC23B56)
+    val Wash = Color(0xFFF9EAE6)
+    val Hover = Color(0xFFFFF0ED)
+    val Line = Color(0xFF9A858A)
+    val Shadow = Color(0xFFE9D9D6)
+    val Dark = Color(0xFF29272C)
+    val DarkText = Color(0xFFFFF5EF)
+    val TranscriptShadow = Color(0xFFE8B7B8)
+    val Prompt = Color(0xFFFFB1B5)
+    val Supporting = Color(0xFFE6D9D3)
+    val Running = Color(0xFF4D8152)
+    val Amber = Color(0xFF994611)
+}
+
+val Matte = with(Site) {
+    lightColorScheme(
+        primary = Accent, onPrimary = Paper, primaryContainer = Wash, onPrimaryContainer = Ink,
+        secondary = Dark, onSecondary = DarkText, secondaryContainer = Wash, onSecondaryContainer = Accent,
+        tertiary = Amber, onTertiary = Paper, tertiaryContainer = Hover, onTertiaryContainer = Amber,
+        background = Canvas, onBackground = Ink, surface = Paper, onSurface = Ink,
+        surfaceContainerLowest = Paper, surfaceContainerLow = Paper, surfaceContainer = Hover,
+        surfaceContainerHigh = Wash, surfaceContainerHighest = Wash, onSurfaceVariant = Soft,
+        surfaceVariant = Wash, surfaceTint = Color.Transparent, surfaceDim = Wash, surfaceBright = Paper,
+        outline = Soft, outlineVariant = Line, inverseSurface = Dark, inverseOnSurface = DarkText,
+        inversePrimary = Prompt, scrim = Dark, error = Color(0xFF922F32), onError = Paper,
+        errorContainer = Hover, onErrorContainer = Color(0xFF661F23)
+    )
+}
+
+private val square = RoundedCornerShape(0.dp)
+private val HubShapes = Shapes(square, square, square, square, square)
+
+@Composable
+internal fun HubTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = Matte, typography = HubType,
+        shapes = HubShapes) {
+        Surface(Modifier.fillMaxSize(), color = colors.background) {
+            Box(Modifier.fillMaxSize().drawWithCache {
+                val glow = Brush.radialGradient(listOf(Site.Glow, Site.Glow.copy(alpha = 0f)),
+                    center = Offset(size.width * .88f, 0f), radius = 448.dp.toPx())
+                onDrawBehind { drawRect(glow) }
+            }) { content() }
+        }
+    }
+}
+
+internal fun Modifier.paperCard(outgoing: Boolean = false) = drawBehind {
+    val offset = 4.dp.toPx()
+    drawRect(if (outgoing) Site.TranscriptShadow else Site.Shadow, Offset(offset, offset), size)
+}.background(if (outgoing) Site.Dark else Site.Paper).border(1.dp, if (outgoing) Site.Dark else Site.Line)
+
+internal fun Modifier.paperBar(topRule: Boolean = false) = background(Site.Paper).drawBehind {
+    val width = 2.dp.toPx()
+    val y = if (topRule) width / 2 else size.height - width / 2
+    drawLine(Site.Dark, Offset(0f, y), Offset(size.width, y), width)
+}
 
 private fun face(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, tracking: Float = 0f) =
-    TextStyle(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight,
-        letterSpacing = tracking.sp, fontFeatureSettings = "tnum")
+    TextStyle(fontFamily = FontFamily.SansSerif, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight,
+        letterSpacing = (size * tracking).sp, fontFeatureSettings = "tnum")
 
 val HubType = Typography(
-    headlineLarge = face(30, 36, FontWeight.Bold, -.5f),
-    headlineMedium = face(24, 30, FontWeight.SemiBold, -.45f),
-    headlineSmall = face(19, 25, FontWeight.Medium),
-    titleLarge = face(20, 26, FontWeight.SemiBold, -.35f),
-    titleMedium = face(15, 20, FontWeight.SemiBold, -.1f),
-    titleSmall = face(14, 20, FontWeight.SemiBold),
-    bodyLarge = face(14, 20), bodyMedium = face(13, 19), bodySmall = face(12, 17),
-    labelLarge = face(14, 20, FontWeight.Medium), labelMedium = face(12, 17, FontWeight.Medium, .15f),
-    labelSmall = face(11, 16, FontWeight.Medium, .25f)
+    headlineLarge = face(30, 36, FontWeight.Bold, -.055f),
+    headlineMedium = face(24, 30, FontWeight.Bold, -.04f),
+    headlineSmall = face(22, 28, FontWeight.Bold, -.04f),
+    titleLarge = face(22, 28, FontWeight.Bold, -.04f),
+    titleMedium = face(16, 22, FontWeight.Bold, -.02f),
+    titleSmall = face(14, 20, FontWeight.Bold),
+    bodyLarge = face(16, 24), bodyMedium = face(14, 20), bodySmall = face(13, 19),
+    labelLarge = face(14, 20, FontWeight.ExtraBold),
+    labelMedium = face(12, 17, FontWeight.ExtraBold, .08f),
+    labelSmall = face(11, 16, FontWeight.ExtraBold, .08f)
 )
 
 enum class Glyph(val path: String) {
@@ -135,7 +188,7 @@ fun StatusDot(state: String, role: String = "Status") {
 @Composable
 fun Tone.ink(): Color {
     return when (this) {
-        Tone.Working -> colors.secondary
+        Tone.Working -> Site.Running
         Tone.Ready -> colors.primary
         Tone.Waiting -> colors.tertiary
         Tone.Trouble -> colors.error
@@ -151,20 +204,20 @@ internal fun coinAvatarRes(agentId: String): Int? = when (agentId) {
 }
 
 @Composable
-fun Avatar(agent: Agent, diameter: Int = 44) {
+fun Avatar(agent: Agent, diameter: Int = 44, selected: Boolean = false) {
     val icon = coinAvatarRes(agent.id)
     if (icon != null) {
         Image(
             painter = painterResource(icon),
             contentDescription = "Avatar for ${agent.displayName}",
-            modifier = Modifier.size(diameter.dp).clip(CircleShape),
+            modifier = Modifier.size(diameter.dp),
             contentScale = ContentScale.Crop
         )
         return
     }
-    val fg = if (agent.parent != null) colors.onSurfaceVariant else colors.secondary
-    val bg = if (agent.parent == null) colors.secondaryContainer else colors.surfaceContainerHigh
-    Box(Modifier.size(diameter.dp).background(bg, if (agent.parent == null) CircleShape else RoundedCornerShape(12.dp)),
+    val fg = if (agent.parent != null) colors.onSurfaceVariant else colors.inverseOnSurface
+    val bg = if (agent.parent != null) colors.surfaceContainerHigh else if (selected) colors.primary else colors.inverseSurface
+    Box(Modifier.size(diameter.dp).background(bg),
         contentAlignment = Alignment.Center) {
         if (agent.parent != null) Symbol(Glyph.Branch, tint = fg, size = 19)
         else Text(agent.title.trim().take(1).uppercase(), color = fg, style = type.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -175,7 +228,7 @@ fun Avatar(agent: Agent, diameter: Int = 44) {
 fun Placeholder(icon: Glyph, title: String, hint: String = "", action: String? = null, onClick: () -> Unit = {}, diagnose: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(80.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(80.dp).background(colors.primaryContainer), contentAlignment = Alignment.Center) {
                 Symbol(icon, tint = colors.primary, size = 32)
             }
             Text(title, style = type.titleLarge, textAlign = TextAlign.Center)

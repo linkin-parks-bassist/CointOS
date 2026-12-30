@@ -156,7 +156,7 @@ internal fun HomeRates(hub: Hub) {
     val connected = hub.connectedRates
     val rates = hub.rates
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
-        .background(colors.surfaceContainerLow, RoundedCornerShape(22.dp))
+        .paperCard()
         .padding(horizontal = 16.dp, vertical = 14.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             HomeMeter("Generating", colors.primary, rates.decode, connected)
@@ -195,7 +195,7 @@ private fun ChartSlot(rates: LiveRates, frame: DoubleState) {
     val mint = colors.primary
     val gold = colors.tertiary
     val muted = colors.onSurfaceVariant
-    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(20.dp))
+    Column(Modifier.fillMaxWidth().paperCard()
         .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row {
             Meter("Generating", mint, rates, rates.decode, false, frame)
@@ -294,7 +294,7 @@ private fun gb(bytes: Long) = "%.1f GB".format(bytes / 1e9)
 private fun Hardware(g: Gauges) {
     val used = g.used ?: g.resident
     if (g.busy == null && (used == null || g.total == null || g.total <= 0)) return
-    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(20.dp))
+    Column(Modifier.fillMaxWidth().paperCard()
         .padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         g.busy?.let { busy ->
             val temp = g.temperature?.let { " · ${it.roundToInt()} °C" }.orEmpty()

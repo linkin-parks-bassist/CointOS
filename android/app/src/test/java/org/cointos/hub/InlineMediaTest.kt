@@ -7,8 +7,6 @@ import android.graphics.Paint
 import android.view.View
 import androidx.compose.ui.platform.LocalView
 import androidx.activity.ComponentActivity
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
@@ -57,7 +55,7 @@ class InlineMediaTest {
         hub.messages = listOf(Message("sample", agent.id, "mailbox:dashboard-chat", "Caption", 0, false, files.toList()))
         compose.setContent {
             view = LocalView.current
-            MaterialTheme(colorScheme = Matte, typography = HubType) { Surface { Conversation(hub, agent, true) } }
+            HubTheme { Conversation(hub, agent, true) }
         }
     }
 

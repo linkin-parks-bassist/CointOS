@@ -12,7 +12,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
@@ -55,8 +54,8 @@ private fun MediaOptions(hub: Hub, file: ChatFile, message: Message, expanded: B
         }
     }
     Box {
-        if (closeViewer != null) IconButton({ expand(true) }, Modifier.rotate(90f).background(Color.Black.copy(alpha = .55f), CircleShape)) {
-            Symbol(Glyph.More, "Options for ${file.name}", Color.White)
+        if (closeViewer != null) IconButton({ expand(true) }, Modifier.rotate(90f).background(Site.Dark.copy(alpha = .55f), CircleShape)) {
+            Symbol(Glyph.More, "Options for ${file.name}", Site.DarkText)
         }
         val save: @Composable () -> Unit = {
             DropdownMenuItem(text = { Text("Save to device") }, enabled = !saving, onClick = {
@@ -123,12 +122,12 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: Li
     }
     val item = preview
     val showOptions = { if (gesture.allowsHold) options = true }
-    Box(Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .background(Color.Black), contentAlignment = Alignment.Center) {
+    Box(Modifier.widthIn(max = 420.dp).fillMaxWidth()
+        .background(Site.Dark), contentAlignment = Alignment.Center) {
         if (failed || item == null) {
             Box(Modifier.fillMaxWidth().height(96.dp).combinedClickable(
                 onLongClick = showOptions, onClick = { if (failed) attempt++ }), Alignment.Center) {
-                if (failed) Text("$kind unavailable · Retry", color = Color.White)
+                if (failed) Text("$kind unavailable · Retry", color = Site.DarkText)
                 else CircularProgressIndicator(Modifier.size(24.dp))
             }
         } else {
@@ -154,7 +153,7 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: Li
     }
     if (full && item != null) Dialog({ full = false }, DialogProperties(usePlatformDefaultWidth = false)) {
         var menu by remember { mutableStateOf(false) }
-        Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding(), Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(Site.Dark).safeDrawingPadding(), Alignment.Center) {
             if (item.movie != null) Movie(item.movie, Modifier.matchParentSize().combinedClickable(
                 onLongClick = { menu = true }, onClick = {})) { full = false; failed = true }
             else {
@@ -164,7 +163,7 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: Li
                 Box(Modifier.matchParentSize().combinedClickable(onLongClick = { menu = true }, onClick = {}))
             }
             IconButton({ full = false }, Modifier.align(Alignment.TopStart)) {
-                Symbol(Glyph.Close, "Close ${kind.lowercase()}", Color.White)
+                Symbol(Glyph.Close, "Close ${kind.lowercase()}", Site.DarkText)
             }
             Box(Modifier.align(Alignment.TopEnd)) {
                 MediaOptions(hub, file, message, menu, closeViewer = { full = false }) { menu = it }
@@ -192,6 +191,6 @@ private fun Movie(source: File, gestures: Modifier, error: () -> Unit) {
     }
     Box(gestures)
     Box(Modifier.fillMaxSize(), Alignment.BottomStart) {
-        TextButton({ controls.show() }) { Text("Controls", color = Color.White) }
+        TextButton({ controls.show() }) { Text("Controls", color = Site.DarkText) }
     }
 }

@@ -57,7 +57,7 @@ class TranscriptScreenTest {
         try {
             compose.setContent {
                 view = LocalView.current
-                Transcript(hub, "sample", 0) { page }
+                HubTheme { Transcript(hub, "sample", 0) { page } }
             }
             compose.waitForIdle()
             capture("events")
@@ -86,12 +86,14 @@ class TranscriptScreenTest {
         try {
             compose.setContent {
                 view = LocalView.current
-                Transcript(hub, "sample", 0) { route ->
-                    JSONObject(if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"earlier"}]}"""
-                    else """{"execution":"e","before":1,"total":2,"rows":[{"label":"assistant","text":"11:20 UTC"},
-                        {"label":"Thinking","text":"Check the file size."},{"label":"read · completed","text":""},
-                        {"label":"input","text":"notes.txt"},{"label":"output","text":"128 bytes"},
-                        {"label":"text","text":"${answer.get()}"}]}""")
+                HubTheme {
+                    Transcript(hub, "sample", 0) { route ->
+                        JSONObject(if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"earlier"}]}"""
+                        else """{"execution":"e","before":1,"total":2,"rows":[{"label":"assistant","text":"11:20 UTC"},
+                            {"label":"Thinking","text":"Check the file size."},{"label":"read · completed","text":""},
+                            {"label":"input","text":"notes.txt"},{"label":"output","text":"128 bytes"},
+                            {"label":"text","text":"${answer.get()}"}]}""")
+                    }
                 }
             }
             fun waitFor(text: String) = compose.waitUntil(5000) {
