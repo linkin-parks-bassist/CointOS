@@ -345,7 +345,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         async with self.http.get(self.url + path, headers=headers) as response:
             self.assertEqual(response.status, 401)
         with tempfile.TemporaryDirectory(dir='.') as directory:
-            sock = directory + '/chat.sock'
+            sock = Path(directory).name + '/chat.sock'
             await web.UnixSite(runner, sock).start()
             async with ClientSession('http://localhost', connector=UnixConnector(path=sock)) as client:
                 self.assertEqual((await client.get(path, headers=headers)).status, 403)
@@ -446,6 +446,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                     'source:fixture')
             incoming, = (await self.frame(live))['messages']
             self.assertTrue(incoming['mine'])
+            self.assertFalse(incoming['handled'])
             self.assertEqual(incoming['text'], 'bound')
             self.assertEqual(await self.get('/dashboard/chat/messages?to=librarian'), [])
             await self.post('/tools/reply', {'message_ids': [23], 'text': 'Reply'}, self.actor_headers('planner'))
@@ -456,13 +457,15 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                             {'Origin': self.url, **self.headers})
             web_message, = (await self.frame(live))['messages']
             self.assertEqual(web_message['publisher'], incoming['publisher'])
+            self.assertFalse(web_message['handled'])
+            handled_incoming = {**incoming, 'handled': True}
             history = '/dashboard/chat/messages?to=planner&before='
-            self.assertEqual(await self.get(history + str(reply['seq'])), [incoming])
+            self.assertEqual(await self.get(history + str(reply['seq'])), [handled_incoming])
             self.assertEqual(await self.get(history + str(incoming['seq'])), [])
         async with self.http.get(url, headers=self.headers) as resumed:
             snapshot = await self.frame(resumed)
             self.assertTrue(snapshot['reset'])
-            self.assertEqual(snapshot['messages'], [incoming, reply, web_message])
+            self.assertEqual(snapshot['messages'], [handled_incoming, reply, web_message])
             await self.post('/tools/complete_job', {'result': 'Done'}, self.child_headers(job))
             await self.post('/tick', {})
             roster = (await self.frame(resumed))['agents']
@@ -654,6 +657,243 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         with patch.object(chat, "agents", side_effect=[snapshot["agents"], chat.agents(state["root"])]):
             async with self.http.get(url) as raced:
                 self.assertEqual(await raced.content.readline(), b"event: removed\n")
+
+    async def test_dictate_loopback_auth_and_local_asr(self):
+        import wave
+        from cointos import local_asr
+
+        self.assertNotIn('telegram_voice', Path(chat.__file__).read_text())
+        async with self.http.post(self.url + '/dashboard/chat/dictate', json={}) as response:
+            self.assertEqual(response.status, 401)
+        self.app['service']['config']['dashboard_local_controls'] = True
+        async with self.http.post(self.url + '/dashboard/chat/dictate', json={},
+                                  headers={'Origin': 'https://elsewhere.invalid'}) as response:
+            self.assertEqual(response.status, 403)
+
+        app = web.Application()
+
+        async def handle_dictate(request):
+            chat.restrict(request)
+            return await chat.dictate(request)
+
+        app.router.add_post('/dashboard/chat/dictate', handle_dictate)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        base = str(server.make_url('/')).rstrip('/')
+        url = base + '/dashboard/chat/dictate'
+        pcm = b'\x01\x00\x02\x00' * 160
+        seen = {}
+
+        def fake_transcribe(path, timeout=120):
+            seen['timeout'] = timeout
+            with wave.open(str(path), 'rb') as wav:
+                seen['params'] = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+                seen['frames'] = wav.readframes(wav.getnframes())
+            return {'status': 'ok', 'text': 'hello loopback'}
+
+        with patch.object(local_asr, 'transcribe_audio', side_effect=fake_transcribe) as mock_asr:
+            async with self.http.post(url, data=pcm, headers={
+                    'Origin': 'https://wrong.invalid', 'Content-Type': 'audio/pcm'}) as response:
+                self.assertEqual(response.status, 403)
+            async with self.http.post(url, data=pcm, headers={
+                    'Origin': base, 'Content-Type': 'text/plain'}) as response:
+                self.assertEqual(response.status, 415)
+            async with self.http.post(url, data=b'\x01', headers={
+                    'Origin': base, 'Content-Type': 'audio/pcm'}) as response:
+                self.assertEqual(response.status, 400)
+            async with self.http.post(url, data=pcm, headers={
+                    'Origin': base, 'Content-Type': 'audio/pcm'}) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                self.assertEqual(await response.json(), {'text': 'hello loopback'})
+            mock_asr.assert_called_once()
+        self.assertEqual(seen, {'timeout': 120, 'params': (1, 2, 16000), 'frames': pcm})
+
+        with patch.object(local_asr, 'transcribe_audio', return_value={'status': 'failed', 'error': 'offline'}):
+            async with self.http.post(url, data=pcm, headers={
+                    'Origin': base, 'Content-Type': 'audio/pcm'}) as response:
+                self.assertEqual(response.status, 503)
+
+    async def test_projected_telegram_reply_metadata_and_attachments(self):
+        state = self.app['service']
+        with storage.transaction(state['root']) as db:
+            storage.put(db, 'subscriptions', 'planner.telegram', {
+                'id': 'planner.telegram', 'stream': 'files', 'target': 'planner'})
+
+        photo_event = service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {
+                'route': 'bound',
+                'staged_attachments': [{'kind': 'photo', 'path': '/tmp/staged/photo.jpg'}],
+                'message': {
+                    'message_id': 101,
+                    'caption': 'Look at this',
+                    'photo': [
+                        {'file_id': 'small-photo', 'file_unique_id': 'u-small', 'width': 90, 'height': 90, 'file_size': 1000},
+                        {'file_id': 'large-photo', 'file_unique_id': 'u-large', 'width': 1280, 'height': 720, 'file_size': 54321},
+                    ],
+                },
+            },
+        }, 'source:fixture')
+
+        service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {
+                'route': 'bound',
+                'message': {
+                    'message_id': 102,
+                    'document': {
+                        'file_id': 'doc-1', 'file_unique_id': 'u-doc',
+                        'file_name': 'report.pdf', 'mime_type': 'application/pdf', 'file_size': 4096,
+                    },
+                },
+            },
+        }, 'source:fixture')
+
+        service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {
+                'route': 'bound',
+                'voice_transcription': {'status': 'ok', 'text': 'voice note text', 'path': '/tmp/staged/voice.ogg'},
+                'message': {
+                    'message_id': 103,
+                    'voice': {'file_id': 'voice-1', 'file_unique_id': 'u-voice', 'duration': 9, 'mime_type': 'audio/ogg', 'file_size': 8192},
+                },
+            },
+        }, 'source:fixture')
+
+        service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {
+                'route': 'bound',
+                'message': {
+                    'message_id': 104,
+                    'audio': {
+                        'file_id': 'audio-1', 'file_unique_id': 'u-audio', 'duration': 185,
+                        'file_name': 'track.mp3', 'title': 'Track', 'performer': 'Artist',
+                        'mime_type': 'audio/mpeg', 'file_size': 1048576,
+                    },
+                },
+            },
+        }, 'source:fixture')
+
+        service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {
+                'route': 'bound',
+                'message': {
+                    'message_id': 105,
+                    'video': {
+                        'file_id': 'vid-1', 'file_unique_id': 'u-vid', 'width': 1920, 'height': 1080,
+                        'duration': 30, 'file_name': 'clip.mp4', 'mime_type': 'video/mp4', 'file_size': 2097152,
+                    },
+                },
+            },
+        }, 'source:fixture')
+
+        service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {
+                'route': 'bound',
+                'message': {
+                    'message_id': 106,
+                    'text': 'Replying to my photo',
+                    'reply_to_message': {'message_id': 101, 'caption': 'Look at this'},
+                },
+            },
+        }, 'source:fixture')
+
+        service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {
+                'route': 'bound',
+                'message': {
+                    'message_id': 107,
+                    'text': 'Option A',
+                    'quote': {'text': 'Which option?'},
+                    'reply_to_message': {
+                        'message_id': 999,
+                        'from': {'id': 77, 'is_bot': True},
+                        'text': 'Which option? A or B?',
+                    },
+                },
+            },
+        }, 'source:fixture')
+
+        rows = await self.get('/dashboard/chat/messages?to=planner')
+        self.assertEqual(len(rows), 7)
+        photo_row, doc_row, voice_row, audio_row, video_row, reply_inbound, reply_bot = rows
+
+        self.assertEqual(photo_row['attachments'], [{
+            'kind': 'photo', 'source': 'telegram', 'name': 'photo.jpg', 'mime': 'image/jpeg',
+            'file_id': 'large-photo', 'file_unique_id': 'u-large', 'size': 54321,
+            'width': 1280, 'height': 720, 'staged_path': '/tmp/staged/photo.jpg',
+        }])
+        self.assertEqual(doc_row['attachments'], [{
+            'kind': 'document', 'source': 'telegram', 'name': 'report.pdf', 'mime': 'application/pdf',
+            'file_id': 'doc-1', 'file_unique_id': 'u-doc', 'size': 4096,
+        }])
+        self.assertEqual(voice_row['attachments'], [{
+            'kind': 'voice', 'source': 'telegram', 'name': 'voice.ogg', 'mime': 'audio/ogg',
+            'file_id': 'voice-1', 'file_unique_id': 'u-voice', 'size': 8192, 'duration': 9,
+            'staged_path': '/tmp/staged/voice.ogg', 'transcription': 'voice note text',
+        }])
+        self.assertEqual(audio_row['attachments'], [{
+            'kind': 'audio', 'source': 'telegram', 'name': 'track.mp3', 'mime': 'audio/mpeg',
+            'file_id': 'audio-1', 'file_unique_id': 'u-audio', 'size': 1048576, 'duration': 185,
+            'title': 'Track', 'performer': 'Artist',
+        }])
+        self.assertEqual(video_row['attachments'], [{
+            'kind': 'video', 'source': 'telegram', 'name': 'clip.mp4', 'mime': 'video/mp4',
+            'file_id': 'vid-1', 'file_unique_id': 'u-vid', 'size': 2097152,
+            'duration': 30, 'width': 1920, 'height': 1080,
+        }])
+
+        self.assertEqual(reply_inbound['reply_to'], photo_event['id'])
+        self.assertEqual(reply_inbound['reply_preview'], {
+            'publisher': chat.ADDRESS,
+            'snippet': 'Look at this',
+            'attachments': photo_row['attachments'],
+        })
+        self.assertEqual(reply_bot['reply_to'], 'telegram:999')
+        self.assertEqual(reply_bot['reply_preview'], {
+            'publisher': 'planner',
+            'snippet': 'Which option?',
+        })
+
+    async def test_history_handled_flags_for_telegram_and_mailbox(self):
+        state = self.app['service']
+        state['config']['dashboard_local_controls'] = True
+        with storage.transaction(state['root']) as db:
+            storage.put(db, 'subscriptions', 'planner.telegram', {
+                'id': 'planner.telegram', 'stream': 'files', 'target': 'planner'})
+
+        tg_event = service.publish(state, {
+            'stream': 'files', 'type': 'telegram.message',
+            'payload': {'route': 'bound', 'message': {'message_id': 55, 'text': 'From Telegram'}},
+        }, 'source:fixture')
+        hub_receipt = await self.post('/dashboard/chat/messages', {
+            'id': 'hub-1', 'to': 'planner', 'text': 'From Hub',
+        }, {'Origin': self.url})
+
+        rows = {row['id']: row for row in await self.get('/dashboard/chat/messages?to=planner')}
+        self.assertIs(rows[tg_event['id']]['handled'], False)
+        self.assertIs(rows[hub_receipt['id']]['handled'], False)
+
+        tg_reply = await self.post('/tools/reply', {'message_ids': [55], 'text': 'Got Telegram'},
+                                   self.actor_headers('planner'))
+        rows = {row['id']: row for row in await self.get('/dashboard/chat/messages?to=planner')}
+        self.assertIs(rows[tg_event['id']]['handled'], True)
+        self.assertIs(rows[hub_receipt['id']]['handled'], False)
+        self.assertNotIn('handled', rows[tg_reply['id']])
+
+        hub_reply = await self.post('/tools/reply', {'message_ids': [hub_receipt['id']], 'text': 'Got Hub'},
+                                    self.actor_headers('planner'))
+        rows = {row['id']: row for row in await self.get('/dashboard/chat/messages?to=planner')}
+        self.assertIs(rows[tg_event['id']]['handled'], True)
+        self.assertIs(rows[hub_receipt['id']]['handled'], True)
+        self.assertNotIn('handled', rows[hub_reply['id']])
 
 
 async def expire_job(state):

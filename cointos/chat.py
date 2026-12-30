@@ -243,12 +243,164 @@ def download(root, key):
 ATTACHMENT_REF = re.compile(r'(?<![\w/])' + ATTACHMENTS + r'([0-9a-f]{32})(?![\w/])')
 
 
-def project_message(db, row):
+def _telegram_staged_path(payload, kind):
+    staged = payload.get('staged_attachments')
+    if isinstance(staged, list):
+        for item in staged:
+            if isinstance(item, dict) and item.get('kind') == kind:
+                raw_path = item.get('path')
+                if isinstance(raw_path, str) and raw_path.strip():
+                    return raw_path.strip()
+    return None
+
+
+def _telegram_attachments(payload, message):
+    if not isinstance(message, dict):
+        return []
+    payload = payload if isinstance(payload, dict) else {}
+    vt = payload.get('voice_transcription') if isinstance(payload.get('voice_transcription'), dict) else None
+    attachments = []
+
+    photos = message.get('photo')
+    if isinstance(photos, list):
+        candidates = [p for p in photos if isinstance(p, dict)]
+        if candidates:
+            largest = max(
+                candidates,
+                key=lambda p: (
+                    p.get('file_size') or 0,
+                    (p.get('width') or 0) * (p.get('height') or 0),
+                ),
+            )
+            desc = {'kind': 'photo', 'source': 'telegram', 'name': 'photo.jpg', 'mime': 'image/jpeg'}
+            if largest.get('file_id'):
+                desc['file_id'] = largest['file_id']
+            if largest.get('file_unique_id'):
+                desc['file_unique_id'] = largest['file_unique_id']
+            if isinstance(largest.get('file_size'), int):
+                desc['size'] = largest['file_size']
+            if isinstance(largest.get('width'), int):
+                desc['width'] = largest['width']
+            if isinstance(largest.get('height'), int):
+                desc['height'] = largest['height']
+            staged_path = _telegram_staged_path(payload, 'photo')
+            if staged_path:
+                desc['staged_path'] = staged_path
+            attachments.append(desc)
+
+    default_names = {'document': 'document', 'voice': 'voice.ogg', 'audio': 'audio', 'video': 'video'}
+    for kind in ('document', 'voice', 'audio', 'video'):
+        media = message.get(kind)
+        if not isinstance(media, dict) or not media:
+            continue
+        file_name = media.get('file_name')
+        title = media.get('title')
+        name = (file_name.strip() if isinstance(file_name, str) and file_name.strip()
+                else title.strip() if kind == 'audio' and isinstance(title, str) and title.strip()
+                else default_names[kind])
+        desc = {'kind': kind, 'source': 'telegram', 'name': name}
+        if media.get('file_id'):
+            desc['file_id'] = media['file_id']
+        if media.get('file_unique_id'):
+            desc['file_unique_id'] = media['file_unique_id']
+        mime = media.get('mime_type')
+        if isinstance(mime, str) and mime.strip():
+            desc['mime'] = mime.strip()
+        elif kind == 'voice':
+            desc['mime'] = 'audio/ogg'
+        if isinstance(media.get('file_size'), int):
+            desc['size'] = media['file_size']
+        if isinstance(media.get('duration'), (int, float)) and not isinstance(media.get('duration'), bool):
+            desc['duration'] = media['duration']
+        if isinstance(media.get('width'), int):
+            desc['width'] = media['width']
+        if isinstance(media.get('height'), int):
+            desc['height'] = media['height']
+        if kind == 'audio':
+            if isinstance(title, str) and title.strip():
+                desc['title'] = title.strip()
+            performer = media.get('performer')
+            if isinstance(performer, str) and performer.strip():
+                desc['performer'] = performer.strip()
+        staged_path = _telegram_staged_path(payload, kind)
+        if not staged_path and kind in ('voice', 'audio') and isinstance(vt, dict):
+            raw_path = vt.get('path')
+            if isinstance(raw_path, str) and raw_path.strip():
+                staged_path = raw_path.strip()
+        if staged_path:
+            desc['staged_path'] = staged_path
+        if kind in ('voice', 'audio') and isinstance(vt, dict) and vt.get('status') == 'ok' and isinstance(vt.get('text'), str):
+            desc['transcription'] = vt['text']
+        attachments.append(desc)
+
+    return attachments
+
+
+def _telegram_reply(db, origin, tg_msg):
+    if not isinstance(tg_msg, dict):
+        return None, None
+    replied = tg_msg.get('reply_to_message')
+    if not isinstance(replied, dict):
+        return None, None
+    reply_to = None
+    reply_mid = replied.get('message_id')
+    if isinstance(reply_mid, int) and not isinstance(reply_mid, bool):
+        state = dbs.get(db, 'telegram_reply_state', f'{origin}:{reply_mid}')
+        if isinstance(state, dict) and isinstance(state.get('event_id'), str) and state['event_id']:
+            reply_to = state['event_id']
+        else:
+            reply_to = f'telegram:{reply_mid}'
+    quote = tg_msg.get('quote')
+    quoted_text = quote.get('text') if isinstance(quote, dict) and isinstance(quote.get('text'), str) else None
+    raw_text = quoted_text or replied.get('text') or replied.get('caption') or ''
+    line = ' '.join(str(raw_text).split()) or '[Attachment]'
+    sender = replied.get('from') if isinstance(replied.get('from'), dict) else {}
+    publisher = origin if sender.get('is_bot') else ADDRESS
+    preview = {
+        'publisher': publisher,
+        'snippet': line[:160] + ('…' if len(line) > 160 else ''),
+    }
+    files = _telegram_attachments({}, replied)
+    if files:
+        preview['attachments'] = files
+    return reply_to, preview
+
+
+def _row_payload(row):
+    raw = row['tg_payload'] if 'tg_payload' in row.keys() else None
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _row_attachments(db, row):
     from . import chat_media
+    payload = _row_payload(row)
+    if payload is not None:
+        return _telegram_attachments(payload, payload.get('message'))
+    return chat_media.files(db, row)
+
+
+def project_message(db, row):
     message = dict(row, mine=row['publisher'] in (ADDRESS, 'dashboard'),
                    to_chat=row['recipient'] in (ADDRESS, 'user'))
-    message.pop('refs')
-    files = chat_media.files(db, row)
+    message.pop('refs', None)
+    message.pop('tg_payload', None)
+    handled = message.pop('handled', None)
+    if handled is not None:
+        message['handled'] = bool(handled)
+    payload = _row_payload(row)
+    if payload is not None:
+        reply_to, reply_preview = _telegram_reply(db, row['recipient'], payload.get('message'))
+        if reply_to is not None:
+            message['reply_to'] = reply_to
+        if reply_preview is not None:
+            message['reply_preview'] = reply_preview
+    files = _row_attachments(db, row)
     if files:
         message['attachments'] = files
     return message
@@ -342,16 +494,24 @@ def _thread_rows(db, address, bounds, cursors, *, user_only=False):
         scope_args = (*aliases, *aliases, *aliases)
     # The reply tracker binds each accepted Telegram update to its actual
     # identity. Never infer ownership from a bot name or a raw update.
-    return db.execute(f"""SELECT e.id, e.seq, e.at, e.publisher, json_extract(payload,'$.to') AS recipient,
-        json_extract(payload,'$.text') AS text,
-        CASE WHEN json_type(payload,'$.attachments')='array' THEN json_extract(payload,'$.attachments') END AS refs,
-        CASE WHEN json_type(payload,'$.reply_to')='text' THEN json_extract(payload,'$.reply_to') END AS reply_to
-        FROM events e WHERE {bounds} AND type='message.sent'
-        AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
+    return db.execute(f"""SELECT e.id, e.seq, e.at, e.publisher, json_extract(e.payload,'$.to') AS recipient,
+        json_extract(e.payload,'$.text') AS text,
+        CASE WHEN json_type(e.payload,'$.attachments')='array' THEN json_extract(e.payload,'$.attachments') END AS refs,
+        CASE WHEN json_type(e.payload,'$.reply_to')='text' THEN json_extract(e.payload,'$.reply_to') END AS reply_to,
+        NULL AS tg_payload,
+        CASE WHEN t.id IS NOT NULL THEN (json_extract(t.body,'$.handled_at') IS NOT NULL) END AS handled
+        FROM events e
+        LEFT JOIN objects t ON t.kind='telegram_reply_state'
+            AND t.id=json_extract(e.payload,'$.to') || ':' || e.id
+            AND json_extract(t.body,'$.event_id')=e.id
+        WHERE {bounds} AND e.type='message.sent'
+        AND e.stream IN ('agent.messages', 'user.messages', ?) AND json_type(e.payload,'$.text')='text'
         AND {scope}
         UNION ALL
         SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
-            json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL, NULL
+            json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL, NULL,
+            e.payload,
+            (json_extract(t.body,'$.handled_at') IS NOT NULL)
         FROM events e JOIN objects t ON t.kind='telegram_reply_state'
             AND t.id=? || ':' || json_extract(e.payload,'$.message.message_id')
             AND json_extract(t.body,'$.event_id')=e.id
@@ -361,17 +521,17 @@ def _thread_rows(db, address, bounds, cursors, *, user_only=False):
 
 
 def _reply_previews(db, address, ids, *, include_files=False, user_only=False):
-    from . import chat_media
     if not ids:
         return {}
     marks = ','.join('?' for _ in ids)
     rows = _thread_rows(db, address, f'e.id IN ({marks})', tuple(ids), user_only=user_only)
     previews = {}
     for row in rows:
-        files = chat_media.files(db, row)
+        files = _row_attachments(db, row)
         text = row['text']
         for file in files:
-            text = text.replace(file['url'], '')
+            if file.get('url'):
+                text = text.replace(file['url'], '')
         line = ' '.join(text.split()) or '[Attachment]'
         previews[row['id']] = {'publisher': row['publisher'],
                                'snippet': line[:160] + ('…' if len(line) > 160 else '')}
