@@ -2,6 +2,10 @@ package org.cointos.hub
 
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextLayoutResult
@@ -112,9 +116,13 @@ fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
             Notice("Messages may be stale. $banner", hub::readThread, hub::diagnose)
         }
         val error = hub.threadError
+        // A first sync is history. An event after an empty sync is a live arrival.
+        val synced = remember(agent.id) { mutableStateOf(false) }
+        val loaded = hub.threadTime != null || hub.messages.isNotEmpty()
+        SideEffect { synced.value = loaded }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                hub.messages.isNotEmpty() -> Timeline(hub, timestamps, replyDrag)
+                hub.messages.isNotEmpty() -> Timeline(hub, timestamps, replyDrag, synced.value)
                 hub.reading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
                 else -> Placeholder(Glyph.Chat, "No messages")
@@ -276,7 +284,7 @@ private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
 }
 
 @Composable
-private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag) {
+private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced: Boolean) {
     val state = rememberLazyListState()
     // Chat is the user's own thread: agent-to-agent traffic stays out of the feed.
     // A thread with no user traffic at all (a worker's own page) keeps its full history.
@@ -286,11 +294,30 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag) {
     var away by rememberSaveable { mutableStateOf(false) }
     var newestSeen by rememberSaveable { mutableStateOf(messages.first().id) }
     val first = messages.first().id
+    // Keep the clock outside lazy items so recycling a row can't replay its entrance.
+    val previousHead = remember { mutableStateOf(if (synced) null else first) }
+    val arrivals = remember(first) {
+        messages.takeWhile { it.id != previousHead.value }.map { it.id }.toSet()
+    }
+    SideEffect { previousHead.value = first }
+    val entry = remember(first) { Animatable(if (arrivals.isEmpty()) 1f else 0f) }
+    LaunchedEffect(entry) { if (entry.value < 1f) entry.animateTo(1f, tween(180)) }
+    val scope = rememberCoroutineScope()
+    val travel = with(LocalDensity.current) { 120.dp.roundToPx() }
+    fun settleTail() {
+        newestSeen = first
+        scope.launch {
+            // Bound the visible travel even when returning from deep history.
+            if (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > travel)
+                state.scrollToItem(0, travel)
+            state.animateScrollBy(-travel.toFloat(), tween(190))
+        }
+    }
     // Sending always returns to the bottom, even while browsing history.
     var lastSent by rememberSaveable { mutableStateOf<String?>(null) }
     val outbound = messages.firstOrNull { it.mine }?.id
     LaunchedEffect(outbound) {
-        if (outbound != null && outbound != lastSent) away = false
+        if (away && outbound != null && outbound != lastSent) settleTail()
         lastSent = outbound
     }
 
@@ -311,7 +338,14 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag) {
                 val previous = messages.getOrNull(i + 1)
                 val newDay = previous == null || local(previous.at).toLocalDate() != local(message.at).toLocalDate()
                 val grouped = !newDay && previous.from == message.from && previous.to == message.to && message.at - previous.at in 0L..300000L
-                Column {
+                val motion = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(180), fadeOutSpec = null)
+                Column(if (message.id !in arrivals) motion else motion.graphicsLayer {
+                    val remaining = 1f - entry.value
+                    alpha = entry.value
+                    translationX = remaining * (if (message.mine) 10.dp else (-10).dp).toPx()
+                    // Follow the previous row up, but don't fly in a whole photo.
+                    translationY = remaining * minOf(size.height, 72.dp.toPx())
+                }) {
                     if (newDay) Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                         Text(day(message.at), Modifier.background(colors.surfaceContainerLow, CircleShape)
                             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -322,12 +356,11 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag) {
             }
         }
         if (away) {
-            val jump = { state.requestScrollToItem(0) }
             val position = Modifier.align(Alignment.BottomEnd).padding(12.dp)
             if (unseen != 0) ExtendedFloatingActionButton(
                 text = { Text(if (unseen > 0) "$unseen" else "•") },
-                icon = { Symbol(Glyph.Latest, "Jump to new messages") }, onClick = jump, modifier = position)
-            else SmallFloatingActionButton(jump, position, shape = CircleShape) { Symbol(Glyph.Latest, "Jump to latest") }
+                icon = { Symbol(Glyph.Latest, "Jump to new messages") }, onClick = ::settleTail, modifier = position)
+            else SmallFloatingActionButton(::settleTail, position, shape = CircleShape) { Symbol(Glyph.Latest, "Jump to latest") }
         }
     }
 }
@@ -747,10 +780,12 @@ internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { Re
                 }
             }
             FilledIconButton(send, Modifier.padding(bottom = 2.dp).size(52.dp), enabled = canSend()) {
-                when {
-                    sending -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                    retry -> Symbol(Glyph.Sync, "Retry message")
-                    else -> Symbol(Glyph.Send, "Send message")
+                Crossfade(sending, animationSpec = tween(120)) { busy ->
+                    when {
+                        busy -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        retry -> Symbol(Glyph.Sync, "Retry message")
+                        else -> Symbol(Glyph.Send, "Send message")
+                    }
                 }
             }
         }

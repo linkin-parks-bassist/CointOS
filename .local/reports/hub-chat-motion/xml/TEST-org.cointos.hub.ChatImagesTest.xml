@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ChatImagesTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:18:12.162Z" hostname="halomit" time="0.308">
+  <properties/>
+  <testcase name="loaderMemoizesOnlyDecodedBoundedBitmaps" classname="org.cointos.hub.ChatImagesTest" time="0.119"/>
+  <testcase name="seededVerifiedCacheReusesWithoutNetwork" classname="org.cointos.hub.ChatImagesTest" time="0.022"/>
+  <testcase name="mismatchedMimeAndUnsafeNamesAreRejectedBeforeDecode" classname="org.cointos.hub.ChatImagesTest" time="0.019"/>
+  <testcase name="portraitJustOverViewerLimitDoesNotLoseHalfItsResolution" classname="org.cointos.hub.ChatImagesTest" time="0.121"/>
+  <testcase name="memoryCacheIsBoundedByBitmapBytes" classname="org.cointos.hub.ChatImagesTest" time="0.027"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

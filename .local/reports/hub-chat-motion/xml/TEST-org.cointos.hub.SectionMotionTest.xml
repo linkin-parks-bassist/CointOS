@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.SectionMotionTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:18:20.919Z" hostname="halomit" time="0.471">
+  <properties/>
+  <testcase name="sectionDrag" classname="org.cointos.hub.SectionMotionTest" time="0.471"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>

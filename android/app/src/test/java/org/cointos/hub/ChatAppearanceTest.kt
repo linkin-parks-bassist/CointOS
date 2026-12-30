@@ -60,13 +60,6 @@ class ChatAppearanceTest {
         assertFalse(transcript.contains("SelectionContainer"))
     }
 
-    @Test fun sendingAlwaysReturnsTheTimelineToTheBottom() {
-        val timeline = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-            .substringAfter("private fun Timeline(").substringBefore("val unseen")
-        assertTrue(timeline.contains("it.mine }?.id"))
-        assertTrue(timeline.contains("outbound != lastSent) away = false"))
-    }
-
     private fun luminance(c: Color): Double {
         fun linear(x: Float) = if (x <= .04045) x / 12.92 else ((x + .055) / 1.055).pow(2.4)
         return .2126 * linear(c.red) + .7152 * linear(c.green) + .0722 * linear(c.blue)

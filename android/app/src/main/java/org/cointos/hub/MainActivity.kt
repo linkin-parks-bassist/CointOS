@@ -6,6 +6,9 @@ import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -122,7 +125,12 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit, settingsRequested: Boole
     }
     Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
         ApprovalLine(hub)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val destination = agent?.let { "chat:${it.id}" } ?: when {
+            preferences -> "settings"
+            dashboard -> "dashboard"
+            else -> "home"
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().screenEntry(destination)) {
             val wide = maxWidth >= 840.dp
             if (preferences && agent == null) SettingsPage(hub) { settings = true }
             else if (dashboard && agent == null) Dashboard(hub, dashboardState) else Row(Modifier.fillMaxSize()) {
@@ -142,6 +150,26 @@ private fun Screen(hub: Hub, connect: (Server) -> Unit, settingsRequested: Boole
             NavigationBarItem(dashboard, { dashboard = true; preferences = false }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
             NavigationBarItem(preferences, { preferences = true; dashboard = false }, icon = { Symbol(Glyph.Settings) }, label = { Text("Settings") })
         }
+    }
+}
+
+// Don't keep an outgoing AgentPage alive: its effects follow the selected thread.
+@Composable
+internal fun Modifier.screenEntry(destination: String): Modifier {
+    val previous = remember { mutableStateOf(destination) }
+    val direction = remember(destination) {
+        when {
+            previous.value == destination -> 0
+            destination == "home" || previous.value == "settings" -> -1
+            else -> 1
+        }
+    }
+    SideEffect { previous.value = destination }
+    val entry = remember(destination) { Animatable(if (direction == 0) 1f else 0f) }
+    LaunchedEffect(entry) { if (direction != 0) entry.animateTo(1f, tween(190)) }
+    return graphicsLayer {
+        alpha = .55f + .45f * entry.value
+        translationX = direction * 22.dp.toPx() * (1f - entry.value)
     }
 }
 

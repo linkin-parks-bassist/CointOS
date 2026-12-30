@@ -3,6 +3,9 @@ package org.cointos.hub
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,7 +26,11 @@ internal fun MessageMenu(hub: Hub, message: Message, expanded: Boolean, dismiss:
     val context = LocalContext.current
     var details by remember { mutableStateOf(false) }
     var forward by remember { mutableStateOf(false) }
-    DropdownMenu(expanded, dismiss) {
+    // Material owns popup lifetime and scale. Lift the actions as the menu opens.
+    val lift by animateFloatAsState(if (expanded) 0f else 1f, tween(if (expanded) 150 else 100))
+    DropdownMenu(expanded, dismiss, modifier = Modifier.graphicsLayer {
+        translationY = lift * 8.dp.toPx()
+    }) {
         extra()
         DropdownMenuItem({ Text("Copy") }, {
             val text = message.text.ifEmpty { message.files.joinToString("\n") { it.name } }
