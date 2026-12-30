@@ -1,8 +1,11 @@
 package org.cointos.hub
 
-import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.roundToInt
+import kotlin.math.tanh
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -89,6 +92,7 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
     val context = LocalContext.current
     val resolver = context.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
+    val replyDrag = remember(agent.id) { ReplyDrag() }
     Column(Modifier.fillMaxSize()) {
         if (full) {
             key(hub.server, agent.id) { Transcript(hub, agent.id, syncId) }
@@ -108,14 +112,14 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
         val error = hub.threadError
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                hub.messages.isNotEmpty() -> Timeline(hub, timestamps)
+                hub.messages.isNotEmpty() -> Timeline(hub, timestamps, replyDrag)
                 hub.reading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
                 else -> Placeholder(Glyph.Chat, "No messages")
             }
         }
         key(agent.id) {
-            Composer(hub, agent.id) { hub.send(agent.id, resolver, context.cacheDir) }
+            Composer(hub, agent.id, replyDrag) { hub.send(agent.id, resolver, context.cacheDir) }
         }
     }
 }
@@ -288,7 +292,7 @@ private fun TuiLine(label: String, text: String) {
 }
 
 @Composable
-private fun Timeline(hub: Hub, timestamps: Boolean) {
+private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag) {
     val state = rememberLazyListState()
     // Chat is the user's own thread: agent-to-agent traffic stays out of the feed.
     // A thread with no user traffic at all (a worker's own page) keeps its full history.
@@ -329,7 +333,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean) {
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                             style = type.labelMedium, color = colors.onSurfaceVariant)
                     }
-                    Bubble(hub, message, grouped, timestamps)
+                    Bubble(hub, message, grouped, timestamps, replyDrag)
                 }
             }
         }
@@ -345,7 +349,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean) {
 }
 
 @Composable
-private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) {
+private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, replyDrag: ReplyDrag) {
     var show by remember { mutableStateOf(false) }
     var shift by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
@@ -373,6 +377,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     var dragging = false
                     var delta = Offset.Zero
+                    var start = 0f
                     try {
                         while (true) {
                             val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
@@ -381,19 +386,25 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
                             if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
                                 if (delta.x <= 2 * abs(delta.y)) break
                                 returnJob?.cancel()
+                                start = shift
+                                replyDrag.preview = m.reference()
                                 dragging = true
                             }
                             if (dragging) {
-                                shift = delta.x.coerceIn(0f, limit)
+                                // Take up touch slop continuously, then ease into resistance instead of a hard stop.
+                                val travel = (delta.x - viewConfiguration.touchSlop).coerceAtLeast(0f)
+                                shift = start + (limit - start) * tanh(travel / limit)
+                                if (hub.replies[hub.selected?.id] == null) replyDrag.progress = shift / limit
                                 change.consume()
-                                if (!change.pressed && shift >= claim) replyHere()
+                                if (!change.pressed && delta.x >= claim) replyHere()
                             }
                             if (!change.pressed) break
                         }
                     } finally {
-                        if (dragging) returnJob = scope.launch {
-                            animate(shift, 0f, animationSpec = tween(150, easing = LinearOutSlowInEasing)) {
-                                value, _ -> shift = value
+                        if (dragging) {
+                            replyDrag.preview = null
+                            returnJob = scope.launch {
+                                animate(shift, 0f, animationSpec = replySpring) { value, _ -> shift = value }
                             }
                         }
                     }
@@ -466,6 +477,43 @@ private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color) {
     }
 }
 
+// A preview never changes the draft. Only release past the claim distance attaches the reply.
+internal class ReplyDrag {
+    var preview by mutableStateOf<ReplyReference?>(null)
+    var progress by mutableFloatStateOf(0f)
+}
+
+private val replySpring = spring<Float>(dampingRatio = .9f, stiffness = 1050f)
+
+@Composable
+private fun ReplyStrip(hub: Hub, id: String, drag: ReplyDrag) {
+    val attached = hub.replies[id]
+    val preview = drag.preview
+    var last by remember(id) { mutableStateOf(attached) }
+    val shown = attached ?: preview
+    // Keep the row measured through dismissal; reveal it from the composer edge.
+    if (shown != null) SideEffect { last = shown }
+    LaunchedEffect(attached, preview) {
+        if (preview == null) {
+            val target = if (attached == null) 0f else 1f
+            if (drag.progress != target) animate(drag.progress, target, animationSpec = replySpring) { value, _ ->
+                if (drag.preview == null) drag.progress = value
+            }
+            if (attached == null) last = null
+        }
+    }
+    val reply = shown ?: last ?: return
+    Box(Modifier.clipToBounds().layout { measurable, constraints ->
+        val row = measurable.measure(constraints)
+        val fraction = drag.progress.coerceIn(0f, 1f)
+        layout(row.width, (row.height * fraction).roundToInt()) {
+            row.placeWithLayer(0, 0) { alpha = fraction }
+        }
+    }) {
+        ComposerReply(hub, reply) { hub.cancelReply(id) }
+    }
+}
+
 @Composable
 private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
@@ -516,7 +564,7 @@ private val composerInput = PlatformTextInputInterceptor { request, session ->
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
+internal fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() }, send: () -> Unit) {
     val draft = hub.drafts[id].orEmpty()
     val sending = hub.sending[id] == true
     val retry = hub.retrying(id)
@@ -541,7 +589,7 @@ internal fun Composer(hub: Hub, id: String, send: () -> Unit) {
         }
     }
     Column {
-        hub.replies[id]?.let { ComposerReply(hub, it) { hub.cancelReply(id) } }
+        ReplyStrip(hub, id, replyDrag)
         if (voice.listening && !voice.finishing) VoiceBanner(voice.phase, voice::finish, voice::cancel)
         Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {

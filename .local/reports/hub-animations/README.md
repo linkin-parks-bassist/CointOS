@@ -11,3 +11,7 @@
 For each build, substitute this directory's `ImeActivity.kt` into a disposable copy of `android/ime-test/` and run its `build.sh`. This renders the production `AgentPage` with a sample agent and no live selection. Start the fixture and record at 540×960. On the 1080×1920 display, run four 700 ms horizontal swipes at y=900, twice from x=920 to 160, then twice from 160 to 920, with 650 ms between gestures. Test on an idle emulator only.
 
 JDK 21 `testDebugUnitTest assembleDebug`: 113 tests passed with no skips. The read-only emulator was stopped and `pgrep -ax adb` returned no processes after `adb kill-server`.
+
+## Continuous reply motion
+
+`reply.mp4` shows HubOTA34 on port 5596 with the `hub-reply-ui` fixture minus its preset `hub.attachReply` call, using an isolated `org.cointos.hub.replymotion` application ID. The capture used the reply motion changes on `0a7e1968`, before concurrent inline image updates. A 136 px pull on “Meet at six?” retreats without committing. A 480 px pull opens the text strip. After dismissal a 370 px pull opens the image strip, which also springs closed on dismissal. The test checks intermediate bubble coordinates at five drag positions and verifies that reversing before release leaves no reply attached.

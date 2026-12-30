@@ -78,7 +78,26 @@ class SectionMotionTest {
             // follow() has already returned without an active selection, so this stays offline.
             compose.runOnIdle { hub.selected = agent }
             compose.waitForIdle()
-            compose.onNodeWithText("The agenda is ready.").performTouchInput {
+            val bubble = compose.onNodeWithContentDescription("Sample to You")
+            fun position() = bubble.fetchSemanticsNode().positionInRoot
+            val rest = position()
+            bubble.performTouchInput { down(center) }
+            var previous = rest
+            repeat(5) {
+                root.performTouchInput { moveBy(Offset(34f, 0f), 16) }
+                compose.waitForIdle()
+                val next = position()
+                assertTrue("Bubble should follow: $previous to $next", next.x > previous.x)
+                assertTrue("Strip should expand: $previous to $next", next.y < previous.y)
+                assertNull(hub.replies[agent.id])
+                previous = next
+            }
+            // Reverse from above the claim distance: no stale preview may enter the draft.
+            root.performTouchInput { moveBy(Offset(-100f, 0f), 16); up() }
+            compose.waitForIdle()
+            assertNull(hub.replies[agent.id])
+            assertEquals(rest, position())
+            bubble.performTouchInput {
                 down(center)
                 repeat(5) { moveBy(Offset(34f, 0f), 16) }
                 up()
