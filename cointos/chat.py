@@ -12,7 +12,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
-from . import external_sessions, hub_labels, lifecycle, storage as dbs
+from . import context_control, external_sessions, hub_labels, lifecycle, storage as dbs
 
 MAILBOX = 'dashboard-chat'
 ADDRESS = 'mailbox:' + MAILBOX
@@ -97,6 +97,38 @@ def hub_app(root, action):
     return web.FileResponse(apk, headers={
         **HEADERS, 'Content-Type': 'application/vnd.android.package-archive',
         'Content-Disposition': 'attachment; filename="app-debug.apk"'})
+
+
+def _phase_sources(root):
+    live, phases = {}, {}
+    with contextlib.closing(dbs.reader(root)) as db:
+        for row in db.execute("""SELECT id, kind, json_extract(body,'$.instance') AS instance,
+                json_extract(body,'$.origin') AS origin FROM objects
+                WHERE kind IN ('identities','ephemera')
+                AND json_extract(body,'$.state') IN ('active','running','queued','waiting')
+                AND json_extract(body,'$.successor') IS NULL
+                AND json_extract(body,'$.driver') IS NOT 'external'"""):
+            owner = row['instance'] or row['id']
+            address = row['origin'] or row['id']
+            key = context_control.key(dict(row) if row['kind'] == 'identities' else {}, owner)
+            if context_control.holds(dbs.get(db, 'context_controls', key), owner):
+                phases[address] = 'refreshing_context'
+            else:
+                live[owner] = address
+    return live, phases
+
+
+async def phases(service, runtime):
+    """Runtime-only changes need not publish a chat event. Share one batch per sample."""
+    live, result = await asyncio.to_thread(_phase_sources, service['root'])
+    if live:
+        try:
+            summaries = await asyncio.wait_for(runtime(service, 'execution-summaries', {'ids': list(live)}), 2)
+        except (OSError, ValueError, TimeoutError):
+            summaries = {}
+        for owner, address in live.items():
+            result[address] = summaries.get(owner, {}).get('phase') or 'unknown'
+    return result
 
 
 def agents(root):

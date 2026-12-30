@@ -18,6 +18,24 @@ const [, , url, job] = process.argv;
       await page.fill('textarea', text);
       await page.click('form button');
     };
+    if (job === 'header') {
+      let phase = 'running';
+      await a.route('**/dashboard/chat/phases', route => route.fulfill({json:{planner:phase}}));
+      await a.goto(`${url}/dashboard/chat?to=planner`);
+      const captures = [];
+      for (phase of ['running', 'refreshing_context', 'idle']) {
+        await a.waitForSelector(`#phase[data-state="${phase}"]`);
+        assert.equal(await a.locator('#phase').innerText(), phase.replaceAll('_', ' '));
+        assert(await a.locator(`.agent[aria-current=true] .state[data-state="${phase}"]`).count());
+        captures.push(await a.locator('main header').evaluate(node => node.outerHTML));
+      }
+      if (process.env.CHAT_HEADER) {
+        const style = await a.locator('style').first().textContent();
+        require('node:fs').writeFileSync(process.env.CHAT_HEADER,
+          `<!doctype html><meta charset="utf-8"><title>Fixture headers</title><style>${style}body{display:block}</style><main>${captures.join('\n')}</main>`);
+      }
+      return;
+    }
     if (job === 'media') {
       const fs = require('node:fs');
       await open(a, 'planner', 1);

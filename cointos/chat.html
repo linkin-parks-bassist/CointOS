@@ -39,6 +39,10 @@ ul{padding:0;margin:0;list-style:none}
 .state,small,#status,#notice,summary{color:#785c62;overflow-wrap:anywhere}
 .state:before{content:"";display:inline-block;width:8px;height:8px;background:#b6a4a0;border-radius:50%;margin-right:6px}
 .state:is([data-state=active],[data-state=running]):before{background:#4d8152}
+.state[data-state=refreshing_context]{color:#994611;font-weight:bold}
+.state[data-state=refreshing_context]:before{background:#d57716}
+#heading{flex:1;min-width:0}
+#phase{display:block}
 .job .avatar{background:#ffd8bc;color:#823321;border-radius:14px;width:38px;height:38px}
 .job .name{font-size:17px;font-weight:normal}
 summary{cursor:pointer;padding:18px 12px;border-top:1px solid #e8dcd4;margin-top:12px;font-size:16px}
@@ -82,7 +86,7 @@ form button{background:#a43e24;color:white;font-weight:bold;padding:0 17px;font-
 <rect x="2" y="2" width="7" height="7" rx="2"/><rect x="13" y="2" width="7" height="7" rx="2"/><rect x="2" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>
 </svg></a><strong>Agents</strong><button id="fold" hidden>Collapse all</button>
 </header><div id="notice" role="status">Loading agents…</div><div id="tree"><ul id="active"></ul><details hidden><summary></summary><ul id="archive"></ul></details></div></nav>
-<main><header><button id="back">‹ Agents</button><strong id="title">Select an agent</strong><a hidden id="transcript">Transcript</a><button id="latest" hidden>Latest ↓</button></header>
+<main><header><button id="back">‹ Agents</button><div id="heading"><strong id="title">Select an agent</strong><span id="phase" class="state" role="status" hidden></span></div><a hidden id="transcript">Transcript</a><button id="latest" hidden>Latest ↓</button></header>
 <div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
 <form><textarea aria-label="Message" rows="1" enterkeyhint="send" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
 <dialog id="viewer" aria-label="Media viewer"><button aria-label="Close">×</button></dialog>
@@ -169,7 +173,32 @@ async function request(path, data) {
   if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || `Request failed (${response.status})`);
   return response.json();
 }
+let phases = new Map(), phaseTimer, sampling = false;
+const stateNodes = new Map();
+function showPhase(node, a, title = '') {
+  const phase = (['active','running','queued','waiting'].includes(a.state) && phases.get(a.id)) || a.state || 'unknown';
+  const label = [title, phase.replaceAll('_', ' ')].filter(Boolean).join(' · ');
+  if (node.textContent !== label) node.textContent = label;
+  node.dataset.state = phase;
+}
+function updatePhases() {
+  const agent = agents.find(a => a.id === selected);
+  $('#phase').hidden = !agent;
+  if (agent) showPhase($('#phase'), agent);
+  for (const [a, node] of stateNodes) showPhase(node, a, a.title);
+}
+async function samplePhases() {
+  clearTimeout(phaseTimer);
+  if (document.hidden || sampling) return;
+  sampling = true;
+  try { phases = new Map(Object.entries(await request('phases'))); }
+  catch { phases = new Map(agents.map(a => [a.id, 'unknown'])); }
+  sampling = false;
+  updatePhases();
+  phaseTimer = setTimeout(samplePhases, 4000);
+}
 function draw() {
+  stateNodes.clear();
   const children = new Map(), ids = new Set(agents.filter(a => !a.archived).map(a => a.id));
   const archive = $('#archive'), finished = $('nav details');
   archive.replaceChildren();
@@ -215,8 +244,10 @@ function draw() {
       const avatar = element('span', [...displayName(a)][0].toUpperCase());
       avatar.className = 'avatar'; avatar.setAttribute('aria-hidden','true');
       const name = element('span', displayName(a)); name.className = 'name';
-      const state = element('span', [a.title, (a.state || 'Agent').replaceAll('_', ' ')].filter(Boolean).join(' · '));
-      state.className = 'state'; state.dataset.state = a.state || '';
+      const state = element('span');
+      state.className = 'state';
+      stateNodes.set(a, state);
+      showPhase(state, a, a.title);
       button.append(avatar, name, state);
       button.setAttribute('aria-current', String(selected === a.id));
       button.onclick = () => select(a);
@@ -225,6 +256,7 @@ function draw() {
   }
   const tree = document.createDocumentFragment();
   branch(null, tree); $('#active').replaceChildren(tree); updateFold();
+  updatePhases();
   const count = children.get(archive)?.length || 0;
   finished.hidden = !count; $('nav summary').textContent = `Finished agents (${count})`;
   if (finished.open) branch(archive, archive);
@@ -501,9 +533,10 @@ input.form.onsubmit = async event => {
   }
 };
 window.onpagehide = () => {savePosition(); stream?.close();};
-window.onpageshow = connect;
+window.onpageshow = () => {connect(); samplePhases();};
 window.ononline = connect;
 document.onvisibilitychange = () => {
+  samplePhases();
   if (!document.hidden && stream?.readyState === EventSource.CLOSED) connect();
 };
 </script>

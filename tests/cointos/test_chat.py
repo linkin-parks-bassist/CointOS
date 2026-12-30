@@ -28,6 +28,36 @@ class Chat(unittest.IsolatedAsyncioTestCase):
     actor_headers = fixtures.NestedEphemera.actor_headers
     child_headers = fixtures.NestedEphemera.child_headers
 
+    async def test_live_phases_follow_handoff_without_exposing_control_data(self):
+        from cointos import context_control
+        state = self.app['service']
+        state['config']['dashboard_local_controls'] = True
+        old = service.execution(state, 'identity:planner')
+        route = '/dashboard/chat/phases'
+        with patch.object(service, 'runtime') as runtime:
+            runtime.return_value = {old: {'phase': 'running', 'running': ['private']}}
+            self.assertEqual((await self.get(route))['planner'], 'running')
+            context_control.request(state, 'planner', old, 'private handoff')
+            self.assertEqual((await self.get(route))['planner'], 'refreshing_context')
+            for step, owner, expected in [
+                    ('draining', old, 'refreshing_context'), ('creating', old, 'refreshing_context'),
+                    ('bound', 'next', 'refreshing_context'), ('complete', 'next', 'idle'),
+                    ('requested', 'replacement', 'waiting')]:
+                with storage.transaction(state['root']) as db:
+                    identity = storage.require(db, 'identities', 'planner')
+                    identity['instance'] = owner
+                    storage.put(db, 'identities', 'planner', identity)
+                    storage.put(db, 'context_controls', 'planner',
+                                dict(instance=old, execution='next', state=step))
+                runtime.return_value = {'next': {'phase': 'idle'}, 'replacement': {'phase': 'waiting'}}
+                self.assertEqual((await self.get(route))['planner'], expected)
+            runtime.side_effect = ValueError('scheduler unavailable')
+            self.assertEqual((await self.get(route))['planner'], 'unknown')
+            with storage.transaction(state['root']) as db:
+                identity['state'] = 'paused'
+                storage.put(db, 'identities', 'planner', identity)
+            self.assertNotIn('planner', await self.get(route))
+
     @pytest.mark.slow
     async def test_chat_media_curl_worker(self):
         """Exercise real HTTP auth and projection with the synthetic scheduler, including curl's served bytes."""

@@ -19,6 +19,12 @@ class Browser(unittest.IsolatedAsyncioTestCase):
     child_headers = test_chat.Chat.child_headers
     spawn = test_chat.Chat.spawn
 
+    async def test_header(self):
+        self.app['service']['config']['dashboard_local_controls'] = True
+        process = await asyncio.create_subprocess_exec('node', Path(__file__).with_suffix('.cjs'),
+                                                       self.url, 'header')
+        self.assertEqual(await asyncio.wait_for(process.wait(), 30), 0)
+
     async def test_images(self):
         self.app['service']['config']['dashboard_local_controls'] = True
         path = '/dashboard/chat/'

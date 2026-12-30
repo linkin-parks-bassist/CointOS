@@ -4692,6 +4692,8 @@ async def _chat(request, service, parts, body, *, paired=False):
             return await chat.stream(request, service, _router(service), address)
         if parts[2:] == ['agents']:
             return web.json_response(await asyncio.to_thread(chat.agents, service['root']), headers=chat.HEADERS)
+        if parts[2:] == ['phases'] and not paired:
+            return web.json_response(await chat.phases(service, runtime), headers=chat.HEADERS)
         if parts[2:] == ['metrics']:
             return web.json_response(await dashboard.chat_metrics(service), headers=chat.HEADERS)
         if parts[2:] == ['overview']:

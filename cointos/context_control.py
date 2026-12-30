@@ -28,6 +28,12 @@ def key(subject, owner):
     return subject['id'] if 'instance' in subject else 'execution:' + owner
 
 
+def holds(record, owner):
+    """Read-only check for either side of a committed handoff."""
+    return bool(record and record['state'] in HELD and
+                owner in (record['instance'], record.get('execution')))
+
+
 def current(db, subject, owner):
     ident = key(subject, owner)
     record = dbs.get(db, 'context_controls', ident)
@@ -36,8 +42,7 @@ def current(db, subject, owner):
     # successor it is creating, so both must be honoured. A hold left on a
     # retired execution (for example after an exhaustion respawn replaced it
     # outside this authority) must not keep the replacement's deliveries held.
-    if record and (record['instance'] == owner or (
-            record['state'] in HELD and record.get('execution') == owner)):
+    if record and (record['instance'] == owner or holds(record, owner)):
         return record
     # Import old rollover state once. An already admitted warning must never be
     # reissued just because the controller was upgraded or restarted.
