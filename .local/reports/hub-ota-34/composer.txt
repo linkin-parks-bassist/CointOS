@@ -1,0 +1,25 @@
+$ git show ff64b3e9d93c82abed51c6911726bead4f86427f:android/app/src/main/java/org/cointos/hub/Conversation.kt | grep -n 'COMPOSER_INPUT_TYPE\|COMPOSER_IME_OPTIONS'
+537:internal const val COMPOSER_INPUT_TYPE = InputType.TYPE_CLASS_TEXT or
+539:internal const val COMPOSER_IME_OPTIONS = EditorInfo.IME_FLAG_NO_ENTER_ACTION or
+550:        info.inputType = COMPOSER_INPUT_TYPE
+551:        info.imeOptions = COMPOSER_IME_OPTIONS
+
+Constants:
+// EditText reports. Compose's defaults (AUTO_CORRECT + NO_FULLSCREEN +
+// UNSPECIFIED action) are not what HeliBoard treats as a normal chat field.
+internal const val COMPOSER_INPUT_TYPE = InputType.TYPE_CLASS_TEXT or
+    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+internal const val COMPOSER_IME_OPTIONS = EditorInfo.IME_FLAG_NO_ENTER_ACTION or
+    EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+
+// Compose buffers commitText until the outer batch ends, but dispatches editor
+
+Android SDK constant derivation (/home/david/Android/Sdk/platforms/android-36/android.jar):
+  public static final int TYPE_CLASS_TEXT = 1;
+  public static final int TYPE_TEXT_FLAG_CAP_SENTENCES = 16384;
+  public static final int TYPE_TEXT_FLAG_MULTI_LINE = 131072;
+  public static final int IME_ACTION_DONE = 6;
+  public static final int IME_FLAG_NO_ENTER_ACTION = 1073741824;
+  public static final int IME_FLAG_NO_EXTRACT_UI = 268435456;
+COMPOSER_INPUT_TYPE = 0x24001
+COMPOSER_IME_OPTIONS = 0x50000006

@@ -1,0 +1,1 @@
+ff64b3e9 Match Telegram's composer IME flags and remove IME double-space periods
