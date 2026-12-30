@@ -951,6 +951,32 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(frame)
         self.assertEqual([m['text'] for m in frame['messages']], ['User message', 'Agent reply to user'])
 
+    async def test_ephemeral_cannot_post_unsolicited_to_dashboard_chat(self):
+        self.app['service']['config']['dashboard_local_controls'] = True
+        child = await self.spawn('planner', 'Background task')
+        # Unsolicited send_message from ephemeral child to mailbox:dashboard-chat is refused.
+        resp = await self.post(
+            '/tools/send_message',
+            {'to': chat.ADDRESS, 'text': 'Unsolicited worker ping'},
+            self.child_headers(child),
+            status=400,
+        )
+        self.assertIn('cannot send_message to "mailbox:dashboard-chat"', resp.get('error', ''))
+        self.assertEqual(await self.get('/dashboard/chat/messages?to=' + child['id']), [])
+
+        # Once the user messages the child directly on dashboard-chat, the child may reply there.
+        sent = await self.post(
+            '/dashboard/chat/messages',
+            {'id': 'direct-u1', 'to': child['id'], 'text': 'Hey worker'},
+            {'Origin': self.url},
+        )
+        reply = await self.post(
+            '/tools/send_message',
+            {'to': chat.ADDRESS, 'text': 'Direct reply', 'reply_to': sent['id']},
+            self.child_headers(child),
+        )
+        self.assertTrue(reply['accepted'])
+
 
 async def expire_job(state):
     # Advance the retention clock without publishing another event to wake SSE.

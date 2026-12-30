@@ -2913,6 +2913,20 @@ async def _tool(service, actor, name, body):
             if not sandbox.peer_allowed(binding['sandbox'], body['to']):
                 raise ValueError('recipient is unavailable')
         if body['to'] == chat.ADDRESS:
+            if actor.get('ephemeral'):
+                ep_origin = (ephemeral.get('origin') if isinstance(ephemeral, dict) else None) or sender
+                with contextlib.closing(dbs.reader(service['root'])) as db:
+                    direct_user = db.execute(
+                        "SELECT 1 FROM events WHERE stream='agent.messages' AND type='message.sent' "
+                        "AND publisher=? AND json_extract(payload,'$.to') IN (?, ?) LIMIT 1",
+                        (chat.ADDRESS, sender, ep_origin),
+                    ).fetchone()
+                if not direct_user:
+                    parent_ref = (ephemeral.get('parent_job') if isinstance(ephemeral, dict) else None) or (identity['id'] if identity else 'your parent')
+                    raise ValueError(
+                        f'ephemeral jobs cannot send_message to "{chat.ADDRESS}" unless messaged directly there; '
+                        f'report to your parent ({parent_ref}) via send_message or complete_job instead'
+                    )
             event = await _hub_send(service, sender, body, binding,
                                     ephemeral.get('name') if actor['ephemeral'] else None)
             if (not actor['ephemeral'] and not body.get('_skip_reply_mark')
