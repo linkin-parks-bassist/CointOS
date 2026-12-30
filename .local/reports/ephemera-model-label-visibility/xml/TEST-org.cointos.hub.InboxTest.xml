@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.InboxTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-30T14:01:41.535Z" hostname="halomit" time="0.031">
+  <properties/>
+  <testcase name="overlappingPollsRecheckReadStateAtDelivery" classname="org.cointos.hub.InboxTest" time="0.02"/>
+  <testcase name="groupsInSequenceWithoutReplayingReadOrDeliveredMessages" classname="org.cointos.hub.InboxTest" time="0.001"/>
+  <testcase name="burstReachesNewestSenderInOnePollEvenWhenFirstPageWasRead" classname="org.cointos.hub.InboxTest" time="0.002"/>
+  <testcase name="quietPageAdvancesPastUnrelatedEvents" classname="org.cointos.hub.InboxTest" time="0.0"/>
+  <testcase name="failedNotificationDoesNotConsumePage" classname="org.cointos.hub.InboxTest" time="0.001"/>
+  <testcase name="interruptedAndBoundedPollsResumeWithoutGapsOrDuplicates" classname="org.cointos.hub.InboxTest" time="0.006"/>
+  <testcase name="lateJobCannotRewindCursorOrReplayAlerts" classname="org.cointos.hub.InboxTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

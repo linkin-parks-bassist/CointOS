@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.BubbleTimestampTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T14:01:24.783Z" hostname="halomit" time="1.077">
+  <properties/>
+  <testcase name="acceptanceLeavesEveryOtherNodeInPlace" classname="org.cointos.hub.BubbleTimestampTest" time="0.177"/>
+  <testcase name="singleLineStamp" classname="org.cointos.hub.BubbleTimestampTest" time="0.491"/>
+  <testcase name="fourLineStamp" classname="org.cointos.hub.BubbleTimestampTest" time="0.409"/>
+  <system-out><![CDATA[single in lines=1 height=81.0 body=Rect.fromLTRB(64.0, 989.0, 245.0, 1022.0) stamp=Rect.fromLTRB(261.0, 993.0, 362.0, 1021.0) baselines=1015.0/1015.0
+single out lines=1 height=81.0 body=Rect.fromLTRB(339.0, 1106.0, 539.0, 1139.0) stamp=Rect.fromLTRB(555.0, 1110.0, 656.0, 1138.0) baselines=1132.0/1132.0
+multi in lines=4 height=201.0 body=Rect.fromLTRB(64.0, 749.0, 320.0, 902.0) stamp=Rect.fromLTRB(336.0, 873.0, 437.0, 901.0) baselines=895.0/895.0
+multi out lines=4 height=201.0 body=Rect.fromLTRB(323.0, 986.0, 539.0, 1139.0) stamp=Rect.fromLTRB(555.0, 1110.0, 656.0, 1138.0) baselines=1132.0/1132.0
+]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>

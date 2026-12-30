@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.ChatAppearanceTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-30T14:01:29.562Z" hostname="halomit" time="0.038">
+  <properties/>
+  <testcase name="lightSurfacesRetainAAForLabelsControlsAndTimestamps" classname="org.cointos.hub.ChatAppearanceTest" time="0.024"/>
+  <testcase name="dictationPreservesCurrentDraftAndOnlyAddsNeededSpace" classname="org.cointos.hub.ChatAppearanceTest" time="0.001"/>
+  <testcase name="composerRequestsCorrectingSentenceText" classname="org.cointos.hub.ChatAppearanceTest" time="0.006"/>
+  <testcase name="tappingMessageDoesNotOpenDialogOrSelectText" classname="org.cointos.hub.ChatAppearanceTest" time="0.006"/>
+  <testcase name="sendingDoesNotSwitchTheComposerOutOfEditMode" classname="org.cointos.hub.ChatAppearanceTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
