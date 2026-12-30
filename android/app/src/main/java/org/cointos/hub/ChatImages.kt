@@ -29,23 +29,26 @@ internal fun canonicalRasterMime(mime: String?): String? = when (mime?.substring
     "image/jpeg", "image/jpg" -> "image/jpeg"
     "image/png" -> "image/png"
     "image/webp" -> "image/webp"
+    "image/gif" -> "image/gif"
+    "image/bmp", "image/x-ms-bmp" -> "image/bmp"
+    "image/heif", "image/heic" -> "image/heic"
+    "image/avif" -> "image/avif"
     else -> null
 }
 
 internal fun ChatFile.rasterMime(): String? {
     val declared = mime.substringBefore(';').trim().lowercase()
-    if (declared in setOf("image/jpeg", "image/jpg", "image/png", "image/webp"))
-        return canonicalRasterMime(declared)
+    canonicalRasterMime(declared)?.let { return it }
     if (declared !in setOf("", "application/octet-stream")) return null
     return when (name.substringAfterLast('.', "").lowercase()) {
         "jpg", "jpeg" -> "image/jpeg"
         "png" -> "image/png"
-        "webp" -> "image/webp"
+        "webp", "bmp", "gif", "avif", "heic", "heif" -> canonicalRasterMime("image/${name.substringAfterLast('.')}")
         else -> null
     }
 }
 
-// Only the three supported raster formats get an inline decoder. Check the bytes
+// Only supported raster formats get an inline decoder. Check the bytes
 // before handing anything to the platform decoder, so HTML, SVG or a spoofed MIME
 // cannot become an image preview.
 internal fun sniffRasterMime(source: File): String? {
@@ -61,6 +64,15 @@ internal fun sniffRasterMime(source: File): String? {
             total
         }
     }.getOrDefault(0)
+    val signature = header.decodeToString()
+    if (signature.startsWith("GIF87a") || signature.startsWith("GIF89a")) return "image/gif"
+    if (signature.startsWith("BM")) return "image/bmp"
+    if (read == 12 && header.decodeToString(4, 8) == "ftyp") {
+        when (header.decodeToString(8, 12)) {
+            "heic", "heix", "mif1", "hevc" -> return "image/heic"
+            "avif", "avis" -> return "image/avif"
+        }
+    }
     if (read >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte())
         return "image/jpeg"
     if (read >= 8 && header.copyOfRange(0, 8).contentEquals(

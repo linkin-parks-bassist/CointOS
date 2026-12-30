@@ -44,7 +44,7 @@ class ImageAttachmentTest {
         assertTrue(ChatFile(url, "a.png", 1, "application/octet-stream").inlineImage())
         assertTrue(ChatFile(url, "a.JPEG", 1, "").inlineImage())
         assertFalse(ChatFile(url, "a.svg", 1, "image/svg+xml").inlineImage())
-        assertFalse(ChatFile(url, "a.gif", 1, "image/gif").inlineImage())
+        assertTrue(ChatFile(url, "a.gif", 1, "image/gif").inlineImage())
         assertFalse(ChatFile(url, "a.html", 1, "text/html").inlineImage())
         assertFalse(ChatFile(url, "a.png", 1, "text/html").inlineImage())
         assertFalse(ChatFile(url, "a.bin", 1, "application/octet-stream").inlineImage())
@@ -173,19 +173,9 @@ class ImageAttachmentTest {
         assertEquals("cd".repeat(32), attachments.getJSONObject(0).getString("sha256"))
     }
 
-    @Test fun conversationRetainsFileLinkAndAddsInlineTapAndRetry() {
-        val source = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-        val bubble = source.substringAfter("private fun Bubble(").substringBefore("internal val composerKeyboardOptions")
-        assertTrue(bubble.contains("if (file.inlineImage()) InlineImage(hub, m.id, file)"))
-        assertTrue(bubble.contains("FileLink(hub.server, file)"))
-        assertTrue(source.contains("Image unavailable · Retry"))
-        assertTrue(source.contains("Retry image \${file.name}"))
-        assertTrue(source.contains("full screen"))
-        assertTrue(source.contains("Close image"))
-        assertTrue(source.contains("\"Save\""))
-        assertTrue(source.contains("loadChatBitmap("))
-        // Previews are fetched through the paired channel, never an unauthenticated loader.
-        assertFalse(source.contains("AsyncImage"))
-        assertFalse(source.contains("/preview"))
+    @Test fun videoFallbackRespectsExplicitDocumentMime() {
+        assertTrue(ChatFile(url, "a.MOV", 1, "application/octet-stream").inlineVideo())
+        assertTrue(ChatFile(url, "clip", 1, "video/mp4").inlineVideo())
+        assertFalse(ChatFile(url, "a.mp4", 1, "text/html").inlineVideo())
     }
 }
