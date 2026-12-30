@@ -1272,7 +1272,16 @@ def reconcile_local_agents(service, *, now=None, read_db=None):
     overloaded, overload_reason, overload_detail = _local_overload(service, now)
     general_cap = max(1, int(config.get('max_local_agents', local_agents.DEFAULT_GENERAL_CAP)))
     if overloaded:
-        general_cap = max(1, min(general_cap, int(config.get('local_agent_overload_cap', local_agents.DEFAULT_OVERLOAD_CAP))))
+        # Critical general-pool seats are never benched, so they would otherwise
+        # consume the entire tightened cap and leave no non-critical seat to
+        # make progress and clear the overload window.
+        critical_seats = sum(
+            1 for record in engaged.values()
+            if not record['exempt']
+            and record['tier_rank'] >= local_agents.EVENT_RANK['critical']
+        )
+        overload_cap = max(1, int(config.get('local_agent_overload_cap', local_agents.DEFAULT_OVERLOAD_CAP)))
+        general_cap = max(1, min(general_cap, overload_cap + critical_seats))
     exempt_cap = max(1, int(config.get('max_local_exempt_agents', local_agents.DEFAULT_EXEMPT_CAP)))
     pools = {
         'general': {'cap': general_cap, 'active': [], 'waiting': []},

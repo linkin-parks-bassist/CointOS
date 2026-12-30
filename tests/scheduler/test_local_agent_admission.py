@@ -212,10 +212,12 @@ class LocalAgentAdmissionTests(unittest.TestCase):
         status = service.reconcile_local_agents(svc, now=105.0)
         self.assertTrue(status['overloaded'])
         self.assertEqual(status['overload_reason'], 'prefill')
-        self.assertEqual(status['general_cap'], 1)
-        # The tightened cap benches lower-priority general agents, but never critical work.
-        self.assertEqual(status['active'], 1)
-        self.assertEqual(status['active_ids'], ['critical'])
+        self.assertEqual(status['general_cap'], 2)
+        # The tightened cap benches lower-priority general agents, but never
+        # critical work and still leaves the overload seat for a general agent.
+        self.assertEqual(status['active'], 2)
+        self.assertEqual(set(status['active_ids']), {'critical', 'high'})
+        self.assertIn('mid', status['benched_ids'])
 
         # Clearing the samples and advancing beyond the hold window restores capacity.
         svc['local_agents_samples'] = []
@@ -223,6 +225,39 @@ class LocalAgentAdmissionTests(unittest.TestCase):
         self.assertFalse(status['overloaded'])
         self.assertEqual(status['general_cap'], 3)
         self.assertEqual(status['active'], 3)
+
+    def test_overload_still_throttles_without_critical_and_does_not_oscillate_with_critical(self):
+        svc = _make_service(self.root, max_local_agents=3,
+                            local_agent_overload_cap=1,
+                            local_agent_overload_hold_seconds=0.0)
+        for ident, priority in (('mid', 2), ('high', 9)):
+            _put(self.root, _instance(ident, priority=priority), _request(ident))
+        samples = [
+            {'at': 100.0 + i, 'owner': 'high', 'seconds': 1.0,
+             'prefill': 4096, 'generated': 0, 'cache_reset': False}
+            for i in range(4)
+        ]
+        svc['local_agents_samples'] = list(samples)
+        status = service.reconcile_local_agents(svc, now=105.0)
+        self.assertEqual(status['general_cap'], 1)
+        self.assertEqual(status['active_ids'], ['high'])
+
+        # A protected critical agent must not take the only overload seat and
+        # bench every non-critical agent: keep one general agent active.
+        _put(self.root, _instance('critical', priority=1),
+             {**_request('critical'), 'event_priority': 'critical'})
+        status = service.reconcile_local_agents(svc, now=105.5)
+        self.assertTrue(status['overloaded'])
+        self.assertEqual(status['general_cap'], 2)
+        self.assertEqual(set(status['active_ids']), {'critical', 'high'})
+        # A prefill step from that active general agent keeps it running rather
+        # than flapping all general seats back to benched.
+        svc['local_agents_samples'] = list(samples) + [
+            {'at': 105.6, 'owner': 'high', 'seconds': 1.0,
+             'prefill': 4096, 'generated': 0, 'cache_reset': False}
+        ]
+        status = service.reconcile_local_agents(svc, now=106.0)
+        self.assertEqual(set(status['active_ids']), {'critical', 'high'})
 
     def test_disabled_or_terminal_agents_release_seats(self):
         svc = _make_service(self.root, max_local_agents=1)
