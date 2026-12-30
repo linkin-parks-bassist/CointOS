@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,19 +37,25 @@ def test_pause_commits_once_then_release_flushes_only_remaining_speech():
             return json.loads(reply.body)
 
         first = await send([1] * 8 + [0] * 5)
-        assert first == dict(partial='8', finals=[], committed=0)
+        assert first == dict(partial='', finals=[], committed=0, received=offset)
+        await state['hub_speech']['a'].decoder
         with pytest.raises(web.HTTPConflict):
             await send_at_wrong_offset(state)
         # Feed the remaining quiet frames in bounded chunks; the pause fires
         # mid-stream and commits the eight speech frames.
         for _ in range((speech.PAUSE - 5) // 10):
-            assert (await send([0] * 10))['finals'] == []
+            result = await send([0] * 10)
+            assert result['finals'] == [] and result['partial'] == '8'
         # The pause fires on the 37th quiet frame; the two speech frames that
         # arrive in the same request stay uncommitted for the next sentence.
-        assert await send([0] * ((speech.PAUSE - 5) % 10) + [0, 1, 1]) == dict(
-            partial='2', finals=['8'], committed=45 * speech.FRAME)
-        assert await send([1, 1, 1], True) == dict(partial='', finals=['5'], committed=51 * speech.FRAME)
-        assert not state['hub_speech']
+        await send([0] * ((speech.PAUSE - 5) % 10) + [0, 1, 1])
+        await state['hub_speech']['a'].decoder
+        assert await send([1]) == dict(
+            partial='2', finals=['8'], committed=45 * speech.FRAME, received=49 * speech.FRAME)
+        assert await send([1, 1], True) == dict(partial='', finals=['5'], committed=51 * speech.FRAME,
+                                                received=51 * speech.FRAME)
+        assert state['hub_speech']['a'].finished
+        await speech.shutdown(state['hub_speech'])
 
     async def send_at_wrong_offset(state):
         req = SimpleNamespace(content_type='audio/pcm', content=PCM([1]), query=dict(live='a', offset='0'))
@@ -82,10 +89,76 @@ def test_release_after_pause_does_not_transcribe_silence_twice():
     async def run():
         stream = speech.Stream(0)
         result = await stream.feed(PCM([1] * 5 + [0] * speech.PAUSE).data, False)
-        assert result['finals'] == ['hello']
+        assert not result['finals']
+        await stream.decoder
         result = await stream.feed(bytes(4800), True)
-        assert result['finals'] == []
+        assert result['finals'] == ['hello']
 
     with patch.object(speech.Stream, 'decisions', decisions), patch.object(speech, 'decode', return_value='hello') as decode:
         asyncio.run(run())
         decode.assert_called_once()
+
+
+def test_slow_asr_does_not_block_ingestion_or_queue_stale_previews():
+    entered, release = threading.Event(), threading.Event()
+    sizes = []
+
+    def decode(data):
+        sizes.append(len(data))
+        entered.set()
+        assert release.wait(3)
+        return str(len(data))
+
+    async def decisions(self, frames):
+        return frames[::speech.FRAME]
+
+    async def run():
+        stream = speech.Stream(0)
+        try:
+            await stream.feed(PCM([1]*8).data, False)
+            assert await asyncio.to_thread(entered.wait, 1)
+            for i in range(1, 11):
+                result = await asyncio.wait_for(stream.feed(PCM([1]*8).data, False), .5)
+                assert result['received'] == (i+1)*8*speech.FRAME
+            assert sizes == [8*speech.FRAME]
+        finally:
+            release.set()
+        await stream.decoder
+        assert sizes == [8*speech.FRAME, 88*speech.FRAME]
+        assert stream.partial == str(88*speech.FRAME)
+
+    with patch.object(speech.Stream, 'decisions', decisions), patch.object(speech, 'decode', decode):
+        asyncio.run(run())
+
+
+def test_duplicate_inflight_pause_and_finish_are_exact_receipts_without_redecode():
+    async def decisions(self, frames):
+        await asyncio.sleep(0)
+        return frames[::speech.FRAME]
+
+    async def run():
+        streams = {}
+
+        async def send(frame, data, finish=False):
+            req = SimpleNamespace(content_type='audio/pcm', content=PCM(data),
+                                  query=dict(live='b', offset=str(frame*speech.FRAME), start=str(int(not frame)),
+                                             finish=str(int(finish)), replay=str(len(data)*speech.FRAME)))
+            return json.loads((await speech.dictate(req, streams)).body)
+
+        with pytest.raises(web.HTTPGone):
+            await send(24, [1])
+        await asyncio.gather(send(0, [1]*8+[0]*16), send(0, [1]*8+[0]*16))
+        await send(24, [0]*21)
+        await streams['b'].decoder
+        first = await send(45, [1]*5)
+        assert first['finals'] == ['8'] and first['committed'] == 45*speech.FRAME
+        assert first == await send(45, [1]*5)
+        assert not (await send(50, [1]))['finals']
+        a, b = await asyncio.gather(send(51, [], True), send(51, [], True))
+        assert a == b and a['finals'] == ['6']
+        await speech.shutdown(streams)
+
+    with patch.object(speech.Stream, 'decisions', decisions), patch.object(
+            speech, 'decode', side_effect=lambda data: str(sum(data[::speech.FRAME]))) as decode:
+        asyncio.run(run())
+        assert decode.call_count == 2

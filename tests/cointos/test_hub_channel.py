@@ -230,7 +230,7 @@ def test_android_owner_session_and_transfer(tmp_path):
                     with patch.object(chat, 'MAX_DICTATION_BYTES', 65536):
                         await exchange('dictate', pcm[:65538], expected=413, mime='audio/pcm')
                     await exchange('dictate', b'xx', tamper=True, mime='audio/pcm')
-                    assert (await client.post('/dashboard/chat/dictate', json={})).status == 404
+                    assert (await client.post('/dashboard/chat/dictate', json={})).status == 401
                     asr.assert_not_called()
                     result = await exchange('dictate', pcm, mime='audio/pcm')
                     assert json.loads(result) == {'text': 'Keep this in my draft.'}
@@ -238,6 +238,17 @@ def test_android_owner_session_and_transfer(tmp_path):
                     asr.side_effect = None
                     asr.return_value = {'status': 'failed', 'error': 'private'}
                     assert not await exchange('dictate', b'xx', expected=503, mime='audio/pcm')
+                from cointos import hub_speech
+                route = 'dictate?live=x&offset=0&start=1&finish=1'
+                with patch.object(hub_speech.Stream, 'decisions', return_value=b'\1'), \
+                        patch.object(hub_speech, 'decode', return_value='done') as decode:
+                    await exchange('dictate?live=x&offset=1024', b'xx', expected=410, mime='audio/pcm')
+                    first = await exchange(route, bytes(1024), mime='audio/pcm')
+                    assert json.loads(first)['finals'] == ['done']
+                    assert first == await exchange(route, bytes(1024), mime='audio/pcm')
+                    await exchange(route, b'xx', expected=409, mime='audio/pcm')
+                    decode.assert_called_once()
+                await hub_speech.shutdown(app['service']['hub_speech'])
                 # Cold launch starts multiple independent exchanges before any key exists.
                 reviews, version, apk, roster = await asyncio.gather(*(
                     exchange(route) for route in ('authenticate', 'app/version', 'app/download', 'agents')))
