@@ -868,7 +868,7 @@ def prepare_native_context(directory, request, backend):
                       {'version': 1, 'instructions': packet.get('instructions', '')})
 
 
-def seed_native_history(server_url, password, instance, request, backend):
+def seed_native_history(server_url, password, instance, request, backend, config=None):
     """Import bounded context.history as native user/assistant messages on an empty direct-provider session."""
     if backend.get('mode') != 'opencode' or request.get('context') is None:
         return False
@@ -878,10 +878,18 @@ def seed_native_history(server_url, password, instance, request, backend):
     if not items:
         return False
     existing = history(server_url, password, instance['session'])
-    if existing:
+    if any(m.get('type') in ('user', 'assistant') for m in existing):
         return False
     projected = retained_history.projection({'format': 'openai-text.v1', 'messages': items}, instance)
+    try:
+        native(server_url, password, 'session/' + instance['session'], method='DELETE', timeout=DEFAULT_CONTROL_TIMEOUT)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
     native(server_url, password, 'experimental/session/import', projected, timeout=DEFAULT_CONTROL_TIMEOUT)
+    target_model = session_model(config, instance) if config is not None else {'providerID': 'runtime', 'id': 'default'}
+    native(server_url, password, 'session/' + instance['session'] + '/model',
+           {'model': target_model}, timeout=DEFAULT_CONTROL_TIMEOUT)
     return True
 
 
@@ -1354,8 +1362,7 @@ def work(root, ident):
                                 store.emit(db, ident, 'output', {'request': request['id'], 'output': value})
 
                     prepare_native_context(root / 'instances' / ident, request, config['backends'][instance['backend']])
-                    if not request.get('recovery'):
-                        seed_native_history(server_url, password, instance, request, config['backends'][instance['backend']])
+                    seed_native_history(server_url, password, instance, request, config['backends'][instance['backend']], config=config)
                     active_injected = []
                     last_error = None
                     router_exhausted = False
