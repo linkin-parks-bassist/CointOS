@@ -5,7 +5,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.layout
@@ -90,17 +90,45 @@ fun fieldColors() = TextFieldDefaults.colors(
 internal fun atTail(index: Int, offset: Int, edge: Int) = index == 0 && offset <= edge
 
 @Composable
-private fun LazyListState.observeEdge(edge: Int, away: (Boolean) -> Unit) {
-    LaunchedEffect(this, edge) {
+private fun LazyListState.observeEdge(edge: Int, motion: ListMotion, away: (Boolean) -> Unit) {
+    LaunchedEffect(this, edge, motion) {
         snapshotFlow {
             val near = atTail(firstVisibleItemIndex, firstVisibleItemScrollOffset, edge)
             when {
                 near -> false
-                isScrollInProgress -> true
+                isScrollInProgress && !motion.active -> true
                 else -> null
             }
         }.collect { if (it != null) away(it) }
     }
+}
+
+// A new stable key can move the old tail off screen during measure. Wait for
+// that layout before scrolling, without treating our own motion as a drag.
+private class ListMotion(val list: LazyListState, val scope: CoroutineScope, val dragging: State<Boolean>) {
+    private var job by mutableStateOf<Job?>(null)
+    val active get() = job != null && !dragging.value
+
+    fun to(index: Int) {
+        if (dragging.value) return
+        job?.cancel()
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                withFrameNanos { }
+                if (!dragging.value) list.animateScrollToItem(index)
+            } finally {
+                if (job === coroutineContext.job) job = null
+            }
+        }
+        job?.start()
+    }
+}
+
+@Composable
+private fun rememberMotion(list: LazyListState): ListMotion {
+    val scope = rememberCoroutineScope()
+    val dragging = list.interactionSource.collectIsDraggedAsState()
+    return remember(list) { ListMotion(list, scope, dragging) }
 }
 
 @Composable
@@ -171,13 +199,15 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
     // The transcript pages are memory-only, so don't restore a history offset
     // without the corresponding rows after activity recreation.
     val list = remember { LazyListState() }
+    val motion = rememberMotion(list)
     val edge = with(LocalDensity.current) { 56.dp.roundToPx() }
     val away by remember(list, edge) {
         derivedStateOf { !atTail(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, edge) }
     }
     var history by remember { mutableStateOf(false) }
-    LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) history = false }
-    val following = !away && !history && !list.isScrollInProgress
+    val browsing = list.isScrollInProgress && !motion.active
+    LaunchedEffect(browsing) { if (browsing) history = false }
+    val following = !history && (motion.active || (!away && !browsing))
     LaunchedEffect(append, following) {
         if (following) append?.play() else append = null
     }
@@ -188,7 +218,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") + "&full=1" +
                 (older?.let { "&before=$it" } ?: "")
             val page = hub.connection.observe { fetch(route) }
-            if (older == null && (away || list.isScrollInProgress)) return
+            if (older == null && !motion.active && (away || list.isScrollInProgress)) return
             if (older != null && page.getString("execution") != execution) {
                 cursor = null
                 error = "Execution changed. Jump to latest to see the current transcript."
@@ -204,7 +234,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
             if (older != null) {
                 // A short page may expose the history button even at the tail.
                 if (startedAtTail && !away && !list.isScrollInProgress && batch.isNotEmpty())
-                    list.requestScrollToItem(lines.size)
+                    motion.to(lines.size)
                 history = true
                 append = null
                 rows = batch + rows
@@ -215,7 +245,7 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                 append = if (sameExecution) tailAppend(rows, batch) else null
                 expanded = expanded.intersect(batch.map { it.key }.toSet())
                 rows = batch
-                list.requestScrollToItem(0)
+                motion.to(0)
             }
         } catch (e: CancellationException) {
             throw e
@@ -253,10 +283,10 @@ internal fun Transcript(hub: Hub, address: String, syncId: Int,
                     }
                 }
             }
-            if (away || history) JumpToLatest {
+            if ((away || history) && !motion.active) JumpToLatest {
                 history = false
                 cursor = null
-                list.requestScrollToItem(0)
+                motion.to(0)
             }
         }
     }
@@ -425,16 +455,10 @@ private fun Timeline(hub: Hub, visible: List<Message>, timestamps: Boolean, repl
     SideEffect { previousHead.value = first }
     val entry = remember(first) { Animatable(if (arrivals.isEmpty()) 1f else 0f) }
     LaunchedEffect(entry) { if (entry.value < 1f) entry.animateTo(1f, tween(180)) }
-    val scope = rememberCoroutineScope()
-    val travel = with(LocalDensity.current) { 120.dp.roundToPx() }
+    val motion = rememberMotion(state)
     fun settleTail() {
         newestSeen = first
-        scope.launch {
-            // Bound the visible travel even when returning from deep history.
-            if (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > travel)
-                state.scrollToItem(0, travel)
-            state.animateScrollBy(-travel.toFloat(), tween(190))
-        }
+        motion.to(0)
     }
     // Sending always returns to the bottom, even while browsing history.
     var lastSent by rememberSaveable { mutableStateOf<String?>(null) }
@@ -445,14 +469,9 @@ private fun Timeline(hub: Hub, visible: List<Message>, timestamps: Boolean, repl
     }
 
     // Only scrolling can enter history. Key anchoring during layout isn't a scroll.
-    state.observeEdge(threshold) { away = it }
-    // Override stable-key anchoring for the next measure, including asynchronous
-    // send echoes. In history retain the visible key even when a burst arrives.
-    SideEffect {
-        if (!away && first != newestSeen) {
-            state.requestScrollToItem(0)
-            newestSeen = first
-        }
+    state.observeEdge(threshold, motion) { away = it }
+    LaunchedEffect(first) {
+        if (!away && first != newestSeen && (!state.isScrollInProgress || motion.active)) settleTail()
     }
     val unseen = if (away) messages.indexOfFirst { it.id == newestSeen } else 0
     Box(Modifier.fillMaxSize()) {

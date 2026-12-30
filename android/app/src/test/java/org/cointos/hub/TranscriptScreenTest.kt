@@ -80,6 +80,36 @@ class TranscriptScreenTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun liveTurnMovesPreviousTailAcrossFrames() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
+            rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
+        val rows = org.json.JSONArray()
+        fun turn(text: String) {
+            rows.put(JSONObject().put("label", "assistant").put("text", "09:10"))
+            rows.put(JSONObject().put("label", "text").put("text", text))
+        }
+        repeat(40) { turn("Turn $it") }
+        try {
+            compose.mainClock.autoAdvance = false
+            compose.setContent {
+                HubTheme { Transcript(hub, "sample", 0) {
+                    JSONObject().put("execution", "e").put("before", 0)
+                        .put("total", rows.length() / 2).put("rows", rows)
+                } }
+            }
+            compose.mainClock.advanceTimeBy(448)
+            compose.runOnIdle { turn("New arrival at the tail") }
+            val positions = List(32) {
+                compose.mainClock.advanceTimeBy(32)
+                compose.onNodeWithText("Turn 39").fetchSemanticsNode().positionInRoot.y
+            }
+            check(positions.distinct().size >= 5 && positions.first() > positions.last()) { positions }
+            compose.onNodeWithText("New arrival at the tail").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
+        } finally { scope.cancel() }
+    }
+
     @Test fun eventsAndReturnToTail() {
         val scope = MainScope()
         val hub = Hub(Server.restore("https://fixture.invalid", false), scope,

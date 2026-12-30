@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import java.io.File
@@ -46,6 +47,18 @@ class ChatMotionTest {
             view.draw(Canvas(bitmap))
             File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
+    }
+
+    // Deep history can be several viewports away. Measure the list itself
+    // while the destination bubble is still outside the composition.
+    private fun assertAnimatedReturn() {
+        val timeline = compose.onNode(hasScrollToIndexAction())
+        val offsets = List(40) {
+            compose.mainClock.advanceTimeBy(32)
+            timeline.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        }
+        assertTrue(offsets.toString(), offsets.first() > 0 && offsets.distinct().size >= 5)
+        assertEquals(0f, offsets.last(), 0f)
     }
 
     @Test fun liveTailAndNavigation() {
@@ -106,10 +119,7 @@ class ChatMotionTest {
             compose.onNodeWithText("At noon?").assertIsNotDisplayed()
             compose.mainClock.autoAdvance = false
             compose.onNodeWithContentDescription("Jump to new messages").performClick()
-            frame("jump-start")
-            val jumping = position(reply.text)
-            frame("jump-rest", 240)
-            assertTrue(jumping.y > position(reply.text).y)
+            assertAnimatedReturn()
             compose.onNodeWithText("At noon?").assertIsDisplayed()
             compose.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
             compose.runOnIdle { destination.value = "home" }
@@ -138,11 +148,8 @@ class ChatMotionTest {
             compose.onNodeWithText("Older message 49").assertIsNotDisplayed()
             compose.mainClock.autoAdvance = false
             compose.runOnIdle { hub.receive(agent.id, ChatFrame(false, listOf(sent))) }
-            frame("return-on-send", 128)
-            val prior = compose.onNodeWithText("Older message 49")
-            val start = prior.fetchSemanticsNode().positionInRoot.y
-            frame("return-on-send-rest", 240)
-            assertTrue(start > prior.fetchSemanticsNode().positionInRoot.y)
+            assertAnimatedReturn()
+            compose.onNodeWithText("Older message 49").assertIsDisplayed()
             compose.onNodeWithText(sent.text).assertIsDisplayed()
             compose.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
             compose.onNodeWithContentDescription("Jump to new messages").assertDoesNotExist()

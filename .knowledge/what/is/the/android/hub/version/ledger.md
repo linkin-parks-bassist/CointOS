@@ -1,12 +1,13 @@
 ---
 status: green
-revised_at: "2026-12-30T18:38:18+00:00"
+revised_at: "2026-12-30T18:41:10+00:00"
 ---
 
 The Android Hub APK's version ledger: each published versionCode/versionName and what shipped to phones. Update this leaf at publish time (see `how/to/publish/the/android/hub/apk.md`). OTA compares versionCode only, so an unchanged code never reaches phones; since commit 70727c0e the publisher refuses a code that does not exceed the published manifest unless `--force` is given. Codes 50-52 were skipped when gradle jumped from 49 to 53 to align versionName with the code.
 
 | Code | versionName | Shipped |
 |---|---|---|
+| 55 | 0.52 | Animated scrolling for live transcript updates, earlier turns, returning to latest and chat pinning. User drags take priority while growing assistant text keeps its paced reveal. |
 | 54 | 0.51 | Live/History banner panel and Raw/Log toggle removed completely from the transcript (80a76041). The first publish of that removal kept code 53 and looked dead on-device, so this bump is what delivered it; phones below 53 also receive the red-mic dictation set here. |
 | 53 | 0.50 | Red-mic dictation: red lock mic with tap-to-stop, only the red mic during held and locked dictation (no timer or gesture hints), slide-up hands-free and slide-left discard, streamed voice previews with pause-bounded queueing until acknowledged. Same build batch: coloured terminal-style transcript with Markdown and expandable calls, inter-agent messages excluded from the chat tab, model names on Overview and headers, Manage renamed to Configure. |
 | 49 | 0.46 | Each ephemeral agent's backend or local model shown in the Hub header (0946c6fa). |

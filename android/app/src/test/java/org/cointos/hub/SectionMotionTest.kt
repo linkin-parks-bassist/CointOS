@@ -157,6 +157,8 @@ class SectionMotionTest {
             compose.mainClock.autoAdvance = false
             fun frame(name: String) {
                 compose.mainClock.advanceTimeBy(32)
+                // Flush Android layout even when frame capture is disabled.
+                compose.waitForIdle()
                 val dir = System.getenv("HUB_MOTION_FRAMES") ?: return
                 compose.runOnIdle {
                     val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
