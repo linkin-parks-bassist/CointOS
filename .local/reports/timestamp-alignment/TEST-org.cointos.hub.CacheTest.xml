@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.CacheTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:20:25.425Z" hostname="halomit" time="0.959">
+  <properties/>
+  <testcase name="delayedSnapshotCannotRollBackNewerMessages" classname="org.cointos.hub.CacheTest" time="0.007"/>
+  <testcase name="cacheBoundsAndValidatesStoredBodies" classname="org.cointos.hub.CacheTest" time="0.099"/>
+  <testcase name="offlineColdRenderThenRefreshKeepsDraftAndUnread" classname="org.cointos.hub.CacheTest" time="0.852"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

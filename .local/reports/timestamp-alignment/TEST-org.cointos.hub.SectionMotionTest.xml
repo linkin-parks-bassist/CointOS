@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.SectionMotionTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T13:20:44.382Z" hostname="halomit" time="2.075">
+  <properties/>
+  <testcase name="sectionDrag" classname="org.cointos.hub.SectionMotionTest" time="1.224"/>
+  <testcase name="narrowTab" classname="org.cointos.hub.SectionMotionTest" time="0.177"/>
+  <testcase name="sendCentresOnGrowingComposer" classname="org.cointos.hub.SectionMotionTest" time="0.674"/>
+  <system-out><![CDATA[single surface=Rect.fromLTRB(16.0, 16.0, 640.0, 128.0) send=Rect.fromLTRB(652.0, 20.0, 756.0, 124.0)
+multi surface=Rect.fromLTRB(16.0, 16.0, 640.0, 272.0) send=Rect.fromLTRB(652.0, 92.0, 756.0, 196.0)
+attachment surface=Rect.fromLTRB(16.0, 16.0, 640.0, 368.0) send=Rect.fromLTRB(652.0, 140.0, 756.0, 244.0)
+]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>
