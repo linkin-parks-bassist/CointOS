@@ -644,6 +644,14 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
                 for file in payload['attachments']:
                     description += (f"\n{file['name']} ({file['size']} bytes): read_attachment("
                                     f"event_id=\"{event['id']}\", id=\"{file['id']}\", destination=...)")
+                    tr = file.get('transcription') if isinstance(file.get('transcription'), dict) else None
+                    if tr:
+                        if tr.get('status') == 'ok' and isinstance(tr.get('text'), str) and tr['text'].strip():
+                            description += f"\nTranscription: {tr['text'].strip()}"
+                        elif tr.get('status') == 'empty':
+                            description += '\n(audio transcription: no speech detected)'
+                        elif tr.get('status') == 'failed' and tr.get('error'):
+                            description += f"\n(audio transcription failed: {tr['error']})"
             preview = payload.get('reply_preview')
             if isinstance(preview, dict) and payload.get('reply_to'):
                 description += (f"\nIn reply to {preview.get('publisher')} ({payload['reply_to']}): "

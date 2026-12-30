@@ -304,7 +304,7 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
                     'message_ids': [77],
                     'attachments': [{'path': str(sample)}],
                 })
-            with self.assertRaisesRegex(ValueError, 'Attachments require mailbox:dashboard-chat'):
+            with self.assertRaisesRegex(ValueError, 'Attachments require'):
                 await service.tool(self.svc, self.actor, 'reply', {
                     'message_ids': [ev_peer['id']],
                     'text': 'peer with file',
@@ -360,8 +360,8 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
             tools_by_name['reply']['inputSchema']['properties']['attachments'],
             tools_by_name['send_message']['inputSchema']['properties']['attachments'],
         )
-        for name in ('attachment_route', 'attachment_route_stop', 'attachment_status'):
-            self.assertIn('Telegram-specific', tools_by_name[name]['description'])
+        for name in ('attachment_route', 'attachment_route_stop', 'attachment_status', 'attachment_retry'):
+            self.assertIn('Backend-agnostic', tools_by_name[name]['description'])
 
     async def test_fresh_pending_delivery_projects_before_stream_directive(self):
         with dbs.transaction(self.root) as db:

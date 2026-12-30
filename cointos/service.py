@@ -2906,8 +2906,8 @@ async def _tool(service, actor, name, body):
     if name == 'send_message':
         if not isinstance(body.get('to'), str) or not body['to']:
             raise ValueError('recipient is required')
-        if body.get('attachments') and body['to'] != chat.ADDRESS:
-            raise ValueError('Attachments require mailbox:dashboard-chat')
+        if body.get('attachments') and body['to'] not in (chat.ADDRESS, 'user'):
+            raise ValueError('Attachments require recipient "user" or mailbox:dashboard-chat')
         if not isinstance(body.get('text', '' if body.get('attachments') else None), str):
             raise ValueError('message text must be a string')
         with contextlib.closing(dbs.reader(service['root'])) as db:
@@ -2918,8 +2918,14 @@ async def _tool(service, actor, name, body):
             from cointos_scheduler import sandbox
             if not sandbox.peer_allowed(binding['sandbox'], body['to']):
                 raise ValueError('recipient is unavailable')
-        if body['to'] == chat.ADDRESS:
+        if body['to'] == chat.ADDRESS or (body['to'] == 'user' and body.get('attachments')):
             if actor.get('ephemeral'):
+                if body['to'] == 'user':
+                    parent_ref = (ephemeral.get('parent_job') if isinstance(ephemeral, dict) else None) or (identity['id'] if identity else 'your parent')
+                    raise ValueError(
+                        f'ephemeral jobs cannot send_message to "user" directly; '
+                        f'send_message to your parent ({parent_ref}) or call complete_job instead'
+                    )
                 ep_origin = (ephemeral.get('origin') if isinstance(ephemeral, dict) else None) or sender
                 with contextlib.closing(dbs.reader(service['root'])) as db:
                     direct_user = db.execute(
@@ -2933,7 +2939,8 @@ async def _tool(service, actor, name, body):
                         f'ephemeral jobs cannot send_message to "{chat.ADDRESS}" unless messaged directly there; '
                         f'report to your parent ({parent_ref}) via send_message or complete_job instead'
                     )
-            event = await _hub_send(service, sender, body, binding,
+            hub_body = {**body, 'to': chat.ADDRESS} if body['to'] == 'user' else body
+            event = await _hub_send(service, sender, hub_body, binding,
                                     ephemeral.get('name') if actor['ephemeral'] else None)
             if (not actor['ephemeral'] and not body.get('_skip_reply_mark')
                     and isinstance(body.get('reply_to'), str) and body['reply_to'].strip()):
@@ -2942,7 +2949,7 @@ async def _tool(service, actor, name, body):
                         db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
                     )
             return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
-                    'accepted': True, 'to': chat.ADDRESS, 'delivery': 'delivered'}
+                    'accepted': True, 'to': body['to'], 'delivery': 'delivered'}
         with contextlib.closing(dbs.reader(service['root'])) as db:
             prior = _replayed_message(db, sender, body)
             if prior is not None:
@@ -3003,6 +3010,12 @@ async def _tool(service, actor, name, body):
                 **({'from_name': sender_name} if sender_name else {}),
             },
             'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
+        if (resolved_to == 'user' and not actor['ephemeral'] and not body.get('_skip_reply_mark')
+                and isinstance(body.get('reply_to'), str) and body['reply_to'].strip()):
+            with dbs.transaction(service['root']) as db:
+                reply_tracking.mark_handled(
+                    db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
+                )
         return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},
                 'accepted':True,'to':resolved_to,'delivery':'not_confirmed'}
     if name == 'inbox':

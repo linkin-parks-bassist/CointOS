@@ -213,7 +213,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(name.encode())
             refs.append(dict(path=str(path)))
         body = dict(id='pair', to=chat.ADDRESS, attachments=refs)
-        for changes in (dict(to='user'), dict(to='librarian'), dict(reply_to='invalid'),
+        for changes in (dict(to='librarian'), dict(reply_to='invalid'),
                         dict(attachments=[refs[0], dict(path=str(self.root / 'runtime-token'))])):
             await self.post('/tools/send_message', dict(body, **changes), headers, status=400)
         for setting in ('chat_message_bytes', 'chat_file_bytes', 'chat_reserve_bytes'):
@@ -979,6 +979,77 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             self.child_headers(child),
         )
         self.assertTrue(reply['accepted'])
+
+    async def test_hub_parity_audio_asr_attachment_routing_and_user_send(self):
+        from cointos import chat_media, local_asr
+        self.app['service']['config']['dashboard_local_controls'] = True
+        origin = {'Origin': self.url}
+        headers = self.actor_headers('planner')
+
+        # 1. Audio MIME detection from magic bytes
+        self.assertEqual(chat_media.mime(b'OggS\x00\x02\x00\x00\x00\x00\x00\x00'), 'audio/ogg')
+        self.assertEqual(chat_media.mime(b'RIFF\x24\x00\x00\x00WAVE'), 'audio/wav')
+        self.assertEqual(chat_media.mime(b'fLaC\x00\x00\x00\x22\x00\x00\x00\x00'), 'audio/flac')
+        self.assertEqual(chat_media.mime(b'ID3\x03\x00\x00\x00\x00\x00\x00\x00\x00'), 'audio/mpeg')
+
+        # 2. Register a standing captionless attachment route for planner
+        route_dest = self.work / 'routed-audio'
+        self.instances[service.execution(self.app['service'], 'identity:planner')]['station']['filesystem_roots'] = [str(self.work)]
+        await self.post(
+            '/tools/attachment_route',
+            {'id': 'voice-drop', 'destination': str(route_dest), 'kinds': ['audio'], 'captionless_only': True},
+            headers,
+        )
+
+        # 3. Upload a captionless OGG voice note via Hub and verify auto-ASR + attachment_route copy
+        ogg_bytes = b'OggS\x00\x02\x00\x00\x00\x00\x00\x00fake-voice-payload'
+        async with self.http.post(
+            self.url + '/dashboard/chat/attachments?name=note.ogg&to=planner',
+            data=ogg_bytes,
+            headers={**origin, 'Content-Type': 'application/octet-stream'},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            uploaded = await resp.json()
+        self.assertEqual(uploaded['mime'], 'audio/ogg')
+
+        with patch.object(local_asr, 'transcribe_audio', return_value={'status': 'ok', 'text': 'Check the server status'}):
+            sent = await self.post(
+                '/dashboard/chat/messages',
+                {'id': 'voice-1', 'to': 'planner', 'text': '', 'attachments': [{'id': uploaded['id']}]},
+                origin,
+            )
+
+        # Verify brief renders the local ASR transcription
+        inbox = await self.post('/tools/inbox', {}, headers)
+        ev = next(e for e in inbox if e['id'] == sent['id'])
+        rendered = context.brief(ev, 'fixture')
+        self.assertIn('Transcription: Check the server status', rendered)
+
+        # Verify captionless attachment was auto-routed to route_dest
+        routed_files = list(route_dest.glob('*note.ogg'))
+        self.assertEqual(len(routed_files), 1)
+        self.assertEqual(routed_files[0].read_bytes(), ogg_bytes)
+
+        # 4. send_message(to="user", reply_to=...) marks the Hub message handled
+        reply = await self.post(
+            '/tools/send_message',
+            {'to': 'user', 'text': 'Server is green', 'reply_to': sent['id']},
+            headers,
+        )
+        self.assertTrue(reply['accepted'])
+        rows = {r['id']: r for r in await self.get('/dashboard/chat/messages?to=planner')}
+        self.assertIs(rows[sent['id']]['handled'], True)
+
+        # 5. send_message(to="user", attachments=[...]) delivers via Hub
+        out_file = self.work / 'report.png'
+        out_file.write_bytes(b'\x89PNG\r\n\x1a\n' + b'\x00' * 16)
+        att_send = await self.post(
+            '/tools/send_message',
+            {'to': 'user', 'text': 'Chart attached', 'attachments': [{'path': str(out_file)}]},
+            headers,
+        )
+        self.assertEqual(att_send['delivery'], 'delivered')
+        self.assertEqual(att_send['stream'], chat.STREAM)
 
 
 async def expire_job(state):

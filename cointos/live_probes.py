@@ -172,6 +172,31 @@ def probe_db_invariants(db_path: Path, *, max_pending_age_seconds: float = 120.0
             not stuck,
             f'0 stuck active deliveries (>{int(max_pending_age_seconds)}s)' if not stuck else f'stuck={stuck}',
         ))
+
+        # 4. Outbound user-facing delivery receipts (mailbox.* and user.messages) survive context rebuild.
+        from . import context as event_context
+        conn.row_factory = sqlite3.Row
+        missing_receipts = []
+        active_idents = [iid for iid, info in identities.items() if info.get('state') == 'active']
+        for iid in active_idents:
+            recent = [
+                r[0] for r in conn.execute(
+                    "SELECT id FROM events WHERE (stream LIKE 'mailbox.%' OR stream='user.messages') "
+                    "AND publisher=? AND type='message.sent' ORDER BY seq DESC LIMIT 3",
+                    (iid,),
+                )
+            ]
+            if recent:
+                delivered = event_context.delivered_event_ids(conn, iid)
+                for eid in recent:
+                    if eid not in delivered:
+                        missing_receipts.append((iid, eid))
+        results.append(ProbeResult(
+            'messaging.outbound_receipts_replayed',
+            not missing_receipts,
+            'all recent mailbox.* and user.messages outbound receipts included in rebuilt history'
+            if not missing_receipts else f'missing={missing_receipts}',
+        ))
     finally:
         conn.close()
     return results

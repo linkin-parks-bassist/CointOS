@@ -27,12 +27,30 @@ def origin(db, address):
 def mime(header):
     # Never trust a suffix or caller MIME. Hub also validates dimensions and decoding.
     for signature, kind in ((b'\x89PNG\r\n\x1a\n', 'image/png'), (b'\xff\xd8\xff', 'image/jpeg'),
-                            (b'%PDF-', 'application/pdf')):
+                            (b'%PDF-', 'application/pdf'), (b'GIF87a', 'image/gif'), (b'GIF89a', 'image/gif'),
+                            (b'OggS', 'audio/ogg'), (b'fLaC', 'audio/flac'), (b'ID3', 'audio/mpeg')):
         if header.startswith(signature):
             return kind
     if header[:4] == b'RIFF' and header[8:12] == b'WEBP':
         return 'image/webp'
+    if header[:4] == b'RIFF' and header[8:12] == b'WAVE':
+        return 'audio/wav'
+    if header[:2] in (b'\xff\xfb', b'\xff\xf3', b'\xff\xf2'):
+        return 'audio/mpeg'
+    if header[4:8] == b'ftyp' and header[8:12] in (b'M4A ', b'M4B ', b'mp42', b'isom'):
+        return 'audio/mp4'
     return 'application/octet-stream'
+
+
+_AUDIO_EXTS = frozenset({'.ogg', '.oga', '.opus', '.wav', '.mp3', '.m4a', '.flac', '.aac'})
+
+
+def _is_audio_attachment(info):
+    kind = str(info.get('mime') or '').lower()
+    if kind.startswith('audio/'):
+        return True
+    name = str(info.get('name') or '')
+    return kind == 'application/octet-stream' and Path(name).suffix.lower() in _AUDIO_EXTS
 
 
 class Snapshot:
@@ -196,6 +214,26 @@ def send(service, sender, body, binding, sender_name, publish_tx, legacy):
                     keys.append(snap.key)
             else:
                 raise ValueError('Invalid attachment reference')
+        transcriptions = {}
+        if inbound:
+            probe_keys = list(keys)
+            for key in markers(body['text']):
+                if key not in probe_keys:
+                    probe_keys.append(key)
+            if probe_keys:
+                audio_targets = []
+                with contextlib.closing(dbs.reader(root)) as db:
+                    for key in probe_keys:
+                        record = dbs.get(db, KIND, key)
+                        if record and not record['events'] and _is_audio_attachment(record['info']):
+                            audio_targets.append((key, root / 'chat-attachments' / key))
+                if audio_targets:
+                    from . import local_asr
+                    for key, path in audio_targets:
+                        try:
+                            transcriptions[key] = local_asr.transcribe_audio(path)
+                        except Exception as exc:
+                            transcriptions[key] = {'status': 'failed', 'error': str(exc)}
         with dbs.transaction(root) as db:
             operation, shape, prior = replay(db, sender, body, legacy)
             if prior:
@@ -227,12 +265,35 @@ def send(service, sender, body, binding, sender_name, publish_tx, legacy):
             if records:
                 if sum(r['info']['size'] for r in records) > service['config'].get('chat_message_bytes', 512 << 20):
                     raise ValueError('Message exceeds attachment byte limit')
-                payload['attachments'] = [r['info'] for r in records]
+                payload['attachments'] = [
+                    ({**r['info'], 'transcription': transcriptions[r['info']['id']]}
+                     if r['info']['id'] in transcriptions else r['info'])
+                    for r in records
+                ]
             event = publish_tx(db, 'agent.messages' if inbound else chat.STREAM, 'message.sent', payload,
                                sender, operation, body.get('reply_to'))
             dbs.put(db, 'chat_request', event['id'], {'shape': shape})
             for record in records:
                 dbs.put(db, KIND, record['info']['id'], dict(record, scope=scope, thread=thread, events=[event['id']]))
+            if inbound and records and scope:
+                from . import attachment_routing
+                staged = []
+                for record in records:
+                    info = record['info']
+                    mime = str(info.get('mime') or '').lower()
+                    kind = ('photo' if mime.startswith('image/') else
+                            'audio' if mime.startswith('audio/') else
+                            'video' if mime.startswith('video/') else 'document')
+                    staged.append({
+                        'kind': kind,
+                        'path': str(root / 'chat-attachments' / info['id']),
+                        'filename': info.get('name') or 'attachment.bin',
+                        'sha256': info.get('sha256'),
+                        'file_unique_id': info['id'],
+                    })
+                attachment_routing.route_staged(
+                    db, scope, {'text': payload.get('text') or ''}, staged, event_id=event['id'],
+                )
         snapshots.clear()
         return event
     except OSError as exc:
