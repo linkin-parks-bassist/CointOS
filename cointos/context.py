@@ -667,31 +667,47 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
 
 
 def immediate_message(event):
-    """Project an operator's Telegram prefix without changing the stored update."""
-    if event.get('type') != 'telegram.message' or not (event.get('publisher') or '').startswith('source:'):
+    """Project an operator's !i immediate-injection prefix without changing the stored event."""
+    if not isinstance(event, dict):
         return None
+    event_type = event.get('type')
+    publisher = event.get('publisher')
     payload = event.get('payload')
-    if not isinstance(payload, dict) or payload.get('route') != 'bound':
+    if not isinstance(publisher, str) or not isinstance(payload, dict):
         return None
-    message = payload.get('message')
-    if not isinstance(message, dict):
-        return None
-    field = 'text' if message.get('text') is not None else 'caption'
-    text = message.get(field)
-    if not isinstance(text, str) or not text.startswith('!i'):
-        return None
-    clean = {**message, field: text[2:].lstrip()}
-    # Telegram entity offsets count UTF-16 code units.
-    entities = 'entities' if field == 'text' else 'caption_entities'
-    if entities in message:
-        shift = len(text) - len(clean[field])
-        clean[entities] = []
-        for entity in message[entities]:
-            start = entity['offset'] - shift
-            length = entity['length'] + min(0, start)
-            if length > 0:
-                clean[entities].append({**entity, 'offset': max(0, start), 'length': length})
-    return {**event, 'payload': {**payload, 'message': clean, 'event': clean}}
+    if event_type == 'telegram.message' and publisher.startswith('source:'):
+        if payload.get('route') != 'bound':
+            return None
+        message = payload.get('message')
+        if not isinstance(message, dict):
+            return None
+        field = 'text' if message.get('text') is not None else 'caption'
+        text = message.get(field)
+        if not isinstance(text, str) or not text.startswith('!i'):
+            return None
+        clean = {**message, field: text[2:].lstrip()}
+        # Telegram entity offsets count UTF-16 code units.
+        entities = 'entities' if field == 'text' else 'caption_entities'
+        if entities in message:
+            shift = len(text) - len(clean[field])
+            clean[entities] = []
+            for entity in message[entities]:
+                start = entity['offset'] - shift
+                length = entity['length'] + min(0, start)
+                if length > 0:
+                    clean[entities].append({**entity, 'offset': max(0, start), 'length': length})
+        return {**event, 'payload': {**payload, 'message': clean, 'event': clean}}
+    if (
+        event.get('stream') == 'agent.messages'
+        and event_type == 'message.sent'
+        and publisher.startswith('mailbox:')
+        and payload.get('reply_via') == publisher
+    ):
+        text = payload.get('text')
+        if not isinstance(text, str) or not text.startswith('!i'):
+            return None
+        return {**event, 'payload': {**payload, 'text': text[2:].lstrip()}}
+    return None
 
 
 def packet(directory, definition, events, current, global_tree=None, *, delivered_ids=None, event_flags=None, job_root=None, flag_identity=None):

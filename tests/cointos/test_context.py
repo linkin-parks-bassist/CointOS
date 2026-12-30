@@ -403,3 +403,118 @@ def test_mailbox_outbound_replies_and_handled_flags_survive_history_rebuild(tmp_
     )
     assert empty_pkt['context']['history'] == []
     assert 'Continue work.' in empty_pkt['text']
+
+
+def test_immediate_message_mailbox_dashboard_chat(tmp_path):
+    attachments = [{'id': 'att_1', 'name': 'trace.log', 'size': 42, 'mime_type': 'text/plain'}]
+    reply_preview = {'id': 'evt_prev', 'text': 'Earlier question'}
+    stored = {
+        'id': 'evt_mb_1', 'seq': 10, 'at': 1700000000,
+        'stream': 'agent.messages', 'type': 'message.sent',
+        'publisher': 'mailbox:dashboard-chat',
+        'payload': {
+            'to': 'coin',
+            'text': '!i  \n stop everything now',
+            'reply_via': 'mailbox:dashboard-chat',
+            'attachments': attachments,
+            'reply_preview': reply_preview,
+        },
+    }
+    snapshot = json.loads(json.dumps(stored))
+
+    projected = context.immediate_message(stored)
+    assert projected is not None
+    assert projected is not stored
+    assert projected['payload'] is not stored['payload']
+    assert projected['payload']['text'] == 'stop everything now'
+    assert projected['payload']['reply_via'] == 'mailbox:dashboard-chat'
+    assert projected['payload']['attachments'] == attachments
+    assert projected['payload']['reply_preview'] == reply_preview
+    assert projected['payload']['to'] == 'coin'
+    # Stored event must remain completely unmutated.
+    assert stored == snapshot
+
+    # Packet projection strips !i from delivered text while preserving attachments without mutating stored.
+    pkt = context.packet(tmp_path / 'agent', {'id': 'coin'}, [stored], stored)
+    assert 'stop everything now' in pkt['text']
+    assert 'trace.log (42 bytes)' in pkt['text']
+    assert '!i' not in pkt['text']
+    assert stored == snapshot
+
+    # Normal non-!i mailbox message returns None.
+    normal = {**stored, 'payload': {**stored['payload'], 'text': 'regular message'}}
+    assert context.immediate_message(normal) is None
+
+    # Guard conditions: wrong stream, wrong type, non-mailbox publisher, mismatched/missing reply_via, non-str text.
+    assert context.immediate_message({**stored, 'stream': 'mailbox.dashboard-chat'}) is None
+    assert context.immediate_message({**stored, 'type': 'message.received'}) is None
+    assert context.immediate_message({
+        **stored, 'publisher': 'coin', 'payload': {**stored['payload'], 'reply_via': 'coin'},
+    }) is None
+    assert context.immediate_message({
+        **stored, 'payload': {**stored['payload'], 'reply_via': 'mailbox:other'},
+    }) is None
+    assert context.immediate_message({
+        **stored, 'payload': {k: v for k, v in stored['payload'].items() if k != 'reply_via'},
+    }) is None
+    assert context.immediate_message({
+        **stored, 'payload': {**stored['payload'], 'text': None},
+    }) is None
+
+
+def test_immediate_message_telegram_preserved():
+    stored = {
+        'id': 'evt_tg_1', 'seq': 11, 'at': 1700000001,
+        'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+        'publisher': 'source:coin.telegram',
+        'payload': {
+            'route': 'bound',
+            'message': {
+                'message_id': 99,
+                'text': '!i  \n hold on',
+                'entities': [
+                    {'offset': 0, 'length': 2, 'type': 'bold'},
+                    {'offset': 3, 'length': 6, 'type': 'italic'},
+                    {'offset': 6, 'length': 4, 'type': 'code'},
+                ],
+            },
+        },
+    }
+    snapshot = json.loads(json.dumps(stored))
+
+    projected = context.immediate_message(stored)
+    assert projected is not None
+    assert projected['payload']['message']['text'] == 'hold on'
+    assert projected['payload']['event']['text'] == 'hold on'
+    # Shift is len('!i  \n hold on') - len('hold on') == 6.
+    assert projected['payload']['message']['entities'] == [
+        {'offset': 0, 'length': 3, 'type': 'italic'},
+        {'offset': 0, 'length': 4, 'type': 'code'},
+    ]
+    assert stored == snapshot
+
+    # Caption + caption_entities support preserved.
+    captioned = {
+        **stored,
+        'payload': {
+            'route': 'bound',
+            'message': {
+                'message_id': 100,
+                'caption': '!i look here',
+                'caption_entities': [{'offset': 3, 'length': 4, 'type': 'bold'}],
+            },
+        },
+    }
+    proj_cap = context.immediate_message(captioned)
+    assert proj_cap is not None
+    assert proj_cap['payload']['message']['caption'] == 'look here'
+    assert proj_cap['payload']['message']['caption_entities'] == [{'offset': 0, 'length': 4, 'type': 'bold'}]
+
+    # Non-!i, unbound, and non-source publisher Telegram events return None.
+    assert context.immediate_message({
+        **stored, 'payload': {'route': 'bound', 'message': {'message_id': 101, 'text': 'hello'}},
+    }) is None
+    assert context.immediate_message({
+        **stored, 'payload': {**stored['payload'], 'route': 'unbound'},
+    }) is None
+    assert context.immediate_message({**stored, 'publisher': 'mailbox:dashboard-chat'}) is None
