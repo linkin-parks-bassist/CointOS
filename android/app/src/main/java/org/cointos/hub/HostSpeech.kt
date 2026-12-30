@@ -43,60 +43,86 @@ internal suspend fun recordSpeech(file: File, stopped: () -> Boolean): Unit = wi
 internal fun Server.transcribe(pcm: File): String =
     exchange("dictate", pcm.asRequestBody("audio/pcm".toMediaType())) { JSONObject(it.string()).getString("text") }
 
-internal data class SpeechUpdate(val partial: String, val finals: List<String>, val committed: Long)
+internal data class SpeechUpdate(val partial: String, val finals: List<String>, val committed: Long,
+                                 val received: Long? = null)
 internal typealias SpeechExchange = suspend (String, ByteArray) -> SpeechUpdate?
 
-internal fun Server.speechChunk(route: String, pcm: ByteArray, client: okhttp3.OkHttpClient = http): SpeechUpdate? =
-    pairedExchange(client, route, pcm.toRequestBody("audio/pcm".toMediaType())) {
-        val json = JSONObject(it.string())
-        if (!json.has("finals") && json.has("text")) return@pairedExchange null // file-only controller
-        val finals = json.getJSONArray("finals")
-        SpeechUpdate(json.getString("partial"), List(finals.length()) { finals.getString(it) }, json.getLong("committed"))
-    }
+private val speechLog = java.util.logging.Logger.getLogger("HubSpeech")
 
-// Read behind the recorder, never on its thread. An uncertain response invalidates the
-// server cursor, not the recording: replay only audio beyond the last accepted pause.
+internal fun Server.speechChunk(route: String, pcm: ByteArray, client: okhttp3.OkHttpClient = http): SpeechUpdate? {
+    val begin = System.nanoTime()
+    var post = 0L
+    try {
+        return pairedExchange(client, route, pcm.toRequestBody("audio/pcm".toMediaType()), started = {
+            if (it.request().method == "POST") post = System.nanoTime()
+        }) {
+            val json = JSONObject(it.string())
+            if (!json.has("finals") && json.has("text")) return@pairedExchange null // file-only controller
+            val finals = json.getJSONArray("finals")
+            SpeechUpdate(json.getString("partial"), List(finals.length()) { finals.getString(it) },
+                json.getLong("committed"), if (json.has("received")) json.getLong("received") else null)
+        }
+    } finally {
+        val end = System.nanoTime()
+        val helloEnd = if (post == 0L) end else post
+        speechLog.info("$route bytes=${pcm.size} hello_ms=${(helloEnd - begin) / 1000000} post_ms=${(end - helloEnd) / 1000000}")
+    }
+}
+
+// Freeze each outstanding request even if capture grows or stops during a retry.
+// Only a missing stream (410) invalidates the received cursor.
 internal suspend fun streamSpeech(file: File, done: () -> Boolean, exchange: SpeechExchange,
                                   update: (SpeechUpdate) -> Unit): Boolean {
     var checkpoint = 0L
     var offset = 0L
     var key = java.util.UUID.randomUUID()
     var start = true
-    var retry = 500L
+    var replayUntil = 0L
     java.io.RandomAccessFile(file, "r").use { reader ->
-        while (true) {
+        chunks@ while (true) {
             currentCoroutineContext().ensureActive()
             val closed = done()
             val available = reader.length() - offset
-            if (!closed && available < 9600) {
+            if (!closed && available < 9600 && offset >= replayUntil) {
                 delay(20)
                 continue
             }
             val finish = closed && available <= 32000
             val bytes = ByteArray(minOf(32000L, available).toInt())
-            val route = "dictate?live=$key&offset=$offset&start=${if (start) 1 else 0}&finish=${if (finish) 1 else 0}"
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    reader.seek(offset)
-                    reader.readFully(bytes)
+            val replay = (replayUntil - offset).coerceIn(0L, bytes.size.toLong())
+            val route = "dictate?live=$key&offset=$offset&replay=$replay&start=${if (start) 1 else 0}&finish=${if (finish) 1 else 0}"
+            withContext(Dispatchers.IO) {
+                reader.seek(offset)
+                reader.readFully(bytes)
+            }
+            var retry = 100L
+            var result: SpeechUpdate
+            while (true) {
+                try {
+                    result = exchange(route, bytes) ?: if (offset == 0L) return false
+                        else throw java.io.IOException("Live controller changed during capture")
+                    break
+                } catch (e: java.io.IOException) {
+                    val status = (e as? HttpFailure)?.status
+                    speechLog.info("$route retry=${status ?: e.javaClass.simpleName}")
+                    if (status == 410 && !start) {
+                        replayUntil = maxOf(replayUntil, offset + bytes.size)
+                        offset = checkpoint
+                        key = java.util.UUID.randomUUID()
+                        start = true
+                        continue@chunks
+                    }
+                    delay(retry)
+                    retry = minOf(5000L, retry * 2)
                 }
-                exchange(route, bytes) ?: if (offset == 0L) return false
-                    else throw java.io.IOException("Live controller changed during capture")
-            } catch (e: java.io.IOException) {
-                delay(retry)
-                retry = minOf(5000L, retry * 2)
-                offset = checkpoint
-                key = java.util.UUID.randomUUID()
-                start = true
-                continue
             }
             currentCoroutineContext().ensureActive()
+            check(result.received == null || result.received == offset + bytes.size)
             check(result.committed in checkpoint..offset + bytes.size)
             update(result)
             checkpoint = result.committed
             offset += bytes.size
             start = false
-            retry = 500L
             if (finish) return true
         }
     }
