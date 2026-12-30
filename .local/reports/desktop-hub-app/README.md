@@ -23,3 +23,7 @@ xvfb-run -a /usr/bin/python3 -m pytest -q tests/cointos/test_hub.py tests/cointo
 ## Remaining
 
 Only the selected conversation streams. Overview is a snapshot. No history paging, background notifications, cross-conversation unread totals, persistent drafts, native attachment handling or login flow yet. Open web chat for files. Desktop appearance, actual shell grouping and end-to-end delivery remain unverified. No desktop inspection, controller restart or OTA publication was performed.
+
+## Test log — 2026-12-30 UTC
+
+At 11:53 UTC on `526f768c`, the recorded command ran both Hub test files and all five tests passed in 1.41 s. The command exited 1 because the repository's quick-suite duration guard flagged `tests/cointos/test_desktop_hub.py::test_native_conversations` at 0.8 s, above the default 0.1 s `COINTOS_QUICK_LIMIT`, and that test has no `slow` marker. The [complete output](tests.log) and [command and environment](command-env.txt) are retained here. No product code changed; the nonzero exit status comes from the unmarked test duration rather than an assertion failure.

@@ -1,0 +1,9 @@
+# Command run: 2026-12-30T11:53:14Z UTC
+# Worktree: /home/david/Projects/.worktrees/CointOS/hub-desktop-evidence
+# Commit: 526f768cacecfa41243bc621d9bc01411b57f0d3
+# $ PYTHONPATH=$HOME/Projects/CointOS/.venv/lib/python3.12/site-packages GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo HUB_TEST_XVFB=1 xvfb-run -a /usr/bin/python3 -m pytest -q tests/cointos/test_hub.py tests/cointos/test_desktop_hub.py
+
+.....                                                                    [100%]
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+   0.8s  tests/cointos/test_desktop_hub.py::test_native_conversations
+5 passed in 1.41s

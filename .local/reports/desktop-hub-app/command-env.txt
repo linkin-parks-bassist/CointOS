@@ -1,0 +1,33 @@
+# Command and environment for tests.log
+# Recorded: 2026-12-30T11:53:14Z UTC
+# Host: halomit (Linux x86_64)
+# Worktree: /home/david/Projects/.worktrees/CointOS/hub-desktop-evidence
+# Commit: 526f768cacecfa41243bc621d9bc01411b57f0d3 (origin/main at fetch time)
+# Working directory: /home/david/Projects/.worktrees/CointOS/hub-desktop-evidence
+# Exit status: 1
+
+# Exact command (from .local/reports/desktop-hub-app/README.md):
+PYTHONPATH=$HOME/Projects/CointOS/.venv/lib/python3.12/site-packages \
+GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo HUB_TEST_XVFB=1 \
+xvfb-run -a /usr/bin/python3 -m pytest -q tests/cointos/test_hub.py tests/cointos/test_desktop_hub.py
+
+# Expanded environment variables for the command:
+# PYTHONPATH=/home/david/Projects/CointOS/.venv/lib/python3.12/site-packages
+# GTK_A11Y=none
+# GDK_BACKEND=x11
+# GSK_RENDERER=cairo
+# HUB_TEST_XVFB=1
+# COINTOS_QUICK_LIMIT=<unset, default 0.1 seconds>
+
+# Interpreters and libraries:
+# /usr/bin/python3 3.12.3
+# pytest 7.4.4 (repository pyproject.toml addopts: -m 'not slow' -p no:cacheprovider)
+# PyGObject 3.48.2
+# GTK 4.14.5
+# xvfb 2:21.1.12-1ubuntu1.9 (xvfb-run -a)
+# Service dependencies supplied from CointOS .venv site-packages via PYTHONPATH.
+
+# Result:
+# 5 passed in 1.41s; pytest exit status 1 due to repository quick-test
+# duration guard: tests/cointos/test_desktop_hub.py::test_native_conversations
+# took 0.8s (> 0.1s COINTOS_QUICK_LIMIT) without a @pytest.mark.slow marker.
