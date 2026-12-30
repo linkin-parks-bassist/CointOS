@@ -59,9 +59,18 @@ class TranscriptTest {
         assertEquals(2, requests)
     }
 
-    @Test fun oversizedRowsSplitIntoLabelledChunks() {
-        val data = JSONArray("""[{"label":"user","text":"hi"},{"label":"thought","text":"${"x".repeat(7500)}"}]""")
-        assertEquals(listOf("user" to "hi", "thought" to "x".repeat(3000),
-            "thought" to "x".repeat(3000), "thought" to "x".repeat(1500)), parseTranscriptRows(data))
+    @Test fun chunksAndDisclosureSurvivePagingAndStatusChanges() {
+        fun page(status: String) = transcriptBlocks(JSONArray("""[
+            {"label":"assistant","text":"now"}, {"label":"Thinking","text":"${"x".repeat(7500)}"},
+            {"label":"read · $status","text":"notes"}, {"label":"input","text":"a"},
+            {"label":"output","text":"b"}, {"label":"error","text":"c"}, {"label":"text","text":"done"}]"""), 31)
+        val first = page("running")
+        assertEquals(listOf(3000,3000,1500), first[1].body.map { it.text.length })
+        assertEquals(6, first[2].body.size)
+        assertEquals("31:2", first[2].key)
+        val expanded = mapOf(first[1].key to false, first[2].key to true)
+        val lines = visibleLines(page("completed"), expanded)
+        assertEquals(listOf("assistant  now", "Thought", "read · completed\nnotes", "INPUT", "a", "OUTPUT", "b", "ERROR", "c", "done"), lines.map { it.text })
+        assertEquals(lines.size, lines.map { it.key }.distinct().size)
     }
 }

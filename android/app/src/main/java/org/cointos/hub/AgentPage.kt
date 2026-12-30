@@ -27,7 +27,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 
-internal enum class Section { Overview, Chat, Calendar }
+internal enum class Section { Chat, Transcript, Overview, Calendar }
 
 @Composable
 internal fun AgentPage(hub: Hub, agent: Agent) {
@@ -40,26 +40,24 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     val initial = rememberSaveable { if (chatFirst) Section.Chat else Section.Overview }
     val section = hub.section ?: initial
     val context = LocalContext.current
-    LaunchedEffect(owner, section, hub.transcript, agent.id, hub.messages.lastOrNull()?.seq) {
-        if (section == Section.Chat && !hub.transcript) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    LaunchedEffect(owner, section, agent.id, hub.messages.lastOrNull()?.seq) {
+        if (section == Section.Chat) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val seq = hub.messages.lastOrNull()?.seq ?: return@repeatOnLifecycle
             context.markSeen(server.origin, agent.id, seq)
         }
     }
-    val tabs = Section.entries.filterNot { agent.temporary && it == Section.Calendar }
+    val tabs = Section.entries
     fun open(tab: Section) {
-        hub.transcript = false
         hub.section = tab
     }
     // The fixed strip starts a swipe without stealing taps; the page content also accepts
     // horizontal swipes but leaves vertical drags and taps to lists and the composer.
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // Reply travels physically right, so Chat stays at the physical left edge in every locale.
     val scope = rememberCoroutineScope()
     val motion = remember(tabs, key) { SectionMotion(tabs.indexOf(section), scope) }
     LaunchedEffect(motion, section) { motion.settle(tabs.indexOf(section)) }
-    val swipe = Modifier.sectionSwipe(section, tabs, rtl, motion, open = ::open)
-    val contentSwipe = Modifier.sectionSwipe(section, tabs, rtl, motion, content = true, open = ::open)
-    val full = hub.transcript
+    val swipe = Modifier.sectionSwipe(section, tabs, motion, open = ::open)
+    val contentSwipe = Modifier.sectionSwipe(section, tabs, motion, content = true, open = ::open)
     var sync by remember { mutableIntStateOf(0) }
     var options by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(false) }
@@ -79,7 +77,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     }
     fun back() {
         when {
-            full -> hub.transcript = false
+            section == Section.Transcript -> open(Section.Chat)
             section == Section.Calendar -> hub.openOverview()
             else -> hub.select(hub.index[agent.parent])
         }
@@ -102,7 +100,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             }
             AnimatedVisibility(section == Section.Chat, enter = fadeIn(tween(150)) + expandHorizontally(tween(170)),
                 exit = fadeOut(tween(150)) + shrinkHorizontally(tween(170))) {
-                TextButton({ hub.transcript = !full }) { Text(if (full) "Messages" else "Transcript") }
+                TextButton({ open(Section.Transcript) }) { Text("Transcript") }
             }
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
@@ -128,26 +126,25 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             }
         }
         // Move each strip with its own page so Chat can use the full height without a layout jump.
-        val visible by remember(motion) { derivedStateOf {
-            motion.position.toInt()..ceil(motion.position).toInt()
-        } }
+        val visible = motion.position.toInt()..ceil(motion.position).toInt()
         Box(contentSwipe.weight(1f).fillMaxWidth().clipToBounds()) {
             for (index in visible) key(tabs[index]) {
                 val page = tabs[index]
                 Column(Modifier.fillMaxSize().graphicsLayer {
-                    translationX = (index - motion.position) * size.width * (if (rtl) -1 else 1)
+                    translationX = (index - motion.position) * size.width
                 }) {
-                    if (page != Section.Chat) PrimaryTabRow(index, containerColor = colors.surface, divider = {}) {
-                        tabs.forEach { tab ->
-                            Tab(page == tab, { open(tab) }, text = {
-                                Text(tab.name, style = type.labelLarge, maxLines = 1)
-                            }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
+                    if (page != Section.Chat) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        PrimaryTabRow(index, containerColor = colors.surface, divider = {}) {
+                            tabs.forEach { tab ->
+                                Tab(page == tab, { open(tab) }, text = {
+                                    Text(tab.name, style = type.labelMedium, maxLines = 1)
+                                }, selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
+                            }
                         }
                     }
                     when (page) {
-                        Section.Chat -> Crossfade(full, animationSpec = tween(160), label = "Transcript") {
-                            Conversation(hub, agent, it, sync, times)
-                        }
+                        Section.Chat -> Conversation(hub, agent, times)
+                        Section.Transcript -> Transcript(hub, agent.id, sync)
                         Section.Calendar -> Calendar(hub, agent)
                         Section.Overview -> OverviewPage(hub, agent, phase, { controls = true }, ::open)
                     }
@@ -216,7 +213,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
             }
             Destination(Glyph.Chat, "Chat", preview) { open(Section.Chat) }
         }
-        if (!agent.temporary) item {
+        item {
             val count = hub.summary?.calendar(agent.id)?.size
             Destination(Glyph.Clock, "Calendar", when (count) {
                 null -> "Check upcoming activity"

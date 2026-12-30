@@ -90,16 +90,12 @@ private fun LazyListState.observeEdge(edge: Int, away: (Boolean) -> Unit) {
 }
 
 @Composable
-fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps: Boolean) {
+fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
     val context = LocalContext.current
     val resolver = context.contentResolver
     val phase = hub.summary?.phases?.get(agent.id)
     val replyDrag = remember(agent.id) { ReplyDrag() }
     Column(Modifier.fillMaxSize()) {
-        if (full) {
-            key(hub.server, agent.id) { Transcript(hub, agent.id, syncId) }
-            return@Column
-        }
         hub.sendErrors[agent.id]?.let { Notice(it, diagnose = hub::diagnose) }
         val failed = hub.failedDrafts[agent.id]
         if (failed != null) {
@@ -130,7 +126,7 @@ fun Conversation(hub: Hub, agent: Agent, full: Boolean, syncId: Int, timestamps:
 // turn don't change the chat sequence, so also sync after a quiet interval.
 internal suspend fun followTranscript(
     sequence: () -> Long?,
-    interval: Long = 2000,
+    interval: Long = 500,
     sync: suspend () -> Unit
 ) {
     while (currentCoroutineContext().isActive) {
@@ -142,10 +138,12 @@ internal suspend fun followTranscript(
 }
 
 @Composable
-private fun Transcript(hub: Hub, address: String, syncId: Int) {
+internal fun Transcript(hub: Hub, address: String, syncId: Int,
+                        fetch: (String) -> String = { hub.server.request(it) }) {
     val owner = LocalLifecycleOwner.current
-    val server = hub.server
-    var rows by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
+    val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    val lines by remember { derivedStateOf { visibleLines(rows, expanded) } }
     var before by remember { mutableIntStateOf(0) }
     var cursor by remember { mutableStateOf<Int?>(null) }
     var execution by remember { mutableStateOf("") }
@@ -160,7 +158,9 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
     val away by remember(list, edge) {
         derivedStateOf { !atTail(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, edge) }
     }
-    val following = !away && !list.isScrollInProgress
+    var history by remember { mutableStateOf(false) }
+    LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) history = false }
+    val following = !away && !history && !list.isScrollInProgress
     suspend fun load(older: Int?) {
         val startedAtTail = !away
         loading = rows.isEmpty() || older != null
@@ -168,7 +168,7 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
             val page = hub.request {
                 val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") +
                     (older?.let { "&before=$it" } ?: "")
-                JSONObject(server.request(route))
+                JSONObject(fetch(route))
             }
             if (older == null && (away || list.isScrollInProgress)) return
             if (older != null && page.getString("execution") != execution) {
@@ -176,7 +176,8 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
                 error = "Execution changed. Tap Live to see the current transcript."
                 return
             }
-            val batch = parseTranscriptRows(page.getJSONArray("rows"))
+            val batch = transcriptBlocks(page.getJSONArray("rows"), page.getInt("before"))
+            if (execution != page.getString("execution")) expanded.clear()
             execution = page.getString("execution")
             before = page.getInt("before")
             total = page.optInt("total", 0)
@@ -184,10 +185,12 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
             if (older != null) {
                 // A short page may expose the history button even at the tail.
                 if (startedAtTail && !away && !list.isScrollInProgress && batch.isNotEmpty())
-                    list.requestScrollToItem(rows.size)
+                    list.requestScrollToItem(lines.size)
+                history = true
                 rows = batch + rows
                 cursor = null
             } else if (batch != rows) {
+                expanded.keys.retainAll(batch.map { it.key }.toSet())
                 rows = batch
                 list.requestScrollToItem(0)
             }
@@ -212,14 +215,16 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!away && error == null) Text("●", color = TuiGreen, style = type.labelSmall)
+            if (!away && !history && error == null) Text("●", color = TuiGreen, style = type.labelSmall)
             Text(when {
+                history -> "reading history"
                 away -> "paused · scroll down to follow"
                 error != null -> "sync failed"
                 else -> "live · $total retained turns"
             }, style = type.labelSmall, fontFamily = FontFamily.Monospace, color = TuiDim)
             Spacer(Modifier.weight(1f))
-            if (away) TextButton({
+            if (away || history) TextButton({
+                history = false
                 cursor = null
                 list.requestScrollToItem(0)
             }) { Text("Live") }
@@ -229,8 +234,8 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
                 style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiDim)
         LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-            items(rows.asReversed()) { (label, text) ->
-                TuiLine(label, text)
+            items(lines.asReversed(), key = { it.key }) { line ->
+                TuiLine(line) { expanded[line.key] = line.open != true }
             }
             if (before > 0) item {
                 TextButton({ cursor = before }, enabled = !loading) {
@@ -241,55 +246,29 @@ private fun Transcript(hub: Hub, address: String, syncId: Int) {
     }
 }
 
-// Split one transcript page into render rows, capping each row so a huge thinking
-// block cannot dominate the list; overflow continues as extra rows with the same label.
-internal fun parseTranscriptRows(data: JSONArray): List<Pair<String, String>> = buildList {
-    for (i in 0 until data.length()) {
-        val row = data.getJSONObject(i)
-        val text = row.getString("text")
-        val label = row.getString("label")
-        add(label to text.take(3000))
-        text.drop(3000).chunked(3000).forEach { add(label to it) }
-    }
-}
-
-// Styling mirrors the OpenCode TUI captures: blue ┃ gutters for user input, a brown
-// Thought header with dimmed reasoning behind a faint gutter, grey ◈ tool headers,
-// white assistant prose on near-black panels.
 @Composable
-private fun TuiLine(label: String, text: String) {
-    when (tuiKind(label)) {
-        TuiKind.User -> Row(Modifier.padding(vertical = 2.dp)) {
-            Text("┃", color = TuiBlue, fontFamily = FontFamily.Monospace)
-            Text(" " + if (text.isEmpty()) "you" else text, color = TuiDim,
-                style = type.labelSmall, fontFamily = FontFamily.Monospace)
-        }
-        TuiKind.Assistant -> Text(if (text.isEmpty()) "◆ assistant" else "◆ $text",
-            Modifier.padding(top = 10.dp), color = TuiInk, style = type.labelMedium,
-            fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-        TuiKind.Thinking -> Column {
-            Text("Thought", Modifier.padding(top = 8.dp), color = TuiAmber,
-                style = type.labelSmall, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-            if (text.isNotEmpty()) Row {
-                Text("┃", color = TuiGutter, fontFamily = FontFamily.Monospace)
-                Text(" " + text.trim(), color = TuiThinking,
-                    style = type.bodySmall, fontFamily = FontFamily.Monospace)
-            }
-        }
-        TuiKind.Tool -> Text("◈ $label" + if (text.isEmpty()) "" else "  $text",
-            Modifier.padding(top = 8.dp), color = TuiGrey, style = type.labelSmall,
-            fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-        TuiKind.Error -> Text("⚠ " + text.ifBlank { label },
-            color = TuiRed, style = type.bodySmall, fontFamily = FontFamily.Monospace)
-        TuiKind.Detail -> if (text.isNotEmpty()) Column {
-            Text(label, color = TuiGrey, style = type.labelSmall, fontFamily = FontFamily.Monospace)
-            Text(text.trim(), color = TuiThinking,
-                style = type.bodySmall, fontFamily = FontFamily.Monospace)
-        }
-        TuiKind.System -> Text("▪ ${if (text.isEmpty()) label else text}", Modifier.padding(top = 8.dp),
-            color = TuiDim, style = type.labelSmall, fontFamily = FontFamily.Monospace)
-        TuiKind.Text -> if (text.isNotEmpty()) Text(text.trim(), color = TuiInk,
-            style = type.bodySmall, fontFamily = FontFamily.Monospace)
+private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
+    val ink = when (line.kind) {
+        TuiKind.User -> TuiBlue
+        TuiKind.Thinking -> TuiAmber
+        TuiKind.Tool -> TuiInk
+        TuiKind.Error -> TuiRed
+        TuiKind.System, TuiKind.Detail -> TuiThinking
+        else -> TuiInk
+    }
+    val header = line.open != null
+    val modifier = Modifier.fillMaxWidth().then(if (header)
+        Modifier.background(TuiPage).clickable(onClick = toggle).heightIn(min = 48.dp)
+        else Modifier)
+    Row(modifier.padding(vertical = if (header || line.kind in listOf(TuiKind.User, TuiKind.Assistant)) 10.dp else 3.dp)) {
+        Text(when (line.open) {
+            true -> "▾"
+            false -> "▸"
+            null -> if (line.kind == TuiKind.User) "┃" else if (line.kind == TuiKind.Assistant) "◆" else ""
+        }, Modifier.width(24.dp), color = ink, fontFamily = FontFamily.Monospace, fontSize = 17.sp)
+        Text(line.text, Modifier.weight(1f), color = ink, fontSize = if (header) 17.sp else 18.sp,
+            lineHeight = 25.sp, fontFamily = FontFamily.Monospace,
+            fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 

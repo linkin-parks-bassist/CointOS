@@ -1,0 +1,81 @@
+package org.cointos.hub
+
+import android.content.ComponentName
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w390dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class TranscriptScreenTest {
+    init {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
+    }
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun transcriptUpdatesAndDisclosure() {
+        val scope = MainScope()
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope,
+            rosterSource = { emptyList() }, summarySource = { Overview(emptyMap(), emptyList()) })
+        val answer = AtomicReference("The file")
+        lateinit var view: View
+        try {
+            compose.setContent {
+                view = LocalView.current
+                Transcript(hub, "sample", 0) { route ->
+                    if (route.contains("before=1")) """{"execution":"e","before":0,"total":2,"rows":[{"label":"user","text":"earlier"}]}"""
+                    else """{"execution":"e","before":1,"total":2,"rows":[{"label":"assistant","text":"11:20 UTC"},
+                        {"label":"Thinking","text":"Check the file size."},{"label":"read · completed","text":""},
+                        {"label":"input","text":"notes.txt"},{"label":"output","text":"128 bytes"},
+                        {"label":"text","text":"${answer.get()}"}]}"""
+                }
+            }
+            fun waitFor(text: String) = compose.waitUntil(5000) {
+                compose.mainClock.advanceTimeBy(100)
+                compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            waitFor("The file")
+            compose.onNodeWithText("Check the file size.").assertIsDisplayed()
+            compose.onNodeWithText("Thought").performClick()
+            compose.onNodeWithText("Check the file size.").assertDoesNotExist()
+            compose.onNodeWithText("128 bytes").assertDoesNotExist()
+            compose.onNodeWithText("read · completed").performClick()
+            compose.onNodeWithText("notes.txt").assertIsDisplayed()
+            compose.onNodeWithText("128 bytes").assertIsDisplayed()
+            answer.set("The file contains 128 bytes.")
+            waitFor(answer.get())
+            compose.onNodeWithText("Check the file size.").assertDoesNotExist()
+            compose.onNodeWithText("128 bytes").assertIsDisplayed()
+            compose.onNodeWithText("Thought").performClick()
+            compose.waitForIdle()
+            System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(image))
+                File(dir, "transcript.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } }
+            compose.onNodeWithText("Load earlier turns").performClick()
+            compose.mainClock.advanceTimeBy(250)
+            waitFor("user  earlier")
+        } finally { scope.cancel() }
+    }
+}

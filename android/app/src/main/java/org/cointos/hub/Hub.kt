@@ -107,17 +107,14 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     }
 
     internal var section by mutableStateOf<Section?>(null)
-    internal var transcript by mutableStateOf(false)
 
     internal fun openOverview() {
-        transcript = false
         section = Section.Overview
     }
 
     fun select(agent: Agent?, chat: Boolean = false) {
         if (chat || agent?.id != selected?.id) {
             section = if (chat) Section.Chat else null
-            transcript = false
         }
         if (agent?.id == selected?.id) return
         selected = agent

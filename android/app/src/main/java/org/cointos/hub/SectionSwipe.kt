@@ -17,12 +17,12 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import kotlin.math.abs
 
 internal fun swipeTarget(tabs: List<Section>, current: Section, width: Int, dx: Float,
-                         verticalTravel: Float, velocityDp: Float, rtl: Boolean): Section? {
+                         verticalTravel: Float, velocityDp: Float): Section? {
     if (width <= 0 || abs(dx) < 2 * verticalTravel) return null
     val fling = abs(velocityDp) >= 500f
     if (fling && velocityDp * dx <= 0) return null
     if (abs(dx) < width * (if (fling) .08f else .25f)) return null
-    val step = if ((dx < 0) != rtl) 1 else -1
+    val step = if (dx < 0) 1 else -1
     return tabs.getOrNull(tabs.indexOf(current) + step)
 }
 
@@ -50,9 +50,9 @@ internal class SectionMotion(initial: Int, private val scope: CoroutineScope) {
     }
 }
 
-internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: Boolean, motion: SectionMotion,
+internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, motion: SectionMotion,
                                    content: Boolean = false, open: (Section) -> Unit) =
-    pointerInput(current, tabs, rtl, motion, content) {
+    pointerInput(current, tabs, motion, content) {
         // Children get first refusal in the body (reply, vertical lists).
         val pass = if (content) PointerEventPass.Main else PointerEventPass.Initial
         val index = tabs.indexOf(current)
@@ -75,15 +75,16 @@ internal fun Modifier.sectionSwipe(current: Section, tabs: List<Section>, rtl: B
                             if (!content) change.consume()
                             break
                         }
+                        if (current == Section.Chat && delta.x > 0) break
                         start = motion.position
                     }
                     if (start != null) {
                         change.consume()
-                        val distance = delta.x / size.width * (if (rtl) 1 else -1)
+                        val distance = -delta.x / size.width
                         motion.dragTo((start + distance).coerceIn(maxOf(0, index - 1).toFloat(),
                             minOf(tabs.lastIndex, index + 1).toFloat()))
                         if (!change.pressed) target = swipeTarget(tabs, current, size.width, delta.x,
-                            vertical, tracker.calculateVelocity().x / density, rtl)
+                            vertical, tracker.calculateVelocity().x / density)
                     }
                     if (!change.pressed) break
                 }

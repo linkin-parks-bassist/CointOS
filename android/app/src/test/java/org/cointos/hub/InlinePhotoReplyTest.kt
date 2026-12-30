@@ -54,7 +54,7 @@ class InlinePhotoReplyTest {
             compose.setContent {
                 view = LocalView.current
                 MaterialTheme(colorScheme = Matte, typography = HubType) {
-                    Surface { Conversation(hub, agent, false, 0, true) }
+                    Surface { Conversation(hub, agent, true) }
                 }
             }
             val thumbnail = hasContentDescription(photo.name) and hasAnyAncestor(hasTestTag("Inline reply"))

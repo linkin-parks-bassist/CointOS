@@ -37,10 +37,11 @@ class SectionMotionTest {
     @Test fun sectionDrag() {
         val scope = MainScope()
         val agent = Agent("sample", null, "Sample", "active", false, "Plan the next workshop")
-        val hub = Hub(Server.restore(null, false), scope, rosterSource = { listOf(agent) },
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
             summarySource = { Overview(emptyMap(), emptyList()) })
         lateinit var view: View
         try {
+            hub.section = Section.Transcript
             hub.messages = listOf(Message("m", agent.id, "user", "The agenda is ready.", 0, false))
             compose.setContent {
                 view = LocalView.current
@@ -59,18 +60,20 @@ class SectionMotionTest {
             }
             val root = compose.onRoot()
             root.performTouchInput {
-                down(Offset(width * .85f, centerY))
-                repeat(6) { moveBy(Offset(-width * .08f, 0f), 16) }
+                down(Offset(width * .15f, 72f))
+                repeat(6) { moveBy(Offset(width * .08f, 0f), 16) }
             }
             frame("drag")
-            assertNull(hub.section)
+            compose.mainClock.advanceTimeBy(64)
+            assertEquals(Section.Transcript, hub.section)
             fun composerX() = compose.onNodeWithContentDescription("Message").fetchSemanticsNode().positionInRoot.x
-            val dragged = composerX()
-            assertTrue("Composer at $dragged", dragged in view.width * .5f..view.width * .8f)
+            val dragged = -composerX()
+            assertTrue("Composer at $dragged", dragged in view.width * .28f..view.width * .55f)
             root.performTouchInput { up() }
             compose.mainClock.advanceTimeBy(64)
             frame("release")
-            assertTrue(composerX() < dragged)
+            compose.mainClock.advanceTimeBy(96)
+            assertTrue("release ${-composerX()} vs $dragged section ${hub.section}", -composerX() < dragged)
             compose.mainClock.advanceTimeBy(208)
             assertEquals(Section.Chat, hub.section)
             compose.onNodeWithContentDescription("Message").assertIsDisplayed()
@@ -139,10 +142,19 @@ class SectionMotionTest {
             compose.onNodeWithText("Nothing scheduled").assertDoesNotExist()
             root.performTouchInput { swipeLeft() }
             compose.waitForIdle()
+            assertEquals(Section.Transcript, hub.section)
+            root.performTouchInput { swipeLeft() }
+            compose.waitForIdle()
+            assertEquals(Section.Overview, hub.section)
+            root.performTouchInput { swipeLeft() }
+            compose.waitForIdle()
             assertEquals(Section.Calendar, hub.section)
             compose.onNodeWithText("Nothing scheduled").assertIsDisplayed()
-            root.performTouchInput { swipeRight() }
-            compose.waitForIdle()
+            for (target in listOf(Section.Overview, Section.Transcript, Section.Chat, Section.Chat)) {
+                root.performTouchInput { swipeRight() }
+                compose.waitForIdle()
+                assertEquals(target, hub.section)
+            }
             assertEquals(Section.Chat, hub.section)
             compose.onNode(hasText("Sample") and hasClickAction()).performClick()
             compose.waitForIdle()

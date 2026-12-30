@@ -34,10 +34,10 @@ class DirectoryTest {
         hub.section = Section.Calendar
         hub.select(root, chat = true)
         assertEquals(Section.Chat, hub.section)
-        hub.transcript = true
+        hub.section = Section.Transcript
         hub.messages = listOf(Message("1", root.id, "user", "Hello", 1, false))
         hub.select(root, chat = true)
-        assertFalse(hub.transcript)
+        assertEquals(Section.Chat, hub.section)
         assertEquals(1, hub.messages.size)
         val other = agent("other")
         hub.select(other, chat = true)
@@ -53,12 +53,11 @@ class DirectoryTest {
         for (agent in listOf(root, child)) {
             for (full in listOf(false, true)) {
                 hub.select(agent, chat = true)
-                hub.transcript = full
+                hub.section = if (full) Section.Transcript else Section.Chat
                 hub.drafts[agent.id] = "Unsent"
                 hub.openOverview()
                 assertEquals(agent, hub.selected)
                 assertEquals(Section.Overview, hub.section)
-                assertFalse(hub.transcript)
                 assertEquals("Unsent", hub.drafts[agent.id])
             }
         }
