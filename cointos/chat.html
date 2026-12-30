@@ -253,16 +253,23 @@ function imageLink(file) {
   return link;
 }
 function images(message) {
-  return (message.attachments || []).filter(file => file.mime.startsWith('image/') ||
-    /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(file.name));
+  return (message.attachments || []).filter(file => ['image/png','image/jpeg','image/webp'].includes(file.mime));
 }
 function messageBody(m) {
-  const files = new Map(images(m).map(f => [f.url, f]));
+  const files = new Map((m.attachments || []).map(f => [f.url, f]));
   if (!files.size) return element('div', m.text);
-  const body = element('div');
-  for (const part of m.text.split(/(?<![\w/])(\/dashboard\/chat\/attachments\/[a-f0-9]{32})(?![\w/])/)) {
-    body.append(files.has(part) ? imageLink(files.get(part)) : part);
+  const body = element('div'), inline = new Set(images(m));
+  function attachment(file) {
+    if (inline.has(file)) return imageLink(file);
+    const link = element('a', file.name);
+    link.href = file.url;
+    return link;
   }
+  for (const part of m.text.split(/(?<![\w/])(\/dashboard\/chat\/attachments\/[a-f0-9]{32})(?![\w/])/)) {
+    body.append(files.has(part) ? attachment(files.get(part)) : part);
+    files.delete(part);
+  }
+  for (const file of files.values()) body.append(document.createElement('br'), attachment(file));
   return body;
 }
 function messageRow(m) {

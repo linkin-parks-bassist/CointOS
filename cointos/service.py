@@ -27,7 +27,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import backend_access, bundles, chat, context as event_context, event_priority, self_wake, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
+from . import backend_access, bundles, chat, chat_media, context as event_context, event_priority, self_wake, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
 
 
 def _clean_title(value):
@@ -2075,6 +2075,18 @@ async def wait_for_admission(service, actor, body, observed):
     return None
 
 
+async def _hub_send(service, sender, body, binding=None, sender_name=None):
+    body = dict(body)
+    body.setdefault('text', '')
+    body.setdefault('id', secrets.token_hex(16))
+    event = await asyncio.to_thread(chat_media.send, service, sender, body, binding, sender_name,
+                                    publish_tx, _replayed_message)
+    if service.get('wake') is not None:
+        service['wake'].set()
+    _notify_event(service, event)
+    return event
+
+
 async def tool(service, actor, name, body):
     from . import tool_results
     if name in ('read_transcript', 'read_previous_transcript'):
@@ -2413,6 +2425,8 @@ async def _tool(service, actor, name, body):
                 hereditary=bool(body.get('hereditary')),
             )
         if name == 'send_message':
+            if body.get('attachments'):
+                raise ValueError('Attachments require a managed dashboard chat sender')
             if not isinstance(body.get('to'), str) or not body['to']:
                 raise ValueError('recipient is required')
             if not isinstance(body.get('text'), str):
@@ -2805,10 +2819,17 @@ async def _tool(service, actor, name, body):
             'sent': sent_event['id'] if sent_event else None,
             **({'id': sent_event['id'], 'seq': sent_event['seq'], 'to': 'user', 'delivery': 'not_confirmed'} if sent_event else {}),
         }
+    if name == 'read_attachment' or (name == 'send_message' and body.get('attachments')):
+        # The raw store is not a station import path, even under an enclosing filesystem grant.
+        binding['forbidden_roots'] = [*binding.get('forbidden_roots', []), str(service['root'] / 'chat-attachments')]
+    if name == 'read_attachment':
+        return await asyncio.to_thread(chat_media.read_attachment, service, binding, actor, identity, sender, body)
     if name == 'send_message':
         if not isinstance(body.get('to'), str) or not body['to']:
             raise ValueError('recipient is required')
-        if not isinstance(body.get('text'), str):
+        if body.get('attachments') and body['to'] != chat.ADDRESS:
+            raise ValueError('Attachments require mailbox:dashboard-chat')
+        if not isinstance(body.get('text', '' if body.get('attachments') else None), str):
             raise ValueError('message text must be a string')
         with contextlib.closing(dbs.reader(service['root'])) as db:
             is_public_contact = body['to'] in disclosure.public_contacts(db)
@@ -2818,6 +2839,11 @@ async def _tool(service, actor, name, body):
             from cointos_scheduler import sandbox
             if not sandbox.peer_allowed(binding['sandbox'], body['to']):
                 raise ValueError('recipient is unavailable')
+        if body['to'] == chat.ADDRESS:
+            event = await _hub_send(service, sender, body, binding,
+                                    ephemeral.get('name') if actor['ephemeral'] else None)
+            return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
+                    'accepted': True, 'to': chat.ADDRESS, 'delivery': 'not_confirmed'}
         with contextlib.closing(dbs.reader(service['root'])) as db:
             prior = _replayed_message(db, sender, body)
             if prior is not None:
@@ -4640,7 +4666,7 @@ async def _chat(request, service, parts, body, *, paired=False):
         return sudo_auth.decision(approvals, request, body, 'owner (Android Hub)')
     if parts[2:3] == ['attachments']:
         if request.method == 'POST' and len(parts) == 3:
-            return await chat.upload(request, service['root'])
+            return await chat_media.upload(request, service)
         if request.method == 'GET' and len(parts) == 4:
             return await asyncio.to_thread(chat.download, service['root'], parts[3])
         raise web.HTTPNotFound()
@@ -4686,16 +4712,7 @@ async def _chat(request, service, parts, body, *, paired=False):
     if request.method == 'POST' and parts[2:] == ['messages']:
         named(body['to'])
         named(body['id'])
-        if not isinstance(body['text'], str) or not body['text'].strip():
-            raise ValueError('Message text is required')
-        with dbs.transaction(service['root']) as db:
-            event = _replayed_message(db, chat.ADDRESS, body)
-            if event is None:
-                payload = chat.prepare_message(db, body)
-                event = publish_tx(db, 'agent.messages', 'message.sent', payload, chat.ADDRESS, body['id'], body.get('reply_to'))
-        if service.get('wake') is not None:
-            service['wake'].set()
-        _notify_event(service, event)
+        event = await _hub_send(service, chat.ADDRESS, body)
         return web.json_response({'accepted': True, 'id': event['id']}, headers=chat.HEADERS)
     raise web.HTTPNotFound()
 
@@ -5325,6 +5342,7 @@ def application(root, config, url):
     priorities.validate(config)
     event_priority.validate(config)
     root = dbs.initialize(root)
+    chat_media.reconcile(root)
     migrate_local_only(root)
     backend_access.migrate(root)
     migrate_priority_field(root)

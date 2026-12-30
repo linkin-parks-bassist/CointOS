@@ -28,6 +28,184 @@ class Chat(unittest.IsolatedAsyncioTestCase):
     actor_headers = fixtures.NestedEphemera.actor_headers
     child_headers = fixtures.NestedEphemera.child_headers
 
+    @pytest.mark.slow
+    async def test_chat_media_curl_worker(self):
+        """Exercise real HTTP auth and projection with the synthetic scheduler, including curl's served bytes."""
+        import os
+        state = self.app['service']
+        state['config']['dashboard_local_controls'] = True
+        job = await self.spawn()
+        source = self.work / 'hub.png'
+        original = Path(chat.__file__).with_name('chat-512.png').read_bytes()
+        source.write_bytes(original)
+        request = dict(id='worker-image', to=chat.ADDRESS, text='Hub artwork', attachments=[dict(path=str(source))])
+
+        async def curl(path, data=None):
+            args = ['curl', '--silent', '--show-error', '--fail-with-body', '--max-time', '10']
+            if data:
+                args += ['-H', 'Authorization: ' + self.child_headers(job)['Authorization'], '--json', json.dumps(data)]
+            process = await asyncio.create_subprocess_exec(*args, self.url + path, stdout=asyncio.subprocess.PIPE)
+            result, _ = await process.communicate()
+            self.assertEqual(process.returncode, 0, result[:512])
+            return result
+
+        receipts = await asyncio.gather(*(curl('/tools/send_message', request) for _ in range(4)))
+        receipt = json.loads(receipts[0])
+        self.assertTrue(all(json.loads(r) == receipt for r in receipts))
+        self.assertEqual(receipt['stream'], chat.STREAM)
+        source.unlink()  # Neither a lost acknowledgement nor delivery may reopen the path.
+        self.assertEqual(json.loads(await curl('/tools/send_message', request)), receipt)
+        history = await curl('/dashboard/chat/messages?to=' + job['id'])
+        message, = json.loads(history)
+        self.assertEqual((message['id'], message['text'], message['mine']), (receipt['id'], 'Hub artwork', False))
+        info, = message['attachments']
+        served = await curl(info['url'])
+        self.assertEqual(served, original)
+        self.assertEqual((info['sha256'], info['mime']), (hashlib.sha256(served).hexdigest(), 'image/png'))
+        self.assertEqual([p.name for p in (state['root'] / 'chat-attachments').iterdir()], [info['id']])
+        self.assertEqual(await self.get('/events?stream=user.messages'), [])
+        if directory := os.environ.get('COINTOS_MEDIA_EVIDENCE'):
+            out = Path(directory)
+            (out / 'hub.png').write_bytes(served)
+            (out / 'history.json').write_bytes(history)
+            (out / 'receipt.json').write_bytes(receipts[0])
+            print(f"curl worker POST x4 + lost ACK replay: {receipt['id']}; GET {info['url']} "
+                  f"{len(served)} bytes sha256={info['sha256']} identical to cointos/chat-512.png")
+        await expire_job(state)
+        async with self.http.get(self.url + info['url']) as response:
+            self.assertEqual(response.status, 404)
+        self.assertFalse(list((state['root'] / 'chat-attachments').iterdir()))
+
+    async def test_chat_media_both_directions(self):
+        from cointos import chat_media
+        state = self.app['service']
+        state['config']['dashboard_local_controls'] = True
+        headers = self.actor_headers('planner')
+        station = self.instances[service.execution(state, 'identity:planner')]['station']
+        station.update(tools=['read', 'write'], filesystem_roots=[str(self.work)])
+        origin = {'Origin': self.url}
+        files = [('image.png', 'image/png', Path(chat.__file__).with_name('chat-192.png').read_bytes(), 'Caption'),
+                 ('note.pdf', 'application/pdf', b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n', '')]
+        for name, mime, data, caption in files:
+            upload = self.url + '/dashboard/chat/attachments?name=' + name + '&to=planner&id=' + name
+            async with self.http.post(upload, headers=origin, data=data) as response:
+                self.assertEqual(response.status, 200)
+                info = await response.json()
+            self.assertEqual(info['mime'], mime)
+            chat_media.reconcile(state['root'])  # Startup between staging and publication.
+            async with self.http.post(upload, headers=origin, data=data) as response:
+                self.assertEqual(await response.json(), info)
+            async with self.http.post(upload, headers=origin, data=b'edited') as response:
+                self.assertEqual(response.status, 400)
+            async with self.http.get(self.url + info['url']) as response:
+                self.assertEqual(response.status, 404)
+            body = dict(to='planner', id=name, attachments=[{'id': info['id']}])
+            if caption:
+                body['text'] = caption
+            path = '/dashboard/chat/messages'
+            await self.post(path, dict(body, to='librarian'), origin, status=400)
+            receipt = await self.post(path, body, origin)
+            self.assertEqual(receipt, await self.post(path, body, origin))
+            await self.post(path, dict(body, id='new'), origin, status=400)
+            event = (await self.post('/tools/inbox', {}, headers))[-1]
+            self.assertEqual(event['payload']['text'], caption)
+            self.assertIn('read_attachment', context.brief(event, 'fixture'))
+            target = self.work / name
+            read = dict(event_id=receipt['id'], id=info['id'], destination=str(target))
+            await self.post('/tools/read_attachment', read, self.actor_headers('librarian'), status=400)
+            self.assertFalse(target.exists())
+            self.assertEqual(await self.post('/tools/read_attachment', read, headers), info)
+            self.assertEqual(target.read_bytes(), data)
+            await self.post('/tools/read_attachment', read, headers, status=400)
+            reply = dict(body, to=chat.ADDRESS, reply_to=receipt['id'], attachments=[dict(path=str(target))])
+            await self.post('/tools/send_message', reply, headers)
+            target.write_bytes(b'changed')
+            await self.post('/tools/send_message', reply, headers)
+            incoming, outgoing = (await self.get(path + '?to=planner'))[-2:]
+            for row in (incoming, outgoing):
+                self.assertEqual(row['text'], caption)
+                projected, = row['attachments']
+                self.assertEqual(projected['sha256'], hashlib.sha256(data).hexdigest())
+                async with self.http.get(self.url + projected['url']) as response:
+                    self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
+                    self.assertEqual(await response.read(), data)
+            self.assertEqual(outgoing['reply_preview']['snippet'], caption or '[Attachment]')
+
+    async def test_chat_media_interrupted_gc_and_atomic_publish(self):
+        from cointos import chat_media
+        state = self.app['service']
+        root = state['root']
+        state['config']['dashboard_local_controls'] = True
+        folder = root / 'chat-attachments'
+        origin = {'Origin': self.url}
+        url = self.url + '/dashboard/chat/attachments?name=example.png&to=planner&id=gc'
+        async with self.http.post(url, headers=origin, data=b'not an image') as response:
+            staged = await response.json()
+        self.assertEqual(staged['mime'], 'application/octet-stream')
+        body = dict(id='tx', to='planner', attachments=[{'id': staged['id']}])
+        put = storage.put
+
+        def fail_binding(db, kind, key, record):
+            if kind == chat_media.KIND:
+                raise ValueError('generated attachment binding failure')
+            return put(db, kind, key, record)
+
+        with patch.object(storage, 'put', side_effect=fail_binding):
+            await self.post('/dashboard/chat/messages', body, origin, status=400)
+        self.assertFalse(await self.get('/dashboard/chat/messages?to=planner'))
+        with storage.transaction(root) as db:
+            record = storage.require(db, chat_media.KIND, staged['id'])
+            self.assertEqual(record['events'], [])
+            storage.put(db, chat_media.KIND, staged['id'], dict(record, created=0))
+        with patch.object(chat_media, 'drain_unlinks'):
+            chat_media.collect(root)
+        self.assertTrue((folder / staged['id']).exists())
+        await self.post('/dashboard/chat/messages', body, origin, status=400)
+        chat_media.reconcile(root)
+        self.assertFalse(list(folder.iterdir()))
+        with storage.transaction(root) as db:
+            for kind in ('chat_unlink', 'chat_upload', chat_media.KIND, 'chat_request'):
+                self.assertEqual(storage.objects(db, kind), [])
+
+    async def test_chat_media_order_rollback_and_legacy(self):
+        from cointos import chat_media
+        state = self.app['service']
+        root = state['root']
+        folder = root / 'chat-attachments'
+        headers = self.actor_headers('planner')
+        self.instances[service.execution(state, 'identity:planner')]['station']['filesystem_roots'] = [str(self.work)]
+        refs = []
+        for name in ('one', 'two'):
+            path = self.work / name
+            path.write_bytes(name.encode())
+            refs.append(dict(path=str(path)))
+        body = dict(id='pair', to=chat.ADDRESS, attachments=refs)
+        for changes in (dict(to='user'), dict(to='librarian'), dict(reply_to='invalid'),
+                        dict(attachments=[refs[0], dict(path=str(self.root / 'runtime-token'))])):
+            await self.post('/tools/send_message', dict(body, **changes), headers, status=400)
+        for setting in ('chat_message_bytes', 'chat_file_bytes', 'chat_reserve_bytes'):
+            with patch.dict(state['config'], {setting: 2**62 if setting.endswith('reserve_bytes') else 2}):
+                await self.post('/tools/send_message', body, headers, status=400)
+            self.assertEqual(list(folder.iterdir()), [])
+        await self.post('/tools/send_message', body, headers)
+        for edited in (refs[::-1], refs[:1], []):
+            await self.post('/tools/send_message', dict(body, text='changed' if not edited else '', attachments=edited),
+                            headers, status=400)
+        row, = await self.get('/dashboard/chat/messages?to=planner')
+        self.assertEqual([f['name'] for f in row['attachments']], ['one', 'two'])
+        key = 'a' * 32
+        url = chat.ATTACHMENTS + key
+        (folder / key).write_bytes(b'legacy')
+        (folder / (key + '.json')).write_text(json.dumps(dict(name='old', url=url, size=6, mime='image/svg+xml')))
+        service.publish(state, dict(stream=chat.STREAM, type='message.sent', payload=dict(to=chat.ADDRESS, text=url)), 'planner')
+        chat_media.reconcile(root)
+        old = (await self.get('/dashboard/chat/messages?to=planner'))[-1]
+        self.assertEqual(old['attachments'][0]['mime'], 'application/octet-stream')
+        await self.post('/tools/send_message', dict(to=chat.ADDRESS, text=url), self.actor_headers('librarian'))
+        forged, = await self.get('/dashboard/chat/messages?to=librarian')
+        self.assertNotIn('attachments', forged)
+        self.assertEqual(forged['text'], url)
+
     async def test_operator_boundaries(self):
         for suffix in ('', '/agents', '/overview', '/metrics', '/messages?to=planner', '/stream?to=planner',
                        '/app/version', '/app/download'):
@@ -292,8 +470,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(self.url + path + 'attachments?name=icon.png', data=png,
                                   headers={**origin, 'Content-Type': 'image/png'}) as response:
             file = await response.json()
-        await self.post('/tools/send_message', {'to': 'user', 'text': 'Icon: ' + file['url']},
-                        self.actor_headers('planner'))
+        await self.post(path + 'messages', {'id': 'icon', 'to': 'planner', 'text': 'Icon: ' + file['url']}, origin)
         original, = await self.get(path + 'messages?to=planner')
         self.assertEqual(original['attachments'], [file])
         receipt = await self.post(path + 'messages', {'id': 'answer', 'to': 'planner', 'text': 'Looks good!',
@@ -347,7 +524,10 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.app['service']['config']['dashboard_local_controls'] = True
         path = '/dashboard/chat/messages'
         origin = {'Origin': self.url}
-        body = {'to': old, 'text': 'Before replacement', 'id': 'original'}
+        async with self.http.post(self.url + '/dashboard/chat/attachments?name=note.pdf&to=' + old,
+                                  headers=origin, data=b'%PDF-1.4\nfixture') as response:
+            staged = await response.json()
+        body = {'to': old, 'text': 'Before replacement', 'id': 'original', 'attachments': [{'id': staged['id']}]}
         receipt = await self.post(path, body, origin)
         await self.post('/tools/complete_job', {'result': 'Done'}, self.child_headers(first))
         await self.post('/tick', {})
@@ -357,7 +537,12 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                                   self.actor_headers('librarian'))
         self.assertNotEqual(old, revived['id'])
         self.assertEqual(receipt, await self.post(path, body, origin))
-        await self.post(path, dict(body, text='After replacement', id='next'), origin)
+        self.assertEqual(receipt, await self.post(path, dict(body, to=revived['id']), origin))
+        await self.post(path, dict(body, text='After replacement', id='next', attachments=[]), origin)
+        destination = self.work / 'retrieved.pdf'
+        await self.post('/tools/read_attachment', dict(id=staged['id'], event_id=receipt['id'],
+                                                       destination=str(destination)), self.child_headers(revived))
+        self.assertEqual(destination.read_bytes(), b'%PDF-1.4\nfixture')
         messages = await self.get(path + '?to=' + old)
         self.assertEqual([row['recipient'] for row in messages], [old, revived['id']])
         self.assertEqual(await self.get(path + "?to=" + revived["id"]), messages)

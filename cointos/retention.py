@@ -678,6 +678,7 @@ def _apply(root, plan, completed):
                 (tombstone_json, event_id, tombstone_json),
             )
             if changed.rowcount:
+                db.execute("DELETE FROM objects WHERE kind='chat_request' AND id=?", (event_id,))
                 counts['events_tombstoned'] += 1
 
         for respawn_id in plan['respawn_scrubs']:
@@ -832,6 +833,9 @@ def _apply(root, plan, completed):
             if cancelled_deliveries:
                 counts['orphan_deliveries_cancelled'] = cancelled_deliveries
 
+    if counts['events_tombstoned']:
+        from . import chat_media
+        chat_media.collect(root)
     if counts['events_tombstoned'] + counts['obligations_scrubbed'] + counts['sources_scrubbed'] > 0:
         private_modified = True
     return counts, private_modified, private_ids, active_events

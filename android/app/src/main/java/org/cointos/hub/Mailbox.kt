@@ -179,8 +179,10 @@ internal fun JSONArray.messages() = rows().map {
         decodeText(it.getString("text"), files), (it.getDouble("at") * 1000).toLong(), it.getBoolean("mine"), files,
         it.optLong("seq"), it.optional("reply_to")?.let { id ->
             val preview = it.optJSONObject("reply_preview")
+            val previewImage = preview?.optJSONArray("attachments")?.rows()
+                ?.map(::decodeFile)?.firstInlineImage()
             ReplyReference(id, preview?.optString("publisher").orEmpty(),
-                preview?.optString("snippet") ?: "Original message unavailable")
+                preview?.optString("snippet") ?: "Original message unavailable", previewImage)
         })
 }
 

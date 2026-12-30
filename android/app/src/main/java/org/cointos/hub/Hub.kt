@@ -26,6 +26,7 @@ class HubModel(app: Application) : AndroidViewModel(app) {
         }
         hub.close()
         getApplication<Application>().clearAlerts()
+        chatImageCache.clear()
         hub = session(server).also { it.previews = prefs.getBoolean(server.origin + "/previews", true) }
     }
 }

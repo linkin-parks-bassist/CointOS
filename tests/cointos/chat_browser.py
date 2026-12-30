@@ -22,11 +22,10 @@ class Browser(unittest.IsolatedAsyncioTestCase):
         path = '/dashboard/chat/'
         origin = {'Origin': self.url}
         png = Path(service.__file__).with_name('chat-512.png').read_bytes()
-        async with self.http.post(self.url + path + 'attachments?name=icon.png', data=png,
-                                  headers=origin) as response:
-            file = await response.json()
-        await self.post('/tools/send_message', {'to': 'user', 'text': 'Here is the icon.\n' + file['url']},
-                        self.actor_headers('planner'))
+        source = self.work / 'icon.png'
+        source.write_bytes(png)
+        await self.post('/tools/send_message', {'to': 'mailbox:dashboard-chat', 'text': 'Here is the icon.',
+                                                'attachments': [{'path': str(source)}]}, self.actor_headers('planner'))
         original, = await test_chat.Chat.get(self, path + 'messages?to=planner')
         await self.post(path + 'messages', {'id': 'answer', 'to': 'planner', 'text': 'Looks good!',
                                            'reply_to': original['id']}, origin)

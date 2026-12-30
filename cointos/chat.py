@@ -6,7 +6,6 @@ import re
 import socket
 import struct
 import tempfile
-import uuid
 import wave
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -184,44 +183,9 @@ async def transcript(service, runtime, address, before=None):
                               'rows': rows}, headers=HEADERS)
 
 
-async def upload(request, root):
-    name = request.query.get('name', '')
-    if (not name or name in ('.', '..') or len(name.encode()) > 255
-            or re.search(r'[/\\\x00-\x1f\x7f-\x9f]', name)):
-        raise web.HTTPBadRequest(text='Invalid file name')
-    folder = Path(root) / 'chat-attachments'
-    folder.mkdir(mode=0o700, exist_ok=True)
-    key = uuid.uuid4().hex
-    data = folder / key
-    meta = folder / (key + '.json')
-    try:
-        size = 0
-        with data.open('xb') as out:
-            async for chunk in request.content.iter_chunked(256 * 1024):
-                await asyncio.to_thread(out.write, chunk)
-                size += len(chunk)
-        info = {'name': name, 'size': size, 'mime': request.content_type, 'url': ATTACHMENTS + key}
-        await asyncio.to_thread(meta.write_text, json.dumps(info))
-    except BaseException:
-        data.unlink(missing_ok=True)
-        meta.unlink(missing_ok=True)
-        raise
-    return web.json_response(info, headers=HEADERS)
-
-
-def attachment(root, key):
-    if not re.fullmatch('[0-9a-f]{32}', key):
-        return None
-    try:
-        return json.loads((Path(root) / 'chat-attachments' / (key + '.json')).read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return None
-
-
 def download(root, key):
-    info = attachment(root, key)
-    if not info:
-        raise web.HTTPNotFound()
+    from . import chat_media
+    info = chat_media.download_info(root, key)
     return web.FileResponse(Path(root) / 'chat-attachments' / key, headers={
         **HEADERS, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': "attachment; filename*=UTF-8''" + quote(info['name'], safe='')})
@@ -230,15 +194,13 @@ def download(root, key):
 ATTACHMENT_REF = re.compile(r'(?<![\w/])' + ATTACHMENTS + r'([0-9a-f]{32})(?![\w/])')
 
 
-def message_files(root, text):
-    keys = dict.fromkeys(ATTACHMENT_REF.findall(text))
-    return [info for key in keys if (info := attachment(root, key))]
-
-
-def project_message(root, row):
+def project_message(db, row):
+    from . import chat_media
     message = dict(row, mine=row['publisher'] in (ADDRESS, 'dashboard'),
                    to_chat=row['recipient'] in (ADDRESS, 'user'))
-    if files := message_files(root, row['text']):
+    message.pop('refs')
+    files = chat_media.files(db, row)
+    if files:
         message['attachments'] = files
     return message
 
@@ -297,8 +259,8 @@ def history(root, address, after, before=None):
     cursors = (after,) if before is None else (after, before)
     with contextlib.closing(dbs.reader(root)) as db:
         rows = _thread_rows(db, address, bounds, cursors)
-        messages = [project_message(root, row) for row in reversed(rows)]
-        previews = _reply_previews(db, address, {m['reply_to'] for m in messages if m['reply_to']}, root=root)
+        messages = [project_message(db, row) for row in reversed(rows)]
+        previews = _reply_previews(db, address, {m['reply_to'] for m in messages if m['reply_to']}, include_files=True)
         for message in messages:
             if message['reply_to'] in previews:
                 message['reply_preview'] = previews[message['reply_to']]
@@ -316,13 +278,14 @@ def _thread_rows(db, address, bounds, cursors):
     # identity. Never infer ownership from a bot name or a raw update.
     return db.execute(f"""SELECT e.id, e.seq, e.at, e.publisher, json_extract(payload,'$.to') AS recipient,
         json_extract(payload,'$.text') AS text,
+        CASE WHEN json_type(payload,'$.attachments')='array' THEN json_extract(payload,'$.attachments') END AS refs,
         CASE WHEN json_type(payload,'$.reply_to')='text' THEN json_extract(payload,'$.reply_to') END AS reply_to
         FROM events e WHERE {bounds} AND type='message.sent'
         AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
         AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
         UNION ALL
         SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
-            json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL
+            json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL, NULL
         FROM events e JOIN objects t ON t.kind='telegram_reply_state'
             AND t.id=? || ':' || json_extract(e.payload,'$.message.message_id')
             AND json_extract(t.body,'$.event_id')=e.id
@@ -331,18 +294,22 @@ def _thread_rows(db, address, bounds, cursors):
         (*cursors, STREAM, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
 
 
-def _reply_previews(db, address, ids, *, root=None):
+def _reply_previews(db, address, ids, *, include_files=False):
+    from . import chat_media
     if not ids:
         return {}
     marks = ','.join('?' for _ in ids)
     rows = _thread_rows(db, address, f'e.id IN ({marks})', tuple(ids))
     previews = {}
     for row in rows:
-        text = ATTACHMENT_REF.sub('', row['text'])
+        files = chat_media.files(db, row)
+        text = row['text']
+        for file in files:
+            text = text.replace(file['url'], '')
         line = ' '.join(text.split()) or '[Attachment]'
         previews[row['id']] = {'publisher': row['publisher'],
                                'snippet': line[:160] + ('…' if len(line) > 160 else '')}
-        if root is not None and (files := message_files(root, row['text'])):
+        if include_files and files:
             previews[row['id']]['attachments'] = files
     return previews
 
@@ -402,13 +369,16 @@ async def stream(request, service, router, address):
     return response
 
 
-def prepare_message(db, body):
-    recipient = target(db, body['to'])
+def ensure_mailbox(db):
     if not dbs.get(db, 'mailboxes', MAILBOX):
         if dbs.get(db, 'streams', STREAM):
             raise ValueError('Chat mailbox stream already in use')
         dbs.put(db, 'mailboxes', MAILBOX, {'id': MAILBOX})
         dbs.put(db, 'streams', STREAM, {'id': STREAM})
+
+
+def prepare_message(db, body):
+    recipient = target(db, body['to'])
     payload = {'to': recipient['id'], 'text': body['text'], 'reply_via': ADDRESS}
     reply_to = body.get('reply_to')
     if reply_to is not None:

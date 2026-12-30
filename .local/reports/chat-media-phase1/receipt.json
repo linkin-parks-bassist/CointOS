@@ -1,0 +1,1 @@
+{"id": "evt_81481260333f4b31b3d2e8c9ff30285a", "seq": 2, "accepted": true, "delivery": "not_confirmed", "to": "mailbox:dashboard-chat", "stream": "mailbox.dashboard-chat", "type": "message.sent", "publisher": "event_31cd4f3662691d270d6c724d9e2860da", "causation": null}

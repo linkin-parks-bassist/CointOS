@@ -119,6 +119,7 @@ def erase(db, groups):
             OR id IN (SELECT 'complete_nudge_' || id FROM expired)))""")
     db.execute('DELETE FROM delivery_acks WHERE delivery IN (SELECT id FROM dead_deliveries) OR ack_execution IN expired')
     db.execute('DELETE FROM deliveries WHERE id IN (SELECT id FROM dead_deliveries)')
+    db.execute("DELETE FROM objects WHERE kind='chat_request' AND id IN dead_events")
     db.execute('DELETE FROM events WHERE id IN dead_events')
     return [r[0] for r in db.execute('SELECT id FROM dead_events')]
 
@@ -135,6 +136,8 @@ def claim(root, cutoff, expected):
 
 
 def clean_files(root, pending):
+    from . import chat_media
+    chat_media.collect(root)
     for origin, group in pending['groups'].items():
         for ident in {origin, *group}:
             folder = root / 'ephemera' / ident
@@ -221,6 +224,8 @@ async def run(service, runtime):
             logging.exception('Ephemeral expiry will retry')
         if time.monotonic() >= next_retired:
             try:
+                from . import chat_media
+                await asyncio.to_thread(chat_media.collect, service['root'])
                 await prune_retired(service, runtime)
                 next_retired = time.monotonic() + 1800
             except Exception:

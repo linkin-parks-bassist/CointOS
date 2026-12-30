@@ -158,6 +158,7 @@ def test_android_owner_session_and_transfer(tmp_path):
                     used=8600, limit=10000, handoff='private'))
         storage.put(db, 'sources', 'other', dict(id='other', kind='telegram', owner='other',
                     stream='other', token='private'))
+        storage.put(db, 'streams', 'agent.messages', {'id': 'agent.messages'})
         storage.put(db, 'sinks', 'sink', dict(id='sink', credentials='private'))
     folder = tmp_path / 'hub-app'
     folder.mkdir()
@@ -271,6 +272,8 @@ def test_android_owner_session_and_transfer(tmp_path):
                 await exchange('attachments?name=private', data, tamper=True)
                 assert not list((tmp_path / 'chat-attachments').iterdir())
                 info = json.loads(await exchange('attachments?name=private', data))
+                await exchange(info['url'].removeprefix('/dashboard/chat/'), expected=404)
+                await exchange('messages', json.dumps(dict(id='upload', to='reader', text=info['url'])).encode())
                 assert await exchange(info['url'].removeprefix('/dashboard/chat/')) == data
                 assert not (tmp_path / channel.KEY).exists()
     asyncio.run(run())

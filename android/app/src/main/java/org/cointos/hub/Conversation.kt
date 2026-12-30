@@ -26,6 +26,8 @@ import kotlin.math.abs
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
@@ -405,7 +407,10 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean) 
                 style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             m.reply?.let { ReplyPreview(hub, it, fg) }
             if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, style = type.bodyLarge.copy(fontSize = 14.sp), color = fg) }
-            m.files.forEach { FileLink(hub.server, it) }
+            m.files.forEach { file ->
+                if (file.inlineImage()) InlineImage(hub, m.id, file)
+                FileLink(hub.server, file)
+            }
             Row(Modifier.align(Alignment.End).padding(top = 3.dp).semantics { contentDescription = route },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (timestamps) Text(clock(m.at), style = type.labelSmall, color = fg.copy(alpha = .78f))
@@ -423,9 +428,36 @@ internal val composerKeyboardOptions = KeyboardOptions(
 )
 
 @Composable
+private fun ReplyImage(hub: Hub, reply: ReplyReference) {
+    reply.image?.let { file ->
+        val server = hub.server
+        val context = LocalContext.current
+        val pixels = with(LocalDensity.current) { 40.dp.roundToPx() }
+        key(server.origin, reply.id, file, pixels) {
+            val thumbnail by produceState<ImageBitmap?>(null, server.origin, reply.id, file, pixels) {
+                value = try {
+                    // The sender and snippet still identify an unavailable image.
+                    loadChatBitmap(context.applicationContext, server, reply.id, file,
+                        maxOf(pixels * 2, 96), maxOf(pixels.toLong() * pixels * 4, 4096))?.asImageBitmap()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            thumbnail?.let {
+                Image(it, file.name, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)),
+                    contentScale = ContentScale.Crop)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color) {
     Row(Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .08f))
         .padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        ReplyImage(hub, reply)
         Column(Modifier.weight(1f, fill = false).padding(vertical = 6.dp)) {
             Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher), color = tint, style = type.labelMedium,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -440,28 +472,7 @@ private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
         .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Spacer(Modifier.size(3.dp, 40.dp).background(colors.primary, CircleShape))
-        reply.image?.let { file ->
-            val server = hub.server
-            val context = LocalContext.current
-            val pixels = with(LocalDensity.current) { 40.dp.roundToPx() }
-            key(server, file, pixels) {
-                val thumbnail by produceState<ImageBitmap?>(null) {
-                    value = withContext(Dispatchers.IO) {
-                        try {
-                            server.thumbnail(context, file, pixels)?.asImageBitmap()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null // The sender and snippet still identify an unavailable image.
-                        }
-                    }
-                }
-                thumbnail?.let {
-                    Image(it, file.name, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)),
-                        contentScale = ContentScale.Crop)
-                }
-            }
-        }
+        ReplyImage(hub, reply)
         Column(Modifier.weight(1f)) {
             Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher),
                 color = colors.primary, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -659,6 +670,148 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
                         }
                         if (parent != null) Symbol(Glyph.Chevron, "Open parent")
                     }
+                }
+            }
+        }
+    }
+}
+
+private sealed interface ImageState {
+    data object Loading : ImageState
+    data class Ready(val bitmap: ImageBitmap) : ImageState
+    data object Failed : ImageState
+}
+
+@Composable
+private fun InlineImage(hub: Hub, messageId: String, file: ChatFile) {
+    val context = LocalContext.current
+    var attempt by remember(messageId, file.url) { mutableIntStateOf(0) }
+    var full by remember(messageId, file.url) { mutableStateOf(false) }
+    val state by produceState<ImageState>(ImageState.Loading,
+        hub.server.origin, messageId, file.url, file.size, file.sha256, attempt) {
+        value = ImageState.Loading
+        value = try {
+            val bitmap = loadChatBitmap(context.applicationContext, hub.server, messageId, file)
+            if (bitmap == null) ImageState.Failed else ImageState.Ready(bitmap.asImageBitmap())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ImageState.Failed
+        }
+    }
+    when (val current = state) {
+        ImageState.Loading -> Row(Modifier.padding(top = 6.dp).heightIn(min = 40.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "Loading image ${file.name}" },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text("Loading image…", style = type.labelSmall)
+        }
+        ImageState.Failed -> Row(Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(onClickLabel = "Retry image ${file.name}") { attempt++ }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "Image unavailable: ${file.name}. Retry" },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Symbol(Glyph.Alert, null, colors.error, 18)
+            Text("Image unavailable · Retry", style = type.labelSmall, color = colors.onSurfaceVariant)
+        }
+        is ImageState.Ready -> {
+            if (full) FullScreenImage(hub, messageId, file, current.bitmap) { full = false }
+            val density = LocalDensity.current
+            val maxWidthPx = with(density) { 240.dp.toPx() }
+            val maxHeightPx = with(density) { 280.dp.toPx() }
+            val bitmap = current.bitmap
+            val scale = minOf(1f, maxWidthPx / bitmap.width, maxHeightPx / bitmap.height)
+            val width = with(density) { (bitmap.width * scale).coerceAtLeast(1f).toDp() }
+            val height = with(density) { (bitmap.height * scale).coerceAtLeast(1f).toDp() }
+            Box(Modifier.padding(top = 6.dp).size(width, height).clip(RoundedCornerShape(12.dp))
+                .clickable(onClickLabel = "Open image ${file.name} full screen") { full = true }
+                .semantics { contentDescription = "Image ${file.name}" }) {
+                Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenImage(hub: Hub, messageId: String, file: ChatFile,
+                            preview: ImageBitmap, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var large by remember(messageId, file.url) { mutableStateOf<ImageBitmap?>(null) }
+    var saving by remember(file.url) { mutableStateOf(false) }
+    LaunchedEffect(hub.server.origin, messageId, file.url) {
+        large = try {
+            loadChatBitmap(context.applicationContext, hub.server, messageId, file,
+                FULL_MAX_DIMENSION, FULL_MAX_PIXELS)?.asImageBitmap()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(
+        file.mime.takeIf { it.isNotBlank() } ?: "*/*")) { uri ->
+        if (uri != null) {
+            saving = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val source = hub.server.cachedAttachment(context.applicationContext, file)
+                        val output = context.contentResolver.openOutputStream(uri)
+                            ?: throw java.io.IOException("No output stream")
+                        output.use { out -> source.inputStream().use { it.copyTo(out) } }
+                    }
+                    android.widget.Toast.makeText(context, "Saved ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    android.widget.Toast.makeText(context, "Couldn’t save file.", android.widget.Toast.LENGTH_SHORT).show()
+                } finally {
+                    saving = false
+                }
+            }
+        }
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+            Image(large ?: preview, contentDescription = "Image ${file.name}",
+                modifier = Modifier.fillMaxSize().padding(top = 56.dp, bottom = 64.dp),
+                contentScale = ContentScale.Fit)
+            Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(onClose) { Symbol(Glyph.Close, "Close image", Color.White) }
+                Column(Modifier.weight(1f)) {
+                    Text(file.name, color = Color.White, style = type.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(android.text.format.Formatter.formatFileSize(context, file.size),
+                        color = Color.White.copy(alpha = .75f), style = type.labelSmall)
+                }
+            }
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                TextButton({
+                    scope.launch {
+                        try {
+                            val intent = withContext(Dispatchers.IO) {
+                                hub.server.viewer(context.applicationContext, file)
+                            }
+                            context.startActivity(intent)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val text = if (e is android.content.ActivityNotFoundException)
+                                "No viewer installed for this file." else "Couldn’t open file."
+                            android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }, enabled = !saving) {
+                    Symbol(Glyph.Attach, null, Color.White, 18)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open", color = Color.White)
+                }
+                TextButton({ saver.launch(file.name) }, enabled = !saving) {
+                    Text(if (saving) "Saving…" else "Save", color = Color.White)
                 }
             }
         }

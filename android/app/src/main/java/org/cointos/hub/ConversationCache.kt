@@ -49,18 +49,22 @@ internal class ConversationCache(private val read: (String) -> String?,
         save(changes)
     }
 
+    private fun fileJson(it: ChatFile) = JSONObject().put("url", it.url).put("name", it.name)
+        .put("size", it.size).put("mime", it.mime)
+        .apply { it.sha256?.let { digest -> put("sha256", digest) } }
+
     fun storeThread(id: String, messages: List<Message>) {
         var budget = 64 * 1024
         val rows = mutableListOf<JSONObject>()
         for (m in messages.asReversed().take(50)) {
-            val files = JSONArray(m.files.map { JSONObject().put("url", it.url).put("name", it.name)
-                .put("size", it.size).put("mime", it.mime) })
+            val files = JSONArray(m.files.map(::fileJson))
             val item = JSONObject().put("id", m.id).put("publisher", m.from).put("recipient", m.to)
                 .put("text", m.text).put("at", m.at / 1000.0).put("mine", m.mine)
                 .put("seq", m.seq).put("attachments", files)
             m.reply?.let { reply ->
-                item.put("reply_to", reply.id).put("reply_preview", JSONObject()
-                    .put("publisher", reply.publisher).put("snippet", reply.snippet))
+                val preview = JSONObject().put("publisher", reply.publisher).put("snippet", reply.snippet)
+                reply.image?.let { preview.put("attachments", JSONArray(listOf(fileJson(it)))) }
+                item.put("reply_to", reply.id).put("reply_preview", preview)
             }
             budget -= item.toString().toByteArray().size + 1
             if (budget < 0) break // Never mark a truncated message as read.

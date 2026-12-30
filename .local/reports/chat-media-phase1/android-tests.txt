@@ -1,0 +1,35 @@
+31 suites: {'tests': 139, 'failures': 0, 'errors': 0, 'skipped': 0}
+org.cointos.hub.CacheTest 3
+org.cointos.hub.ChannelTest 3
+org.cointos.hub.ChartTimingTest 1
+org.cointos.hub.ChatAppearanceTest 6
+org.cointos.hub.ChatImagesTest 4
+org.cointos.hub.CoinAvatarTest 2
+org.cointos.hub.ComposerImeTest 1
+org.cointos.hub.ComposerSendTest 8
+org.cointos.hub.DiagnosticsTest 6
+org.cointos.hub.DirectoryTest 11
+org.cointos.hub.ForegroundTest 2
+org.cointos.hub.ImageAttachmentTest 11
+org.cointos.hub.InboxTest 7
+org.cointos.hub.LiveRatesTest 7
+org.cointos.hub.MessageJobTest 6
+org.cointos.hub.ModelTest 4
+org.cointos.hub.OwnerChannelTest 2
+org.cointos.hub.PolishTest 2
+org.cointos.hub.RatesTest 4
+org.cointos.hub.ReconnectNoticeTest 9
+org.cointos.hub.ReplySwipeTest 4
+org.cointos.hub.ReviewTest 2
+org.cointos.hub.SectionMotionTest 1
+org.cointos.hub.SectionSwipeTest 5
+org.cointos.hub.ServerTest 5
+org.cointos.hub.SettingsTest 3
+org.cointos.hub.TranscriptTest 4
+org.cointos.hub.TuiTranscriptTest 1
+org.cointos.hub.UpdateTest 7
+org.cointos.hub.UploadTest 2
+org.cointos.hub.VoiceHoldTest 6
+Fixture asset history.json SHA256 941cec8dc40fb0c82bbbb30e7a28e5ca4232b48b03072a8cfbad7d8118ca6da4
+Fixture asset hub.png SHA256 9d296633a376d3ad1d1f597d25e92a64be14d7896eb010c8a6c46bac86f3615a
+Inline bounds (84, 934, 596, 1446); mean absolute RGB difference from source on interior (50px inset): [0.0, 0.0, 0.0]

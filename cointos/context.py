@@ -588,6 +588,10 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         sender = event.get('publisher') or ''
         if (event.get('stream') == 'agent.messages' and sender.startswith('mailbox:')
                 and payload.get('reply_via') == sender):
+            if sender == 'mailbox:dashboard-chat' and payload.get('attachments'):
+                for file in payload['attachments']:
+                    description += (f"\n{file['name']} ({file['size']} bytes): read_attachment("
+                                    f"event_id=\"{event['id']}\", id=\"{file['id']}\", destination=...)")
             preview = payload.get('reply_preview')
             if isinstance(preview, dict) and payload.get('reply_to'):
                 description += (f"\nIn reply to {preview.get('publisher')} ({payload['reply_to']}): "

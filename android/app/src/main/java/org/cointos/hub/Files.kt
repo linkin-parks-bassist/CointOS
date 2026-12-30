@@ -4,13 +4,11 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -21,7 +19,8 @@ import okio.BufferedSink
 import okio.source
 import org.json.JSONObject
 
-data class ChatFile(val url: String, val name: String, val size: Long, val mime: String)
+data class ChatFile(val url: String, val name: String, val size: Long, val mime: String,
+                    val sha256: String? = null)
 
 // Frozen copy of a picked attachment. A content:// Uri can be reindexed and resolve to
 // different bytes on a later read, so every read and retry uses this snapshot instead.
@@ -30,13 +29,31 @@ class Snapshot(val file: File, val length: Long, val sha256: String)
 data class Pick(val uri: Uri, val uploaded: ChatFile? = null, val name: String? = null,
                 val mime: String? = null, val snapshot: Snapshot? = null)
 
+private val ATTACHMENT_URL = Regex("/dashboard/chat/attachments/[a-f0-9]{32}")
+private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
+internal const val ATTACHMENT_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+internal fun validAttachmentName(name: String) =
+    name !in listOf("", ".", "..") && name.none { it == '/' || it == '\\' || it.isISOControl() }
+
 internal fun decodeFile(json: JSONObject): ChatFile {
     val url = json.getString("url")
     val name = json.getString("name")
-    require(url.matches(Regex("/dashboard/chat/attachments/[a-f0-9]{32}")))
-    require(name !in listOf("", ".", "..") && name.none { it == '/' || it == '\\' || it.isISOControl() })
-    return ChatFile(url, name, json.getLong("size"), json.getString("mime"))
+    require(url.matches(ATTACHMENT_URL))
+    require(validAttachmentName(name))
+    val size = json.getLong("size")
+    require(size >= 0)
+    val digest = if (json.has("sha256") && !json.isNull("sha256")) {
+        json.getString("sha256").also { require(it.matches(SHA256_HEX)) }.lowercase()
+    } else null
+    return ChatFile(url, name, size, json.getString("mime"), digest)
 }
+
+// Inline previews only use bounded raster formats. Unknown or active content stays a
+// file row; a spoofed image type fails decoding and becomes a retryable placeholder.
+internal fun ChatFile.inlineImage() = rasterMime() != null
+
+internal fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
 internal fun encodeText(text: String, file: ChatFile?) = when {
     file == null -> text
@@ -67,7 +84,7 @@ internal fun snapshot(input: InputStream, folder: File): Snapshot {
             }
         }
     }
-    return Snapshot(target, length, digest.digest().toHexString())
+    return Snapshot(target, length, digest.digest().hex())
 }
 
 // Read name, type and bytes together at pick time so metadata and pixels cannot disagree.
@@ -105,41 +122,130 @@ internal fun Server.upload(resolver: ContentResolver, pick: Pick, folder: File):
         pick.name ?: resolver.name(pick.uri), pick.mime ?: resolver.getType(pick.uri), snap)
 }
 
-// Cached under the attachment id: the server names attachments by content, so a stored
-// file with the same id is the same content and a corrupt download cannot hide behind a name.
-private fun Server.cachedAttachment(context: Context, file: ChatFile): File {
-    val folder = File(context.cacheDir,
-        "chat/${UUID.nameUUIDFromBytes(origin.toByteArray())}/${file.url.substringAfterLast('/')}")
-    folder.mkdirs()
+internal fun sha256(file: File): String = file.inputStream().use { input ->
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        digest.update(buffer, 0, n)
+    }
+    digest.digest().hex()
+}
+
+// A completed transfer is only installed after its actual size and digest agree with
+// the message metadata. A partial or altered body is discarded.
+internal fun verifyAttachment(file: File, expectedSize: Long, expectedSha256: String?): String {
+    val actualSize = file.length()
+    if (actualSize != expectedSize) throw IOException("Attachment size mismatch")
+    val actual = sha256(file)
+    if (expectedSha256 != null && !actual.equals(expectedSha256, ignoreCase = true))
+        throw IOException("Attachment digest mismatch")
+    return actual
+}
+
+internal fun validCachedAttachment(target: File, sidecar: File, file: ChatFile): Boolean {
+    if (!target.isFile || target.length() != file.size) return false
+    val expected = file.sha256 ?: runCatching { sidecar.readText().trim() }.getOrNull()
+        ?.takeIf { it.matches(SHA256_HEX) } ?: return false
+    return runCatching { verifyAttachment(target, file.size, expected) }.isSuccess
+}
+
+// Remove copies older than the retention window so cached originals do not grow
+// without bound. Empty attachment folders go with them.
+internal fun pruneExpired(root: File, now: Long, maxAgeMs: Long = ATTACHMENT_MAX_AGE_MS) {
+    val children = root.listFiles() ?: return
+    for (child in children) {
+        if (child.isDirectory) {
+            pruneExpired(child, now, maxAgeMs)
+            if (child.list()?.isEmpty() == true) child.delete()
+        } else if (child.isFile && now - child.lastModified() > maxAgeMs) {
+            child.delete()
+        }
+    }
+}
+
+private fun attachmentKey(url: String): String {
+    require(url.matches(ATTACHMENT_URL)) { "Invalid attachment URL" }
+    return url.substringAfterLast('/')
+}
+
+internal fun Server.attachmentCacheRoot(context: Context) =
+    File(context.cacheDir, "chat/${UUID.nameUUIDFromBytes(origin.toByteArray())}")
+
+private val attachmentLocks = Array(32) { Any() }
+private var lastCacheSweep = 0L
+
+// Cached under the server origin and attachment id. The server names attachments
+// randomly, so reuse verifies size and SHA-256 instead of trusting the name.
+internal fun Server.cachedAttachment(context: Context, file: ChatFile,
+                                     now: Long = System.currentTimeMillis()): File {
+    require(validAttachmentName(file.name)) { "Invalid attachment name" }
+    val folder = File(attachmentCacheRoot(context), attachmentKey(file.url))
     val target = File(folder, file.name)
-    if (!target.exists() || target.length() != file.size) {
-        val temp = File.createTempFile("download", null, folder)
-        try {
-            exchange(file.url.removePrefix("/dashboard/chat/")) { response ->
-                temp.outputStream().use { check(response.byteStream().copyTo(it) == file.size) }
+    val sidecar = File(folder, if (file.name == ".digest") ".digest2" else ".digest")
+    val lock = attachmentLocks[Math.floorMod(target.absolutePath.hashCode(), attachmentLocks.size)]
+    synchronized(lock) {
+        synchronized(attachmentLocks) {
+            if (now - lastCacheSweep >= 3600000L) {
+                pruneExpired(File(context.cacheDir, "chat"), now, ATTACHMENT_MAX_AGE_MS)
+                lastCacheSweep = now
             }
-            check(temp.renameTo(target))
+        }
+        if (validCachedAttachment(target, sidecar, file)) {
+            target.setLastModified(now)
+            sidecar.setLastModified(now)
+            return target
+        }
+        target.delete()
+        sidecar.delete()
+        val temp = synchronized(attachmentLocks) {
+            folder.mkdirs()
+            File.createTempFile("download", null, folder)
+        }
+        try {
+            val digest = downloadAttachment(file, temp)
+            check(temp.renameTo(target)) { "Could not install attachment" }
+            try {
+                if (file.sha256 == null) sidecar.writeText(digest)
+            } catch (e: IOException) {
+                target.delete()
+                throw e
+            }
+            target.setLastModified(now)
+            sidecar.setLastModified(now)
+            return target
         } finally {
             temp.delete()
         }
     }
-    return target
 }
 
-internal fun Server.thumbnail(context: Context, file: ChatFile, pixels: Int): Bitmap? {
-    val target = cachedAttachment(context, file)
-    // Decode near display size, including for panoramic originals.
-    fun sample(w: Int, h: Int) = maxOf(1, minOf(w, h) / pixels, maxOf(w, h) / (pixels * 2))
-    if (Build.VERSION.SDK_INT >= 28) {
-        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(target)) { decoder, info, _ ->
-            decoder.setTargetSampleSize(sample(info.size.width, info.size.height))
+private fun Server.downloadAttachment(file: ChatFile, temp: File): String {
+    var digest: String? = null
+    exchange(file.url.removePrefix("/dashboard/chat/")) { response ->
+        val md = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        temp.outputStream().use { out ->
+            response.byteStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    total += n
+                    if (total > file.size) throw IOException("Attachment size mismatch")
+                    md.update(buffer, 0, n)
+                    out.write(buffer, 0, n)
+                }
+            }
         }
+        if (total != file.size) throw IOException("Attachment size mismatch")
+        val actual = md.digest().hex()
+        if (file.sha256 != null && !actual.equals(file.sha256, ignoreCase = true))
+            throw IOException("Attachment digest mismatch")
+        digest = actual
     }
-    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(target.path, options)
-    options.inSampleSize = sample(options.outWidth, options.outHeight)
-    options.inJustDecodeBounds = false
-    return BitmapFactory.decodeFile(target.path, options)
+    return checkNotNull(digest)
 }
 
 internal fun Server.viewer(context: Context, file: ChatFile): Intent {
