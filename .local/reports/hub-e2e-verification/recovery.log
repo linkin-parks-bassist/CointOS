@@ -1,0 +1,6 @@
+--------- beginning of main
+12-30 21:54:07.559  6087  6141 I Hub5584 : hold first message 62000ms
+12-30 21:55:09.569  6087  6141 I Hub5584 : paired POST status 403
+12-30 21:55:41.079  6251  6319 I Hub5584 : hold first message 62000ms
+12-30 21:56:43.091  6251  6319 I Hub5584 : paired POST status 403
+12-30 21:56:43.136  6251  6319 I Hub5584 : paired POST status 200

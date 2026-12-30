@@ -1,0 +1,62 @@
+[
+  {
+    "id": "evt_42a3a25c945748728fe33d767985fd11",
+    "seq": 145955,
+    "at": 1798627764.0182347,
+    "publisher": "mailbox:dashboard-chat",
+    "recipient": "event_032f35f4d7f476a4dd90080551daf59a",
+    "text": "Durmak-AutomatedFixture-5584-01",
+    "reply_to": null,
+    "mine": true,
+    "to_chat": false
+  },
+  {
+    "id": "evt_2a5c7890640840f2803e5010806645dc",
+    "seq": 145958,
+    "at": 1798627790.7214842,
+    "publisher": "mailbox:dashboard-chat",
+    "recipient": "event_032f35f4d7f476a4dd90080551daf59a",
+    "text": "urmak-AutomatedFixture-5584-02",
+    "reply_to": null,
+    "mine": true,
+    "to_chat": false
+  },
+  {
+    "id": "evt_91a1dea850a9493291982bb3ea1a1ee7",
+    "seq": 145983,
+    "at": 1798627944.1298344,
+    "publisher": "mailbox:dashboard-chat",
+    "recipient": "event_032f35f4d7f476a4dd90080551daf59a",
+    "text": "Durmak-AutomatedFixture-5584-03",
+    "reply_to": null,
+    "mine": true,
+    "to_chat": false,
+    "attachments": [
+      {
+        "name": "Durmak5584.txt",
+        "size": 43,
+        "mime": "text/plain",
+        "downloaded_sha256": "9d7cbf1486d35fbe4bf622230d81236c1833943118579ffdea6e95a9bb2c2a0b"
+      }
+    ]
+  },
+  {
+    "id": "evt_c45822c5a87e4599a61a886697d935ec",
+    "seq": 145987,
+    "at": 1798627968.4126267,
+    "publisher": "mailbox:dashboard-chat",
+    "recipient": "event_032f35f4d7f476a4dd90080551daf59a",
+    "text": "Durmak-AutomatedFixture-5584-04",
+    "reply_to": null,
+    "mine": true,
+    "to_chat": false,
+    "attachments": [
+      {
+        "name": "Durmak5584.png",
+        "size": 6916,
+        "mime": "image/png",
+        "downloaded_sha256": "38c604f4f027c6bc74acadfa456dae6f60a78cf172be332a1e79d0569d7de260"
+      }
+    ]
+  }
+]

@@ -1,0 +1,28 @@
+diff --git a/android/app/src/main/java/org/cointos/hub/Channel.kt b/android/app/src/main/java/org/cointos/hub/Channel.kt
+index c8eedd2f..67507d7c 100644
+--- a/android/app/src/main/java/org/cointos/hub/Channel.kt
++++ b/android/app/src/main/java/org/cointos/hub/Channel.kt
+@@ -11,6 +11,7 @@ import okhttp3.ResponseBody.Companion.asResponseBody
+ import okio.*
+ import org.json.JSONObject
+ 
++private val delayFirstMessage = java.util.concurrent.atomic.AtomicBoolean(true)
+ private const val BLOCK = 65536
+ internal const val OPEN_MS = 6000L
+ private val binary = "application/octet-stream".toMediaType()
+@@ -86,6 +87,7 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
+         val key = SecretKeySpec(source.readByteArray(32), "AES")
+         challenge to key
+     }
++    if (route == "messages" && payload != null && delayFirstMessage.getAndSet(false)) { android.util.Log.i("Hub5584", "hold first message 62000ms"); Thread.sleep(62000) }
+     val envelope = Envelope(key, challenge, route, payload)
+     val transport = when (route) {
+         "rates" -> client.newBuilder().readTimeout(27, java.util.concurrent.TimeUnit.SECONDS).build()
+@@ -96,6 +98,7 @@ internal fun <T> Server.pairedExchange(client: OkHttpClient, route: String, payl
+     if (route == "agents" || route == "overview" || route.startsWith("inbox?"))
+         call.timeout().deadlineNanoTime(deadline)
+     call.also(started).execute().use { response ->
++        if (route == "messages" && payload != null) android.util.Log.i("Hub5584", "paired POST status ${response.code}")
+         if (response.code != 200) throw HttpFailure(response.code)
+         return decryptResponse(response.body!!.source(), key, envelope.binding, read)
+     }
