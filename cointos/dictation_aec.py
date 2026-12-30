@@ -12,14 +12,19 @@ from contextlib import contextmanager
 
 def graph(*, active=False):
     # PipeWire 1.0.5 can append a second JSON update when a player exits
-    # during the snapshot. Retry instead of treating a client exit as rerouting.
-    for attempt in range(2):
+    # during the snapshot. The first document is a complete snapshot; ignore
+    # any appended document instead of treating a client exit as rerouting.
+    # A truncated first document is retried.
+    decoder = json.JSONDecoder()
+    for attempt in range(4):
         try:
-            objects = json.loads(sp.check_output(['pw-dump'], timeout=.7))
+            text = sp.check_output(['pw-dump'], timeout=.7).decode('utf-8', 'replace').lstrip()
+            objects = decoder.raw_decode(text)[0]
             break
         except json.JSONDecodeError:
-            if attempt:
+            if attempt == 3:
                 raise
+            time.sleep(.02)
     defaults = {m['key']: m['value']['name'] for obj in objects
                 if obj.get('props', {}).get('metadata.name') == 'default'
                 for m in obj.get('metadata', []) if m['key'] in
