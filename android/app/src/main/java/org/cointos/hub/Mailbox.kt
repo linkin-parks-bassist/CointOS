@@ -149,10 +149,17 @@ internal fun parseRoster(rows: JSONArray) = rows.rows().map {
 }
 
 fun Server.overview(): Overview {
-    val data = JSONObject(request("overview"))
-    val phases = data.getJSONArray("identities").rows().associate {
-        it.getString("id") to Phase(it.optional("actual_phase"), it.optional("desired_phase"),
-            if (it.isNull("last_active")) null else (it.getDouble("last_active") * 1000).toLong(), it.optional("locality"))
+    return parseOverview(JSONObject(request("overview")))
+}
+
+internal fun parseOverview(data: JSONObject): Overview {
+    // Explicit null marks a replaced execution. Older servers omit the key entirely.
+    val phases = data.getJSONArray("identities").rows().filterNot {
+        it.has("address") && it.isNull("address")
+    }.associate {
+        (it.optional("address") ?: it.getString("id")) to Phase(it.optional("actual_phase"), it.optional("desired_phase"),
+            if (it.isNull("last_active")) null else (it.getDouble("last_active") * 1000).toLong(), it.optional("locality"),
+            it.optInt("active_children", 0), it.optBoolean("refreshing_context", false))
     }
     val timers = data.getJSONArray("schedules").rows().map {
         Timer(it.getString("id"), it.getString("label"),

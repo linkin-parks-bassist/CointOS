@@ -43,6 +43,55 @@ class AgentMenuTest {
     @get:Rule val compose = createComposeRule()
     private val agent = Agent("planner", null, "Planner", "active", false, "Plan a workshop")
 
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun homeAndAgentHeaderShowDelegatedWorkAndContextHolds() {
+        val scope = MainScope()
+        fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
+        val first = parseOverview(JSONObject("""{"identities":[
+            {"id":"planner","actual_phase":"idle","active_children":3},
+            {"id":"replacement","address":"helper","actual_phase":"running"},
+            {"id":"helper","address":null,"actual_phase":"stopped"}],"schedules":[]}"""))
+        assertEquals("running", first.phases["helper"]?.actual)
+        assertFalse(first.phases.containsKey("replacement"))
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
+            summarySource = { first }, liveSource = { _, _ -> flow { awaitCancellation() } })
+        try {
+            hub.agents = branches(listOf(agent))
+            hub.index = mapOf(agent.id to agent)
+            hub.summary = first
+            hub.selected = agent
+            hub.section = Section.Overview
+            lateinit var view: View
+            compose.setContent { view = LocalView.current; Surface { Column {
+                Column(Modifier.weight(1f)) { Directory(hub, androidx.compose.foundation.lazy.rememberLazyListState()) {} }
+                Column(Modifier.weight(1f)) { AgentPage(hub, agent) }
+            } } }
+            fun both(label: String) {
+                val nodes = compose.onAllNodesWithText(label)
+                nodes.assertCountEquals(2)
+                for (i in 0..1) nodes[i].assertIsDisplayed()
+                System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(image))
+                    val name = label.lowercase().replace(Regex("[^a-z0-9]+"), "-")
+                    File(dir, "status-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } }
+            }
+            both("Running · 3 jobs")
+            compose.onNodeWithText("Idle").assertDoesNotExist()
+            for ((fields, label) in listOf(
+                """"actual_phase":"waiting","active_children":1""" to "Running · 1 job",
+                """"actual_phase":"running","active_children":1,"refreshing_context":true""" to "Refreshing context · 1 job",
+                """"actual_phase":"paused","active_children":1""" to "Paused · 1 job",
+                """"actual_phase":"running"""" to "Running",
+                """"actual_phase":"idle"""" to "Idle"
+            )) {
+                compose.runOnIdle { hub.summary = sample(fields) }
+                both(label)
+            }
+        } finally { scope.cancel() }
+    }
+
     @Test fun overviewHasOneRoutePerDestinationAndKeepsChildrenBelowManagement() {
         val scope = MainScope()
         val child = Agent("helper", agent.id, "Helper", "active", false)

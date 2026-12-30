@@ -4705,7 +4705,7 @@ async def _chat(request, service, parts, body, *, paired=False):
             schedule_fields = ('id', 'label', 'next_due', 'purpose', 'owner')
             if paired:
                 rows = [*rows, *view.get('children', {}).get('items', [])]
-                fields += ('last_active', 'locality')
+                fields += ('last_active', 'locality', 'address', 'active_children', 'refreshing_context')
                 schedule_fields += ('owner_id',)
             return web.json_response({
                 'identities': [{key: row.get(key) for key in fields} for row in rows],

@@ -17,7 +17,27 @@ fun Message.directWith(agent: String?) = if (mine) to == agent
 // Newest-first feed for one chat: only traffic between the user and that agent.
 fun List<Message>.chatWith(agent: String?): List<Message> = filter { it.mine || it.directWith(agent) }
 data class Timer(val id: String, val label: String, val due: Long?, val purpose: String, val ownerId: String?)
-data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null, val locality: String? = null)
+data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null, val locality: String? = null,
+                 val activeChildren: Int = 0, val refreshingContext: Boolean = false)
+
+internal data class AgentStatus(val state: String, val label: String)
+
+internal fun Agent.status(phase: Phase?): AgentStatus {
+    val own = phase?.actual ?: state
+    val jobs = phase?.activeChildren ?: 0
+    val shown = when {
+        phase?.refreshingContext == true -> "refreshing_context"
+        jobs > 0 && own in setOf("idle", "waiting", "queued", "active", "ready", "unknown") -> "running"
+        else -> own
+    }
+    val suffix = when (jobs) {
+        0 -> ""
+        1 -> " · 1 job"
+        else -> " · $jobs jobs"
+    }
+    return AgentStatus(shown, phaseName(shown) + suffix)
+}
+
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
 fun Overview.calendar(agent: String) = timers.filter { it.ownerId == agent }.sortedBy { it.due ?: Long.MAX_VALUE }
 data class Submission(val to: String, val text: String, val id: String = UUID.randomUUID().toString(),

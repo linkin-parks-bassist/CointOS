@@ -12,7 +12,7 @@ import time
 import aiohttp
 from aiohttp import web
 
-from . import storage as dbs, telemetry, hub_labels
+from . import storage as dbs, telemetry, hub_labels, context_control
 
 _TERMINAL_CONTROLS = {'applied', 'completed', 'done', 'cancelled', 'refused'}
 _TERMINAL_JOB_PHASES = {'complete', 'failed', 'deleted', 'cancelled', 'stopped'}
@@ -302,6 +302,10 @@ def _read_snapshot_db(root):
     with contextlib.closing(dbs.reader(root)) as db:
         identities = [item for item in dbs.objects(db, 'identities') if item.get('state') != 'deleted']
         stations = {station['id']: station for station in dbs.objects(db, 'stations')}
+        holds = {row['id']: json.loads(row['body']) for row in db.execute(
+            "SELECT id,body FROM objects WHERE kind='context_controls'")}
+        for identity in identities:
+            identity['_refreshing'] = context_control.holds(holds.get(identity['id']), identity['instance'])
         jobs = []
         for row in db.execute(
             "SELECT id, json_remove(body, '$.history', '$.input') AS body "
@@ -316,6 +320,8 @@ def _read_snapshot_db(root):
                 'id': row['id'], 'origin': item.get('origin'), 'name': item.get('name'), 'title': item.get('title'),
                 'parent': item.get('parent'), 'station': item.get('station'),
                 'created_at': item.get('created_at'), 'state': item.get('state'), 'backend': item.get('backend'),
+                '_refreshing': context_control.holds(holds.get(context_control.key({}, row['id'])), row['id']),
+                'successor': item.get('successor'), 'parent_job': item.get('parent_job'),
                 '_driver': item.get('driver'),
                 '_pid': item.get('pid'),
                 '_cached_phase': st.get('phase') if isinstance(st, dict) else None,
@@ -395,10 +401,25 @@ async def _build_snapshot(service, runtime):
             pending_by_target[row['target']] += row['n']
     pending_controls = [control for control in controls if control.get('state', 'pending') not in _TERMINAL_CONTROLS]
     pending_by_identity = Counter(control.get('identity') for control in pending_controls)
+    # Count current running jobs once per stable origin, even across replacements.
+    # The identity supervises its entire tree; a job displays its immediate children.
+    origins = {job['id']: job['origin'] or job['id'] for job in jobs}
+    active = {}
+    for job in jobs:
+        if (job['successor'] or job['state'] in _TERMINAL_JOB_PHASES or
+                executions[job['id']]['actual_phase'] != 'running'):
+            continue
+        active.setdefault(job['parent'], set()).add(origins[job['id']])
+        if job['parent_job']:
+            owner = origins.get(job['parent_job'], job['parent_job'])
+            active.setdefault(owner, set()).add(origins[job['id']])
     children, children_by_parent = [], {}
     for job in jobs:
         child = {'id': job['id'], 'origin': job['origin'], 'name': job.get('name'), 'title': job.get('title'),
                  'parent': job.get('parent'), 'station': job.get('station'),
+                 'address': None if job['successor'] else origins[job['id']],
+                 'active_children': len(active.get(origins[job['id']], ())),
+                 'refreshing_context': job['_refreshing'],
                  'created_at': job.get('created_at'),
                  'last_active': _latest_activity(last_active, job['id']), **executions[job['id']]}
         children.append(child)
@@ -410,6 +431,8 @@ async def _build_snapshot(service, runtime):
         views.append({
             'id': ident, 'name': identity.get('definition', {}).get('name', ident),
             'instance': identity['instance'], **executions[identity['instance']],
+            'address': ident, 'active_children': len(active.get(ident, ())),
+            'refreshing_context': identity['_refreshing'],
             'last_active': _latest_activity(last_active, ident, identity['instance']),
             'compaction': identity.get('compaction', True), 'station': identity['station'],
             'station_grants': _station_grants(stations.get(identity['station']), identity['station']),

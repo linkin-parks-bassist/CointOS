@@ -6,12 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PolishTest {
-    @Test fun noRefreshWordingOrTimelineStrip() {
+    @Test fun noSyncRefreshWordingOrTimelineStrip() {
         val sources = File("src/main").walk().filter { it.extension in listOf("kt", "xml") }.toList()
         assertTrue(sources.any { it.name == "Conversation.kt" })
         sources.forEach {
             val text = it.readText()
-            assertFalse(it.path, text.contains("refresh", ignoreCase = true))
+            // Context handoff is an agent state, not a manual Sync action.
+            val withoutHandoff = text.replace("refreshing_context", "").replace("refreshingContext", "")
+            assertFalse(it.path, withoutHandoff.contains("refresh", ignoreCase = true))
             assertFalse(it.path, text.contains("Latest 100 messages"))
         }
     }

@@ -204,6 +204,58 @@ class DashboardTests(unittest.TestCase):
             raise KeyError(action)
         return runtime
 
+    def test_paired_overview_tracks_running_origins_and_matching_context_holds(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cointos import service
+
+        self._seed_state()
+        phases = {'inst-alpha': 'idle', 'job-1': 'running', 'new': 'running', 'nested': 'running',
+                  'waiting': 'waiting', 'paused': 'paused', 'queued': 'queued', 'finished': 'running'}
+        with dbs.transaction(self.root) as db:
+            old = dbs.require(db, 'ephemera', 'job-1')
+            dbs.put(db, 'ephemera', 'job-1', dict(old, successor='new'))
+            for ident in ('new', 'nested', 'waiting', 'paused', 'queued', 'finished', 'unknown'):
+                dbs.put(db, 'ephemera', ident, dict(old, id=ident,
+                        origin='job-1' if ident == 'new' else ident,
+                        parent_job='job-1' if ident == 'nested' else None,
+                        state='complete' if ident == 'finished' else 'running'))
+            dbs.put(db, 'context_controls', 'alpha', dict(state='bound', instance='old',
+                    execution='inst-alpha', reason='private reason'))
+            dbs.put(db, 'context_controls', 'beta', dict(state='requested', instance='retired'))
+            dbs.put(db, 'context_controls', 'execution:new', dict(state='draining', instance='new'))
+
+        async def runtime(state, route, body=None):
+            if route == 'execution-summaries':
+                return {key: {'phase': phase} for key, phase in phases.items()}
+            return {}
+
+        def overview(paired=True):
+            with patch.object(service, 'runtime', runtime):
+                response = asyncio.run(service._chat(SimpleNamespace(method='GET'), self.service,
+                                     ['dashboard', 'chat', 'overview'], {}, paired=paired))
+            self.assertNotIn('private reason', response.text)
+            return {row['id']: row for row in json.loads(response.text)['identities']}
+
+        rows = overview()
+        self.assertEqual(rows['alpha']['actual_phase'], 'idle')
+        self.assertEqual(rows['alpha']['active_children'], 2)
+        self.assertTrue(rows['alpha']['refreshing_context'])
+        self.assertFalse(rows['beta']['refreshing_context'])
+        self.assertEqual(rows['beta']['active_children'], 0)
+        self.assertIsNone(rows['job-1']['address'])
+        self.assertEqual(rows['new']['address'], 'job-1')
+        self.assertEqual(rows['new']['active_children'], 1)
+        self.assertTrue(rows['new']['refreshing_context'])
+        self.assertEqual(set(overview(False)['alpha']), {'id', 'actual_phase', 'desired_phase'})
+        phases.update(new='idle', nested='complete')
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'context_controls', 'alpha', dict(state='complete', instance='inst-alpha'))
+        self.service.pop('_dashboard_cache')
+        after = overview()['alpha']
+        self.assertEqual(after['active_children'], 0)
+        self.assertFalse(after['refreshing_context'])
+
     def test_snapshot_projects_metadata_and_redacts_sensitive_fields(self):
         self._seed_state()
         snap = asyncio.run(dashboard.snapshot(self.service, self._fake_runtime()))

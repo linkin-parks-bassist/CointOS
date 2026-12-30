@@ -95,7 +95,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
 @Composable
 private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGesture, modifier: Modifier, open: (Boolean) -> Unit) {
     val phase = hub.summary?.phases?.get(agent.id)
-    val actual = phase?.actual ?: agent.state
+    val indicator = agent.status(phase)
     var menu by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     var manage by remember { mutableStateOf(false) }
@@ -114,9 +114,9 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGe
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(agent.displayName, style = type.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    StatusDot(actual)
+                    StatusDot(indicator.state)
                     val status = buildList {
-                        add(phaseName(actual))
+                        add(indicator.label)
                         if (draft) add(when {
                             hub.uncertain(agent.id) -> "Send unconfirmed"
                             hub.sending[agent.id] == true -> "Sending"

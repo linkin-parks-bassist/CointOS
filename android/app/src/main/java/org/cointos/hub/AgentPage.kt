@@ -61,7 +61,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     var controls by remember { mutableStateOf(false) }
     if (controls) ControlSheet(hub, agent) { controls = false }
     val phase = hub.summary?.phases?.get(agent.id)
-    val actual = phase?.actual ?: agent.state
+    val indicator = agent.status(phase)
     LaunchedEffect(owner, server, agent.id, hub.chatSync) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { hub.follow(agent.id, server) }
     }
@@ -92,8 +92,8 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(agent.displayName, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusDot(actual)
-                    Text(phaseName(actual), style = type.labelMedium, color = colors.onSurfaceVariant)
+                    StatusDot(indicator.state)
+                    Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
                 }
             }
             Box {
@@ -222,7 +222,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         ephemera?.let { children ->
             item { Text("Working for this agent", style = type.labelLarge) }
             items(children, key = { it.id }) { related ->
-                val status = phaseName(phases[related.id]?.actual ?: related.state)
+                val status = related.status(phases[related.id]).label
                 val latest = hub.messages.lastOrNull { it.from == related.id || it.to == related.id }
                 val direction = latest?.let { "${hub.participant(it.from)} → ${hub.participant(it.to)}" }
                 Destination(Glyph.Branch, related.displayName,
