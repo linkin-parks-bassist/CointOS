@@ -1,0 +1,5 @@
+package: name='org.cointos.hub' versionCode='32' versionName='0.29' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+ef4a6d698fb9996a02c177802a65bdbd332748bfef6f6a35d6c872e2633ba514  /home/david/.local/state/cointos/cointel/hub-app/app-debug.apk
+V2 Signer: certificate SHA-256 digest: 5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91
+87ba5a66392897667062d62a5e2fc19b0d94c76821136d893f9701e011c06304  android/app/build/outputs/apk/debug/app-debug.apk
+V2 Signer: certificate SHA-256 digest: 5eb7556624fb668fedb09d5fe84118ccc07ee76cf7e991f3d04f5eefb7ba4f91

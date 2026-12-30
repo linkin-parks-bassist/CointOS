@@ -1,0 +1,9 @@
+adf1ae9c Renew a rejected Hub message handshake once while preserving the submission ID
+fce1348b Attach the quoted message to the Hub typing surface while retaining swipe motion
+ead0f252 Remove Android Hub message tap dialog and text selection
+38712526 Reveal the reply strip with resisted finger travel and spring back on release
+fda23c71 Bind granted agent and Hub files to chat events and render verified images inline
+cb89f753 Speed up background Hub checks and use expedited networking on idle alarms
+0a7e1968 Debounce Android Hub reconnect banner until the outage persists
+ed778e3c Track Hub section drags and settle swipe, tap and reply transitions quickly
+403c2797 Give Hub composer replies a full-width sender strip and cached image thumbnails
