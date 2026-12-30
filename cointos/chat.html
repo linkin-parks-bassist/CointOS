@@ -73,8 +73,32 @@ article.mine a{color:#ffb1b5}
 article div{white-space:pre-wrap}small{display:block;margin-top:7px;font-size:13px}article.mine small{color:#e6d9d3}
 article{display:flow-root}
 article>div{display:inline}
+article:has(pre,.media,.audio-tile,.pdf-card)>div{display:block}
 article>div+small{display:inline-block;vertical-align:baseline;margin:0 0 0 12px;max-width:calc(100% - 12px);color:var(--ink-faint)}
 article.mine>div+small{color:#e8b7b8}
+article div a,#feed details div a{display:inline;min-height:0;padding:0;font:inherit;font-weight:600;text-decoration:underline;overflow-wrap:anywhere}
+article code,#feed details code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:var(--accent-wash);padding:1px 4px}
+article.mine code{background:rgba(255,255,255,.12)}
+article pre,#feed details pre{display:block;overflow-x:auto;padding:10px 12px;margin:8px 0;border:1px solid var(--shadow);background:var(--bg);white-space:pre}
+article.mine pre{background:#1e1c20;border-color:#4a444d;color:var(--dark-text)}
+article pre code,#feed details pre code{background:none;padding:0;font-size:.88em}
+.delivery{display:inline-block;margin-left:6px;font-size:12px;font-weight:700;letter-spacing:-.04em;opacity:.85}
+.delivery[data-delivery=handled]{color:#9bd6a0;opacity:1}
+#feed .reply-btn{display:inline-flex;align-items:center;min-height:0;margin:0 0 0 8px;padding:1px 6px;font-size:12px;font-weight:700;background:transparent;color:var(--accent);vertical-align:baseline}
+#feed .reply-btn:hover{background:var(--accent-wash);text-decoration:none}
+#feed article.mine .reply-btn{color:#ffb1b5}
+#feed article.mine .reply-btn:hover{background:rgba(255,255,255,.12)}
+.audio-tile{display:block;margin:0 0 8px;max-width:100%}
+.audio-tile audio{display:block;width:min(320px,100%);max-width:100%;height:40px;margin-bottom:4px}
+.audio-tile a{font-size:13px}
+article div a.pdf-card,#feed details div a.pdf-card{display:flex;align-items:center;gap:10px;padding:10px 12px;margin:0 0 8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:normal;max-width:min(380px,100%)}
+article div a.pdf-card:hover,#feed details div a.pdf-card:hover{border-color:var(--accent)}
+article.mine div a.pdf-card{background:#36333a;border-color:#5c545e;color:var(--dark-text)}
+.pdf-badge{background:var(--accent);color:var(--paper);font-size:11px;font-weight:800;padding:2px 6px;letter-spacing:.06em;flex-shrink:0}
+.pdf-info{display:flex;flex-direction:column;min-width:0}
+.pdf-name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdf-meta{font-size:12px;color:var(--ink-soft)}
+article.mine .pdf-meta{color:#d7c6c9}
 article:has(div .media){width:min(454px,92%)}
 .media{position:relative;display:block;width:min(100%,420px);margin:0 0 8px}
 .media :is(img,video){display:block;width:100%;height:auto}
@@ -92,10 +116,21 @@ small .media{width:min(100%,76px);margin:5px 0}
 form{border-top:2px solid var(--dark);padding-bottom:max(12px,env(safe-area-inset-bottom))}
 textarea{flex:1;min-width:0;resize:none;background:var(--paper);border:1px solid var(--line);padding:10px 14px;max-height:25dvh;field-sizing:content}
 textarea::placeholder{color:var(--ink-faint)}
-form button{background:var(--accent);color:var(--paper);font-weight:800;padding:0 18px}
-form button:enabled:hover{background:var(--accent-bright)}
+#send{background:var(--accent);color:var(--paper);font-weight:800;padding:0 18px}
+#send:enabled:hover{background:var(--accent-bright)}
+.tool-btn{background:var(--accent-wash);color:var(--accent);font-weight:800;padding:0 12px;display:grid;place-items:center;flex-shrink:0}
+.tool-btn:enabled:hover{background:#f3dad4}
+#mic[data-recording=true]{background:var(--accent-bright);color:var(--paper)}
+#reply-bar{display:flex;align-items:center;gap:8px;padding:6px 14px;background:var(--accent-wash);border-top:1px solid var(--line);border-left:4px solid var(--accent);font-size:13px;color:var(--ink-soft)}
+#reply-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#reply-cancel{min-height:28px;padding:0 8px;color:var(--accent);font-size:18px;font-weight:800;flex-shrink:0}
+#attachments-bar{display:flex;flex-wrap:wrap;gap:6px;padding:8px 14px;background:var(--paper);border-top:1px solid var(--shadow)}
+.att-chip{display:inline-flex;align-items:center;gap:6px;max-width:240px;padding:3px 8px;background:var(--accent-wash);border:1px solid var(--line);font-size:13px;color:var(--ink)}
+.att-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-chip button{min-height:0;padding:0 4px;color:var(--accent);font-weight:800;font-size:16px}
+main.drag-over #feed{outline:2px dashed var(--accent);outline-offset:-8px;background:rgba(159,59,82,.04)}
 #latest{flex-shrink:0}
-@media(max-width:520px){header{gap:6px;padding-inline:10px}header :is(a,button){padding-inline:6px}header a,#back,#fold,#latest{font-size:12px}header strong{font-size:18px}}
+@media(max-width:520px){header{gap:6px;padding-inline:10px}header :is(a,button){padding-inline:6px}header a,#back,#fold,#latest{font-size:12px}header strong{font-size:18px}form{gap:6px;padding-inline:10px}}
 #status:not(:empty),#notice:not(:empty){padding:10px 18px}
 @media(min-width:721px){body{grid-template-columns:clamp(340px,34vw,440px) minmax(0,1fr)}body:not(.open) main,body.open nav{display:flex}#back{display:none}}
 </style>
@@ -106,7 +141,9 @@ form button:enabled:hover{background:var(--accent-bright)}
 </header><div id="notice" role="status">Loading agents…</div><div id="tree"><ul id="active"></ul><details hidden><summary></summary><ul id="archive"></ul></details></div></nav>
 <main><header><button id="back">‹ Agents</button><div id="heading"><strong id="title">Select an agent</strong><span id="phase" class="state" role="status" hidden></span></div><a hidden id="transcript">Transcript</a><button id="latest" hidden>Latest ↓</button></header>
 <div id="feed" role="log" aria-label="Recent messages"></div><div id="status" role="status"></div>
-<form><textarea aria-label="Message" rows="1" enterkeyhint="send" placeholder="Write a message…" required disabled></textarea><button disabled>Send</button></form></main>
+<div id="reply-bar" hidden><span id="reply-label"></span><button type="button" id="reply-cancel" aria-label="Cancel reply" title="Cancel reply">×</button></div>
+<div id="attachments-bar" hidden></div>
+<form><input type="file" id="file-input" multiple hidden><button type="button" id="attach" class="tool-btn" aria-label="Attach files" title="Attach files" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><textarea aria-label="Message" rows="1" enterkeyhint="send" placeholder="Write a message…" disabled></textarea><button type="button" id="mic" class="tool-btn" aria-label="Dictate" title="Dictate" aria-pressed="false" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button><button id="send" type="submit" disabled>Send</button></form></main>
 <dialog id="viewer" aria-label="Media viewer"><button aria-label="Close">×</button></dialog>
 <div id="save" popover="manual"><a download>Save</a></div>
 <script>
@@ -116,9 +153,15 @@ if ('serviceWorker' in navigator) {
     .catch(error => console.warn('Chat worker unavailable', error));
 }
 'use strict';
-const $ = s => document.querySelector(s), feed = $('#feed'), input = $('textarea'), send = $('form button');
-const drafts = new Map(), pending = new Set(), folded = new Set();
+const $ = s => document.querySelector(s), feed = $('#feed'), input = $('textarea'), send = $('#send');
+const attach = $('#attach'), fileInput = $('#file-input'), mic = $('#mic');
+const replyBar = $('#reply-bar'), replyLabel = $('#reply-label'), replyCancel = $('#reply-cancel');
+const attachmentsBar = $('#attachments-bar'), mainEl = $('main');
+const drafts = new Map(), pending = new Set(), folded = new Set(), replyTargets = new Map(), stagedFiles = new Map();
+const canDictate = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof MediaRecorder !== 'undefined');
+if (!canDictate) { mic.hidden = true; mic.disabled = true; }
 let selected = '', agents = [], stream;
+let dictatingBusy = false, recorder = null, mediaStream = null, audioChunks = [], dictationCancelled = false;
 let initialTarget = new URLSearchParams(location.search).get('to');
 const draftKey = 'cointos.chat.drafts', positionKey = 'cointos.chat.positions';
 // Read on each edit so another tab's unrelated conversations survive.
@@ -166,7 +209,7 @@ async function restorePosition() {
   }
   restoring = mark;
   // The saved row may have fallen outside the latest SSE window.
-  const older = feed.querySelector('button');
+  const older = feed.querySelector('button.history-more');
   while (older?.isConnected && Number(older.nextElementSibling.dataset.seq) > mark.seq) {
     const loaded = await older.onclick();
     if (restoring !== mark) return;
@@ -283,7 +326,65 @@ function draw() {
     if (finished.open) branch(archive, archive);
   };
 }
+function syncComposer() {
+  const active = !!selected;
+  const busy = pending.has(selected);
+  const uploading = (stagedFiles.get(selected) || []).some(item => item.uploading);
+  input.disabled = !active;
+  input.readOnly = busy;
+  send.disabled = !active || busy || uploading;
+  attach.disabled = !active || busy;
+  if (canDictate) mic.disabled = !active || busy || dictatingBusy;
+}
+function renderReplyBar() {
+  const target = replyTargets.get(selected);
+  if (!selected || !target) {
+    replyBar.hidden = true;
+    replyLabel.textContent = '';
+    return;
+  }
+  replyLabel.textContent = `Replying to ${target.author}: ${target.snippet}`;
+  replyBar.hidden = false;
+}
+function setReplyTarget(m, author) {
+  if (!selected || !m?.id) return;
+  const snippet = (m.text || '').replace(/\s+/g, ' ').trim().slice(0, 120) || '[Attachment]';
+  replyTargets.set(selected, {id: m.id, author, snippet});
+  renderReplyBar();
+  input.focus();
+}
+replyCancel.onclick = () => {
+  if (!selected) return;
+  replyTargets.delete(selected);
+  renderReplyBar();
+};
+function renderAttachmentsBar() {
+  const items = stagedFiles.get(selected) || [];
+  attachmentsBar.replaceChildren();
+  attachmentsBar.hidden = !selected || !items.length;
+  for (const item of items) {
+    const chip = element('span');
+    chip.className = 'att-chip';
+    const label = element('span', item.uploading ? `${item.name} (uploading…)` : item.name);
+    label.title = item.name;
+    const remove = element('button', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${item.name}`);
+    remove.onclick = () => {
+      const list = stagedFiles.get(selected) || [];
+      const next = list.filter(x => x !== item);
+      if (next.length) stagedFiles.set(selected, next);
+      else stagedFiles.delete(selected);
+      renderAttachmentsBar();
+      syncComposer();
+    };
+    chip.append(label, remove);
+    attachmentsBar.append(chip);
+  }
+  syncComposer();
+}
 function select(agent) {
+  stopDictation(true);
   savePosition();
   restoring = null;
   latest.hidden = true;
@@ -299,7 +400,9 @@ function select(agent) {
     if (typeof text === 'string') drafts.set(selected, {text});
   }
   input.value = drafts.get(selected)?.text || '';
-  input.disabled = !agent; input.readOnly = pending.has(selected); send.disabled = !agent || input.readOnly;
+  renderReplyBar();
+  renderAttachmentsBar();
+  syncComposer();
   $('#status').textContent = agent ? 'Loading…' : ''; draw(); connect();
 }
 $('#back').onclick = () => select(null);
@@ -333,9 +436,13 @@ function mediaKind(file) {
   // a decoder; never embed arbitrary files as documents.
   if (file.mime?.startsWith('image/')) return 'img';
   if (file.mime?.startsWith('video/')) return 'video';
+  if (file.mime?.startsWith('audio/')) return 'audio';
+  if (file.mime === 'application/pdf') return 'pdf';
   if (file.mime !== 'application/octet-stream') return;
   if (/\.(png|jpe?g|webp|gif|avif|bmp|heic)$/i.test(file.name)) return 'img';
   if (/\.(mp4|webm|m4v|mov|ogv|mkv)$/i.test(file.name)) return 'video';
+  if (/\.(mp3|wav|ogg|opus|m4a|flac|aac)$/i.test(file.name)) return 'audio';
+  if (/\.pdf$/i.test(file.name)) return 'pdf';
 }
 function mediaTile(file, kind) {
   const tile = element('span'), media = element(kind), view = element('button'), options = element('button', '⋮');
@@ -388,31 +495,137 @@ function mediaTile(file, kind) {
   media.src = file.url;
   return tile;
 }
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function renderMarkdown(text) {
+  let html = escapeHtml(text).replace(/\x00/g, '');
+  const slots = [];
+  const hold = fragment => {
+    const token = `\x00MD${slots.length}\x00`;
+    slots.push(fragment);
+    return token;
+  };
+  html = html.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) =>
+    hold(`<pre><code>${code.replace(/\n$/, '')}</code></pre>`));
+  html = html.replace(/`([^`\n]+)`/g, (_, code) =>
+    hold(`<code>${code}</code>`));
+  html = html.replace(/\bhttps?:\/\/(?:(?!&(?:quot|lt|gt|#39);)[^\s<>"'`])+/gi, raw => {
+    let url = raw, trailing = '';
+    while (/[.,;:!?)\]]$/.test(url)) {
+      const ch = url.slice(-1);
+      if (ch === ')' && (url.match(/\(/g)?.length || 0) >= (url.match(/\)/g)?.length || 0)) break;
+      if (ch === ']' && (url.match(/\[/g)?.length || 0) >= (url.match(/\]/g)?.length || 0)) break;
+      trailing = ch + trailing;
+      url = url.slice(0, -1);
+    }
+    if (!/^https?:\/\//i.test(url)) return raw;
+    return hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) + trailing;
+  });
+  html = html.replace(/\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/(?<!\*)\*([^\n*](?:[^\n]*?[^\n*])?)\*(?!\*)/g, '<em>$1</em>');
+  html = html.replace(/(?<![\w])_([^\n_](?:[^\n]*?[^\n_])?)_(?![\w])/g, '<em>$1</em>');
+  return html.replace(/\x00MD(\d+)\x00/g, (_, index) => slots[Number(index)]);
+}
+function appendMarkdown(container, text) {
+  if (!text) return;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = renderMarkdown(text);
+  container.append(tpl.content);
+}
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
 function fileLink(file) {
   const link = element('a', file.name);
   link.href = file.url;
   return link;
 }
+function audioTile(file) {
+  const wrap = element('div');
+  wrap.className = 'audio-tile';
+  const audio = element('audio');
+  audio.controls = true;
+  audio.preload = 'metadata';
+  audio.src = file.url;
+  const caption = fileLink(file);
+  caption.download = file.name;
+  wrap.append(audio, caption);
+  return wrap;
+}
+function pdfCard(file) {
+  const card = element('a');
+  card.className = 'pdf-card';
+  card.href = file.url;
+  card.target = '_blank';
+  card.rel = 'noopener noreferrer';
+  const badge = element('span', 'PDF');
+  badge.className = 'pdf-badge';
+  const info = element('span');
+  info.className = 'pdf-info';
+  const name = element('span', file.name || 'Document.pdf');
+  name.className = 'pdf-name';
+  info.append(name);
+  const size = formatBytes(file.size);
+  if (size) {
+    const meta = element('span', size);
+    meta.className = 'pdf-meta';
+    info.append(meta);
+  }
+  card.append(badge, info);
+  return card;
+}
 function messageBody(m) {
-  const files = new Map((m.attachments || []).map(f => [f.url, f]));
-  if (!files.size) return element('div', m.text);
   const body = element('div');
+  const files = new Map((m.attachments || []).map(f => [f.url, f]));
+  if (!files.size) {
+    appendMarkdown(body, m.text || '');
+    return body;
+  }
   const inline = new Set();
   for (const file of files.values()) {
     const kind = mediaKind(file);
     if (kind) {
       inline.add(file.url);
-      body.append(mediaTile(file, kind));
+      if (kind === 'audio') body.append(audioTile(file));
+      else if (kind === 'pdf') body.append(pdfCard(file));
+      else body.append(mediaTile(file, kind));
       files.delete(file.url);
     }
   }
-  for (const part of m.text.split(/(?<![\w/])(\/dashboard\/chat\/attachments\/[a-f0-9]{32})(?![\w/])/)) {
+  for (const part of (m.text || '').split(/(?<![\w/])(\/dashboard\/chat\/attachments\/[a-f0-9]{32})(?![\w/])/)) {
     if (inline.has(part)) continue;
-    body.append(files.has(part) ? fileLink(files.get(part)) : part);
-    files.delete(part);
+    if (files.has(part)) {
+      body.append(fileLink(files.get(part)));
+      files.delete(part);
+    } else {
+      appendMarkdown(body, part);
+    }
   }
   for (const file of files.values()) body.append(fileLink(file));
   return body;
+}
+function deliveryState(m) {
+  if (!m.mine) return null;
+  if (m.handled === true) return {state:'handled', mark:'✓✓', label:'Handled'};
+  if (m.handled === false) return {state:'delivered', mark:'✓', label:'Delivered'};
+  return {state:'sent', mark:'✓', label:'Sent'};
+}
+function updateDeliveryNode(node, m) {
+  const info = deliveryState(m);
+  if (!node || !info) return;
+  node.dataset.delivery = info.state;
+  node.textContent = info.mark;
+  node.title = info.label;
+  node.setAttribute('aria-label', info.label);
 }
 function messageRow(m) {
   const date = new Date(m.at*1000);
@@ -429,7 +642,7 @@ function messageRow(m) {
     const sender = label(m.publisher), recipient = label(m.recipient);
     summary.title = `${sender} → ${recipient}`;
     summary.append(element('b', sender), '→', element('b', recipient),
-      element('span', m.text.trimStart().split(/\r?\n/, 1)[0]), time);
+      element('span', (m.text || '').trimStart().split(/\r?\n/, 1)[0]), time);
     row.append(summary);
     if (preview) row.append(preview);
     row.append(messageBody(m));
@@ -440,14 +653,31 @@ function messageRow(m) {
   const time = date.toLocaleString([], {dateStyle:'short',timeStyle:'short'});
   const who = m.mine ? 'You' : m.to_chat ? label(m.publisher) : `${label(m.publisher)} → ${label(m.recipient)}`;
   if (preview) bubble.append(preview);
-  bubble.append(messageBody(m), element('small', `${who} · ${time}`));
+  const meta = element('small', `${who} · ${time}`);
+  if (m.mine) {
+    const badge = element('span');
+    badge.className = 'delivery';
+    updateDeliveryNode(badge, m);
+    meta.append(badge);
+  }
+  if (m.id) {
+    const replyBtn = element('button', 'Reply');
+    replyBtn.type = 'button';
+    replyBtn.className = 'reply-btn';
+    replyBtn.setAttribute('aria-label', `Reply to ${who}`);
+    replyBtn.onclick = () => setReplyTarget(m, who);
+    meta.append(replyBtn);
+  }
+  bubble.append(messageBody(m), meta);
   bubble.dataset.seq = m.seq;
+  if (m.id) bubble.dataset.id = m.id;
   return bubble;
 }
 // Each button owns the open interval immediately above its next row. A
 // detached button belongs to a previous selection, even on a rapid round trip.
 function historyButton(after) {
   const button = element('button', 'Load older messages');
+  button.className = 'history-more';
   button.onclick = async () => {
     if (button.disabled) return;
     button.disabled = true;
@@ -479,7 +709,13 @@ function appendWindow(messages) {
   const tail = Number(feed.lastElementChild?.dataset.seq || 0);
   const more = messages.length === 100 && messages[0].seq > tail ? historyButton(tail) : null;
   if (more) feed.append(more);
-  for (const m of messages) if (m.seq > tail) feed.append(messageRow(m));
+  for (const m of messages) {
+    if (m.seq > tail) feed.append(messageRow(m));
+    else if (m.mine) {
+      const existing = feed.querySelector(`[data-seq="${m.seq}"] .delivery`);
+      if (existing) updateDeliveryNode(existing, m);
+    }
+  }
   if (more && tail) more.click();
 }
 function connect() {
@@ -511,6 +747,157 @@ function connect() {
     else if (follow && !restoring) feed.scrollTop = feed.scrollHeight;
   };
 }
+async function uploadFile(file) {
+  const to = selected;
+  if (!to || !file) return;
+  const fallbackExt = (file.type && file.type.includes('/')) ? '.' + file.type.split('/')[1].split(';')[0] : '';
+  const name = (file.name || `attachment${fallbackExt}`).replace(/[/\\\x00-\x1f\x7f-\x9f]/g, '_');
+  const uploadId = crypto.randomUUID();
+  const entry = {name, uploading: true, id: null};
+  const list = stagedFiles.get(to) || [];
+  list.push(entry);
+  stagedFiles.set(to, list);
+  if (to === selected) renderAttachmentsBar();
+  try {
+    const url = '/dashboard/chat/attachments?' + new URLSearchParams({name, to, id: uploadId});
+    const response = await fetch(url, {method: 'POST', cache: 'no-store', body: file});
+    if (response.status === 401) throw Error('Sign in again from the dashboard launcher.');
+    if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || `Upload failed (${response.status})`);
+    const info = await response.json();
+    entry.id = info.id;
+    entry.info = info;
+    entry.uploading = false;
+  } catch (err) {
+    const cur = (stagedFiles.get(to) || []).filter(x => x !== entry);
+    if (cur.length) stagedFiles.set(to, cur);
+    else stagedFiles.delete(to);
+    if (to === selected) $('#status').textContent = err.message;
+  } finally {
+    if (to === selected) renderAttachmentsBar();
+  }
+}
+function handleFiles(fileList) {
+  if (!selected || !fileList?.length) return;
+  for (const file of fileList) uploadFile(file);
+}
+attach.onclick = () => {
+  if (!selected || attach.disabled) return;
+  fileInput.value = '';
+  fileInput.click();
+};
+fileInput.onchange = () => {
+  handleFiles(fileInput.files);
+  fileInput.value = '';
+};
+input.addEventListener('paste', event => {
+  const files = [...(event.clipboardData?.files || [])];
+  if (!files.length || !selected) return;
+  event.preventDefault();
+  handleFiles(files);
+});
+mainEl.addEventListener('dragover', event => {
+  if (!selected) return;
+  event.preventDefault();
+  mainEl.classList.add('drag-over');
+});
+mainEl.addEventListener('dragleave', event => {
+  if (event.target === mainEl || !mainEl.contains(event.relatedTarget)) mainEl.classList.remove('drag-over');
+});
+mainEl.addEventListener('drop', event => {
+  mainEl.classList.remove('drag-over');
+  if (!selected) return;
+  const files = [...(event.dataTransfer?.files || [])];
+  if (!files.length) return;
+  event.preventDefault();
+  handleFiles(files);
+});
+function stopDictation(cancel = false) {
+  dictationCancelled = cancel;
+  if (recorder && recorder.state !== 'inactive') {
+    try { recorder.stop(); } catch {}
+  }
+  if (mediaStream) {
+    for (const track of mediaStream.getTracks()) track.stop();
+    mediaStream = null;
+  }
+  mic.dataset.recording = 'false';
+  mic.setAttribute('aria-pressed', 'false');
+  mic.setAttribute('aria-label', 'Dictate');
+  mic.title = 'Dictate';
+}
+if (canDictate) {
+  mic.onclick = async () => {
+    if (!selected || dictatingBusy) return;
+    if (recorder && recorder.state === 'recording') {
+      stopDictation(false);
+      return;
+    }
+    const targetAgent = selected;
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({audio: true});
+      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
+        .find(t => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(t));
+      recorder = mimeType ? new MediaRecorder(mediaStream, {mimeType}) : new MediaRecorder(mediaStream);
+      audioChunks = [];
+      dictationCancelled = false;
+      recorder.ondataavailable = event => {
+        if (event.data && event.data.size) audioChunks.push(event.data);
+      };
+      recorder.onstop = async () => {
+        const chunks = audioChunks;
+        const type = recorder?.mimeType || 'audio/webm';
+        recorder = null;
+        audioChunks = [];
+        if (mediaStream) {
+          for (const track of mediaStream.getTracks()) track.stop();
+          mediaStream = null;
+        }
+        mic.dataset.recording = 'false';
+        mic.setAttribute('aria-pressed', 'false');
+        mic.setAttribute('aria-label', 'Dictate');
+        mic.title = 'Dictate';
+        if (dictationCancelled || !chunks.length || selected !== targetAgent) return;
+        const blob = new Blob(chunks, {type});
+        dictatingBusy = true;
+        syncComposer();
+        $('#status').textContent = 'Transcribing…';
+        try {
+          const response = await fetch('/dashboard/chat/dictate', {
+            method: 'POST',
+            cache: 'no-store',
+            headers: {'Content-Type': blob.type || 'audio/webm'},
+            body: blob,
+          });
+          if (response.status === 401) throw Error('Sign in again from the dashboard launcher.');
+          if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || `Dictation failed (${response.status})`);
+          const result = await response.json();
+          const transcript = (result.text || result.transcript || '').trim();
+          if (selected === targetAgent && transcript) {
+            const sep = input.value && !/\s$/.test(input.value) ? ' ' : '';
+            input.value = input.value + sep + transcript;
+            input.oninput();
+            input.focus();
+          }
+          if (selected === targetAgent) $('#status').textContent = '';
+        } catch (err) {
+          if (selected === targetAgent) $('#status').textContent = err.message;
+        } finally {
+          dictatingBusy = false;
+          syncComposer();
+        }
+      };
+      recorder.start();
+      mic.dataset.recording = 'true';
+      mic.setAttribute('aria-pressed', 'true');
+      mic.setAttribute('aria-label', 'Stop recording');
+      mic.title = 'Stop recording';
+      $('#status').textContent = 'Recording…';
+    } catch (err) {
+      stopDictation(true);
+      $('#status').textContent = err.message || 'Microphone unavailable.';
+    }
+  };
+}
 input.oninput = () => {
   if (input.value) drafts.set(selected, {text:input.value});
   else drafts.delete(selected);
@@ -518,6 +905,11 @@ input.oninput = () => {
 };
 let shiftEnter = false;
 input.onkeydown = event => {
+  if (event.key === 'Escape' && replyTargets.has(selected)) {
+    replyTargets.delete(selected);
+    renderReplyBar();
+    return;
+  }
   shiftEnter = event.key === 'Enter' && event.shiftKey;
   if (event.key === 'Enter' && !shiftEnter && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault(); if (!event.repeat) input.form.requestSubmit();
@@ -533,24 +925,35 @@ input.onbeforeinput = event => {
 input.form.onsubmit = async event => {
   event.preventDefault();
   const to = selected, text = input.value;
-  if (!to || !text.trim() || pending.has(to)) return;
+  const staged = stagedFiles.get(to) || [];
+  if (staged.some(item => item.uploading)) return;
+  const ready = staged.filter(item => item.id);
+  if (!to || (!text.trim() && !ready.length) || pending.has(to)) return;
   const id = drafts.get(to)?.id || crypto.randomUUID();
-  pending.add(to); send.disabled = input.readOnly = true; $('#status').textContent = '';
+  const reply = replyTargets.get(to);
+  const payload = {to, text, id};
+  if (reply?.id) payload.reply_to = reply.id;
+  if (ready.length) payload.attachments = ready.map(item => ({id: item.id}));
+  pending.add(to); syncComposer(); $('#status').textContent = '';
   try {
-    await request('messages', {to,text,id});
+    await request('messages', payload);
     drafts.delete(to);
+    replyTargets.delete(to);
+    stagedFiles.delete(to);
     remember(draftKey, to, null, text);
   } catch (err) {drafts.set(to, {text,id,status:err.message + ' Try sending again.'});}
   finally {
     pending.delete(to);
     if (to === selected) {
       input.value = drafts.get(to)?.text || ''; $('#status').textContent = drafts.get(to)?.status || '';
-      send.disabled = input.readOnly = false;
+      renderReplyBar();
+      renderAttachmentsBar();
+      syncComposer();
       latest.onclick();
     }
   }
 };
-window.onpagehide = () => {savePosition(); stream?.close();};
+window.onpagehide = () => {stopDictation(true); savePosition(); stream?.close();};
 window.onpageshow = () => {connect(); samplePhases();};
 window.ononline = connect;
 document.onvisibilitychange = () => {
