@@ -16,7 +16,7 @@ CATALOG = json.loads(Path(__file__).with_name('telegram_methods.json').read_text
 METHODS = CATALOG['methods']
 PREFIX = 'telegram_'
 DOWNLOAD = {'type': 'function', 'function': {'name': 'telegram_download_file',
-    'description': 'Download a Telegram file_id to an absolute local destination. Existing files are preserved. Uses this bot’s credentials without exposing them.',
+    'description': 'Telegram-specific: download a Telegram file_id to an absolute local destination while preserving existing files. Uses this bot’s credentials without exposing them. For Hub/dashboard-chat attachments, use read_attachment.',
     'parameters': {'type': 'object', 'properties': {'file_id': {'type': 'string'}, 'destination': {'type': 'string'}},
                    'required': ['file_id', 'destination'], 'additionalProperties': False}}}
 
@@ -43,14 +43,14 @@ def declaration(method):
                   for name, field in fields.items()}
     required = [name for name, field in fields.items() if field['required'] and name not in ('chat_id', 'user_id')]
     return {'type': 'function', 'function': {'name': PREFIX + method,
-        'description': (re.sub(r'([A-Z])', r' \1', method).capitalize() + '. Bot API parameters; chat_id defaults to this chat and user_id to this user. '
+        'description': ('Telegram-specific: ' + re.sub(r'([A-Z])', r' \1', method).capitalize() + '. Telegram Bot API parameters; chat_id defaults to this chat and user_id to this user. '
                         'Upload files using {"path":"/absolute/file"}, including nested media. '
-                        'Use telegram_tools for nested type fields. Requires user authority for the effect.'),
+                        'Use telegram_tools for nested type fields. Requires user authority for the effect; calling telegram_* tools alone does not mark received Telegram messages handled (use reply).'),
         'parameters': {'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False}}}
 
 
 DISCOVERY = {'type': 'function', 'function': {'name': 'telegram_tools',
-    'description': 'Find Telegram operations by name/keyword (photo, poll, sticker, chat, topic, invoice, etc.). All granted methods are already callable through this server; discovery only describes them. Pass names for exact methods, or type_name to inspect a nested Bot API type. With no query, list every method. Bot permissions and user authority still apply; polling and service lifecycle are reserved.',
+    'description': 'Telegram-specific: find Telegram Bot API operations by name/keyword (photo, poll, sticker, chat, topic, invoice, etc.). All granted telegram_* methods are already callable through this server; discovery only describes them. Pass names for exact methods, or type_name to inspect a nested Bot API type. With no query, list every method. Bot permissions and user authority still apply; polling and service lifecycle are reserved. For backend-agnostic user chat across Hub/dashboard-chat and Telegram, use reply and send_message.',
     'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'},
         'names': {'type': 'array', 'items': {'type': 'string'}}, 'type_name': {'type': 'string'}},
         'additionalProperties': False}}}

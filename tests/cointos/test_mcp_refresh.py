@@ -7,7 +7,7 @@ import threading
 import unittest
 from urllib.error import URLError
 from unittest.mock import patch
-from cointos import mcp
+from cointos import mcp, telegram_api
 
 
 class ToolRefresh(unittest.TestCase):
@@ -68,3 +68,23 @@ class ToolRefresh(unittest.TestCase):
         messages=[json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(len(messages),3)
         self.assertEqual({item['id'] for item in messages if 'id' in item},{1,2})
+
+    def test_messaging_tool_descriptions_distinguish_shared_and_backend_specific_primitives(self):
+        tools = {item['name']: item['description'] for item in mcp.TOOLS}
+        self.assertIn('Backend-agnostic', tools['reply'])
+        self.assertIn('Hub/dashboard-chat', tools['reply'])
+        self.assertIn('Telegram-specific', tools['reply'])
+        self.assertIn('reply_to', tools['reply'])
+        self.assertIn('Backend-agnostic', tools['send_message'])
+        self.assertIn('Hub/dashboard-chat-specific', tools['send_message'])
+        self.assertIn('mailbox:dashboard-chat', tools['send_message'])
+        self.assertIn('Hub/dashboard-chat-specific', tools['read_attachment'])
+        self.assertIn('telegram_download_file', tools['read_attachment'])
+        self.assertIn('Telegram-specific', tools['attachment_route'])
+        self.assertIn('Telegram-specific', telegram_api.DISCOVERY['function']['description'])
+        self.assertIn('reply and send_message', telegram_api.DISCOVERY['function']['description'])
+        self.assertIn('Telegram-specific', telegram_api.DOWNLOAD['function']['description'])
+        self.assertIn('read_attachment', telegram_api.DOWNLOAD['function']['description'])
+        photo_desc = telegram_api.declaration('sendPhoto')['function']['description']
+        self.assertIn('Telegram-specific', photo_desc)
+        self.assertIn('does not mark received Telegram messages handled', photo_desc)
