@@ -16,4 +16,4 @@ From `android/` with JDK 21, ANDROID_HOME set to the SDK and HUB_MOTION_FRAMES s
 ./gradlew --offline --no-daemon clean testDebugUnitTest assembleDebug
 ```
 
-Android tree `92977ff6e63dd7ba8765469b35f9a066f1307bf0` passed 166 tests across 39 suites without skips or failures. See [suite counts](tests.tsv), [log](build.log) and [exit status](build.exit). Debug APK SHA-256: `eb8f0c049d2066718da913695dcb9fa9923dbf01e78119841b7e3402c435cb36`.
+Android tree `92977ff6e63dd7ba8765469b35f9a066f1307bf0` passed 166 tests across 39 suites without skips or failures. See [all 39 JUnit XML files](xml/), [suite counts](tests.tsv), [log](build.log) and [exit status](build.exit). Debug APK SHA-256: `eb8f0c049d2066718da913695dcb9fa9923dbf01e78119841b7e3402c435cb36`.

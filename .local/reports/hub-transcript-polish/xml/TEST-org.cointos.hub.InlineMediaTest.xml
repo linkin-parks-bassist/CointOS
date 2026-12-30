@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.InlineMediaTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:56:12.484Z" hostname="halomit" time="1.93">
+  <properties/>
+  <testcase name="rotatedVideoUsesSameWidthAsImageAndOffersInlinePlaybackAndViewer" classname="org.cointos.hub.InlineMediaTest" time="0.658"/>
+  <testcase name="imageAboveCaptionOpensViewerAndBothMenusLaunchSaveWhileDocumentsKeepCards" classname="org.cointos.hub.InlineMediaTest" time="0.943"/>
+  <testcase name="previewRetainsFineDetail" classname="org.cointos.hub.InlineMediaTest" time="0.329"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+Invalid ID 0x00000000.
+]]></system-err>
+</testsuite>

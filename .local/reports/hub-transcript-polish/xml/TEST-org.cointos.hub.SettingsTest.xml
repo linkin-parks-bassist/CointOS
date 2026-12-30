@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.cointos.hub.SettingsTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-30T12:56:20.316Z" hostname="halomit" time="0.012">
+  <properties/>
+  <testcase name="reviewOnlyChangesTheEditedSetting" classname="org.cointos.hub.SettingsTest" time="0.006"/>
+  <testcase name="versionTenIsOfferedOnceToVersionNine" classname="org.cointos.hub.SettingsTest" time="0.002"/>
+  <testcase name="missingReadingsAreNotZeros" classname="org.cointos.hub.SettingsTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
