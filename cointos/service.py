@@ -2791,21 +2791,31 @@ async def _tool(service, actor, name, body):
             raise ValueError('reply text must be a string')
         sent_event = None
         if text is not None and text != '':
-            send_body = {'to': 'user', 'text': text}
-            if body.get('id'):
-                send_body['id'] = body['id']
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                prior = _replayed_message(db, sender, send_body)
                 resolved_eids = telegram_replies.resolve_event_ids(db, identity['id'], message_ids)
-            if prior is not None:
-                sent_event = prior
-            else:
-                reply_to = resolved_eids[0] if resolved_eids else None
-                sent_event = publish(service, {
-                    'stream': 'user.messages', 'type': 'message.sent',
-                    'payload': {'to': 'user', 'text': text, 'reply_to': reply_to},
-                    'id': send_body.get('id'), 'causation': reply_to,
-                }, sender)
+                # An addressed event identifies its conversation. Never turn a
+                # worker reply into a user broadcast or bypass send_message grants.
+                routes = {}
+                for eid in resolved_eids:
+                    row = db.execute("""SELECT publisher FROM events WHERE id=? AND stream='agent.messages'
+                        AND type='message.sent' AND json_extract(payload,'$.to')=?""", (eid, sender)).fetchone()
+                    if row:
+                        routes[eid] = row['publisher']
+            if routes:
+                if len(set(routes.values())) != 1 or routes.keys() != set(message_ids):
+                    raise ValueError('reply to each conversation separately')
+                reply_to, recipient = next(iter(routes.items()))
+                sent = await _tool(service, actor, 'send_message', {
+                    **({'id': body['id']} if body.get('id') else {}),
+                    'to': recipient, 'text': text, 'reply_to': reply_to,
+                })
+                return {**sent, 'ok': True, 'sent': sent['id'], 'handled': [], 'already_handled': []}
+            reply_to = resolved_eids[0] if resolved_eids else None
+            sent_event = publish(service, {
+                'stream': 'user.messages', 'type': 'message.sent',
+                'payload': {'to': 'user', 'text': text, 'reply_to': reply_to},
+                'id': body.get('id'), 'causation': reply_to,
+            }, sender)
         with dbs.transaction(service['root']) as db:
             marked = telegram_replies.mark_handled(
                 db, identity['id'], message_ids,
@@ -3106,10 +3116,6 @@ async def poll_source(service, source):
         try:
             poll_cfg = {**source, '_service': service} if source.get('kind') in ('timer', 'metric') else source
             observations, following = await asyncio.to_thread(sources.poll, poll_cfg, cursor, time.time())
-            from . import sudo_auth
-            if source['id'] == sudo_auth.SOURCE and observations:
-                approvals = service.setdefault('sudo_approvals', sudo_auth.Approvals())
-                observations = await approvals.callbacks(source, observations)
             now = time.time()
             needs_status_write = (
                 not isinstance(prev_status, dict)

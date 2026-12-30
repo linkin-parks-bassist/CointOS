@@ -1,0 +1,151 @@
+{
+  "range": [
+    146276,
+    146359
+  ],
+  "before_and_after": [
+    {
+      "seq": 146144,
+      "id": "evt_540bd20daa954f3dbd2158e80f1c086c",
+      "stream": "agent.messages",
+      "type": "message.sent",
+      "publisher": "mailbox:dashboard-chat",
+      "recipient": "cointelamateur",
+      "causation": null,
+      "replying_to_seq": null,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146147,
+      "id": "evt_a168bf80bb644c31acb3d49a1e3b5515",
+      "stream": "user.messages",
+      "type": "message.sent",
+      "publisher": "cointelamateur",
+      "recipient": "user",
+      "causation": "evt_540bd20daa954f3dbd2158e80f1c086c",
+      "replying_to_seq": 146144,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146148,
+      "id": "evt_b3b9dde7018b4192bea4368805f0c3f7",
+      "stream": "telegram.cointelamateur.receipts",
+      "type": "telegram.message.delivered",
+      "publisher": "sink:cointelamateur.telegram",
+      "recipient": null,
+      "causation": "evt_a168bf80bb644c31acb3d49a1e3b5515",
+      "replying_to_seq": 146147,
+      "telegram_mid": 2750
+    },
+    {
+      "seq": 146218,
+      "id": "evt_c40d10194c6640acbf47d64d2afd15f3",
+      "stream": "agent.messages",
+      "type": "message.sent",
+      "publisher": "event_f3f43b46aff86630716e20ade7d3b7fa",
+      "recipient": "cointelamateur",
+      "causation": null,
+      "replying_to_seq": null,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146228,
+      "id": "evt_a31fb9fe8966450ca3a075424a823481",
+      "stream": "user.messages",
+      "type": "message.sent",
+      "publisher": "cointelamateur",
+      "recipient": "user",
+      "causation": "evt_c40d10194c6640acbf47d64d2afd15f3",
+      "replying_to_seq": 146218,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146279,
+      "id": "evt_3393d34ebeea499ba57c49e24e25fc3e",
+      "stream": "mailbox.dashboard-chat",
+      "type": "message.sent",
+      "publisher": "cointelamateur",
+      "recipient": "mailbox:dashboard-chat",
+      "causation": "evt_1ea08711eef84b84a74e0db2813039c3",
+      "replying_to_seq": 146172,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146285,
+      "id": "evt_ead9ee207d1349b699d7e8120c06b772",
+      "stream": "mailbox.dashboard-chat",
+      "type": "message.sent",
+      "publisher": "cointelamateur",
+      "recipient": "mailbox:dashboard-chat",
+      "causation": null,
+      "replying_to_seq": null,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146286,
+      "id": "evt_0770c09800c941bf93603aac2e242ed4",
+      "stream": "agent.messages",
+      "type": "message.sent",
+      "publisher": "mailbox:dashboard-chat",
+      "recipient": "cointelamateur",
+      "causation": "evt_a31fb9fe8966450ca3a075424a823481",
+      "replying_to_seq": 146228,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146354,
+      "id": "evt_8fbf475f3b354d51bb93fc03518c18a0",
+      "stream": "agent.messages",
+      "type": "message.sent",
+      "publisher": "cointelamateur",
+      "recipient": "event_f3f43b46aff86630716e20ade7d3b7fa",
+      "causation": "evt_cca01b008e8a4ad29793a90b08a6caa5",
+      "replying_to_seq": 146296,
+      "telegram_mid": null
+    },
+    {
+      "seq": 146355,
+      "id": "evt_2e540ea8484c4b5c8be97d429c83331f",
+      "stream": "mailbox.dashboard-chat",
+      "type": "message.sent",
+      "publisher": "cointelamateur",
+      "recipient": "mailbox:dashboard-chat",
+      "causation": "evt_0770c09800c941bf93603aac2e242ed4",
+      "replying_to_seq": 146286,
+      "telegram_mid": null
+    }
+  ],
+  "telegram_receipts": [],
+  "telegram_sink_deliveries": [],
+  "subscriptions": [
+    {
+      "id": "cointelamateur.outbox",
+      "enabled": 0
+    },
+    {
+      "id": "cointelpersonal.outbox",
+      "enabled": 0
+    },
+    {
+      "id": "cointelprofessional.outbox",
+      "enabled": 0
+    }
+  ],
+  "inbound": [
+    {
+      "id": "cointelamateur.telegram",
+      "enabled": 1
+    }
+  ],
+  "hub_inbox_sequences": [
+    146279,
+    146285,
+    146289,
+    146309,
+    146329,
+    146353,
+    146355,
+    146358
+  ],
+  "controller_journal_matches": 0
+}

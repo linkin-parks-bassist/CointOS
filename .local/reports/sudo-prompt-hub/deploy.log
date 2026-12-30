@@ -1,0 +1,12 @@
+Running as unit: cointos-maintenance-1000-cointel.service; invocation ID: c5b18db4a2d4465e862648cb1559f7c9
+Restarted: cointos@cointel.service
+MainPID=1520778
+ActiveEnterTimestamp=Wed 2026-12-30 22:01:01 AEDT
+Running as unit: cointos-maintenance-1000-cointel.service; invocation ID: 41a4660f4bd5419bb23677907ad60e45
+Restarted: cointos@cointel.service
+MainPID=1531947
+ActiveEnterTimestamp=Wed 2026-12-30 22:03:18 AEDT
+Running as unit: cointos-maintenance-1000-cointel.service; invocation ID: 8c92f1f1544a4e5398deb98a6e13647e
+Restarted: cointos@cointel.service
+MainPID=1543440
+ActiveEnterTimestamp=Wed 2026-12-30 22:05:29 AEDT

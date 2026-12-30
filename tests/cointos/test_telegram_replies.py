@@ -3,7 +3,7 @@ import contextlib
 import tempfile
 import unittest
 from unittest import mock
-from cointos import service, storage as dbs, telegram_replies
+from cointos import chat, service, storage as dbs, telegram_replies
 
 
 class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
@@ -80,6 +80,48 @@ class TelegramRepliesTests(unittest.IsolatedAsyncioTestCase):
         # Re-fires after another 10 minutes if still unhandled.
         emitted2 = telegram_replies.check_unhandled(self.svc, service.publish, now=2200.0)
         self.assertEqual(len(emitted2), 1)
+
+    async def test_worker_reply_never_addresses_owner(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'ephemera', 'worker', {'id': 'worker', 'state': 'active', 'parent': 'coin'})
+        incoming = service.publish(self.svc, {
+            'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': 'coin', 'text': 'Progress'},
+        }, 'worker')
+        body = {'message_ids': [incoming['id']], 'text': 'Continue', 'id': 'worker-reply'}
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            result = await service.tool(self.svc, self.actor, 'reply', body)
+            retry = await service.tool(self.svc, self.actor, 'reply', body)
+            with self.assertRaisesRegex(ValueError, 'separately'):
+                await service.tool(self.svc, self.actor, 'reply', dict(body, message_ids=[incoming['id'], 42]))
+        self.assertEqual(result['to'], 'worker')
+        self.assertEqual(result['sent'], retry['sent'])
+        self.assertEqual(chat.inbox(self.root, 0, 0)['messages'], [])
+        self.assertEqual([m['text'] for m in chat.history(self.root, 'coin', 0)], ['Progress'])
+        self.assertEqual([m['text'] for m in chat.history(self.root, 'worker', 0)], ['Progress', 'Continue'])
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            self.assertEqual(dbs.events(db, 'user.messages'), [])
+            self.assertEqual(dbs.events(db, chat.STREAM), [])
+            self.assertEqual(dbs.events(db, 'agent.messages')[-1]['causation'], incoming['id'])
+
+    async def test_dashboard_reply_bypasses_enabled_telegram_outbox(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'subscriptions', 'outbox', {
+                'id': 'outbox', 'stream': 'user.messages', 'sink': 'coin.telegram'})
+        inbound = service.publish(self.svc, {
+            'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': 'coin', 'text': 'Dashboard question'},
+        }, chat.ADDRESS)
+        body = {'message_ids': [inbound['id']], 'text': 'Hub answer', 'id': 'retry'}
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            result = await service.tool(self.svc, self.actor, 'reply', body)
+            retry = await service.tool(self.svc, self.actor, 'reply', body)
+        self.assertEqual(result['to'], chat.ADDRESS)
+        self.assertEqual(result['sent'], retry['sent'])
+        self.assertEqual([m['text'] for m in chat.inbox(self.root, 0, 0)['messages']], ['Hub answer'])
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM deliveries WHERE subscription='outbox'").fetchone())
+            self.assertEqual(dbs.events(db, chat.STREAM)[0]['causation'], inbound['id'])
 
     async def test_reply_sends_user_message_marks_handled_and_dedups(self):
         ev1 = self._publish_tg(201, at=1000.0)

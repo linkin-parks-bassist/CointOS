@@ -274,6 +274,8 @@ def _thread_rows(db, address, bounds, cursors):
     aliases = [row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='ephemera'
                AND json_extract(body,'$.origin')=?""", (origin,))] + [origin]
     marks = ','.join('?' for _ in aliases)
+    # Replies addressed to workers belong on the worker page, not the
+    # sender's owner timeline. Filter before LIMIT so paging stays complete.
     # The reply tracker binds each accepted Telegram update to its actual
     # identity. Never infer ownership from a bot name or a raw update.
     return db.execute(f"""SELECT e.id, e.seq, e.at, e.publisher, json_extract(payload,'$.to') AS recipient,
@@ -283,6 +285,9 @@ def _thread_rows(db, address, bounds, cursors):
         FROM events e WHERE {bounds} AND type='message.sent'
         AND stream IN ('agent.messages', 'user.messages', ?) AND json_type(payload,'$.text')='text'
         AND (publisher IN ({marks}) OR json_extract(payload,'$.to') IN ({marks}))
+        AND NOT (stream='agent.messages' AND json_type(payload,'$.reply_to') IS 'text'
+            AND json_extract(payload,'$.to') NOT IN ({marks})
+            AND EXISTS (SELECT 1 FROM objects w WHERE w.kind='ephemera' AND w.id=json_extract(e.payload,'$.to')))
         UNION ALL
         SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
             json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL, NULL
@@ -291,7 +296,7 @@ def _thread_rows(db, address, bounds, cursors):
             AND json_extract(t.body,'$.event_id')=e.id
         WHERE {bounds} AND e.type='telegram.message' AND json_extract(e.payload,'$.route')='bound'
         ORDER BY seq DESC LIMIT 100""",
-        (*cursors, STREAM, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
+        (*cursors, STREAM, *aliases, *aliases, *aliases, ADDRESS, origin, origin, *cursors)).fetchall()
 
 
 def _reply_previews(db, address, ids, *, include_files=False):

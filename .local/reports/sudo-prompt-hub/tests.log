@@ -1,0 +1,27 @@
+.................................................................... [  7%]
+........................................................................................................................ [ 20%]
+........................................................................ [ 28%]
+.................................................................................................. [ 39%]
+.................................................... [ 45%]
+........................................................... [ 52%]
+....................................F................................... [ 60%]
+................................................................... [ 67%]
+.............................................................. [ 74%]
+........................................................................ [ 82%]
+............................................................ [ 89%]
+.................................................................. [ 96%]
+.............................                                            [100%]
+=================================== FAILURES ===================================
+_ Startup.test_standalone_bootstrap_matches_public_procedure_and_isolated_grants _
+tests/cointos/test_knowledge_startup.py:114: in test_standalone_bootstrap_matches_public_procedure_and_isolated_grants
+    if canonical.is_file():self.assertEqual(bundled.read_bytes(),canonical.read_bytes())
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: b'---[34 chars]-12-26T06:07:11+00:00"\nname: "knowledgetrees"[15750 chars]`.\n' != b'---[34 chars]-12-29T15:43:39+00:00"\nname: "knowledgetrees"[15880 chars]`.\n'
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+=========================== short test summary info ============================
+FAILED tests/cointos/test_knowledge_startup.py::Startup::test_standalone_bootstrap_matches_public_procedure_and_isolated_grants
+1 failed, 896 passed, 11 deselected, 158 warnings, 140 subtests passed in 22.62s
+ef03fa3d3ef7abca970cd8509e416391a043555e
+4573423804eb916bc0332f43045a58cea14af1094bb8895a82786e04308053b6  -
+4573423804eb916bc0332f43045a58cea14af1094bb8895a82786e04308053b6  cointos/knowledge_bootstrap.md
+de7253fafc8a872a380db0f663098f6e712022dba502bc683a094ee7bc421a1d  /home/david/Projects/knowledgetrees/example/how/to/use/knowledgetrees.md

@@ -1,0 +1,29 @@
+{
+  "pending": [
+    {
+      "id": "MW0W9C1Eaytr0WGBQOySNyO8",
+      "agent": "CointOS Hub verification",
+      "command": "/usr/bin/id -u",
+      "cwd": "/home/david/Projects/CointOS",
+      "reason": "Verify Hub-only approval by printing the effective UID (test H2201)",
+      "text": "CointOS Hub verification requests root access\nCommand: /usr/bin/id -u\nDirectory: /home/david/Projects/CointOS\nWhy: Verify Hub-only approval by printing the effective UID (test H2201)"
+    }
+  ],
+  "receipts": {},
+  "inbox": [
+    {
+      "seq": 146279,
+      "at": 1798628481.3688684,
+      "text": "Please approve the Hub-only /usr/bin/id -u test in Review root access. It only prints the effective user ID.",
+      "agent": "cointelamateur",
+      "name": "cointelamateur"
+    },
+    {
+      "seq": 146285,
+      "at": 1798628483.0017679,
+      "text": "CointOS: Tap \u201cReview root access\u201d in Hub within five minutes to review a sudo request.",
+      "agent": "cointelamateur",
+      "name": "cointelamateur"
+    }
+  ]
+}
