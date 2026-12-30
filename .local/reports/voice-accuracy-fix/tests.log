@@ -1,0 +1,84 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/david/Projects/CointOS/.venv/bin/python
+rootdir: /home/david/Projects/.worktrees/CointOS/voice-accuracy
+configfile: pyproject.toml
+plugins: xdist-3.8.0
+collecting ... collected 43 items
+
+tests/cointos/test_dictation_file.py::test_whole_file_and_vocabulary PASSED [  2%]
+tests/cointos/test_dictation_file.py::test_pauses_and_unbroken_speech_preserve_every_sample PASSED [  4%]
+tests/cointos/test_voice.py::VoiceRoute::test_job_viewer_routes_to_current_execution_only PASSED [  6%]
+tests/cointos/test_voice.py::VoiceRoute::test_pinned_session_and_dedicated_identity PASSED [  9%]
+tests/cointos/test_voice.py::TerminalLookup::test_detached_opencode_uses_only_foreground_opencode_parent PASSED [ 11%]
+tests/cointos/test_voice.py::TerminalLookup::test_title_probe_refreshes_cache_and_retries_overwritten_marker PASSED [ 13%]
+tests/cointos/test_voice.py::CodexVoice::test_codex_name_cannot_override_thread_field PASSED [ 16%]
+tests/cointos/test_voice.py::CodexVoice::test_old_codex_title_matches_only_one_exact_loaded_name PASSED [ 18%]
+tests/cointos/test_voice.py::CodexVoice::test_short_title_needs_unique_loaded_thread_across_pages PASSED [ 20%]
+tests/cointos/test_voice.py::CodexVoice::test_title_binds_terminal_before_first_mcp_call PASSED [ 23%]
+tests/cointos/test_voice.py::VoiceBatch::test_delivery_outage_preserves_order_id_and_unfinished_text PASSED [ 25%]
+tests/cointos/test_voice.py::VoiceBatch::test_drafts_never_publish PASSED [ 27%]
+tests/cointos/test_voice.py::VoiceBatch::test_pause_stop_and_uninterrupted_speech PASSED [ 30%]
+tests/cointos/test_voice.py::VoiceBatch::test_sentence_endings_inside_one_commit_and_across_commits PASSED [ 32%]
+tests/cointos/test_voice.py::VoiceBatch::test_truncated_final_ack_stops_after_three_attempts PASSED [ 34%]
+tests/cointos/test_voice.py::test_mic_envelope_tracks_speech_without_changing_with_packet_size PASSED [ 37%]
+tests/cointos/test_telegram_voice.py::TelegramVoiceTranscriptionTests::test_default_voice_auto_transcribes_in_temp_and_cleans_up PASSED [ 39%]
+tests/cointos/test_telegram_voice.py::TelegramVoiceTranscriptionTests::test_failure_is_non_blocking_and_redacts_bot_token PASSED [ 41%]
+tests/cointos/test_telegram_voice.py::TelegramVoiceTranscriptionTests::test_local_dictated_unix_socket_protocol PASSED [ 44%]
+tests/cointos/test_telegram_voice.py::TelegramVoiceTranscriptionTests::test_opt_out_caption_skips_download_and_transcription PASSED [ 46%]
+tests/cointos/test_telegram_voice.py::TelegramVoiceTranscriptionTests::test_reuses_staged_file_and_renders_local_path_with_transcript_underneath PASSED [ 48%]
+tests/cointos/test_hub_channel.py::test_operator_routes_require_pairing_and_reuse_existing_controller PASSED [ 51%]
+tests/cointos/test_hub_channel.py::test_rates_push_phase_changes_and_strip_instance_data PASSED [ 53%]
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation PASSED [ 55%]
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer PASSED [ 58%]
+tests/cointos/test_chat.py::Chat::test_archive_and_expiry_on_open_feed PASSED [ 60%]
+tests/cointos/test_chat.py::Chat::test_atomic_chat_reply PASSED          [ 62%]
+tests/cointos/test_chat.py::Chat::test_chart_projection PASSED           [ 65%]
+tests/cointos/test_chat.py::Chat::test_chat_media_both_directions PASSED [ 67%]
+tests/cointos/test_chat.py::Chat::test_chat_media_curl_worker PASSED     [ 69%]
+tests/cointos/test_chat.py::Chat::test_chat_media_interrupted_gc_and_atomic_publish PASSED [ 72%]
+tests/cointos/test_chat.py::Chat::test_chat_media_order_rollback_and_legacy PASSED [ 74%]
+tests/cointos/test_chat.py::Chat::test_concurrent_sends_and_offline_retry PASSED [ 76%]
+tests/cointos/test_chat.py::Chat::test_history_before PASSED             [ 79%]
+tests/cointos/test_chat.py::Chat::test_hub_app PASSED                    [ 81%]
+tests/cointos/test_chat.py::Chat::test_live_phases_follow_handoff_without_exposing_control_data PASSED [ 83%]
+tests/cointos/test_chat.py::Chat::test_live_unified_thread_and_reconnect PASSED [ 86%]
+tests/cointos/test_chat.py::Chat::test_operator_boundaries PASSED        [ 88%]
+tests/cointos/test_chat.py::Chat::test_paired_inbox_pages_only_incoming_chat PASSED [ 90%]
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only PASSED       [ 93%]
+tests/cointos/test_chat.py::Chat::test_reply_preview_image_attachment_across_history_pages PASSED [ 95%]
+tests/cointos/test_chat.py::Chat::test_retry_and_thread_across_job_replacement PASSED [ 97%]
+tests/cointos/test_chat.py::Chat::test_tree_and_bidirectional_chat PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/cointos/test_voice.py: 2 warnings
+tests/cointos/test_chat.py: 18 warnings
+  /home/david/Projects/.worktrees/CointOS/voice-accuracy/cointos/service.py:5388: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = service
+
+tests/cointos/test_hub_channel.py::test_paired_sse_push_resume_and_revocation
+  /home/david/Projects/.worktrees/CointOS/voice-accuracy/tests/cointos/test_hub_channel.py:90: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+tests/cointos/test_hub_channel.py::test_android_owner_session_and_transfer
+  /home/david/Projects/.worktrees/CointOS/voice-accuracy/tests/cointos/test_hub_channel.py:169: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = dict(root=tmp_path, config={})
+
+tests/cointos/test_chat.py::Chat::test_preview_is_chat_only
+  /home/david/Projects/.worktrees/CointOS/voice-accuracy/tests/cointos/test_chat.py:337: NotAppKeyWarning: It is recommended to use web.AppKey instances for keys.
+  https://docs.aiohttp.org/en/stable/web_advanced.html#application-s-config
+    app['service'] = state
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===== quick tests over 0.1s: make them synthetic or mark @pytest.mark.slow =====
+   0.3s  tests/cointos/test_chat.py::Chat::test_concurrent_sends_and_offline_retry
+   0.2s  tests/cointos/test_voice.py::VoiceRoute::test_pinned_session_and_dedicated_identity
+   0.1s  tests/cointos/test_chat.py::Chat::test_retry_and_thread_across_job_replacement
+   0.1s  tests/cointos/test_chat.py::Chat::test_tree_and_bidirectional_chat
+   0.1s  tests/cointos/test_chat.py::Chat::test_live_unified_thread_and_reconnect
+   0.1s  tests/cointos/test_chat.py::Chat::test_archive_and_expiry_on_open_feed
+   0.1s  tests/cointos/test_chat.py::Chat::test_chat_media_both_directions
+============== 43 passed, 23 warnings, 1 subtests passed in 3.19s ==============

@@ -1,0 +1,49 @@
+voice-toggle: toggle off after 0.00s
+voice-hold: release received after 0.00s
+voice-hold: release received after 60.00s
+voice-toggle: toggle off after 0.00s
+voice-hold: release received after 0.00s
+voice-hold: release received after 60.00s
+voice-toggle: toggle off after 0.00s
+voice-hold: release received after 0.00s
+voice-hold: release received after 60.00s
+voice-toggle: toggle off after 0.00s
+voice-hold: release received after 0.00s
+voice-hold: release received after 60.00s
+All eight voice controls passed without microphone access
+Voice preserves casing and keyboard phrase corrections still apply
+voice: pause finalized (sent)
+Final correction preserved and the earlier sentence sent just once
+Voice buffer remains bounded after ten minutes
+voice: pause finalized (awaiting punctuation)
+voice: pause finalized (awaiting punctuation)
+Only focused OpenCode toggles follow clicks; audio and incomplete words stay on their own side
+voice: recorder disconnected, reconnect 1
+Held voice follows PCM levels beyond ten minutes
+voice: pause finalized (sent)
+Continuous speech crosses the decoder window without a forced event
+voice: pause finalized (sent)
+voice: pause finalized (sent)
+Hold sends at pauses, never at a word count or decoder rollover
+voice-hold: command after 0.02s
+voice-toggle: command after 0.02s
+Both modes keep incomplete sentences across quiet and drain on stop
+voice: pause finalized (sent)
+voice: pause finalized (sent)
+Non-speech sound permits one finalization per one-second pause
+voice: pause finalized (sent)
+voice: pause finalized (awaiting punctuation)
+voice: eight-second pause (sent)
+An unpunctuated final after a click sends once at eight seconds before toggle-off
+dictated: Parakeet loaded in 2.0s (8 threads)
+Six repetitions without VAD or rotation: The quick brown fox jumps over the lazy non, The quick brown fox jumps over the lazy non, The quick brown fox jumps over the lazy non, The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non brown fox jumps over the lazy non
+voice: pause finalized (sent)
+gain=1 noise=0 words=9 substitutions=0 set()
+voice: pause finalized (sent)
+gain=1 noise=0.005 words=9 substitutions=0 set()
+voice: pause finalized (sent)
+gain=0.05 noise=0 words=9 substitutions=0 set()
+voice: pause finalized (sent)
+Traceback (most recent call last):
+  File "<stdin>", line 335, in <module>
+AssertionError: The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox jumps over the lazy non The quick brown fox dumps over the lazy non. The quick brown fox jumps over the lazy non. The quick brown fox jumps over the lazy non.

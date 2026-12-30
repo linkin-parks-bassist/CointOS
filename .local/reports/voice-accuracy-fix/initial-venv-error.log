@@ -1,0 +1,72 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-7.4.4, pluggy-1.4.0 -- /home/david/.local/share/dictate/venv/bin/python
+rootdir: /home/david/Projects/.worktrees/CointOS/voice-accuracy
+configfile: pyproject.toml
+collecting ... collected 2 items
+
+tests/cointos/test_dictation_file.py::test_whole_file_and_vocabulary ERROR [ 50%]
+tests/cointos/test_dictation_file.py::test_pauses_and_unbroken_speech_preserve_every_sample ERROR [100%]
+
+==================================== ERRORS ====================================
+_______________ ERROR at setup of test_whole_file_and_vocabulary _______________
+
+request = <SubRequest '_fast_waits' for <Function test_whole_file_and_vocabulary>>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x77d480e67410>
+
+    @pytest.fixture(autouse=True)
+    def _fast_waits(request, monkeypatch):
+        if request.node.get_closest_marker('slow'):
+            return
+>       from cointos import runtime_feed, service as events_service
+
+tests/conftest.py:132:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    """Upper-layer async SSE client for runtime lifecycle events.
+
+    Consumes GET /events?follow=1&channel=lifecycle&after=N with Bearer auth and
+    reconnects from the caller-supplied durable cursor. Holds no independent
+    lifecycle state or cursor authority.
+    """
+    import asyncio
+    import contextlib
+    import json
+    from urllib.parse import urlencode
+
+>   import aiohttp
+E   ModuleNotFoundError: No module named 'aiohttp'
+
+cointos/runtime_feed.py:12: ModuleNotFoundError
+___ ERROR at setup of test_pauses_and_unbroken_speech_preserve_every_sample ____
+
+request = <SubRequest '_fast_waits' for <Function test_pauses_and_unbroken_speech_preserve_every_sample>>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x77d480683110>
+
+    @pytest.fixture(autouse=True)
+    def _fast_waits(request, monkeypatch):
+        if request.node.get_closest_marker('slow'):
+            return
+>       from cointos import runtime_feed, service as events_service
+
+tests/conftest.py:132:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    """Upper-layer async SSE client for runtime lifecycle events.
+
+    Consumes GET /events?follow=1&channel=lifecycle&after=N with Bearer auth and
+    reconnects from the caller-supplied durable cursor. Holds no independent
+    lifecycle state or cursor authority.
+    """
+    import asyncio
+    import contextlib
+    import json
+    from urllib.parse import urlencode
+
+>   import aiohttp
+E   ModuleNotFoundError: No module named 'aiohttp'
+
+cointos/runtime_feed.py:12: ModuleNotFoundError
+=========================== short test summary info ============================
+ERROR tests/cointos/test_dictation_file.py::test_whole_file_and_vocabulary - ...
+ERROR tests/cointos/test_dictation_file.py::test_pauses_and_unbroken_speech_preserve_every_sample
+============================== 2 errors in 0.06s ===============================
