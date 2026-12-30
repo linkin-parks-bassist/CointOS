@@ -1,0 +1,9 @@
+dictated: Parakeet loaded in 3.1s (8 threads)
+0 whole: Check Coin ToS on Strix Halo, and restart the Sherbunks worker.
+0 file before cleanup: Check Coin ToS on Strix Halo, and restart the Sherbunks worker.
+6400 whole: Check Coin ToS on Trix Halo and restart the Sherbanks worker.
+6400 file before cleanup: Checkpoint OS on Strix Halo and restart the Sherpunks worker.
+0 whole: Do not send the draft until I have reviewed the last paragraph.
+0 file before cleanup: not send the draft until I have reviewed the last paragraph.
+6400 whole: Do not send the draft until I have reviewed the last paragraph.
+6400 file before cleanup: not send the draft until I have reviewed the last paragraph.
