@@ -1,0 +1,21 @@
+commit 0c89e72e830698634c3b741fc6bb0b569614d5dc
+Author: David Farrell <davidjfarrell96+2@gmail.com>
+Date:   Wed Dec 30 23:00:24 2026 +1100
+
+    Bump Android Hub to 0.36 (39) for message actions
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index f750ef8e..ff5894c3 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -17,8 +17,8 @@ android {
+         applicationId = "org.cointos.hub"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 36
+-        versionName = "0.33"
++        versionCode = 39
++        versionName = "0.36"
+     }
+     buildFeatures {
+         compose = true
