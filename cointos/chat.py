@@ -595,12 +595,20 @@ async def stream(request, service, router, address, *, user_only=True):
     return response
 
 
+REPLY_FIRST_DIRECTIVE = (
+    '[ACTION REQUIRED — REPLY FIRST] Before any other tool call, call '
+    'reply({"message_ids": [{id_json}], "text": "..."}) to acknowledge or answer '
+    '(or text="" only if already answered). Then: delegate multi-step work via '
+    'spawn_ephemeral; the turn-end maintenance pass records durable facts.'
+)
+
+
 def ensure_mailbox(db):
     if not dbs.get(db, 'mailboxes', MAILBOX):
         if dbs.get(db, 'streams', STREAM):
             raise ValueError('Chat mailbox stream already in use')
         dbs.put(db, 'mailboxes', MAILBOX, {'id': MAILBOX})
-        dbs.put(db, 'streams', STREAM, {'id': STREAM})
+        dbs.put(db, 'streams', STREAM, {'id': STREAM, 'delivery_directive': REPLY_FIRST_DIRECTIVE})
 
 
 def prepare_message(db, body):

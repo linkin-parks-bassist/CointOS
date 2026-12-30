@@ -362,6 +362,41 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         for name in ('attachment_route', 'attachment_route_stop', 'attachment_status'):
             self.assertIn('Telegram-specific', tools_by_name[name]['description'])
 
+    def test_stream_declared_delivery_directive_renders_for_mailbox_and_telegram(self):
+        with dbs.transaction(self.root) as db:
+            chat.ensure_mailbox(db)
+            dbs.put(db, 'streams', 'telegram.hub_agent.inbox', {
+                'id': 'telegram.hub_agent.inbox', 'delivery_directive': chat.REPLY_FIRST_DIRECTIVE,
+            })
+        hub_ev = {
+            'id': 'evt_hub_1', 'stream': 'agent.messages', 'type': 'message.sent',
+            'publisher': 'mailbox:dashboard-chat',
+            'payload': {'to': 'hub_agent', 'text': 'hi', 'reply_via': 'mailbox:dashboard-chat'},
+        }
+        tg_ev = {
+            'id': 'evt_tg_1', 'stream': 'telegram.hub_agent.inbox', 'type': 'telegram.message',
+            'publisher': 'source:hub_agent.telegram',
+            'payload': {'route': 'bound', 'message': {'message_id': 888, 'text': 'hi'}},
+        }
+        peer_ev = {
+            'id': 'evt_peer_1', 'stream': 'agent.messages', 'type': 'message.sent',
+            'publisher': 'other-agent',
+            'payload': {'to': 'hub_agent', 'text': 'internal'},
+        }
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            agent_stream = dbs.get(db, 'streams', 'agent.messages') or {'id': 'agent.messages'}
+            tg_stream = dbs.get(db, 'streams', 'telegram.hub_agent.inbox')
+            hub_line = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=True)
+            tg_line = service.delivery_directive(tg_stream, tg_ev, db=db, persistent=True)
+            peer_line = service.delivery_directive(agent_stream, peer_ev, db=db, persistent=True)
+            child_line = service.delivery_directive(agent_stream, hub_ev, db=db, persistent=False)
+        self.assertIn('[ACTION REQUIRED — REPLY FIRST]', hub_line)
+        self.assertIn('"message_ids": ["evt_hub_1"]', hub_line)
+        self.assertIn('[ACTION REQUIRED — REPLY FIRST]', tg_line)
+        self.assertIn('"message_ids": [888]', tg_line)
+        self.assertIsNone(peer_line)
+        self.assertIsNone(child_line)
+
 
 if __name__ == '__main__':
     unittest.main()

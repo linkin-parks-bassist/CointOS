@@ -207,6 +207,33 @@ def field(value, path):
     return value
 
 
+def delivery_directive(stream_config, event, *, db=None, persistent=True):
+    """Render any delivery_directive declared by the event's stream (or originating mailbox stream)."""
+    if not persistent or not isinstance(event, dict):
+        return None
+    source_cfg = stream_config if isinstance(stream_config, dict) else {}
+    template = source_cfg.get('delivery_directive')
+    if not template and db is not None:
+        pub = event.get('publisher')
+        if isinstance(pub, str) and pub.startswith('mailbox:'):
+            mb = dbs.get(db, 'streams', 'mailbox.' + pub[len('mailbox:'):])
+            if isinstance(mb, dict):
+                source_cfg = mb
+                template = mb.get('delivery_directive')
+    if not isinstance(template, str) or not template.strip():
+        return None
+    id_field = source_cfg.get('delivery_directive_id_field')
+    if isinstance(id_field, str) and id_field:
+        msg_id = field(event, id_field)
+    else:
+        msg_id = reply_tracking.telegram_message_id(event)
+        if msg_id is None:
+            msg_id = event.get('id')
+    if msg_id is None:
+        return None
+    return template.replace('{id_json}', json.dumps(msg_id)).replace('{id}', str(msg_id))
+
+
 def matches(subscription, event):
     if event['stream'] == self_wake.STREAM:
         if (event['publisher'] != 'system' or subscription.get('execution')
@@ -1432,6 +1459,10 @@ async def _deliver(service, row):
                 projection['context']['instructions'] += '\n\nStanding child instructions:\n' + standing
         if ephemeral:projection['context']['preserve_native_history']=True
         request.update(projection)
+        with contextlib.closing(dbs.reader(service['root'])) as db:
+            directive = delivery_directive(stream, event, db=db, persistent=not ephemeral)
+        if directive and isinstance(request.get('text'), str) and directive not in request['text']:
+            request['text'] = request['text'] + '\n\n' + directive
     if subscription.get('condition'):
         condition = subscription['condition']
         text = ('Evaluate whether the following plain-English condition has occurred. Inspect evidence using your granted tools. '
