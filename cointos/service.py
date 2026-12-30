@@ -27,7 +27,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import backend_access, bundles, chat, chat_media, context as event_context, event_priority, self_wake, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, telegram_replies
+from . import backend_access, bundles, chat, chat_media, context as event_context, event_priority, self_wake, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, reply_tracking
 
 
 def _clean_title(value):
@@ -386,7 +386,7 @@ def publish_tx(db, stream, kind, payload, publisher, operation, causation=None, 
                    (delivery, event['id'], subscription.get('target', 'sink:' + subscription.get('sink', '')), subscription['id'], 'pending', None, None))
         if ack_required:
             db.execute('INSERT OR IGNORE INTO delivery_acks(delivery,ack_required) VALUES(?,1)', (delivery,))
-        telegram_replies.track_delivery(db, event, subscription)
+        reply_tracking.track_delivery(db, event, subscription)
     return event
 
 
@@ -2785,14 +2785,14 @@ async def _tool(service, actor, name, body):
     if name == 'reply':
         if actor['ephemeral']:
             raise ValueError('reply requires a persistent identity')
-        message_ids = telegram_replies.normalize_message_ids(body.get('message_ids'))
+        message_ids = reply_tracking.normalize_message_ids(body.get('message_ids'))
         text = body.get('text')
         if text is not None and not isinstance(text, str):
             raise ValueError('reply text must be a string')
         sent_event = None
         if text is not None and text != '':
             with contextlib.closing(dbs.reader(service['root'])) as db:
-                resolved_eids = telegram_replies.resolve_event_ids(db, identity['id'], message_ids)
+                resolved_eids = reply_tracking.resolve_event_ids(db, identity['id'], message_ids)
                 # An addressed event identifies its conversation. Never turn a
                 # worker reply into a user broadcast or bypass send_message grants.
                 routes = {}
@@ -2810,7 +2810,7 @@ async def _tool(service, actor, name, body):
                     'to': recipient, 'text': text, 'reply_to': reply_to, '_skip_reply_mark': True,
                 })
                 with dbs.transaction(service['root']) as db:
-                    marked = telegram_replies.mark_handled(
+                    marked = reply_tracking.mark_handled(
                         db, identity['id'], message_ids, reply_event_id=sent['id'],
                     )
                 return {**sent, 'ok': True, 'sent': sent['id'], 'handled': marked['handled'], 'already_handled': marked['already_handled']}
@@ -2821,7 +2821,7 @@ async def _tool(service, actor, name, body):
                 'id': body.get('id'), 'causation': reply_to,
             }, sender)
         with dbs.transaction(service['root']) as db:
-            marked = telegram_replies.mark_handled(
+            marked = reply_tracking.mark_handled(
                 db, identity['id'], message_ids,
                 reply_event_id=sent_event['id'] if sent_event else None,
             )
@@ -2859,7 +2859,7 @@ async def _tool(service, actor, name, body):
             if (not actor['ephemeral'] and not body.get('_skip_reply_mark')
                     and isinstance(body.get('reply_to'), str) and body['reply_to'].strip()):
                 with dbs.transaction(service['root']) as db:
-                    telegram_replies.mark_handled(
+                    reply_tracking.mark_handled(
                         db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
                     )
             return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
@@ -4026,7 +4026,7 @@ def _cleanup_deleted_identity(service, db, identity):
 
     cur = db.execute(
         "DELETE FROM objects WHERE kind=? AND id LIKE ?",
-        (telegram_replies.KIND, ident + ':%'),
+        (reply_tracking.KIND, ident + ':%'),
     )
     removed['telegram_reply_state'] = cur.rowcount
 
@@ -4643,7 +4643,7 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     # Replay happens after runtime reconciliation so a context-exhaustion
     # replacement's new execution is already visible as the recipient.
     replay_unacked(service)
-    telegram_replies.check_unhandled(service, publish)
+    reply_tracking.check_unhandled(service, publish)
     attempted = await _drain_deliveries(service, respect_backoff)
     ephemera = await _observe_jobs(service, owners, raise_on_observation_error)
     now_mono = time.monotonic()

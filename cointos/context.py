@@ -722,10 +722,10 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
         with closing(dbs.reader(job_root)) as db:
             jobs = _by_ids(db, 'ephemera', ids)
             if flag_identity:
-                from . import telegram_replies
+                from . import reply_tracking
                 derived = conversation_reply_flags(db, flag_identity, retained)
-                tg_flags = telegram_replies.event_flags(db, flag_identity, retained)
-                event_flags = {**derived, **tg_flags, **(event_flags or {})}
+                tracked_flags = reply_tracking.event_flags(db, flag_identity, retained)
+                event_flags = {**derived, **tracked_flags, **(event_flags or {})}
             settings = display_settings(db, retained)
     messages = []
     for event in retained:

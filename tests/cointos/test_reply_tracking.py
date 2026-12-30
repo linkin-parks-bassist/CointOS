@@ -1,0 +1,227 @@
+"""Focused tests for backend-agnostic reply tracking with zero Telegram sources configured."""
+import contextlib
+import tempfile
+import unittest
+from unittest import mock
+
+from cointos import chat, context as event_context, reply_tracking, service, storage as dbs, telegram_replies
+
+
+class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
+    """Verify Hub/mailbox reply tracking works identically with zero Telegram streams or sources."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = dbs.initialize(self.temp.name)
+        # Configure only backend-agnostic reply_timeout_seconds; no Telegram streams or sources exist.
+        self.svc = {'root': self.root, 'config': {'reply_timeout_seconds': 300.0}}
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'stations', 'st', {'id': 'st', 'directory': self.temp.name})
+            dbs.put(db, 'identities', 'hub_agent', {
+                'id': 'hub_agent', 'instance': 'exec_hub_1', 'state': 'active', 'station': 'st',
+                'backend': 'local', 'backend_location': 'local',
+                'publish': ['*'], 'definition': {},
+            })
+            dbs.put(db, 'actors', 'exec_hub_1', {
+                'execution': 'exec_hub_1', 'identity': 'hub_agent', 'ephemeral': False,
+            })
+            dbs.put(db, 'streams', 'agent.messages', {'id': 'agent.messages'})
+            dbs.put(db, 'subscriptions', 'messages.hub_agent', {
+                'id': 'messages.hub_agent', 'stream': 'agent.messages', 'type': 'message.sent',
+                'target': 'hub_agent', 'equals': {'payload.to': 'hub_agent'},
+            })
+        self.actor = {'execution': 'exec_hub_1', 'identity': 'hub_agent', 'ephemeral': False}
+
+    async def _fake_runtime(self, _svc, path, _body=None):
+        ident = path.split('/')[1] if path.startswith('instances/') else 'exec_hub_1'
+        return {'instance': {'id': ident, 'state': 'running'}, 'phase': 'running', 'revision': 1, 'requests': []}
+
+    def _publish_hub(self, text, *, at=1000.0, op_id=None):
+        body = {
+            'stream': 'agent.messages',
+            'type': 'message.sent',
+            'at': at,
+            'payload': {'to': 'hub_agent', 'text': text, 'reply_via': chat.ADDRESS},
+        }
+        if op_id:
+            body['id'] = op_id
+        return service.publish(self.svc, body, chat.ADDRESS)
+
+    async def test_hub_handled_flags_and_reply_roundtrip_without_telegram(self):
+        ev1 = self._publish_hub('First Hub question', at=1000.0, op_id='hub-1')
+        ev2 = self._publish_hub('Second Hub question', at=1005.0, op_id='hub-2')
+        ev_peer = service.publish(self.svc, {
+            'stream': 'agent.messages', 'type': 'message.sent', 'at': 1010.0,
+            'payload': {'to': 'hub_agent', 'text': 'Peer note'},
+        }, 'peer_agent')
+
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            flags_before = reply_tracking.event_flags(db, 'hub_agent', [ev1, ev2, ev_peer])
+        self.assertEqual(flags_before, {
+            ev1['id']: {'handled': False},
+            ev2['id']: {'handled': False},
+        })
+
+        folder = self.root / 'identities' / 'hub_agent'
+        definition = {
+            'id': 'hub_agent', 'station': 'st', 'backend': 'local',
+            'event_history': {'max_events': 20, 'trim_events': 10},
+        }
+        wake = {
+            'id': 'wake_1', 'seq': 999, 'stream': 'agent.lifecycle', 'type': 'context.refreshed',
+            'publisher': 'hub_agent', 'at': 1020.0, 'payload': {'handoff': 'resume'},
+        }
+        delivered = {ev1['id'], ev2['id'], ev_peer['id']}
+
+        with mock.patch('cointos.context.knowledge.bootstrap'), \
+             mock.patch('cointos.context.knowledge.startup', return_value='inst'):
+            pkt_before = event_context.packet(
+                folder, definition, [ev1, ev2, ev_peer], wake,
+                delivered_ids=delivered, flag_identity='hub_agent', job_root=self.root,
+            )
+            hist_before = [m['content'] for m in pkt_before['context']['history']]
+            self.assertIn('handled=false]', hist_before[0])
+            self.assertIn('handled=false]', hist_before[1])
+            self.assertNotIn('handled=', hist_before[2])
+
+            with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+                res = await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [ev1['id']],
+                    'text': 'Hub answer 1',
+                })
+                self.assertTrue(res['ok'])
+                self.assertEqual(res['to'], chat.ADDRESS)
+                self.assertEqual(res['handled'], [ev1['id']])
+                self.assertEqual(res['already_handled'], [])
+                self.assertTrue(res['sent'])
+
+                # Repeating reply on ev1 reports already_handled while still delivering follow-up text.
+                res_again = await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [ev1['id']],
+                    'text': 'Hub follow-up',
+                })
+                self.assertEqual(res_again['handled'], [])
+                self.assertEqual(res_again['already_handled'], [ev1['id']])
+                self.assertTrue(res_again['sent'])
+
+            pkt_after = event_context.packet(
+                folder, definition, [ev1, ev2, ev_peer], wake,
+                delivered_ids=delivered, flag_identity='hub_agent', job_root=self.root,
+            )
+            hist_after = [m['content'] for m in pkt_after['context']['history']]
+            self.assertEqual(len(hist_after), 3)
+            self.assertIn('handled=true]', hist_after[0])
+            self.assertIn('handled=false]', hist_after[1])
+            self.assertNotIn('handled=', hist_after[2])
+
+        self.assertEqual(
+            [m['text'] for m in chat.inbox(self.root, 0, 0)['messages']],
+            ['Hub answer 1', 'Hub follow-up'],
+        )
+
+    async def test_hub_silent_reply_empty_and_omitted_text_marks_handled_without_sending(self):
+        ev1 = self._publish_hub('Silent empty text', at=1000.0, op_id='hub-silent-1')
+        ev2 = self._publish_hub('Silent omitted text', at=1005.0, op_id='hub-silent-2')
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            r1 = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [ev1['id']],
+                'text': '',
+            })
+            r2 = await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [ev2['id']],
+            })
+
+        for res, ev in ((r1, ev1), (r2, ev2)):
+            self.assertTrue(res['ok'])
+            self.assertTrue(res['accepted'])
+            self.assertEqual(res['handled'], [ev['id']])
+            self.assertEqual(res['already_handled'], [])
+            self.assertIsNone(res['sent'])
+
+        self.assertEqual(chat.inbox(self.root, 0, 0)['messages'], [])
+        self.assertEqual(reply_tracking.check_unhandled(self.svc, service.publish, now=5000.0), [])
+
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            flags = reply_tracking.event_flags(db, 'hub_agent', [ev1, ev2])
+        self.assertEqual(flags, {ev1['id']: {'handled': True}, ev2['id']: {'handled': True}})
+
+    async def test_hub_escalation_reminders_with_backend_agnostic_timeout_and_payload(self):
+        ev = self._publish_hub('Please check the build', at=1000.0, op_id='hub-esc-1')
+
+        # Plain send_message without reply_to does NOT clear the unhandled state.
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            await service.tool(self.svc, self.actor, 'send_message', {
+                'to': chat.ADDRESS, 'text': 'Unlinked update',
+            })
+
+        # Before 300s reply_timeout_seconds: no escalation.
+        self.assertEqual(reply_tracking.check_unhandled(self.svc, service.publish, now=1299.0), [])
+
+        # At 300s: escalation fires with backend-agnostic kind and mailbox channel label.
+        emitted = reply_tracking.check_unhandled(self.svc, service.publish, now=1300.0)
+        self.assertEqual(len(emitted), 1)
+        payload = emitted[0]['payload']
+        self.assertEqual(payload['to'], 'hub_agent')
+        self.assertEqual(payload['kind'], 'user_message.unhandled')
+        self.assertTrue(payload['text'].startswith('Unhandled user message(s) exceeded the reply timeout:\n'))
+        self.assertIn(f'- {chat.ADDRESS} message {ev["id"]} (unhandled for 5m)', payload['text'])
+        self.assertNotIn('Telegram', payload['text'])
+        self.assertEqual(len(payload['unhandled']), 1)
+        self.assertEqual(payload['unhandled'][0]['channel'], chat.ADDRESS)
+        self.assertEqual(payload['unhandled'][0]['event_id'], ev['id'])
+        self.assertEqual(payload['unhandled'][0]['age_seconds'], 300)
+
+        # Does not re-fire before another 300s interval; re-fires at +300s.
+        self.assertEqual(reply_tracking.check_unhandled(self.svc, service.publish, now=1599.0), [])
+        emitted2 = reply_tracking.check_unhandled(self.svc, service.publish, now=1600.0)
+        self.assertEqual(len(emitted2), 1)
+
+        # Stopped identity is not escalated.
+        with dbs.transaction(self.root) as db:
+            ident = dbs.require(db, 'identities', 'hub_agent')
+            ident['state'] = 'stopped'
+            dbs.put(db, 'identities', 'hub_agent', ident)
+        self.assertEqual(reply_tracking.check_unhandled(self.svc, service.publish, now=3000.0), [])
+
+    def test_timeout_config_precedence_and_helpers(self):
+        self.assertEqual(reply_tracking.KIND, 'telegram_reply_state')
+        self.assertEqual(telegram_replies.KIND, 'telegram_reply_state')
+        self.assertEqual(reply_tracking.reply_timeout_seconds({}), 600.0)
+        self.assertEqual(reply_tracking.reply_timeout_seconds({'telegram_reply_timeout_seconds': 420}), 420.0)
+        self.assertEqual(
+            reply_tracking.reply_timeout_seconds({'reply_timeout_seconds': 180, 'telegram_reply_timeout_seconds': 420}),
+            180.0,
+        )
+
+        tg_ev = {
+            'id': 'evt_tg1', 'stream': 'telegram.coin.inbox', 'type': 'telegram.message',
+            'payload': {'route': 'bound', 'message': {'message_id': 99}},
+        }
+        mb_ev = {
+            'id': 'evt_mb1', 'stream': 'agent.messages', 'type': 'message.sent',
+            'publisher': 'mailbox:dashboard-chat',
+            'payload': {'to': 'coin', 'text': 'hi', 'reply_via': 'mailbox:dashboard-chat'},
+        }
+        self.assertEqual(reply_tracking.telegram_message_id(tg_ev), 99)
+        self.assertIsNone(reply_tracking.telegram_message_id(mb_ev))
+        self.assertEqual(reply_tracking.mailbox_channel(mb_ev), 'mailbox:dashboard-chat')
+        self.assertIsNone(reply_tracking.mailbox_channel(tg_ev))
+
+        tg_rec = {'message_id': 99, 'event_id': 'evt_tg1'}
+        mb_rec = {'message_id': 'evt_mb1', 'event_id': 'evt_mb1', 'channel': 'mailbox:dashboard-chat'}
+        self.assertEqual(reply_tracking.channel_label(tg_rec), 'telegram')
+        self.assertEqual(reply_tracking.channel_label(mb_rec), 'mailbox:dashboard-chat')
+        self.assertEqual(
+            reply_tracking.format_unhandled_line(tg_rec, 600),
+            '- telegram message_id 99 (event evt_tg1, unhandled for 10m)',
+        )
+        self.assertEqual(
+            reply_tracking.format_unhandled_line(mb_rec, 600),
+            '- mailbox:dashboard-chat message evt_mb1 (unhandled for 10m)',
+        )
+
+
+if __name__ == '__main__':
+    unittest.main()
