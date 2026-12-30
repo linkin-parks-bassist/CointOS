@@ -259,7 +259,6 @@ private fun Calendar(hub: Hub, agent: Agent) {
         timers.isEmpty() -> Placeholder(Glyph.Clock, "Nothing scheduled", "No upcoming tasks for ${agent.displayName}.")
         else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { Text("Next runs in your time zone", style = type.bodyMedium, color = colors.onSurfaceVariant) }
             timers.groupBy { it.due?.let(::local)?.toLocalDate() }.forEach { (_, group) ->
                 item {
                     Text(group.first().due?.let { day(it) } ?: "Time not set",
