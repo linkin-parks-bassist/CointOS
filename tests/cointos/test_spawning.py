@@ -14,7 +14,12 @@ class Defaults(unittest.TestCase):
     def test_heavy_defaults_choose_local_despite_hosted_parent(self):
         v = self.resolve()
         self.assertEqual(v['backend'], 'local')
-        self.assertTrue(v['compaction'])
+        self.assertFalse(v['compaction'])
+        self.assertFalse(self.resolve(backend='local')['compaction'])
+        fallback = self.resolve(backend='hosted_default')
+        self.assertEqual(fallback['backend'], 'local')
+        self.assertFalse(fallback['compaction'])
+        self.assertTrue(self.resolve(configuration={'compaction': True})['compaction'])
         self.assertTrue(v['notify_parent'])
         self.assertEqual((v['parent_knowledge'], v['priority']), ('read', 4))
 

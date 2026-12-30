@@ -204,10 +204,11 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     if access not in ('none', 'read', 'read_write'):
         raise ValueError('invalid parent_knowledge grant')
     allowed_provs = effective_allowed_providers(parent)
-    compaction = context.validate_compaction(value.get('compaction', True))
     routing_decision = None
     local_candidates = {name: item for name, item in backends.items() if item.get('location') == 'local'}
     local_default = backend in (None, 'auto', 'local_default')
+    # A hosted selector can fall back to local. Resolve the default after routing.
+    routing_compaction = context.validate_compaction(value.get('compaction', not local_default))
     routing_providers = allowed_provs
     if local_default:
         routing_providers = {'local'} if allowed_provs is None else allowed_provs & {'local'}
@@ -229,7 +230,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
                 text=text, title=title, instructions=value.get('instructions', ''),
                 hints=value.get('routing'), selector='local_default' if local_default else backend,
                 resources=resources, config=config.get('router'),
-                compaction=compaction, default_local_backend=default_local_backend,
+                compaction=routing_compaction, default_local_backend=default_local_backend,
             )
         except ValueError:
             if local_default and not local_candidates:
@@ -251,6 +252,7 @@ def resolve(config, parent, stations, backends, *, backend=None, station_id=None
     directory_error = router_policy.provider_directory_error(provider, station.get('directory'))
     if directory_error:
         raise router_policy.ProviderDirectoryRestriction(directory_error)
+    compaction = value.get('compaction', hosted)
     if not compaction and hosted:
         raise ValueError('only local agents may disable compaction')
     fallbacks = alternatives(local_candidates, selected,

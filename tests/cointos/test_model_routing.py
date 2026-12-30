@@ -69,7 +69,8 @@ class ModelRouting(unittest.TestCase):
         self.assertEqual(automatic['routing_decision']['profile']['purpose'], 'general')
         self.assertEqual(calls[0][1]['station']['id'], 'desk')
         self.assertEqual(calls[0][1]['allowed_providers'], {'local'})
-        self.assertTrue(calls[0][1]['compaction'])
+        self.assertFalse(calls[0][1]['compaction'])
+        self.assertFalse(automatic['compaction'])
 
     def test_work_directory_excludes_unlisted_hosted_providers(self):
         result = spawning.resolve(
@@ -164,6 +165,8 @@ class ModelRouting(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'only local agents may disable compaction'):
             spawning.resolve({}, parent(), stations(directory=work_directory()), BACKENDS,
                              backend=HOSTED_SMART, configuration={'compaction': False})
+        self.assertTrue(spawning.resolve({}, parent(), stations(directory=work_directory()), BACKENDS,
+                                         backend=HOSTED_SMART)['compaction'])
         local = self.resolve(backend=LOCAL_QFN, configuration={'compaction': False})
         self.assertEqual(local['backend'], LOCAL_QFN)
         self.assertFalse(local['compaction'])

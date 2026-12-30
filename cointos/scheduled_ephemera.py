@@ -168,7 +168,8 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     instructions = job.get('instructions') or f"You are a standalone scheduled ephemeral agent running job {job['name']}."
     instructions += '\n\nComplete the requested task and call complete_job with a concise summary when done.'
-    definition = {'id': ident, 'context': instructions, 'compaction': True}
+    compaction = backend_info.get('location', 'local') != 'local'
+    definition = {'id': ident, 'context': instructions, 'compaction': compaction}
     request_id = 'job_' + dbs.digest([ident, 'initial'])[:32]
     current = {
         'id': request_id, 'seq': 0, 'stream': 'ephemeral.schedule', 'type': 'scheduled.job',
@@ -184,7 +185,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
     priority = priorities.scheduled(service.get('config'))
     record = {
         'id': ident, 'origin': ident, 'standalone': True,
-        'options': {'priority': priority},
+        'options': {'priority': priority}, 'compaction': compaction,
         'parent': job.get('notify_identity') or '__standalone__',
         'backend': backend_name, 'backend_location': backend_info.get('location', 'local'),
         'provider': provider,
@@ -214,7 +215,7 @@ async def spawn_standalone(service, job, operation, runtime_fn, execution_fn, st
 
     await runtime_fn(service, 'instances', {
         'id': ident, 'backend': backend_name, 'station': bound,
-        'compaction': True, 'title': f"{record['name']} ({job['name']})",
+        'compaction': compaction, 'title': f"{record['name']} ({job['name']})",
         'priority': priority,
         'lifetime': 'job', 'completion': 'turn',
     })

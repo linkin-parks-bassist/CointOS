@@ -52,6 +52,7 @@ class ScheduledEphemeraAndSandboxTests(unittest.TestCase):
                 if path == 'backends':
                     return {'local': {'location': 'local'}}
                 if path == 'instances':
+                    self.assertFalse(body['compaction'])
                     launches.append(body['priority'])
 
             async def launch(operation):

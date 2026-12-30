@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-10T21:46:27+00:00"
+revised_at: "2026-12-30T23:13:33+00:00"
 ---
 
 Managed OpenCode live-event handling defaults to inject into the retained session; queue is an explicit alternative. Resolution order is subscription delivery_mode, agent.json stream_event_delivery[stream], stream delivery_mode, agent event_delivery, then inject. Messages use this same event pipeline and generic runtime inputs endpoint.
@@ -11,7 +11,7 @@ External Codex sessions use strict active-turn steering without a conversation-q
 
 Local streaming yields during reasoning or text when new input arrives, retaining partial output and protecting tool fragments; native steer supplies safe admission and runtime yielding adds immediate local interruption. Hosted requests wait for the provider response boundary: during a long open stream, projected transcripts show only completed steps and mid-turn injections wait in `session.inbox.enqueued` (check live deltas before assuming a stall). Compaction is atomic. Native tests cover local interruption, partial-trace retention, protected tools and hosted boundaries.
 
-New local persistent identities default to `compaction: false` with `context_reset_threshold` defaulting to `context_guard_threshold` (0.80), so the save/refresh warning and `refresh_context` rollover fire without per-agent configuration; explicit `compaction: true` remains supported. Hosted persistent identities and ephemera default to `compaction: true`, and only local agents may disable compaction. When compaction is enabled, OpenCode's `agents.compaction.model` is pinned to `runtime/compaction` (local proxy) for local agents or the same `model_ref` for hosted backends, never an external free model. `agent.json` compaction changes update the desired runtime setting at a quiet boundary without cutting active tools.
+New local persistent identities default to `compaction: false` with `context_reset_threshold` defaulting to `context_guard_threshold` (0.80), so the save/refresh warning and `refresh_context` rollover fire without per-agent configuration; explicit `compaction: true` remains supported. Local ephemera also default off, including scheduled jobs. Hosted agents require compaction. When compaction is enabled, OpenCode's `agents.compaction.model` is pinned to `runtime/compaction` (local proxy) for local agents or the same `model_ref` for hosted backends, never an external free model. `agent.json` compaction changes update the desired runtime setting at a quiet boundary without cutting active tools.
 
 ![[how/does/proactive/context/rollover/work.md]]
 
