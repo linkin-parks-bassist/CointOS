@@ -73,7 +73,8 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
         }
     }
     ConnectionBanner(hub.rosterBanner) { Notice(it, hub::loadRoster, hub::diagnose) }
-    LazyColumn(Modifier.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(bottom = 32.dp)) {
+    val gesture = remember(state) { ListMenuGesture(state) }
+    LazyColumn(gesture.observer.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(bottom = 32.dp)) {
         if (!searching && hub.filter == Filter.All) item("telemetry") { HomeRates(hub) }
         if (hub.agents.isEmpty() && hub.rosterTime == null && hub.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (rows.isEmpty() && hub.rosterTime != null) item {
@@ -83,7 +84,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             }
         }
         items(rows, key = { "agent:${it.id}" }) { row ->
-            AgentRow(hub, row, row.id in drafts, Modifier.animateItem()) { chat ->
+            AgentRow(hub, row, row.id in drafts, gesture, Modifier.animateItem()) { chat ->
                 focus.clearFocus()
                 hub.select(row, chat)
             }
@@ -92,7 +93,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
 }
 
 @Composable
-private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, modifier: Modifier, open: (Boolean) -> Unit) {
+private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGesture, modifier: Modifier, open: (Boolean) -> Unit) {
     val phase = hub.summary?.phases?.get(agent.id)
     val actual = phase?.actual ?: agent.state
     var menu by remember { mutableStateOf(false) }
@@ -104,7 +105,7 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, modifier: Modifier,
     Box(modifier) {
         Row(Modifier.fillMaxWidth().background(background)
             .combinedClickable(onClickLabel = "Open agent", onLongClickLabel = "Agent options",
-                onLongClick = { menu = true }, onClick = { open(false) })
+                onLongClick = { if (gesture.allowsHold) menu = true }, onClick = { open(false) })
             .padding(horizontal = 20.dp, vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Avatar(agent, 40)

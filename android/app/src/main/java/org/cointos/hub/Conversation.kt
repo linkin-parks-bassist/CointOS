@@ -287,6 +287,7 @@ private fun TuiLine(line: TurnLine, toggle: () -> Unit) {
 @Composable
 private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced: Boolean) {
     val state = rememberLazyListState()
+    val gesture = remember(state) { ListMenuGesture(state) }
     // Chat is the user's own thread: agent-to-agent traffic stays out of the feed.
     // A thread with no user traffic at all (a worker's own page) keeps its full history.
     val all = hub.messages.asReversed()
@@ -334,7 +335,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced
     }
     val unseen = if (away) messages.indexOfFirst { it.id == newestSeen } else 0
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        LazyColumn(gesture.observer.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
             itemsIndexed(messages, key = { _, message -> "event:${message.id}" }) { i, message ->
                 val previous = messages.getOrNull(i + 1)
                 val newDay = previous == null || local(previous.at).toLocalDate() != local(message.at).toLocalDate()
@@ -352,7 +353,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                             style = type.labelMedium, color = colors.onSurfaceVariant)
                     }
-                    Bubble(hub, message, grouped, timestamps, replyDrag)
+                    Bubble(hub, message, grouped, timestamps, replyDrag, gesture)
                 }
             }
         }
@@ -367,7 +368,7 @@ private fun Timeline(hub: Hub, timestamps: Boolean, replyDrag: ReplyDrag, synced
 }
 
 @Composable
-private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, replyDrag: ReplyDrag) {
+private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, replyDrag: ReplyDrag, gesture: ListMenuGesture) {
     var menu by remember(m.id) { mutableStateOf(false) }
     var shift by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
@@ -428,13 +429,13 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
             val (media, documents) = m.files.partition { it.inlineImage() || it.inlineVideo() }
             media.forEach { file ->
-                key(hub.server.origin, m.id, file) { InlineMedia(hub, m, file) }
+                key(hub.server.origin, m.id, file) { InlineMedia(hub, m, file, gesture) }
                 Spacer(Modifier.height(4.dp))
             }
             BubbleContent(accepted, fg, Modifier
                 .clip(shape).background(if (mine) colors.primaryContainer else colors.surfaceContainer)
                 .semantics { onLongClick("Message actions") { menu = true; true } }
-                .pointerInput(m.id) {
+                .pointerInput(m.id, gesture) {
                     // Observe before child file links. Media tiles own their own Save + message menu.
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -445,7 +446,7 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                                 (change.position - down.position).getDistance() <= viewConfiguration.touchSlop)
                             true
                         }
-                        if (releasedOrMoved == null) {
+                        if (releasedOrMoved == null && gesture.allowsHold) {
                             menu = true
                             do {
                                 val held = awaitPointerEvent(PointerEventPass.Initial)

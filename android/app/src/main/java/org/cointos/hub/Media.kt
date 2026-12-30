@@ -97,7 +97,7 @@ private fun videoPreview(source: File): Preview {
 }
 
 @Composable
-internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile) {
+internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: ListMenuGesture) {
     val messageId = message.id
     val context = LocalContext.current.applicationContext
     val video = file.inlineVideo()
@@ -122,7 +122,7 @@ internal fun InlineMedia(hub: Hub, message: Message, file: ChatFile) {
         failed = value == null
     }
     val item = preview
-    val showOptions = { options = true }
+    val showOptions = { if (gesture.allowsHold) options = true }
     Box(Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
         .background(Color.Black), contentAlignment = Alignment.Center) {
         if (failed || item == null) {
