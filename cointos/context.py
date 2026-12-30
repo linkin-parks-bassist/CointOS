@@ -255,7 +255,7 @@ def delivered_event_ids(db, target, *, execution=None, origin=None):
 
 
 def conversation_reply_flags(db, identity_id, events):
-    """Derive handled=true/false flags for inbound agent/mailbox messages from outbound replies."""
+    """Derive handled=true flags for inbound agent/mailbox messages answered via explicit causation."""
     if not identity_id or not events:
         return {}
     inbound = [
@@ -278,29 +278,7 @@ def conversation_reply_flags(db, identity_id, events):
         ):
             if row[0]:
                 replied_ids.add(row[0])
-    mailbox_max_seq = {}
-    mailbox_pubs = {
-        e['publisher'] for e in inbound
-        if isinstance(e.get('publisher'), str) and e['publisher'].startswith('mailbox:')
-    }
-    for pub in mailbox_pubs:
-        stream = 'mailbox.' + pub[len('mailbox:'):]
-        row = db.execute(
-            "SELECT MAX(seq) FROM events WHERE stream=? AND publisher=? AND type='message.sent'",
-            (stream, identity_id),
-        ).fetchone()
-        mailbox_max_seq[pub] = row[0] if row and row[0] is not None else -1
-    flags = {}
-    for e in inbound:
-        eid = e['id']
-        pub = e.get('publisher')
-        if eid in replied_ids:
-            flags[eid] = {'handled': True}
-        elif isinstance(pub, str) and pub.startswith('mailbox:'):
-            seq = e.get('seq')
-            answered = isinstance(seq, int) and mailbox_max_seq.get(pub, -1) > seq
-            flags[eid] = {'handled': answered}
-    return flags
+    return {eid: {'handled': True} for eid in ids if eid in replied_ids}
 
 
 def history_events(db, setting, delivered_ids, through, location, provider):
@@ -653,7 +631,13 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
             if isinstance(preview, dict) and payload.get('reply_to'):
                 description += (f"\nIn reply to {preview.get('publisher')} ({payload['reply_to']}): "
                                 f"{preview.get('snippet')}")
-            description = f'Reply here with send_message(to="{sender}", text=...). Message: ' + description
+            if not (isinstance(flags, dict) and flags.get('handled') is True):
+                eid = event.get('id')
+                if eid:
+                    hint = f'reply(message_ids=["{eid}"], text=...) or send_message(to="{sender}", reply_to="{eid}", text=...)'
+                else:
+                    hint = f'send_message(to="{sender}", text=...)'
+                description = f'Reply here with {hint}. Message: ' + description
     elif isinstance(payload, dict) and payload.get('path'):
         description = str(payload['path'])
     else:

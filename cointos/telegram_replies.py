@@ -29,11 +29,21 @@ def _extract_message_id(event):
     return mid
 
 
+def _extract_mailbox_channel(event):
+    if event.get('stream') != 'agent.messages' or event.get('type') != 'message.sent':
+        return None
+    pub = event.get('publisher')
+    payload = event.get('payload')
+    if isinstance(pub, str) and pub.startswith('mailbox:') and isinstance(payload, dict) and payload.get('reply_via') == pub:
+        return pub
+    return None
+
+
 def track_delivery(db, event, subscription):
-    """Record a newly delivered bound Telegram user message for a persistent identity."""
+    """Record a newly delivered user message (Telegram or mailbox:*) for a persistent identity."""
     if not isinstance(subscription, dict):
         return None
-    if subscription.get('sink') or subscription.get('condition') or subscription.get('action') in ('spawn', 'respawn'):
+    if subscription.get('sink') or subscription.get('condition') or subscription.get('action') in ('spawn', 'respawn', 'emit'):
         return None
     if subscription.get('execution'):
         return None
@@ -41,9 +51,15 @@ def track_delivery(db, event, subscription):
     if not target or target.startswith('sink:') or target in ('__interactive__', '__standalone__'):
         return None
     mid = _extract_message_id(event)
-    if mid is None:
-        return None
-    key = f'{target}:{mid}'
+    channel = None
+    if mid is not None:
+        key = f'{target}:{mid}'
+    else:
+        channel = _extract_mailbox_channel(event)
+        if channel is None:
+            return None
+        mid = event['id']
+        key = f'{target}:{mid}'
     existing = dbs.get(db, KIND, key)
     if existing is not None:
         return existing
@@ -59,6 +75,7 @@ def track_delivery(db, event, subscription):
         'escalated_at': None,
         'escalation_count': 0,
         'reply_event_id': None,
+        **({'channel': channel} if channel else {}),
     }
     dbs.put(db, KIND, key, record)
     return record
@@ -93,7 +110,11 @@ def event_flags(db, identity_id, events=None):
                FROM objects WHERE kind='telegram_reply_state' AND json_extract(body,'$.identity')=?"""
     args = [identity_id]
     if events is not None:
-        ids = [e['id'] for e in events if e.get('type') == 'telegram.message']
+        ids = [
+            e['id'] for e in events
+            if e.get('type') == 'telegram.message'
+            or (e.get('stream') == 'agent.messages' and e.get('type') == 'message.sent')
+        ]
         if not ids:
             return {}
         query += " AND json_extract(body,'$.event_id') IN (" + ','.join('?' for _ in ids) + ')'
@@ -192,7 +213,7 @@ def check_unhandled(service, publish_fn, *, now=None):
 
     emitted = []
     for ident_id, items in due_by_identity.items():
-        items.sort(key=lambda pair: (pair[0].get('received_at', 0.0), pair[0].get('message_id') or 0))
+        items.sort(key=lambda pair: (pair[0].get('received_at', 0.0), str(pair[0].get('message_id') or '')))
         summary_items = []
         lines = []
         for rec, age in items:
@@ -205,7 +226,10 @@ def check_unhandled(service, publish_fn, *, now=None):
                 'age_seconds': age,
                 'received_at': _now_iso(rec['received_at']),
             })
-            lines.append(f'- telegram message_id {mid} (event {eid}, unhandled for {mins}m)')
+            if rec.get('channel'):
+                lines.append(f"- {rec['channel']} message {eid} (unhandled for {mins}m)")
+            else:
+                lines.append(f'- telegram message_id {mid} (event {eid}, unhandled for {mins}m)')
         ids_hint = [rec['message_id'] for rec, _ in items if rec.get('message_id') is not None]
         text = (
             'Unhandled user Telegram message(s) exceeded the reply timeout:\n'

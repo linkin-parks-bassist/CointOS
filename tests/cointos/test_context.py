@@ -322,79 +322,84 @@ def test_history_projection_filters_before_payload_decode(tmp_path):
 
 def test_mailbox_outbound_replies_and_handled_flags_survive_history_rebuild(tmp_path):
     from contextlib import closing
-    from cointos import storage
+    from cointos import storage, telegram_replies
+    from cointos_scheduler import context as sched_context
     root = storage.initialize(tmp_path / 'state')
     folder = tmp_path / 'agent'
+    sub = {'id': 'messages.coin', 'stream': 'agent.messages', 'target': 'coin', 'enabled': True}
     with storage.transaction(root) as db:
-        storage.put(db, 'subscriptions', 'messages.coin', {
-            'id': 'messages.coin', 'stream': 'agent.messages', 'target': 'coin', 'enabled': True,
-        })
-        # 1. Inbound Hub/mailbox message from David -> answered later on mailbox.dashboard-chat
+        storage.put(db, 'subscriptions', 'messages.coin', sub)
+        # 1. Inbound Hub/mailbox message #1 (answered explicitly via reply/mark_handled)
+        ev_in1 = {
+            'id': 'evt_in1', 'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': 'coin', 'text': 'Check status?', 'reply_via': 'mailbox:dashboard-chat'},
+            'publisher': 'mailbox:dashboard-chat', 'at': 100.0,
+        }
         db.execute(
             "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
-            ('evt_in1', 'agent.messages', 'message.sent',
-             json.dumps({'to': 'coin', 'text': 'Check status?', 'reply_via': 'mailbox:dashboard-chat'}),
-             'mailbox:dashboard-chat', 100.0, None, 'op-in1', 'fp-in1'),
+            (ev_in1['id'], ev_in1['stream'], ev_in1['type'], json.dumps(ev_in1['payload']),
+             ev_in1['publisher'], ev_in1['at'], None, 'op-in1', 'fp-in1'),
         )
+        db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('del_1', 'evt_in1', 'coin', 'messages.coin', 'accepted', None, None))
+        telegram_replies.track_delivery(db, ev_in1, sub)
+
+        # 2. Unrelated pending inbound Hub/mailbox message #2 (NOT answered yet — must stay handled=false even after a later outbound send!)
+        ev_in2 = {
+            'id': 'evt_in2', 'stream': 'agent.messages', 'type': 'message.sent',
+            'payload': {'to': 'coin', 'text': 'Unanswered second question?', 'reply_via': 'mailbox:dashboard-chat'},
+            'publisher': 'mailbox:dashboard-chat', 'at': 105.0,
+        }
         db.execute(
-            "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
-            ('del_1', 'evt_in1', 'coin', 'messages.coin', 'accepted', None, None),
+            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+            (ev_in2['id'], ev_in2['stream'], ev_in2['type'], json.dumps(ev_in2['payload']),
+             ev_in2['publisher'], ev_in2['at'], None, 'op-in2', 'fp-in2'),
         )
-        # 2. Agent's own outbound reply on mailbox.dashboard-chat (no self-delivery row!)
+        db.execute("INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)", ('del_2', 'evt_in2', 'coin', 'messages.coin', 'accepted', None, None))
+        telegram_replies.track_delivery(db, ev_in2, sub)
+
+        # 3. Agent's own outbound reply on mailbox.dashboard-chat answering ONLY evt_in1
         db.execute(
             "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
             ('evt_out1', 'mailbox.dashboard-chat', 'message.sent',
              json.dumps({'to': 'mailbox:dashboard-chat', 'text': 'All green!'}),
-             'coin', 110.0, None, 'op-out1', 'fp-out1'),
+             'coin', 110.0, 'evt_in1', 'op-out1', 'fp-out1'),
         )
-        # 3. Inbound agent-to-agent message answered via explicit causation/reply_to
-        db.execute(
-            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
-            ('evt_peer_in', 'agent.messages', 'message.sent',
-             json.dumps({'to': 'coin', 'text': 'Ping'}),
-             'peer', 115.0, None, 'op-pin', 'fp-pin'),
-        )
-        db.execute(
-            "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
-            ('del_3', 'evt_peer_in', 'coin', 'messages.coin', 'accepted', None, None),
-        )
-        db.execute(
-            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
-            ('evt_peer_out', 'agent.messages', 'message.sent',
-             json.dumps({'to': 'peer', 'text': 'Pong'}),
-             'coin', 116.0, 'evt_peer_in', 'op-pout', 'fp-pout'),
-        )
-        # 4. Newer inbound Hub/mailbox message that has NOT been answered yet (the current wake)
-        db.execute(
-            "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
-            ('evt_in2', 'agent.messages', 'message.sent',
-             json.dumps({'to': 'coin', 'text': 'One more thing?', 'reply_via': 'mailbox:dashboard-chat'}),
-             'mailbox:dashboard-chat', 120.0, None, 'op-in2', 'fp-in2'),
-        )
-        db.execute(
-            "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?)",
-            ('del_2', 'evt_in2', 'coin', 'messages.coin', 'accepted', None, None),
-        )
+        marked = telegram_replies.mark_handled(db, 'coin', ['evt_in1'], reply_event_id='evt_out1', now=110.0)
+        assert marked == {'handled': ['evt_in1'], 'already_handled': []}
 
+    # Hosted rollover path: history_events(location='hosted', provider='github-copilot') -> packet(context.refreshed) -> scheduler.context.project
     with closing(storage.reader(root)) as db:
         delivered = context.delivered_event_ids(db, 'coin')
-        assert {'evt_in1', 'evt_out1', 'evt_in2', 'evt_peer_in'} <= delivered
-        # Ephemeral children without include_history do not pull in persistent outbound mailbox events
+        assert {'evt_in1', 'evt_in2', 'evt_out1'} <= delivered
         assert 'evt_out1' not in context.delivered_event_ids(db, 'coin', execution='event_child_1')
         hist_cfg = {'max_events': 20, 'trim_events': 10}
-        current = storage.event(db.execute("SELECT * FROM events WHERE id='evt_in2'").fetchone())
-        all_events = context.history_events(
-            db, context.policy(hist_cfg), delivered, current['seq'] + 10, 'local', None,
-        )
+        last_seq = db.execute('SELECT COALESCE(MAX(seq),0) FROM events').fetchone()[0]
+        hosted_events = context.history_events(db, context.policy(hist_cfg), delivered, last_seq, 'hosted', 'github-copilot')
 
+    wake = {
+        'id': 'context_refresh_test', 'seq': last_seq + 1,
+        'stream': 'agent.lifecycle', 'type': 'context.refreshed',
+        'publisher': 'coin', 'at': 120.0,
+        'payload': {'previous': 'exec_old', 'handoff': 'Continue work.'},
+    }
     pkt = context.packet(
         folder, {'id': 'coin', 'event_history': hist_cfg},
-        all_events, current, delivered_ids=delivered, job_root=root, flag_identity='coin',
+        hosted_events, wake, delivered_ids=delivered, job_root=root, flag_identity='coin',
     )
-    history_texts = [m['content'] for m in pkt['context']['history']]
-    combined = '\n'.join(history_texts)
-    assert 'handled=true]' in combined and 'Check status?' in combined
-    assert 'mailbox.dashboard-chat message.sent @coin] All green!' in combined
-    assert 'handled=true]' in combined and 'Ping' in combined
-    # Unanswered current mailbox message is marked handled=false
-    assert 'handled=false]' in pkt['text'] and 'One more thing?' in pkt['text']
+    projected = sched_context.project({'messages': [{'role': 'user', 'content': pkt['text']}]}, pkt)
+    proj_text = '\n'.join(m['content'] for m in projected['messages'] if isinstance(m.get('content'), str))
+
+    # Answered evt_in1 has handled=true and NO "Reply here" nudge; outbound reply is present
+    assert 'handled=true] Check status?' in proj_text
+    assert 'mailbox.dashboard-chat message.sent @coin] All green!' in proj_text
+    # Unrelated pending evt_in2 stays handled=false (NOT falsely marked handled by later outbound send) and recommends reply(...)
+    assert 'handled=false] Reply here with reply(message_ids=["evt_in2"], text=...) or send_message(to="mailbox:dashboard-chat", reply_to="evt_in2", text=...). Message: Unanswered second question?' in proj_text
+    assert 'Context refreshed. Resume from this handoff: Continue work.' in proj_text
+
+    # Explicit empty refresh (no event_history policy) preserves handoff only
+    empty_pkt = context.packet(
+        tmp_path / 'empty_agent', {'id': 'coin'},
+        hosted_events, wake, delivered_ids=delivered, job_root=root, flag_identity='coin',
+    )
+    assert empty_pkt['context']['history'] == []
+    assert 'Continue work.' in empty_pkt['text']

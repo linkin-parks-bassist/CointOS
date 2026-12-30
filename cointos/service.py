@@ -2809,7 +2809,11 @@ async def _tool(service, actor, name, body):
                     **({'id': body['id']} if body.get('id') else {}),
                     'to': recipient, 'text': text, 'reply_to': reply_to,
                 })
-                return {**sent, 'ok': True, 'sent': sent['id'], 'handled': [], 'already_handled': []}
+                with dbs.transaction(service['root']) as db:
+                    marked = telegram_replies.mark_handled(
+                        db, identity['id'], message_ids, reply_event_id=sent['id'],
+                    )
+                return {**sent, 'ok': True, 'sent': sent['id'], 'handled': marked['handled'], 'already_handled': marked['already_handled']}
             reply_to = resolved_eids[0] if resolved_eids else None
             sent_event = publish(service, {
                 'stream': 'user.messages', 'type': 'message.sent',
@@ -2852,6 +2856,11 @@ async def _tool(service, actor, name, body):
         if body['to'] == chat.ADDRESS:
             event = await _hub_send(service, sender, body, binding,
                                     ephemeral.get('name') if actor['ephemeral'] else None)
+            if not actor['ephemeral'] and isinstance(body.get('reply_to'), str) and body['reply_to'].strip():
+                with dbs.transaction(service['root']) as db:
+                    telegram_replies.mark_handled(
+                        db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
+                    )
             return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
                     'accepted': True, 'to': chat.ADDRESS, 'delivery': 'not_confirmed'}
         with contextlib.closing(dbs.reader(service['root'])) as db:
