@@ -211,7 +211,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         }
         item {
             Destination(Glyph.Settings, "Manage agent",
-                if (agent.temporary) "Run controls and access" else "Tasks, schedules, model and access", action = manage)
+                if (agent.temporary) "Run controls and access" else "Tasks, schedules, resources and access", action = manage)
         }
         if (parent != null || !ephemera.isNullOrEmpty()) item {
             Text("Related agents", style = type.titleMedium, color = colors.primary)

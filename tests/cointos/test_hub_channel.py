@@ -29,13 +29,15 @@ def test_operator_routes_require_pairing_and_reuse_existing_controller(tmp_path)
         for route in ('settings', 'scheduler'):
             with pytest.raises(web.HTTPNotFound):
                 await service._chat(request, state, ['dashboard', 'chat', route], {})
-        with patch.object(service, 'runtime', return_value={'desktop': {'location': 'local'},
+        with patch.object(service, 'runtime', return_value={'desktop': {'location': 'local', 'context': 131072},
+                          'alias': {'location': 'local', 'context': 4096},
                           'cloud': {'location': 'hosted', 'provider': 'external'}}):
             info = await hub_settings.settings(state, 'reader')
             assert 'secret' not in str(info)
             assert info['context']['threshold'] == .8
             assert info['connections']['timer'] == 1
-            assert info['models'] == [{'id': 'desktop', 'local': True}]
+            assert info['models'] == []
+            assert info['model'] == 'desktop' and info['model_limit'] == 131072
             assert info['wake'] and len(info['schedules']) == 1
             assert info['schedules'][0]['timing'] == 'Weekdays at 11:47am UTC'
             change = dict(action='pause_schedule', id='operation', schedule='schedule.other.check')

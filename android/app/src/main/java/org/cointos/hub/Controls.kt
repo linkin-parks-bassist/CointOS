@@ -124,7 +124,7 @@ internal fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Uni
         else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", request("pause")))
     }) { Text(if (paused) "Resume" else "Pause") }
     if (persistent) {
-        if (data.optBoolean("models_unavailable")) Text("Model choices are temporarily unavailable.")
+        if (data.optBoolean("models_unavailable")) Text("Task delegation choices are temporarily unavailable.")
         Disclosure("Delegate a task") {
             var task by remember { mutableStateOf("") }
             var model by remember { mutableStateOf("") }
@@ -186,24 +186,7 @@ internal fun AgentEditor(agent: Agent, data: JSONObject, change: (Change) -> Uni
                     request("wake").put("enabled", wake).put("budget", budget.toInt())))
             }, enabled = budget.toIntOrNull() in 0..1440) { Text("Save") }
         }
-        heading("Model and resources")
-        Disclosure("Model") {
-            val current = data.optString("model")
-            Text("Current: ${modelLabel(current)}", color = colors.primary)
-            var query by remember { mutableStateOf("") }
-            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Find a model") })
-            val models = data.getJSONArray("models")
-            for (i in 0 until models.length()) {
-                val item = models.getJSONObject(i)
-                val id = item.getString("id")
-                if (!id.contains(query, true) && !modelLabel(id).contains(query, true)) continue
-                val provider = if (item.optBoolean("local")) "On your computer" else id.substringBefore('/').displayName()
-                TextButton({
-                    change(Change("Switch model", "Use ${modelLabel(id)} · $provider. This replaces the current session and keeps the conversation.",
-                        request("model").put("model", id)))
-                }, enabled = current != id) { Text("${modelLabel(id)} · $provider") }
-            }
-        }
+        heading("Resources")
         Disclosure("Local scheduling") {
             if (!data.isNull("priority")) Text("Configured priority weight: ${reading(data, "priority")}")
             val exempt = data.getBoolean("local_exempt")

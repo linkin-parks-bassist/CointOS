@@ -88,7 +88,7 @@ async def settings(state, ident):
                                   if isinstance(k, str)),
             'tools': sorted(k for k in station.get('tools') or [] if isinstance(k, str)),
             'servers': sorted(k for k in definition.get('tool_providers') or [] if isinstance(k, str)),
-            'models': [],
+            'models': [],  # Older Hub clients require an array; scheduler routes aren't models.
             'context': context_summary(db, state, agent),
             'connections': connections(db, ident),
         }
@@ -122,9 +122,6 @@ async def settings(state, ident):
             choices = spawning.backend_catalog(state['config'], agent, {agent['station']: station}, catalog)
             info['delegation'] = [item['id'] for item in choices]
         info['model_limit'] = telemetry.number((catalog.get(info['model']) or {}).get('context'))
-        info['models'] = [{'id': item['id'], 'local': item.get('location') == 'local'}
-                          for item in spawning.public_backends(catalog, allowed_providers=providers)
-                          if info['compaction'] or item.get('location') == 'local']
     return info
 
 

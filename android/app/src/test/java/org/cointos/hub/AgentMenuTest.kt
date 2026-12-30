@@ -1,14 +1,23 @@
 package org.cointos.hub
 
 import android.content.ComponentName
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
+import java.io.File
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -22,6 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h800dp-xhdpi")
@@ -65,15 +75,33 @@ class AgentMenuTest {
         } finally { scope.cancel() }
     }
 
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun controlsGroupScheduleEditsAndPutStopLast() {
         val data = JSONObject("""{"persistent":true,"schedules":[{"id":"daily","paused":false,
-            "purpose":"Review","timing":"Daily"}],"station":"office","local_exempt":false}""")
+            "purpose":"Review","timing":"Daily"}],"station":"office","model":"local",
+            "models":[{"id":"gufo_custom","local":true},{"id":"local","local":true}],"local_exempt":false}""")
         val changes = mutableListOf<JSONObject>()
+        lateinit var view: View
         compose.setContent {
-            Column(Modifier.verticalScroll(rememberScrollState())) { AgentEditor(agent, data) { changes.add(it.body) } }
+            view = LocalView.current
+            HubTheme { Surface {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(agent.displayName, style = type.titleLarge)
+                    AgentEditor(agent, data) { changes.add(it.body) }
+                }
+            } }
         }
+        compose.onNodeWithText("Local scheduling").assertIsDisplayed()
+        System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+            val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(image))
+            File(dir, "manage-agent.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } }
+        compose.onNodeWithText("Model").assertDoesNotExist()
+        compose.onNodeWithText("Model and resources").assertDoesNotExist()
         val order = listOf("Work", "Pause", "Delegate a task", "Schedule", "Manage schedules", "Automatic check-ins",
-            "Model and resources", "Model", "Local scheduling", "Usage and access", "Workspace and permissions",
+            "Resources", "Local scheduling", "Usage and access", "Workspace and permissions",
             "Pause or stop work", "Pause with supervised agents", "Stop agent")
         val positions = order.map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
         assertTrue(positions.zipWithNext().all { (a, b) -> a < b })
