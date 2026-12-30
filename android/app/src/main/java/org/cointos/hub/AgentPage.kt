@@ -100,6 +100,10 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     StatusDot(indicator.state)
                     Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
                 }
+                if (agent.temporary) phase?.modelLabel?.let {
+                    Text(it, style = type.bodySmall, color = colors.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
             Box {
                 Action(Glyph.More, "Agent options") { options = true }

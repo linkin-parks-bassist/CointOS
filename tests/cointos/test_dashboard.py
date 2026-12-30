@@ -217,6 +217,7 @@ class DashboardTests(unittest.TestCase):
             dbs.put(db, 'ephemera', 'job-1', dict(old, successor='new'))
             for ident in ('new', 'nested', 'waiting', 'paused', 'queued', 'finished', 'unknown'):
                 dbs.put(db, 'ephemera', ident, dict(old, id=ident,
+                        backend='openai/gpt-6.3-astra' if ident == 'new' else 'local-ollama',
                         origin='job-1' if ident == 'new' else ident,
                         parent_job='job-1' if ident == 'nested' else None,
                         state='complete' if ident == 'finished' else 'running'))
@@ -226,6 +227,9 @@ class DashboardTests(unittest.TestCase):
             dbs.put(db, 'context_controls', 'execution:new', dict(state='draining', instance='new'))
 
         async def runtime(state, route, body=None):
+            if route == 'backends':
+                return {'local-ollama': {'location': 'local', 'model': 'Qwen4-35B'},
+                        'openai/gpt-6.3-astra': {'location': 'hosted', 'model': 'ignored'}}
             if route == 'execution-summaries':
                 return {key: {'phase': phase} for key, phase in phases.items()}
             return {}
@@ -245,6 +249,11 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(rows['beta']['active_children'], 0)
         self.assertIsNone(rows['job-1']['address'])
         self.assertEqual(rows['new']['address'], 'job-1')
+        self.assertEqual(rows['new']['backend'], 'openai/gpt-6.3-astra')
+        self.assertIsNone(rows['new']['local_model'])
+        self.assertEqual(rows['nested']['backend'], 'local-ollama')
+        self.assertEqual(rows['nested']['local_model'], 'Qwen4-35B')
+        self.assertEqual(rows['alpha']['backend'], 'local-ollama')
         self.assertEqual(rows['new']['active_children'], 1)
         self.assertTrue(rows['new']['refreshing_context'])
         self.assertEqual(set(overview(False)['alpha']), {'id', 'actual_phase', 'desired_phase'})

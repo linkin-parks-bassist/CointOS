@@ -18,7 +18,8 @@ fun Message.directWith(agent: String?) = if (mine) to == agent
 fun List<Message>.chatWith(agent: String?): List<Message> = filter { it.mine || it.directWith(agent) }
 data class Timer(val id: String, val label: String, val due: Long?, val purpose: String, val ownerId: String?)
 data class Phase(val actual: String?, val desired: String?, val lastActive: Long? = null, val locality: String? = null,
-                 val activeChildren: Int = 0, val refreshingContext: Boolean = false)
+                 val activeChildren: Int = 0, val refreshingContext: Boolean = false,
+                 val modelLabel: String? = null)
 
 internal data class AgentStatus(val state: String, val label: String)
 

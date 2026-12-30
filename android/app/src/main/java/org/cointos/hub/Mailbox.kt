@@ -159,7 +159,8 @@ internal fun parseOverview(data: JSONObject): Overview {
     }.associate {
         (it.optional("address") ?: it.getString("id")) to Phase(it.optional("actual_phase"), it.optional("desired_phase"),
             if (it.isNull("last_active")) null else (it.getDouble("last_active") * 1000).toLong(), it.optional("locality"),
-            it.optInt("active_children", 0), it.optBoolean("refreshing_context", false))
+            it.optInt("active_children", 0), it.optBoolean("refreshing_context", false),
+            it.optional("local_model")?.takeIf(String::isNotBlank) ?: it.optional("backend")?.takeIf(String::isNotBlank))
     }
     val timers = data.getJSONArray("schedules").rows().map {
         Timer(it.getString("id"), it.getString("label"),

@@ -44,6 +44,45 @@ class AgentMenuTest {
     private val agent = Agent("planner", null, "Planner", "active", false, "Plan a workshop")
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun ephemeralHeaderShowsCurrentHostedOrLocalModelWithoutOpeningOverview() {
+        val scope = MainScope()
+        val child = Agent("helper", agent.id, "Helper", "active", false)
+        fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[
+            {"id":"replacement","address":"helper","actual_phase":"running"$fields},
+            {"id":"helper","address":null,"backend":"retired"}],"schedules":[]}"""))
+        val hosted = sample(""","locality":"hosted","backend":"openai/gpt-6.3-astra","local_model":null""")
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent, child) },
+            summarySource = { hosted }, liveSource = { _, _ -> flow { awaitCancellation() } })
+        try {
+            hub.index = listOf(agent, child).associateBy { it.id }
+            hub.selected = child
+            hub.summary = hosted
+            hub.section = Section.Chat
+            lateinit var view: View
+            compose.setContent { view = LocalView.current; Surface { AgentPage(hub, child) } }
+            fun checkHeader(label: String, name: String) {
+                compose.onNodeWithText(label).assertIsDisplayed()
+                compose.onNodeWithText("Running").assertIsDisplayed()
+                compose.onNodeWithText("retired").assertDoesNotExist()
+                System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
+                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(image))
+                    File(dir, "model-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } }
+            }
+            checkHeader("openai/gpt-6.3-astra", "hosted")
+            compose.runOnIdle {
+                hub.summary = sample(""","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
+            }
+            checkHeader("Qwen4-35B", "local")
+            compose.onNodeWithText("local-ollama").assertDoesNotExist()
+            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
+            compose.runOnIdle { hub.summary = sample("") }
+            compose.onNodeWithText("Qwen4-35B").assertDoesNotExist()
+        } finally { scope.cancel() }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun homeAndAgentHeaderShowDelegatedWorkAndContextHolds() {
         val scope = MainScope()
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
