@@ -2556,7 +2556,7 @@ async def _tool(service, actor, name, body):
     )
 
     def allowed(tool_name):
-        if tool_name == 'refresh_context':
+        if tool_name in ('refresh_context', 'reset_context'):
             return not actor['ephemeral']
         if tool_name == 'complete_job':
             return can_complete
@@ -2570,7 +2570,7 @@ async def _tool(service, actor, name, body):
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
-        persistent_only={'refresh_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply','create_station'}
+        persistent_only={'refresh_context','reset_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply','create_station'}
         return [item for item in TOOLS if allowed(item['name']) and
                 not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
@@ -2581,6 +2581,14 @@ async def _tool(service, actor, name, body):
         lock = service.setdefault('context_rollover_locks', {}).setdefault(actor['identity'], asyncio.Lock())
         async with lock:
             return context_control.request(service, actor['identity'], actor['execution'], body.get('handoff'), body.get('id'))
+    if name == 'reset_context':
+        if actor['ephemeral']:
+            raise ValueError('reset_context requires a persistent identity')
+        if body:
+            raise ValueError('reset_context takes no arguments')
+        lock = service.setdefault('context_rollover_locks', {}).setdefault(actor['identity'], asyncio.Lock())
+        async with lock:
+            return context_control.request(service, actor['identity'], actor['execution'], '', allow_empty=True)
     if name=='complete_job':
         result=body.get('result')
         if not isinstance(result,str):raise ValueError('complete_job requires an explicit result string')

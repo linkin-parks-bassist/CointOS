@@ -518,3 +518,54 @@ def test_immediate_message_telegram_preserved():
         **stored, 'payload': {**stored['payload'], 'route': 'unbound'},
     }) is None
     assert context.immediate_message({**stored, 'publisher': 'mailbox:dashboard-chat'}) is None
+
+
+def test_reset_context_tool_takes_no_args_and_emits_empty_handoff_refreshed_event(tmp_path):
+    import asyncio
+    from contextlib import closing
+    import pytest
+    from cointos import mcp, service as cointos_service, storage
+
+    root = storage.initialize(tmp_path / 'state')
+    with storage.transaction(root) as db:
+        storage.put(db, 'stations', 'st1', {'id': 'st1', 'directory': str(tmp_path)})
+        storage.put(db, 'identities', 'coin', {
+            'id': 'coin', 'station': 'st1', 'instance': 'exec_1',
+            'state': 'active', 'publish': ['*'], 'definition': {'name': 'Coin'},
+        })
+        storage.put(db, 'actors', 'exec_1', {'execution': 'exec_1', 'identity': 'coin', 'ephemeral': False})
+
+    svc = {'root': root, 'config': {}}
+    actor = {'execution': 'exec_1', 'identity': 'coin', 'ephemeral': False}
+
+    # Schema takes no arguments and rejects additionalProperties.
+    schema = next(t for t in mcp.TOOLS if t['name'] == 'reset_context')
+    assert schema['inputSchema']['properties'] == {}
+    assert schema['inputSchema']['additionalProperties'] is False
+
+    from unittest import mock
+    async def fake_runtime(s, action, body=None):
+        return {'phase': 'running', 'revision': 1, 'instance': {'state': 'active'}}
+
+    with mock.patch.object(cointos_service, 'runtime', side_effect=fake_runtime):
+        # Passing handoff is rejected as a validation error.
+        with pytest.raises(ValueError, match='no arguments'):
+            asyncio.run(cointos_service.tool(svc, actor, 'reset_context', {'handoff': 'filler'}))
+
+        # Calling with no arguments accepts a genuinely empty handoff.
+        receipt = asyncio.run(cointos_service.tool(svc, actor, 'reset_context', {}))
+    assert receipt['accepted'] is True
+    assert receipt['state'] == 'refresh_pending'
+    with closing(storage.reader(root)) as db:
+        cc = storage.get(db, 'context_controls', 'coin')
+        assert cc is not None and cc['handoff'] == '' and cc['state'] == 'requested'
+
+    # The context.refreshed observation carries empty handoff and renders zero handoff prose.
+    wake = {
+        'id': 'context_refresh_reset', 'seq': 1, 'stream': 'agent.lifecycle',
+        'type': 'context.refreshed', 'publisher': 'coin', 'at': 1000.0,
+        'payload': {'previous': 'exec_1', 'handoff': ''},
+    }
+    rendered = context.brief(wake, None)
+    assert 'agent.lifecycle context.refreshed @coin] Context reset.' in rendered
+    assert 'Resume from this handoff' not in rendered

@@ -617,7 +617,7 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 1:
             description += f' [attempt {attempts}; earlier attempts may have been delivered too]'
     elif event.get('type') == 'context.refreshed' and isinstance(payload, dict) and isinstance(payload.get('handoff'), str):
-        description = 'Context refreshed. Resume from this handoff: ' + payload['handoff']
+        description = ('Context refreshed. Resume from this handoff: ' + payload['handoff']) if payload['handoff'] else 'Context reset.'
     elif isinstance(payload, dict) and isinstance(payload.get('text'), str):
         description = payload['text']
         sender = event.get('publisher') or ''
