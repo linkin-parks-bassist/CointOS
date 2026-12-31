@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from cointos_scheduler import service, throughput
@@ -193,6 +194,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await next_data(response))['decoding'])
                 response.close()
 
+    @pytest.mark.slow  # Waits out the stream's deliberate 0.25s activity-wake debounce before the event arrives.
     async def test_stream_pushes_activity_wake_on_tracker_change(self):
         with tempfile.TemporaryDirectory() as root:
             app = service.application(root, {'backends': {}}, 'http://127.0.0.1')

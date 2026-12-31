@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import socket
 import socketserver
 import threading
 import unittest
@@ -21,6 +22,9 @@ class _CountingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
 
     def get_request(self):
         sock, addr = super().get_request()
+        # Without NODELAY the split header/body response segments meet loopback
+        # delayed ACKs and each round trip stalls ~40ms on Nagle.
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.accepted_connections += 1
         return sock, addr
 
