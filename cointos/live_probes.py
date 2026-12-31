@@ -197,6 +197,38 @@ def probe_db_invariants(db_path: Path, *, max_pending_age_seconds: float = 120.0
             'all recent mailbox.* and user.messages outbound receipts included in rebuilt history'
             if not missing_receipts else f'missing={missing_receipts}',
         ))
+
+        # 5. Active private identities' recent outbound mailbox.dashboard-chat replies are not
+        # prematurely tombstoned while inbound messages from the same window remain retained.
+        tombstoned_outbound = []
+        for iid in active_idents:
+            defn = identities[iid].get('definition')
+            priv = defn.get('privacy') if isinstance(defn, dict) else None
+            if not (isinstance(priv, dict) and priv.get('diagnostics') is False):
+                continue
+            inbound_floor = conn.execute(
+                "SELECT MIN(seq) FROM events WHERE stream='agent.messages' AND type='message.sent' "
+                "AND publisher='mailbox:dashboard-chat' AND json_extract(payload,'$.to')=? "
+                "AND COALESCE(json_extract(payload,'$.content_retained'), 1) != 0",
+                (iid,),
+            ).fetchone()
+            floor_seq = inbound_floor[0] if inbound_floor and inbound_floor[0] is not None else None
+            if floor_seq is None:
+                continue
+            latest_out = conn.execute(
+                "SELECT id, seq, json_extract(payload,'$.content_retained') FROM events "
+                "WHERE stream='mailbox.dashboard-chat' AND publisher=? AND type='message.sent' "
+                "ORDER BY seq DESC LIMIT 1",
+                (iid,),
+            ).fetchone()
+            if latest_out and latest_out[1] >= floor_seq and latest_out[2] == 0:
+                tombstoned_outbound.append((iid, latest_out[0]))
+        results.append(ProbeResult(
+            'retention.private_outbound_chat_retained',
+            not tombstoned_outbound,
+            'active private identities retain in-window outbound dashboard-chat replies'
+            if not tombstoned_outbound else f'tombstoned={tombstoned_outbound}',
+        ))
     finally:
         conn.close()
     return results

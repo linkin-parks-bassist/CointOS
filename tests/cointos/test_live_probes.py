@@ -285,6 +285,34 @@ class LiveProbesTests(unittest.TestCase):
         self.assertFalse(by_name['scheduler_db.no_crash_looping_instances'].ok)
         self.assertFalse(by_name['scheduler_db.no_orphaned_running_inference'].ok)
 
+    def test_private_outbound_chat_retained_probe(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'priv', {
+                'id': 'priv', 'state': 'active', 'definition': {'privacy': {'diagnostics': False}},
+            })
+            db.execute(
+                "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+                ('evt_in', 'agent.messages', 'message.sent',
+                 json.dumps({'to': 'priv', 'text': 'hi'}), 'mailbox:dashboard-chat', 100.0, None, 'op-in', 'fp-in'),
+            )
+            db.execute(
+                "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+                ('evt_out_ok', 'mailbox.dashboard-chat', 'message.sent',
+                 json.dumps({'to': 'mailbox:dashboard-chat', 'text': 'reply'}), 'priv', 110.0, 'evt_in', 'op-out1', 'fp-out1'),
+            )
+        clean = {r.name: r for r in live_probes.probe_db_invariants(self.db_path)}
+        self.assertTrue(clean['retention.private_outbound_chat_retained'].ok)
+
+        with dbs.transaction(self.root) as db:
+            db.execute(
+                "INSERT INTO events(id,stream,type,payload,publisher,at,causation,operation,fingerprint) VALUES(?,?,?,?,?,?,?,?,?)",
+                ('evt_out_tomb', 'mailbox.dashboard-chat', 'message.sent',
+                 json.dumps({'content_retained': False}), 'priv', 120.0, 'evt_in', 'op-out2', 'fp-out2'),
+            )
+        bad = {r.name: r for r in live_probes.probe_db_invariants(self.db_path)}
+        self.assertFalse(bad['retention.private_outbound_chat_retained'].ok)
+        self.assertIn('evt_out_tomb', bad['retention.private_outbound_chat_retained'].detail)
+
 
 if __name__ == '__main__':
     unittest.main()
