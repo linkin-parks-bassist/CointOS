@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
 from aiohttp import ClientSession, web
 
 from cointos import dashboard, service, storage as dbs
@@ -131,6 +132,7 @@ class DashboardStream(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(dirty.is_set())
             watcher.close()
 
+    @pytest.mark.slow  # Waits out the dashboard's deliberate 0.25s commit debounce before the state wake arrives.
     async def test_upper_database_commit_pushes_a_state_wake(self):
         release = asyncio.Event()
 

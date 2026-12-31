@@ -623,6 +623,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         async with self.http.get(self.url + path + '&before=invalid', headers=self.headers) as response:
             self.assertEqual(response.status, 400)
 
+    @pytest.mark.slow  # 18 real concurrent HTTP sends serialize on the SQLite write lock; busy-handler backoff costs ~0.15s.
     async def test_concurrent_sends_and_offline_retry(self):
         self.app['service']['config']['dashboard_local_controls'] = True
         path = '/dashboard/chat/messages'
