@@ -467,7 +467,8 @@ def launch(directory, instance, config, url, credential):
     if row:
         server = openai_lease.listener(directory, backend, row['id'], config, executable)
     try:
-        process = subprocess.Popen(command, cwd=station['directory'], env=env, stdout=log, stderr=subprocess.STDOUT if private_log else log)
+        process = subprocess.Popen(processes.worker_child(command), cwd=station['directory'], env=env,
+                                   stdout=log, stderr=subprocess.STDOUT if private_log else log)
     except BaseException:
         if server:
             server.server_close()

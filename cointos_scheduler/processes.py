@@ -4,9 +4,15 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
 
 STOP_GRACE_SECONDS=3.0
+
+
+def worker_child(command):
+    # Arm parent death in a fresh interpreter, never preexec_fn in a threaded worker.
+    return [sys.executable, '-I', '-S', __file__, str(os.getpid()), *command]
 
 
 def alive(pid,started=None):
@@ -35,3 +41,16 @@ def stop(pid,*,process=None,group=False,grace=None):
             with contextlib.suppress(subprocess.TimeoutExpired):process.wait(timeout=grace)
     finally:
         if fd>=0:os.close(fd)
+
+
+if __name__ == '__main__':
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0):  # PR_SET_PDEATHSIG
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    # Death before prctl would not deliver a signal.
+    if os.getppid() != int(sys.argv[1]):
+        sys.exit(1)
+    os.execvp(sys.argv[2], sys.argv[2:])

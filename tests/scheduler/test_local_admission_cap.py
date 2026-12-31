@@ -194,6 +194,8 @@ def _ok_chunk(text: str) -> bytes:
 
 class DispatchPoolAdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def _start_service(self, *, max_concurrent_local: int = 2, snapshots: bool = False):
+        # These tests submit inference directly. Real workers outlive runner.cleanup().
+        self.enterContext(mock.patch.object(service, 'ensure_worker'))
         tmp = tempfile.TemporaryDirectory(prefix='local-admission-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)

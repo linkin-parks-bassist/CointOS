@@ -12,7 +12,7 @@ import time
 import unittest
 
 from aiohttp import ClientSession, web
-from cointos_scheduler import service, store
+from cointos_scheduler import processes, service, store
 from tests.scheduler.test_injection_boundaries import chunk
 from tests.scheduler.test_lifecycle_push import read_sse_frame
 from tests.scheduler.test_runtime import start
@@ -208,6 +208,20 @@ class PidfdLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
                 worker_pid = ready_event['data']['pid']
                 self.assertEqual(app['service']['worker_watchers'][ident][0], worker_pid)
+                self.assertTrue(processes.alive(original_server_pid))
+                # Recovery can already have launched a replacement by daemon.died.
+                # Check only this launch's unit, never the inherited controller scope.
+                command = app['service']['children'][ident].args
+                scope = next((arg.split('=', 1)[1] + '.scope' for arg in command
+                              if arg.startswith('--unit=')), None)
+
+                def scope_loaded():
+                    return scope and subprocess.check_output(
+                        ['systemctl', '--user', 'show', '-p', 'LoadState', '--value', scope],
+                        text=True, timeout=2).strip() != 'not-found'
+
+                if scope:
+                    self.assertTrue(scope_loaded())
 
                 killed_at = time.monotonic()
                 os.kill(worker_pid, signal.SIGKILL)
@@ -231,6 +245,12 @@ class PidfdLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(died_event, 'expected durable daemon.died after killing worker PID')
                 self.assertLess(elapsed, 1.0, f'expected prompt pidfd daemon.died <1s, took {elapsed:.3f}s')
                 self.assertEqual(died_event['data']['pid'], worker_pid)
+                while time.monotonic() < died_deadline and (
+                        processes.alive(original_server_pid) or scope_loaded()):
+                    await asyncio.sleep(.02)
+                self.assertFalse(processes.alive(original_server_pid))
+                self.assertFalse(scope_loaded(), scope)
+                original_server_pid = None
             finally:
                 with contextlib.suppress(Exception):
                     await service.control(app['service'], ident, 'delete')
