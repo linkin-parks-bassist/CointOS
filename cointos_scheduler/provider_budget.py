@@ -242,7 +242,7 @@ def model_catalog(config):
     opts = config.get('opencode_discovery')
     cache_home = opts.get('xdg_cache_home') if isinstance(opts, dict) else None
     homes = [Path(cache_home).expanduser()] if cache_home else []
-    homes.extend([Path(discovery.default_xdg()['XDG_CACHE_HOME']), Path.home() / '.cache'])
+    homes.append(Path(discovery.default_xdg()['XDG_CACHE_HOME']))
     for home in homes:
         path = home / 'opencode/models.json'
         try:

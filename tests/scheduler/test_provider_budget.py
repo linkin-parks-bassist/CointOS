@@ -106,3 +106,34 @@ def test_usage_lookup_skips_prices():
         usage = provider_budget.describe(config, config['backends'], include_prices=False)
     prices.assert_not_called()
     assert usage['openai']['allowances'][0]['status'] == 'unknown'
+
+
+def test_offline_catalog_reads_opencode2_cache_and_ignores_legacy(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    legacy = tmp_path / '.cache/opencode/models.json'
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"legacy": {}}')
+    with patch.object(provider_budget, '_online_catalog', return_value=({}, None)):
+        assert provider_budget.model_catalog({}) == ({}, None, None)
+
+    catalog_path = tmp_path / '.cache/opencode2/opencode/models.json'
+    catalog_path.parent.mkdir(parents=True)
+    catalog_path.write_text('{"opencode2": {}}')
+    with patch.object(provider_budget, '_online_catalog', return_value=({}, None)):
+        catalog, observed_at, source = provider_budget.model_catalog({})
+    assert catalog == {'opencode2': {}}
+    assert observed_at is not None
+    assert source == 'OpenCode models.dev cache'
+
+
+def test_offline_catalog_honours_configured_cache_home(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    configured = tmp_path / 'configured'
+    (configured / 'opencode').mkdir(parents=True)
+    (configured / 'opencode/models.json').write_text('{"configured": {}}')
+    (tmp_path / 'home/.cache/opencode2/opencode').mkdir(parents=True)
+    (tmp_path / 'home/.cache/opencode2/opencode/models.json').write_text('{"default": {}}')
+    config = {'opencode_discovery': {'xdg_cache_home': str(configured)}}
+    with patch.object(provider_budget, '_online_catalog', return_value=({}, None)):
+        catalog, _, _ = provider_budget.model_catalog(config)
+    assert catalog == {'configured': {}}
