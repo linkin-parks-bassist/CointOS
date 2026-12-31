@@ -24,6 +24,21 @@ class CoordinatorTemplate(unittest.TestCase):
 
 
 class Startup(unittest.TestCase):
+    def test_bootstrap_leaves_stay_within_kt_word_limit_and_inline_required_guidance(self):
+        leaves = (knowledge.COMMON, knowledge.USER_MESSAGES, knowledge.OBLIGATIONS,
+                  knowledge.RECOVERY, knowledge.TASKS)
+        for body in leaves:
+            self.assertLessEqual(len(body.split()), 500)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            context.register(root, {'id': 'generated-limit', 'context': 'Generated persona.'})
+            _, startup = context.configuration(root)
+            self.assertIn('![[how/to/handle/user/messages.md]]', knowledge.read(root, 'local:how/to/handle/events.md')['source'])
+            self.assertIn('![[how/to/handle/ongoing/obligations.md]]', knowledge.read(root, 'local:how/to/handle/events.md')['source'])
+            self.assertIn('backend-agnostic primitives', startup)
+            self.assertIn('Use obligations to inspect retained ongoing user instructions', startup)
+            self.assertIn('Generated persona.', startup)
+
     def test_common_rules_inline_rare_rules_retrieved_only_when_needed(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);context.register(root,{'id':'generated','context':'Generated persona.'})
