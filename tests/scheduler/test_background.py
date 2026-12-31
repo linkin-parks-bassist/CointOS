@@ -175,8 +175,10 @@ class BackgroundHTTP(InferenceHTTPFixture):
         cgroup = (self.work / 'train.cgroup').read_text().strip().split('::', 1)[1]
         self.assertIn('/cointos-workers.slice/cointos-background-', cgroup)
         scope = Path('/sys/fs/cgroup') / cgroup.lstrip('/')
-        for key, gib in [('memory.high', 6), ('memory.max', 8), ('memory.swap.max', 1)]:
-            self.assertEqual(int((scope / key).read_text()), gib * 1024 ** 3)
+        for key, limit in [('memory.high', service.WORKER_MEMORY_HIGH),
+                           ('memory.max', service.WORKER_MEMORY_MAX),
+                           ('memory.swap.max', service.WORKER_MEMORY_SWAP_MAX)]:
+            self.assertEqual(int((scope / key).read_text()), int(limit[:-1]) * 1024 ** 3)
         await self.api('background/train/stop', {})
         await until(lambda: not scope.exists())
 
