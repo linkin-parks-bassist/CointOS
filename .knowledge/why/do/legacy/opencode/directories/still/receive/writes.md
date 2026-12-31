@@ -1,12 +1,12 @@
 ---
 status: green
-revised_at: "2026-12-31T22:06:43+00:00"
+revised_at: "2026-12-31T22:12:38+00:00"
 ---
 
-A popup's long-lived `cointos.trial tui` process can keep an older `cointos_scheduler.viewer.attach` loaded across OpenCode client replacements. Before 47d3129b it set only `XDG_STATE_HOME` to the instance's `viewer-state`. With no data or cache override, the direct binary bypasses the personal wrapper, so CLI update checks append to `~/.local/share/opencode/log/opencode.log` and the default cache is `~/.cache/opencode`. Fresh supervisors set `viewer-data` and `viewer-cache` too. A client reconnect alone does not reload Python. Worker servers and their PTYs use separate instance XDG roots; the personal launcher and web service use `opencode2`.
+Long-lived `cointos.trial tui` processes can keep an older `cointos_scheduler.viewer.attach` loaded across OpenCode client replacements. Before 47d3129b it set only `XDG_STATE_HOME` to the instance's `viewer-state`, so CLI update checks from the direct binary bypassed the personal wrapper and appended to `~/.local/share/opencode/log/opencode.log` with the default cache `~/.cache/opencode`. Fresh supervisors also set `viewer-data` and `viewer-cache`. Worker servers and their PTYs use separate instance XDG roots; the personal launcher and web service use `opencode2`.
 
-To identify intermittent writers, match each recent log run ID to its “cli starting” server port, then match that port to the client and its supervisor in `systemctl --user status --lines=0`. Compare the scope start time with the isolation change. On halomit the Dec 24 and 25 supervisors account for runs 0d8fac3b and 7857d09e respectively. Their ten-minute checks need no persistent log descriptor.
+On halomit the last such writers were two pre-47d3129b supervisors started Dec 24 and 25; their scopes were stopped 2027-01-01 and `~/.local/share/opencode` (3.3 GB) and `~/.local/state/opencode` were removed. `~/.cache/opencode` remains: `cointos_scheduler/provider_budget.py:model_catalog` reads `~/.cache/opencode/models.json` as an offline pricing fallback when online lookup fails; that read is the only remaining use.
 
-Before removal, check host-wide descriptors, mappings, working directories and XDG environments, because a worker's private PID namespace cannot exclude host holders. Check the log across a full update interval after old supervisors exit. Preserve the offline catalog: `cointos_scheduler/provider_budget.py:model_catalog` tries the configured cache and `opencode2` before falling back to `~/.cache/opencode/models.json` if online lookup fails. The fallback reads rather than writes.
+To identify intermittent writers, match each recent log run ID to its "cli starting" server port, then match that port to the client and its supervisor in `systemctl --user status --lines=0`. Compare scope start times against the isolation change; ten-minute update checks need no persistent log descriptor. A worker's private PID namespace cannot exclude host holders, so check host-wide descriptors, mappings, working directories and XDG environments, and observe the log across a full update interval before removal.
 
 Evidence: `cointos_scheduler/viewer.py`, `worker.py`, `discovery.py`, `scripts/dictation/opencode` and `tests/scheduler/test_viewer_follow.py`.
