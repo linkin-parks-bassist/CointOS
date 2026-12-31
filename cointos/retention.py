@@ -398,6 +398,28 @@ def _plan(root, completed, event_cache=None):
                 for key, raw in db.execute(f'SELECT id,request FROM deliveries WHERE id IN ({marks})', batch):
                     delivery_scrubs.append({'id': key, 'request': raw})
 
+            for ident_id in private_ids:
+                keep_ids = window_by_identity.get(ident_id)
+                if not keep_ids:
+                    continue
+                # Retain outbound user-chat replies (mailbox.* / user.messages) on the same
+                # rolling window as inbound messages. Outbound replies do not trigger
+                # context.packet() or create delivery rows, so without this floor they would
+                # be tombstoned before the next inbound event updates window.json.
+                min_seq = None
+                for chunk in _chunks(list(keep_ids)):
+                    marks = ','.join('?' for _ in chunk)
+                    row = db.execute(f'SELECT MIN(seq) FROM events WHERE id IN ({marks})', chunk).fetchone()
+                    if row and row[0] is not None:
+                        min_seq = row[0] if min_seq is None else min(min_seq, row[0])
+                if min_seq is not None:
+                    for row in db.execute(
+                        "SELECT id FROM events WHERE (stream LIKE 'mailbox.%' OR stream='user.messages') "
+                        "AND publisher=? AND type='message.sent' AND seq>=?",
+                        (ident_id, min_seq),
+                    ):
+                        keep_ids.add(row[0])
+
             global_keep_events = set(active_delivery_events)
             for keep_ids in window_by_identity.values():
                 global_keep_events.update(keep_ids)

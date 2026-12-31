@@ -526,6 +526,58 @@ class RetentionTests(unittest.TestCase):
                 db.execute("SELECT status FROM deliveries WHERE id='del_msg'").fetchone()[0], 'pending',
             )
 
+    def test_private_outbound_mailbox_and_user_replies_retained_in_active_window(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'mailbox.dashboard-chat', {'id': 'mailbox.dashboard-chat'})
+            dbs.put(db, 'identities', 'alice', _make_identity('alice', diagnostics=False))
+            # 1. Old outbound reply before window.json floor -> MUST be tombstoned.
+            old_reply = svc.publish_tx(
+                db, 'mailbox.dashboard-chat', 'message.sent',
+                {'to': 'mailbox:dashboard-chat', 'text': 'Old reply rolled out of window'},
+                'alice', 'op-old-reply', at=10.0,
+            )
+            # 2. Active inbound user message in window.json -> establishes min_seq floor.
+            inbound = svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'alice', 'text': 'Current user prompt', 'reply_via': 'mailbox:dashboard-chat'},
+                'mailbox:dashboard-chat', 'op-in-1', at=20.0,
+            )
+            # 3. Just-sent outbound Hub reply & user.messages send (not yet in window.json, no delivery rows).
+            fresh_hub = svc.publish_tx(
+                db, 'mailbox.dashboard-chat', 'message.sent',
+                {'to': 'mailbox:dashboard-chat', 'text': 'Fresh Hub reply', 'reply_to': inbound['id']},
+                'alice', 'op-fresh-hub', at=30.0,
+            )
+            fresh_user = svc.publish_tx(
+                db, 'user.messages', 'message.sent',
+                {'to': 'user', 'text': 'Fresh proactive update'},
+                'alice', 'op-fresh-user', at=35.0,
+            )
+
+        window = self.root / 'identities/alice/context/window.json'
+        _write_json(window, {'events': [inbound['id']]})
+
+        retention.prune(self.service, completed_requests=set())
+
+        # Old reply outside the window is tombstoned; active inbound + fresh outbound replies remain intact.
+        self.assertEqual(json.loads(self._event_row(old_reply['id'])['payload']), retention.TOMBSTONE)
+        self.assertEqual(json.loads(self._event_row(inbound['id'])['payload'])['text'], 'Current user prompt')
+        self.assertEqual(json.loads(self._event_row(fresh_hub['id'])['payload'])['text'], 'Fresh Hub reply')
+        self.assertEqual(json.loads(self._event_row(fresh_user['id'])['payload'])['text'], 'Fresh proactive update')
+
+        # Once the window advances past fresh_hub/fresh_user, they roll out and get tombstoned normally.
+        with dbs.transaction(self.root) as db:
+            later_in = svc.publish_tx(
+                db, 'agent.messages', 'message.sent',
+                {'to': 'alice', 'text': 'Later prompt', 'reply_via': 'mailbox:dashboard-chat'},
+                'mailbox:dashboard-chat', 'op-in-2', at=50.0,
+            )
+        _write_json(window, {'events': [later_in['id']]})
+        retention.prune(self.service, completed_requests=set())
+        self.assertEqual(json.loads(self._event_row(fresh_hub['id'])['payload']), retention.TOMBSTONE)
+        self.assertEqual(json.loads(self._event_row(fresh_user['id'])['payload']), retention.TOMBSTONE)
+        self.assertEqual(json.loads(self._event_row(later_in['id'])['payload'])['text'], 'Later prompt')
+
 
     def test_compaction_is_idempotent(self):
         job = {
