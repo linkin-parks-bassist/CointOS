@@ -40,7 +40,8 @@ def _file(address, roots):
     return root / relative
 
 
-def _open(address, roots):
+def _open(address, roots, seen=None):
+    seen = set() if seen is None else seen
     path = _file(address, roots)
     source = path.read_text()
     inlines = []
@@ -48,12 +49,15 @@ def _open(address, roots):
     def expand(match):
         target = match.group(1)
         qualified = target if ':' in target else address.partition(':')[0] + ':' + target
+        if qualified in seen:
+            return match.group(0)
         try:
-            text = _file(qualified, roots).read_text()
+            sub = _open(qualified, roots, seen | {address})
         except OSError:
             return match.group(0)
-        inlines.append({'address': qualified, 'revision': _revision(text)})
-        return f'[Begin inline: {qualified}]\n{text.strip()}\n[End inline: {qualified}]'
+        inlines.append({'address': qualified, 'revision': sub['revision']})
+        inlines.extend(sub['inlines'])
+        return f'[Begin inline: {qualified}]\n{sub["rendered"].strip()}\n[End inline: {qualified}]'
 
     rendered = INLINE.sub(expand, source)
     return {'address': address, 'source': source, 'rendered': rendered,
