@@ -164,12 +164,39 @@ def initialize(directory):
     return directory/'.knowledge'
 
 
+_KT_WORD_LIMIT=500
+_PERSONA_CHUNK_WORDS=450
+
+
+def _persona_chunks(text, limit=_PERSONA_CHUNK_WORDS):
+    chunks=[];remaining=text.strip()
+    while remaining:
+        matches=list(re.finditer(r'\S+',remaining))
+        if len(matches)<=limit:
+            chunks.append(remaining);break
+        cut=matches[limit-1].end()
+        paragraph=remaining.rfind('\n\n',0,cut)
+        if paragraph>0 and len(remaining[:paragraph].split())>=limit//2:
+            cut=paragraph
+        chunks.append(remaining[:cut].strip());remaining=remaining[cut:].strip()
+    return chunks
+
+
+def _persona_present(persona, text):
+    normalize=lambda value:value.replace('\r\n','\n').replace('\r','\n').strip()
+    persona,text=normalize(persona),normalize(text)
+    if not persona:return True
+    if persona in text:return True
+    chunks=_persona_chunks(persona)
+    return len(chunks)>1 and all(chunk in text for chunk in chunks)
+
+
 def bootstrap(directory, persona, global_tree=None):
     directory=Path(directory);initialize(directory)
     orientation=read(directory,'local:where/am/i.md',global_tree)
     normalize=lambda text:text.replace('\r\n','\n').replace('\r','\n').strip()
     if normalize(orientation['source'])!=GENERIC:
-        if persona and normalize(persona) not in normalize(orientation['source']):
+        if persona and not _persona_present(persona,orientation.get('rendered',orientation['source'])):
             raise ValueError('custom startup knowledge needs explicit reconciliation; legacy instructions retained')
         return
     for question,relative,body in [('how to handle user messages','how/to/handle/user/messages.md',USER_MESSAGES),
@@ -179,14 +206,25 @@ def bootstrap(directory, persona, global_tree=None):
                                    ('how to handle task settlement','how/to/handle/task/settlement.md',TASKS)]:
         if not (directory/'.knowledge'/relative).exists():
             run(directory,'add','--local','--',question,body,global_tree=global_tree)
-    body=(persona or 'You are a persistent agent with your own retained identity.')+'''\n\nYour personal knowledge tree owns your identity, common event guidance and durable memory. Query before broad searches, read whole leaves, and maintain current answers at their owning paths.
+    persona_text=persona or 'You are a persistent agent with your own retained identity.'
+    suffix='''\n\nYour personal knowledge tree owns your identity, common event guidance and durable memory. Query before broad searches, read whole leaves, and maintain current answers at their owning paths.
 
 ![[how/to/handle/events.md]]
 
 For a context.exhausted replacement, consult [recovery guidance](how/to/recover/from/context/exhaustion.md) and read_previous_transcript. For agent.tasks settlement events, consult [task verification guidance](how/to/handle/task/settlement.md). Other rare event procedures can be linked here without inlining them.
 '''
+    if len((persona_text+suffix).split())<=_KT_WORD_LIMIT:
+        body=persona_text+suffix
+    else:
+        directives=[]
+        for index,chunk in enumerate(_persona_chunks(persona_text),1):
+            relative=f'where/am/i/instructions/{index}.md'
+            if not (directory/'.knowledge'/relative).exists():
+                run(directory,'add','--local','--',f'where am i instructions {index}',chunk,global_tree=global_tree)
+            directives.append(f'![[{relative}]]')
+        body='\n\n'.join(directives)+suffix
     run(directory,'rewrite','--print-revision','--','local:where/am/i.md',orientation['revision'],body,global_tree=global_tree)
-    if persona and normalize(persona) not in normalize(read(directory,'local:where/am/i.md',global_tree)['rendered']):
+    if persona and not _persona_present(persona,read(directory,'local:where/am/i.md',global_tree)['rendered']):
         raise ValueError('startup knowledge migration did not retain the persona')
 
 

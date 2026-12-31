@@ -39,6 +39,38 @@ class Startup(unittest.TestCase):
             self.assertIn('Use obligations to inspect retained ongoing user instructions', startup)
             self.assertIn('Generated persona.', startup)
 
+    def test_long_persona_splits_under_word_cap_and_keeps_startup_guidance(self):
+        persona = ' '.join(f'Assignment instruction {i}.' for i in range(1, 201))
+        self.assertGreater(len(persona.split()), 500)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            context.register(root, {'id': 'generated-long', 'context': persona})
+            for leaf in (root / '.knowledge').rglob('*.md'):
+                self.assertLessEqual(len(leaf.read_text().split()), 500, leaf)
+            orientation = knowledge.read(root, 'local:where/am/i.md')
+            self.assertLessEqual(len(orientation['source'].split()), 500)
+            self.assertIn('![[where/am/i/instructions/1.md]]', orientation['source'])
+            _, startup = context.configuration(root)
+            self.assertIn('Assignment instruction 1.', startup)
+            self.assertIn('Assignment instruction 200.', startup)
+            self.assertIn('Events are observations', startup)
+            self.assertIn('backend-agnostic primitives', startup)
+
+    def test_legacy_long_persona_migrates_without_reconciliation_error(self):
+        persona = ' '.join(f'Legacy assignment clause {i}.' for i in range(1, 151))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            knowledge.initialize(root)
+            (root / 'identity.md').write_text(persona)
+            (root / 'agent.json').write_text(json.dumps({'id': 'generated', 'instructions': 'identity.md'}))
+            config, startup = context.configuration(root)
+            self.assertEqual(config['startup_knowledge'], ['where/am/i.md'])
+            self.assertIn('Legacy assignment clause 1.', startup)
+            self.assertIn('Legacy assignment clause 150.', startup)
+            self.assertFalse((root / 'identity.md').exists())
+            for leaf in (root / '.knowledge').rglob('*.md'):
+                self.assertLessEqual(len(leaf.read_text().split()), 500, leaf)
+
     def test_common_rules_inline_rare_rules_retrieved_only_when_needed(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);context.register(root,{'id':'generated','context':'Generated persona.'})

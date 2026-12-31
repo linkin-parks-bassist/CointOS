@@ -89,12 +89,16 @@ def _command(arguments, cwd, env):
             return 2, '', f'kt: {error}\n'
     if command == 'add':
         question, body = rest[0], rest[1]
+        if len(body.split()) > 500:
+            return 2, '', f'kt: Too long ({len(body.split())} words, hard limit 500).\n'
         path = roots['local'] / _question_path(question)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body)
         return 0, 'Created.\n', ''
     if command == 'rewrite':
         address, revision, body = rest[0], rest[1], rest[2]
+        if len(body.split()) > 500:
+            return 2, '', f'kt: Too long ({len(body.split())} words, hard limit 500).\n'
         path = _file(address, roots)
         if _revision(path.read_text()) != revision:
             return 4, '', 'kt: stale revision\n'
