@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T21:11:21+00:00"
+revised_at: "2026-12-31T22:07:09+00:00"
 ---
 
 Verify Android on-device per [[what/is/the/desktop/hub/implementation/plan.md]].
@@ -21,7 +21,7 @@ Qualify child completion with coherent briefs at the next authorized job episode
 
 During the next requested official OpenCode update, qualify oversized provider events, native OAuth startup and concurrent renewal; follow [[global:how/to/update/opencode/through/official/releases.md]].
 
-Identify what still writes to the legacy `~/.local/share/opencode`, `~/.local/state/opencode` and `~/.cache/opencode`, repoint the `~/.config/opencode/skills` path in the `opencode2` config, then remove the legacy directories.
+After [viewer turnover](why/do/legacy/opencode/directories/still/receive/writes.md), verify host references and preserve offline pricing before removing legacy OpenCode directories.
 
 Verify automatic Codex thread binding after MCP reconnection (pending: no live rebind observed today; the bind point emits no log, so qualification needs a fresh Codex session).
 
