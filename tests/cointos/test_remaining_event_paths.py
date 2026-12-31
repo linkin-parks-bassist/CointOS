@@ -228,9 +228,10 @@ class TestSemanticSubscriptions(FakeRuntimeHarness):
 
         # Evaluator honors configured station ceiling: authorized tools (including send_message and
         # spawn_ephemeral) survive; tools outside the station ceiling are rejected and cannot be widened.
+        # refresh_context is the automatic local-job grant, so it is present above the ceiling.
         eval_headers = self.actor_headers(eval_id, raw_exec=True)
         catalog_names = {item['name'] for item in await self.post('/tools/catalog', {}, eval_headers)}
-        self.assertEqual(catalog_names, set(narrow_tools))
+        self.assertEqual(catalog_names, set(narrow_tools) | {'refresh_context'})
         for outside_ceiling in ('emit_event', 'schedule_event', 'complete_job'):
             self.assertNotIn(outside_ceiling, catalog_names)
         await self.post('/tools/emit_event', {'stream': 'findings', 'type': 'condition.confirmed', 'payload': {}}, eval_headers, status=400)
@@ -338,7 +339,8 @@ class TestSemanticSubscriptions(FakeRuntimeHarness):
             self.assertIsNone(dbs.get(db, 'subscriptions', 'job.lifecycle.' + new_eval))
 
         new_catalog = {item['name'] for item in await self.post('/tools/catalog', {}, new_headers)}
-        self.assertEqual(new_catalog, set(requested_tools))
+        # Respawn preserves the narrowed grants; refresh_context remains the automatic local-job grant.
+        self.assertEqual(new_catalog, set(requested_tools) | {'refresh_context'})
         await self.post('/tools/emit_event', {'stream': 'findings', 'type': 'condition.confirmed', 'payload': {}}, new_headers, status=400)
         await self.post('/tools/report_evaluation', {
             'outcome': 'confirmed', 'evidence': [{'path': 'report.txt', 'quote': 'Confirmed after respawn'}],
