@@ -11,7 +11,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from .context import brief
+from .context import brief, dictated_message
 from .codex_steer import NoActiveTurn, SteeringUnavailable
 from .voice import voice_stream
 
@@ -23,6 +23,8 @@ def event_text(event):
 
 
 def addressed_voice(thread, event):
+    if dictated_message(event):
+        return addressed_message(thread, event)
     return (event.get('publisher') == 'system' and event.get('type') == 'words'
             and event.get('stream') == voice_stream('codex_' + thread, True)
             and bool(event.get('payload', {}).get('recording')))

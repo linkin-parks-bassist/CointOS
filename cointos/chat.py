@@ -625,6 +625,8 @@ def prepare_message(db, body):
     payload = {'to': recipient['id'], 'text': body['text'], 'reply_via': ADDRESS}
     if body.get('dictated') is True:
         payload['dictated'] = True
+        if isinstance(body.get('recording'), str) and body['recording']:
+            payload['recording'] = body['recording']
     reply_to = body.get('reply_to')
     if reply_to is not None:
         if not isinstance(reply_to, str) or not reply_to:

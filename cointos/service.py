@@ -2115,6 +2115,29 @@ async def wait_for_admission(service, actor, body, observed):
     return None
 
 
+async def _desktop_speech(service, body):
+    """Resolve the recorder's pinned binding before publishing anything."""
+    stream = body['stream']
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        # A lost acknowledgement may straddle the upgrade from raw words.
+        prior = db.execute('SELECT * FROM events WHERE operation=?', (body['id'],)).fetchone()
+        if prior:
+            event = dbs.event(prior)
+            if (event['stream'] != stream or event['publisher'] != 'system'
+                    or event['type'] != 'words' or event['payload'] != body['payload']):
+                raise PublicationConflict('publication ID reused with different content')
+            return event
+        sub = dbs.require(db, 'subscriptions', stream)
+        if sub['stream'] != stream or not sub.get('enabled', True):
+            raise ValueError('Invalid desktop voice binding')
+        # Job replacement updates execution without renaming the pinned stream.
+        recipient = sub.get('execution') or sub['target']
+    return await _hub_send(service, chat.ADDRESS, {
+        'id': body['id'], 'to': recipient, 'text': body['payload']['text'],
+        'dictated': True, 'recording': body['payload']['recording'],
+    })
+
+
 async def _hub_send(service, sender, body, binding=None, sender_name=None):
     body = dict(body)
     body.setdefault('text', '')
@@ -5174,6 +5197,10 @@ async def handle(request):
                 return web.json_response(dbs.objects(db,'publication_conflicts'))
         if parts == ['events']:
             if request.method == 'POST':
+                if (body.get('type') == 'words' and str(body.get('stream')).startswith('voice.')
+                        and str(body.get('id')).startswith('speech_') and isinstance(body.get('payload'), dict)
+                        and body['payload'].get('recording')):
+                    return web.json_response(await _desktop_speech(service, body))
                 return web.json_response(publish(service, body))
             after = int(request.query.get('after', request.headers.get('Last-Event-ID', 0)))
             if request.query.get('follow') == '1':

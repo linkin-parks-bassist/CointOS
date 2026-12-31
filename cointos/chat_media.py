@@ -165,6 +165,8 @@ def replay(db, sender, body, legacy):
     fields = [origin(db, body['to']), body['text'], body.get('reply_to'), body.get('attachments', [])]
     if sender == chat.ADDRESS and body.get('dictated') is True:
         fields.append('dictated')  # Preserve existing typed-message replay hashes.
+        if isinstance(body.get('recording'), str) and body['recording']:
+            fields.append(body['recording'])
     shape = dbs.digest(fields)
     row = db.execute('SELECT * FROM events WHERE operation=?', (op,)).fetchone()
     if row:

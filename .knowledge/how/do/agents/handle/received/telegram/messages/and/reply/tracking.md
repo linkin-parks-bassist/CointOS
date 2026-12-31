@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T17:58:46+00:00"
+revised_at: "2026-12-31T12:47:49+00:00"
 ---
 
 User chat in CointOS uses backend-agnostic primitives — `reply`, `send_message`, handled tracking, `reply_to` threading, and burst consolidation — that work identically across Hub/dashboard-chat and Telegram so Telegram can be turned off with nothing lost. Backend-specific mechanisms keep explicit, distinct literal names:
@@ -8,6 +8,8 @@ User chat in CointOS uses backend-agnostic primitives — `reply`, `send_message
 - **Telegram-specific**: `telegram_*` tools (`telegram_tools`, `telegram_download_file`, `telegram_<Method>`), integer Telegram `message_id`, `telegram.message` events, and `attachment_route`.
 
 `cointos/reply_tracking.py` is the single canonical authority for tracking handled status and reply-timeout escalation of received user messages across both Hub/dashboard-chat (`mailbox:*`, notably `mailbox:dashboard-chat`) and bound `telegram.message` deliveries for persistent identities (`cointos/telegram_replies.py` is retained only as a backwards-compatible re-export shim; `telegram_reply_state` remains the SQLite object kind for storage continuity).
+
+Desktop and Android dictation each use this mailbox contract. Group related fragments in a reply while retaining every event ID.
 
 When a bound `telegram.message` event (integer `message_id`) or inbound `mailbox:*` user message (`agent.messages` / `message.sent` with `reply_via == publisher`) is delivered to a persistent identity's model-facing subscription, `reply_tracking.track_delivery` records an unhandled `telegram_reply_state` entry in `events.sqlite3`.
 

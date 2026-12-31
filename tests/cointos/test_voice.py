@@ -1,5 +1,6 @@
 import time
 import asyncio
+import json
 from http.client import IncompleteRead
 from pathlib import Path
 import tempfile
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
-from cointos import external_sessions, service, storage, voice
+from cointos import chat, context, external_sessions, lifecycle, reply_tracking, service, storage, voice
 
 
 class VoiceRoute(unittest.IsolatedAsyncioTestCase):
@@ -52,7 +53,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                         if len(receipts) == 1:
                             raise IncompleteRead(b'{', 12)
                         return event
-                    with patch.object(output, 'api', side_effect=interrupted):
+                    with patch.object(output, 'api', side_effect=interrupted), patch.object(voice, 'time', monotonic=time.monotonic):
                         await asyncio.to_thread(output.flush)
                     self.assertEqual(len(receipts), 2)
                     self.assertEqual(receipts[0], receipts[1])
@@ -64,23 +65,27 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                             frame = await feed.content.readuntil(b'\n\n')
                             if b'data: ' in frame:
                                 return frame
-                    import json
                     async def read_brief():
                         frame = await asyncio.wait_for(first_batch(), 2)
                         ev = json.loads(frame.split(b'data: ', 1)[1])
                         self.assertNotIn('preempt', ev)
                         return ev['brief']
-                    self.assertIn('] User (via voice transcription): turn left at the next', await read_brief())
-                    self.assertEqual(await read_brief(), 'corner')
+                    first, second = await read_brief(), await read_brief()
+                    self.assertIn('] User (via voice transcription):', first)
+                    self.assertIn(receipts[0], first)
+                    self.assertTrue(first.endswith('turn left at the next'))
+                    self.assertNotIn('User (via voice transcription)', second)
+                    self.assertTrue(second.endswith('corner'))
                     feed.close()
                     dedicated = await asyncio.to_thread(voice.Voice, 'agent')
-                    await asyncio.to_thread(dedicated.type, 'direct')
-                    await asyncio.to_thread(dedicated.flush)
                     self.assertEqual(focus.call_count, 2)
                     self.assertEqual(await api('external_sessions/codex_second/inbox'), [])
                     events = await api('external_sessions/codex_first/inbox')
                     self.assertEqual([e['payload']['text'] for e in events], ['turn left at the next','corner'])
-                    self.assertEqual({e['type'] for e in events}, {'words'})
+                    self.assertIn(events[1]['id'], second)
+                    self.assertEqual({e['type'] for e in events}, {'message.sent'})
+                    self.assertEqual([m['id'] for m in chat.history(root, 'codex_first', 0, user_only=True)],
+                                     [e['id'] for e in events])
                     from cointos.codex_inbox import addressed_voice
                     self.assertTrue(all(addressed_voice('first', e) for e in events))
                     self.assertEqual(len({e['payload']['recording'] for e in events}), 1)
@@ -93,9 +98,97 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await asyncio.to_thread(voice.Voice, 'agent')).stream, dedicated.stream)
 
 
+    async def test_retry_across_upgrade_and_job_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = storage.initialize(Path(directory) / 'state')
+            svc = dict(root=root, config={})
+            stream = voice.voice_stream('job:first', True)
+            with storage.transaction(root) as db:
+                storage.put(db, 'streams', stream, dict(id=stream))
+                storage.put(db, 'streams', 'agent.messages', dict(id='agent.messages', recipient_field='payload.to'))
+                for ident in ('first', 'second'):
+                    job = dict(id=ident, parent='agent', origin='first', state='running')
+                    storage.put(db, 'ephemera', ident, job)
+                    lifecycle.ensure_job_message_inbox(db, job)
+                storage.put(db, 'subscriptions', stream, dict(id=stream, stream=stream, target='agent', execution='first'))
+            body = dict(id='speech_old', type='words', stream=stream, payload=dict(text='one', recording='take'))
+            old = service.publish(svc, body)
+            self.assertEqual(await service._desktop_speech(svc, body), old)
+            with storage.transaction(root) as db:
+                self.assertEqual(storage.events(db, 'agent.messages'), [])
+                lifecycle.bind_job_successor(db, 'first', 'second')
+            body = dict(body, id='speech_new')
+            one, two = await asyncio.gather(*(service._desktop_speech(svc, body) for _ in range(2)))
+            self.assertEqual(one, two)
+            self.assertEqual(one['payload']['to'], 'second')
+            with self.assertRaisesRegex(ValueError, 'different content'):
+                await service._desktop_speech(svc, dict(body, payload=dict(body['payload'], recording='other')))
+            self.assertEqual([m['id'] for m in chat.history(root, 'first', 0, user_only=True)], [one['id']])
+
+    async def test_shared_hub_history_and_tracking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = storage.initialize(Path(directory) / 'state')
+            token = Path(directory) / 'scheduler'
+            token.write_text('fixture')
+            app = service.application(root, {'scheduler_url':'http://127.0.0.1:1',
+                'scheduler_token_file':str(token), 'poll_seconds':999}, 'http://127.0.0.1:4222')
+            svc = app['service']
+            with storage.transaction(root) as db:
+                storage.put(db,'identities','agent',{'id':'agent','state':'paused'})
+                storage.put(db, 'subscriptions', 'messages.agent', dict(id='messages.agent',
+                    stream='agent.messages', target='agent', equals={'payload.to': 'agent'}))
+            async with TestClient(TestServer(app)) as client:
+                endpoint = (str(client.make_url('/')).rstrip('/'), svc['token'])
+                with patch.object(voice, '_events_endpoint', return_value=endpoint):
+                    dedicated = await asyncio.to_thread(voice.Voice, 'agent')
+                    frames = chat.frames(svc, service._router(svc), 'agent', include_roster=False, user_only=True)
+                    self.assertEqual(json.loads((await anext(frames))[6:])['messages'], [])
+                    dedicated.type('direct')
+                    await asyncio.to_thread(dedicated.flush)
+                    dedicated.type('next')
+                    await asyncio.to_thread(dedicated.finish)
+                    update = json.loads((await asyncio.wait_for(anext(frames), 2))[6:])
+                    await frames.aclose()
+                    self.assertFalse(update['reset'])
+                    self.assertEqual([m['text'] for m in update['messages'] if m['mine'] and m['dictated']],
+                                     ['direct', 'next'])
+                    with storage.transaction(root) as db:
+                        self.assertEqual(storage.events(db, dedicated.stream), [])
+                        direct = [e for e in storage.events(db, 'agent.messages') if e['payload']['to'] == 'agent']
+                        ids = [e['id'] for e in direct]
+                        self.assertEqual(len(ids), 2)
+                        self.assertEqual(reply_tracking.unhandled_message_ids(db, 'agent'), ids)
+                        burst = context.Burst()
+                        for i, event in enumerate(direct):
+                            self.assertEqual(event['publisher'], chat.ADDRESS)
+                            self.assertEqual(event['payload'], dict(to='agent', text=['direct','next'][i],
+                                recording=dedicated.recording, dictated=True, reply_via=chat.ADDRESS))
+                            self.assertEqual(db.execute('SELECT count(*) FROM deliveries WHERE event=?',
+                                (event['id'],)).fetchone()[0], 1)
+                            brief = context.brief(event, None, limit=1, flags={'handled':False}, burst=burst)
+                            self.assertEqual('via voice transcription' in brief, i == 0)
+                            self.assertIn(ids[i], brief)
+                        new = dict(event, payload=dict(event['payload'], recording='other'))
+                        self.assertIn('via voice transcription', context.brief(new, None, burst=burst))
+                        storage.put(db, 'identities', 'agent', dict(id='agent', state='active'))
+                    reminder, = reply_tracking.check_unhandled(svc, service.publish, now=time.time()+181)
+                    self.assertEqual([m['event_id'] for m in reminder['payload']['unhandled']], ids)
+                    with storage.transaction(root) as db:
+                        storage.put(db, 'identities', 'agent', dict(id='agent', state='paused'))
+                        reply_tracking.mark_handled(db, 'agent', ids)
+                        self.assertEqual(reply_tracking.unhandled_message_ids(db, 'agent'), [])
+                    mobile = await service._hub_send(svc, chat.ADDRESS, dict(to='agent', text='phone', dictated=True))
+                    typed = await service._hub_send(svc, chat.ADDRESS, dict(to='agent', text='typed'))
+                    self.assertIn('via voice transcription', context.brief(mobile, None))
+                    self.assertNotIn('via voice transcription', context.brief(typed, None))
+                    history = chat.history(root, 'agent', 0, user_only=True)
+                    self.assertEqual([m['id'] for m in history], ids + [mobile['id'], typed['id']])
+                    self.assertEqual([m.get('dictated',False) for m in history], [True, True, True, False])
+                    self.assertEqual([m['handled'] for m in history], [True, True, False, False])
+                    self.assertTrue(all(m['mine'] for m in history))
+
     async def test_job_viewer_routes_to_current_execution_only(self):
         import hashlib
-        import json
         import os
         from cointos.viewer_window import _start
         with tempfile.TemporaryDirectory() as directory:
@@ -117,6 +210,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
             with storage.transaction(root) as db:
                 storage.put(db, 'identities', 'agent', {'id':'agent','state':'paused','instance':'parent'})
                 storage.put(db, 'ephemera', 'child', job)
+                lifecycle.ensure_job_message_inbox(db, job)
             folder = root / 'ephemera' / 'original'
             folder.mkdir(parents=True)
             (folder / 'agent.json').write_text('{}')
@@ -142,11 +236,14 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     action, delivery = await asyncio.wait_for(received.get(), 2)
                     self.assertEqual(action, 'instances/child/inputs')
                     self.assertIn('fixture words', delivery['text'])
-                    subs = await asyncio.to_thread(output.api, 'subscriptions')
-                    sub, = [s for s in subs if s['stream'] == output.stream]
-                    self.assertEqual((sub['target'], sub['execution']), ('agent', 'child'))
+                    self.assertIn('User (via voice transcription)', delivery['text'])
                     with storage.transaction(root) as db:
-                        self.assertEqual(service._delivery_recipient(db, {'target':'agent'}, sub), 'child')
+                        event, = storage.events(db, 'agent.messages')
+                        self.assertEqual(event['payload']['to'], 'child')
+                        self.assertEqual(storage.events(db, output.stream), [])
+                        self.assertEqual(reply_tracking.unhandled_message_ids(db, 'agent'), [])
+                        self.assertEqual([r[0] for r in db.execute(
+                            'SELECT subscription FROM deliveries WHERE event=?', (event['id'],))], ['messages.child'])
 
 
 class TerminalLookup(unittest.TestCase):

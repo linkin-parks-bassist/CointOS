@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2026-12-23T02:12:29+00:00"
+revised_at: "2026-12-31T12:47:49+00:00"
 ---
 
-Codex treats focused speech as user input. The first batch on a loaded idle thread, including a fresh TUI with no messages, starts a native `turn/start`. An active thread receives `turn/steer` with its required `expectedTurnId`. System-published `words` with a recording ID on the exact recipient's [[how/should/voice/dictation/reach/agents.md]] stream and `agent.messages`/`message.sent` addressed to `codex_<thread>` start a native `turn/start` immediately when the thread is `idle`. Ordinary non-message observations wait for an active turn. No delivery uses the conversation queue. The input uses [[how/does/event/history/enter/agent/context.md]] with occurrence time and flags.
+Codex treats focused speech as user input. The first batch on a loaded idle thread, including a fresh TUI with no messages, starts a native `turn/start`. An active thread receives `turn/steer` with its required `expectedTurnId`. Dictated Hub speech arrives through [[how/should/voice/dictation/reach/agents.md]]. Addressed agent.messages/message.sent events for codex_<thread> and legacy system words with a recording ID on the exact thread's voice stream start a native `turn/start` immediately when the thread is `idle`. Ordinary non-message observations wait for an active turn. No delivery uses the conversation queue. The input uses [[how/does/event/history/enter/agent/context.md]] with occurrence time and flags.
 
 `cointos/codex_steer.py` connects by WebSocket over `$CODEX_HOME/app-server-control/app-server-control.sock` (default under `~/.codex`). It reads thread metadata, checks the latest turn metadata when active, and supplies a stable UUID derived from the event ID as `clientUserMessageId`. Start requires a returned turn ID and steer requires a matching acknowledgement. An unloaded thread (`notLoaded`) or `systemError` never triggers a fallback start. For wake-capable events (`voice=True` or `start_if_idle=True`), an active→idle or idle→active RPC transition during dispatch rechecks thread state once immediately with the same `clientUserMessageId` (no retry delay, no double delivery); non-waking observations never fall back to `turn/start`.
 

@@ -390,6 +390,13 @@ def display_settings(db, events, *, interactive=False):
             for stream, record in records.items()}
 
 
+def dictated_message(event):
+    payload = event.get('payload')
+    return (event.get('stream') == 'agent.messages' and event.get('type') == 'message.sent'
+            and event.get('publisher') == 'mailbox:dashboard-chat' and isinstance(payload, dict)
+            and payload.get('reply_via') == event['publisher'] and payload.get('dictated') is True)
+
+
 class Burst:
     """One renderer per recipient projection or live inbox connection."""
     def __init__(self):
@@ -401,14 +408,19 @@ class Burst:
         kind = event.get('type')
         payload = event.get('payload')
         recording = payload.get('recording') if isinstance(payload, dict) else None
-        if seconds is None and publisher == 'system' and kind == 'words' and stream.startswith('voice.'):
+        dictated = dictated_message(event)
+        if seconds is None and ((dictated and recording) or (
+                publisher == 'system' and kind == 'words' and stream.startswith('voice.'))):
             seconds = 10
         at = event.get('at')
         previous = self.previous
         self.previous = None
+        # Unanswered fragments share a header but each needs its own reply ID.
+        if dictated and flags == {'handled': False}:
+            flags = None
         if not seconds or flags or not isinstance(at, (float, int)):
             return False
-        key = (stream, kind, publisher, recording)
+        key = (stream, kind, publisher, recording, payload.get('to') if dictated else None)
         self.previous = (key, at)
         return previous is not None and previous[0] == key and 0 <= at - previous[1] < seconds
 
@@ -579,7 +591,7 @@ def _telegram_attachment_markers(payload, message, event):
 
 def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst=None, burst_seconds=None, truncate=None):
     payload = event.get('payload')
-    voice = (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
+    voice = dictated_message(event) or (event.get('type') == 'words' and str(event.get('stream')).startswith('voice.')
              and event.get('publisher') == 'system')
     if truncate is None:
         truncate = not voice
