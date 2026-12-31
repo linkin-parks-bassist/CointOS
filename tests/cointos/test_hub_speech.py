@@ -162,3 +162,86 @@ def test_duplicate_inflight_pause_and_finish_are_exact_receipts_without_redecode
             speech, 'decode', side_effect=lambda data: str(sum(data[::speech.FRAME]))) as decode:
         asyncio.run(run())
         assert decode.call_count == 2
+
+
+def test_silent_pause_chunks_do_not_redecode_previews_or_starve_final():
+    decode_calls = []
+
+    async def decisions(self, frames):
+        return frames[::speech.FRAME]
+
+    def fake_decode(data):
+        decode_calls.append(len(data))
+        return f'w{len(data)}'
+
+    async def run():
+        stream = speech.Stream(0)
+        # Speech burst schedules 1 preview.
+        await stream.feed(PCM([1] * 8).data, False)
+        await stream.decoder
+        assert len(decode_calls) == 1
+        # Feed 30 silent frames across 3 chunks (< PAUSE=37): must NOT trigger redundant previews.
+        for _ in range(3):
+            await stream.feed(PCM([0] * 10).data, False)
+            if stream.decoder:
+                await stream.decoder
+        assert len(decode_calls) == 1
+        # Complete the pause: triggers exactly 1 final decode.
+        await stream.feed(PCM([0] * (speech.PAUSE - 30)).data, False)
+        await stream.decoder
+        assert len(decode_calls) == 2
+        res = await stream.feed(b'', True)
+        assert res['finals'] == [f'w{(8 + speech.PAUSE) * speech.FRAME}']
+
+    with patch.object(speech.Stream, 'decisions', decisions), patch.object(speech, 'decode', fake_decode):
+        asyncio.run(run())
+
+
+def test_previews_are_bounded_by_split_bytes_and_never_starve_final_commits():
+    entered, release = threading.Event(), threading.Event()
+    decoded_sizes = []
+
+    def slow_decode(data):
+        decoded_sizes.append(len(data))
+        if len(decoded_sizes) == 1:
+            entered.set()
+            assert release.wait(3)
+        return str(len(data))
+
+    async def decisions(self, frames):
+        return frames[::speech.FRAME]
+
+    async def run():
+        stream = speech.Stream(0)
+        try:
+            # Start a slow preview decode.
+            await stream.feed(PCM([1] * 8).data, False)
+            assert await asyncio.to_thread(entered.wait, 1)
+            # While slow preview is running, complete a pause (final) AND start new speech.
+            await stream.feed(PCM([0] * speech.PAUSE + [1] * 4).data, False)
+            assert len(stream.boundaries) == 1
+        finally:
+            release.set()
+        await stream.decoder
+        # Final committed BEFORE the new sentence's preview (never starved by previews).
+        assert decoded_sizes == [8 * speech.FRAME, (8 + speech.PAUSE) * speech.FRAME, 4 * speech.FRAME]
+        assert stream.finals == [str((8 + speech.PAUSE) * speech.FRAME)]
+        assert stream.partial == str(4 * speech.FRAME)
+
+        # Long continuous speech bounds every single decode to <= SPLIT_BYTES + 1 second chunk.
+        stream2 = speech.Stream(0)
+        max_seen = 0
+        def measure(data):
+            nonlocal max_seen
+            max_seen = max(max_seen, len(data))
+            return 'ok'
+        with patch.object(speech, 'decode', measure):
+            for _ in range(25):
+                await stream2.feed(PCM([1] * 31).data, False)  # ~1s of speech per chunk
+                if stream2.decoder:
+                    await stream2.decoder
+            await stream2.feed(b'', True)
+        assert max_seen <= speech.SPLIT_BYTES + speech.FRAME
+
+    with patch.object(speech.Stream, 'decisions', decisions), patch.object(speech, 'decode', slow_decode):
+        asyncio.run(run())

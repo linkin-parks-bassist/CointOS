@@ -17,6 +17,7 @@ from .local_asr import transcribe_audio
 FRAME = 1024  # 512 mono PCM16 samples, 32 ms
 PAUSE = 37  # plus Silero's 100 ms hangover
 SECOND = 32000
+SPLIT_BYTES = 8 * SECOND  # bound rolling preview decode cost to <= 8 s of audio
 
 
 def decode(pcm):
@@ -46,6 +47,7 @@ class Stream:
         self.finished = False
         self.boundaries = deque()
         self.preview = self.decoder = None
+        self._preview_dirty = False
         self.partial = ''
         self.finals = []
         self.failed = False
@@ -71,6 +73,7 @@ class Stream:
 
     def boundary(self, size, kind):
         self.preview = None
+        self._preview_dirty = False
         end = self.offset - len(self.pending) + size
         self.boundaries.append((kind, bytes(self.pending[:size]), end, self.chunk))
         del self.pending[:size]
@@ -119,6 +122,7 @@ class Stream:
             self.cursor += FRAME
             if speech:
                 self.quiet = 0
+                self._preview_dirty = True
             elif self.quiet is not None:
                 self.quiet += 1
             if self.quiet == PAUSE:
@@ -128,7 +132,7 @@ class Stream:
                 # Keep onset context even when VAD notices speech late.
                 del self.pending[:FRAME]
                 self.cursor -= FRAME
-            elif self.cursor >= 20 * SECOND:
+            elif self.cursor >= SPLIT_BYTES:
                 # Bound rolling decode cost without publishing mid-sentence.
                 self.boundary(self.cursor, 'split')
         if finish:
@@ -138,8 +142,10 @@ class Stream:
             if self.quiet is not None or (self.pending and any(await self.decisions(tail.ljust(4 * FRAME, b'\0')))):
                 self.boundary(len(self.pending), 'final')
             self.preview = None
-        elif self.quiet is not None and not replay and self.pending:
+            self._preview_dirty = False
+        elif self.quiet is not None and not replay and self.pending and self._preview_dirty:
             self.preview = ('preview', bytes(self.pending), self.offset, self.chunk)
+            self._preview_dirty = False
         print(f'hub_speech live={self.tag} offset={self.chunk} bytes={len(pcm)} replay={replay} '
               f'vad_ms={(monotonic()-started)*1000:.2f}', flush=True)
         if not self.failed and (self.boundaries or self.preview) and (self.decoder is None or self.decoder.done()):
