@@ -710,8 +710,10 @@ function appendWindow(messages) {
   const more = messages.length === 100 && messages[0].seq > tail ? historyButton(tail) : null;
   if (more) feed.append(more);
   for (const m of messages) {
-    if (m.seq > tail) feed.append(messageRow(m));
-    else if (m.mine) {
+    if (m.seq > tail) {
+      feed.append(messageRow(m));
+      if (tail) notifyIncoming(m);
+    } else if (m.mine) {
       const existing = feed.querySelector(`[data-seq="${m.seq}"] .delivery`);
       if (existing) updateDeliveryNode(existing, m);
     }
@@ -958,7 +960,28 @@ window.onpageshow = () => {connect(); samplePhases();};
 window.ononline = connect;
 document.onvisibilitychange = () => {
   samplePhases();
+  if (!document.hidden) {unread = 0; drawTitle();}
   if (!document.hidden && stream?.readyState === EventSource.CLOSED) connect();
 };
+let unread = 0;
+function drawTitle() {
+  document.title = (unread ? `(${unread}) ` : '') + 'Agent chat · CointOS';
+}
+function notifyIncoming(m) {
+  if (m.mine) return;
+  if (!document.hidden) return;
+  unread += 1;
+  drawTitle();
+  if (Notification?.permission !== 'granted') return;
+  const label = id => ['mailbox:dashboard-chat', 'user', 'dashboard'].includes(id)
+    ? 'You' : displayName(agents.find(a => a.id === id) || {name: id});
+  const body = (m.text || '').trimStart().split(/\r?\n/, 1)[0].slice(0, 120) || 'New message';
+  try {
+    new Notification(`${label(m.publisher)}: ${body}`, {tag: `cointos-${m.seq || m.id}`, body});
+  } catch {}
+}
+if (Notification && Notification.permission === 'default') {
+  addEventListener('pointerdown', () => Notification.requestPermission(), {once: true});
+}
 </script>
 </html>
