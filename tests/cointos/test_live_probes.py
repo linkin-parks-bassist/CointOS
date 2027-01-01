@@ -313,6 +313,25 @@ class LiveProbesTests(unittest.TestCase):
         self.assertFalse(bad['retention.private_outbound_chat_retained'].ok)
         self.assertIn('evt_out_tomb', bad['retention.private_outbound_chat_retained'].detail)
 
+    def test_stale_unhandled_escalation_loop_probe(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'identities', 'coin', {'id': 'coin', 'state': 'active'})
+            dbs.put(db, 'telegram_reply_state', 'coin:evt_ok', {
+                'id': 'coin:evt_ok', 'identity': 'coin', 'event_id': 'evt_ok',
+                'message_id': 'evt_ok', 'handled_at': None, 'escalation_count': 1,
+            })
+        clean = {r.name: r for r in live_probes.probe_db_invariants(self.db_path)}
+        self.assertTrue(clean['messaging.no_stale_unhandled_user_messages'].ok)
+
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'telegram_reply_state', 'coin:evt_loop', {
+                'id': 'coin:evt_loop', 'identity': 'coin', 'event_id': 'evt_loop',
+                'message_id': 'evt_loop', 'handled_at': None, 'escalation_count': 4,
+            })
+        bad = {r.name: r for r in live_probes.probe_db_invariants(self.db_path)}
+        self.assertFalse(bad['messaging.no_stale_unhandled_user_messages'].ok)
+        self.assertIn('coin:evt_loop(x4)', bad['messaging.no_stale_unhandled_user_messages'].detail)
+
 
 if __name__ == '__main__':
     unittest.main()

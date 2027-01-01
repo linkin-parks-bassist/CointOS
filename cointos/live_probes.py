@@ -229,6 +229,28 @@ def probe_db_invariants(db_path: Path, *, max_pending_age_seconds: float = 120.0
             'active private identities retain in-window outbound dashboard-chat replies'
             if not tombstoned_outbound else f'tombstoned={tombstoned_outbound}',
         ))
+
+        # 6. No active identity stuck in a repeated unhandled-user-message escalation loop.
+        looping_unhandled = [
+            f'{iid}:{eid}(x{esc})'
+            for iid, eid, esc in conn.execute(
+                "SELECT json_extract(r.body,'$.identity'), json_extract(r.body,'$.event_id'), "
+                "COALESCE(json_extract(r.body,'$.escalation_count'), 0) "
+                "FROM objects r JOIN objects i ON i.kind='identities' "
+                "AND i.id=json_extract(r.body,'$.identity') "
+                "WHERE r.kind='telegram_reply_state' "
+                "AND json_extract(r.body,'$.handled_at') IS NULL "
+                "AND json_extract(r.body,'$.message_id') IS NOT NULL "
+                "AND json_extract(i.body,'$.state')='active' "
+                "AND COALESCE(json_extract(r.body,'$.escalation_count'), 0) >= 3"
+            )
+        ]
+        results.append(ProbeResult(
+            'messaging.no_stale_unhandled_user_messages',
+            not looping_unhandled,
+            '0 active identities stuck in unhandled-reply escalation loops'
+            if not looping_unhandled else f'looping={looping_unhandled}',
+        ))
     finally:
         conn.close()
     return results
