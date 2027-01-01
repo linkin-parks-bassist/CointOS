@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-31T23:01:04+00:00"
+revised_at: "2027-01-01T00:08:02+00:00"
 ---
 
 Verify Android on-device per [[what/is/the/desktop/hub/implementation/plan.md]].
@@ -20,8 +20,6 @@ Attribute any recurrence of the 7 December timeout/pressure through bounded writ
 Qualify child completion with coherent briefs at the next authorized job episode; see [[why/did/the/luna/children/end/turns/without/completing/their/jobs.md]] for the observed misses and evidence limits.
 
 During the next requested official OpenCode update, qualify oversized provider events, native OAuth startup and concurrent renewal; follow [[global:how/to/update/opencode/through/official/releases.md]].
-
-Delete `~/.cache/opencode` once the fallback repoint is deployed; see [viewer turnover](why/do/legacy/opencode/directories/still/receive/writes.md).
 
 Verify automatic Codex thread binding after MCP reconnection (pending: no live rebind observed today; the bind point emits no log, so qualification needs a fresh Codex session).
 
