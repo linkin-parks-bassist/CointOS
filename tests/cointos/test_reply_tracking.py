@@ -477,6 +477,51 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ok['handled'], [real_id])
         self.assertEqual(ok['already_handled'], [])
 
+    async def test_seeded_legacy_phantom_tombstone_rejected_in_silent_visible_and_mixed_replies(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'user.messages', {'id': 'user.messages'})
+            chat.ensure_mailbox(db)
+        real_ev = self._publish_hub('Genuine inbound', at=1000.0, op_id='hub-real-phantom')
+        real_id = real_ev['id']
+        phantom_id = real_id[:-1]  # 35-char pre-fix phantom tombstone
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, reply_tracking.KIND, f'hub_agent:{phantom_id}', {
+                'id': f'hub_agent:{phantom_id}',
+                'identity': 'hub_agent',
+                'stream': 'agent.messages',
+                'event_id': phantom_id,
+                'message_id': None,
+                'received_at': 1005.0,
+                'handled_at': 1005.0,
+                'escalated_at': None,
+                'escalation_count': 0,
+                'reply_event_id': None,
+            })
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            # Silent reply against seeded phantom row -> rejected (NOT already_handled).
+            with self.assertRaises(ValueError) as ctx_silent:
+                await service.tool(self.svc, self.actor, 'reply', {'message_ids': [phantom_id], 'text': ''})
+            self.assertIn(phantom_id, str(ctx_silent.exception))
+            self.assertIn(real_id, str(ctx_silent.exception))
+
+            # Visible reply against seeded phantom row -> rejected BEFORE any user.messages fallback.
+            with self.assertRaises(ValueError):
+                await service.tool(self.svc, self.actor, 'reply', {'message_ids': [phantom_id], 'text': 'No fallback'})
+
+            # Mixed [real_id, phantom_id] -> rejected atomically; real_id stays unhandled.
+            with self.assertRaises(ValueError):
+                await service.tool(self.svc, self.actor, 'reply', {'message_ids': [real_id, phantom_id], 'text': 'No partial'})
+
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            self.assertEqual(dbs.events(db, 'user.messages'), [])
+            self.assertEqual(reply_tracking.event_flags(db, 'hub_agent', [real_ev]), {real_id: {'handled': False}})
+
+        # Genuine real_id still succeeds cleanly.
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            ok = await service.tool(self.svc, self.actor, 'reply', {'message_ids': [real_id], 'text': ''})
+        self.assertEqual(ok['handled'], [real_id])
+
     def test_mixed_channel_unhandled_warning_separates_reply_hints(self):
         import time
         with dbs.transaction(self.root) as db:

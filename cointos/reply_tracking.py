@@ -200,11 +200,20 @@ def validate_event_ids(db, identity_id, message_ids):
     event_ids = [item for item in message_ids if isinstance(item, str)]
     if not event_ids:
         return
+    # Verify actual presence in events so pre-fix phantom tombstones (message_id=None,
+    # no corresponding event row) are never accepted as known IDs.
+    existing_events = set()
+    for offset in range(0, len(event_ids), 400):
+        batch = event_ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
+        for row in db.execute(f"SELECT id FROM events WHERE id IN ({marks})", batch):
+            existing_events.add(row[0])
     known = set()
     for rec in _requested_records(db, identity_id, event_ids):
-        if rec.get('event_id'):
-            known.add(rec['event_id'])
-    missing = [eid for eid in event_ids if eid not in known]
+        eid = rec.get('event_id')
+        if eid and eid in existing_events and rec.get('message_id') is not None:
+            known.add(eid)
+    missing = [eid for eid in event_ids if eid not in known and eid in existing_events]
     if missing:
         for offset in range(0, len(missing), 400):
             batch = missing[offset:offset + 400]
