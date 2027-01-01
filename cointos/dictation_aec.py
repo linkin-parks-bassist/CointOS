@@ -70,13 +70,23 @@ def child(command, **kwargs):
             proc.kill()
 
 
-def forward(raw, reference, processed, check):
+ZERO_BLOCK = b'\x00' * 320
+ZERO_WEDGE_BLOCKS = 40  # 400 ms of exact 0x0000 samples (impossible on an unmuted live ADC)
+
+
+class DigitalSilenceWedge(Exception):
+    """Raised when the capture stream wedges to continuous exact digital zeros."""
+
+
+def forward(raw, reference, processed, check, *, detect_wedge=True, output_fd=1):
     """Clock 10 ms blocks from the three clients on the same PipeWire graph."""
     # Keep both monitor channels: antiphase playback must not count as silence.
     sizes = (320, 3840, 320)  # 16 kHz mono s16, 48 kHz stereo float32, s16
     streams = [p.stdout for p in (raw, reference, processed)]
     pending = [bytearray() for _ in streams]
     next_check = time.monotonic() + .5
+    raw_zeros = 0
+    proc_zeros = 0
     while True:
         if time.monotonic() >= next_check:
             if not check():
@@ -93,21 +103,32 @@ def forward(raw, reference, processed, check):
                     raise RuntimeError('capture ended')
                 pending[streams.index(stream)].extend(data)
             continue
+        raw_is_zero = pending[0][:sizes[0]] == ZERO_BLOCK
+        proc_is_zero = pending[2][:sizes[2]] == ZERO_BLOCK
+        raw_zeros = (raw_zeros + 1) if raw_is_zero else 0
+        proc_zeros = (proc_zeros + 1) if proc_is_zero else 0
+        if detect_wedge and raw_zeros >= ZERO_WEDGE_BLOCKS:
+            raise DigitalSilenceWedge('mic stream wedged to digital silence')
         # WebRTC's internal filters are not an identity even with zero reference.
         # Do not rescale, crossfade or quantize the original mic in that case.
-        block = pending[2] if any(memoryview(pending[1])[:sizes[1]].cast('f')) else pending[0]
+        with memoryview(pending[1]) as ref_mv:
+            ref_active = any(ref_mv[:sizes[1]].cast('f'))
+        if ref_active and not (proc_zeros >= ZERO_WEDGE_BLOCKS and not raw_is_zero):
+            block = pending[2]
+        else:
+            block = pending[0]
         try:
-            os.write(1, block[:sizes[0]])
+            os.write(output_fd, block[:sizes[0]])
         except BrokenPipeError:
             return  # The session disappeared; do not open a replacement mic.
         for buf, size in zip(pending, sizes):
             del buf[:size]
 
 
-def filtered(command):
+def filtered(command, *, attempt=0, detect_wedge=True):
     route, _ = graph()
     (mic, mic_id), (sink, sink_id) = route
-    name = f'dictate.aec.{os.getpid()}'
+    name = f'dictate.aec.{os.getpid()}' if attempt == 0 else f'dictate.aec.{os.getpid()}.{attempt}'
     args = f'''{{ library.name=aec/libspa-aec-webrtc monitor.mode=true
         audio.rate=48000 audio.channels=1 audio.position=[ MONO ]
         aec.args={{ webrtc.noise_suppression=false }}
@@ -144,12 +165,16 @@ def filtered(command):
               child([*record, '--target', name, '-'], stdout=sp.PIPE) as recorder):
             ready()
             print('dictate: WebRTC capture active', file=sys.stderr, flush=True)
-            forward(direct, reference, recorder, check)
+            forward(direct, reference, recorder, check, detect_wedge=detect_wedge)
 
 
 def main(command):
     try:
-        filtered(command)
+        try:
+            filtered(command, attempt=0, detect_wedge=True)
+        except DigitalSilenceWedge as exc:
+            print(f'dictate: {exc}; reconnecting WebRTC capture', file=sys.stderr, flush=True)
+            filtered(command, attempt=1, detect_wedge=False)
     except (OSError, sp.SubprocessError, KeyError, TypeError, ValueError, RuntimeError) as exc:
         print(f'dictate: WebRTC unavailable ({exc}); using raw capture', file=sys.stderr, flush=True)
         os.execvp(command[0], command)
