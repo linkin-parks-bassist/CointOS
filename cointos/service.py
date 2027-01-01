@@ -2873,6 +2873,8 @@ async def _tool(service, actor, name, body):
         if actor['ephemeral']:
             raise ValueError('reply requires a persistent identity')
         message_ids = reply_tracking.normalize_message_ids(body.get('message_ids'))
+        with contextlib.closing(dbs.reader(service['root'])) as db:
+            reply_tracking.validate_event_ids(db, identity['id'], message_ids)
         text = body.get('text')
         if text is not None and not isinstance(text, str):
             raise ValueError('reply text must be a string')

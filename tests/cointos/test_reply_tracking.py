@@ -439,6 +439,62 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(peer_line)
         self.assertIsNone(child_line)
 
+    async def test_unknown_evt_ids_rejected_before_send_or_tombstone(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'user.messages', {'id': 'user.messages'})
+            chat.ensure_mailbox(db)
+        real_ev = self._publish_hub('Real inbound', at=1000.0, op_id='hub-real-1')
+        real_id = real_ev['id']
+        short_typo = real_id[:-1]  # 35 chars
+        same_len_typo = real_id[:-1] + ('0' if real_id[-1] != '0' else '1')  # 36 chars, wrong ID
+
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            # 1. Silent reply with 35-char typo -> rejected, includes canonical unhandled ID, no tombstone.
+            with self.assertRaises(ValueError) as ctx1:
+                await service.tool(self.svc, self.actor, 'reply', {'message_ids': [short_typo], 'text': ''})
+            self.assertIn(short_typo, str(ctx1.exception))
+            self.assertIn(real_id, str(ctx1.exception))
+
+            # 2. Visible reply with same-length 36-char typo -> rejected BEFORE any user.messages fallback.
+            with self.assertRaises(ValueError) as ctx2:
+                await service.tool(self.svc, self.actor, 'reply', {'message_ids': [same_len_typo], 'text': 'Should not send'})
+            self.assertIn(same_len_typo, str(ctx2.exception))
+
+            # 3. Mixed valid + invalid batch -> rejected atomically; real_id stays unhandled.
+            with self.assertRaises(ValueError) as ctx3:
+                await service.tool(self.svc, self.actor, 'reply', {'message_ids': [real_id, same_len_typo], 'text': 'No partial'})
+            self.assertIn(same_len_typo, str(ctx3.exception))
+
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            self.assertEqual(dbs.events(db, 'user.messages'), [])
+            self.assertIsNone(dbs.get(db, reply_tracking.KIND, f'hub_agent:{short_typo}'))
+            self.assertIsNone(dbs.get(db, reply_tracking.KIND, f'hub_agent:{same_len_typo}'))
+            self.assertEqual(reply_tracking.event_flags(db, 'hub_agent', [real_ev]), {real_id: {'handled': False}})
+
+        # 4. Exact canonical ID succeeds and marks handled.
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            ok = await service.tool(self.svc, self.actor, 'reply', {'message_ids': [real_id], 'text': ''})
+        self.assertEqual(ok['handled'], [real_id])
+        self.assertEqual(ok['already_handled'], [])
+
+    def test_mixed_channel_unhandled_warning_separates_reply_hints(self):
+        with dbs.transaction(self.root) as db:
+            dbs.put(db, 'streams', 'telegram.hub_agent.inbox', {'id': 'telegram.hub_agent.inbox'})
+            tg_ev = service.publish_tx(
+                db, 'telegram.hub_agent.inbox', 'telegram.message',
+                {'route': 'bound', 'message': {'message_id': 42, 'text': 'Hi from Telegram'}},
+                'source:hub_agent.telegram', 'op-tg-mix', at=1000.0,
+            )
+            reply_tracking.track_delivery(db, 'hub_agent', tg_ev, now=1000.0)
+        hub_ev = self._publish_hub('Hi from Hub', at=1001.0, op_id='op-hub-mix')
+
+        emitted = reply_tracking.check_unhandled(self.svc, service.publish, now=1200.0)
+        self.assertEqual(len(emitted), 1)
+        text = emitted[0]['payload']['text']
+        self.assertIn('reply to each channel separately', text)
+        self.assertIn('telegram: reply(message_ids=[42], text="...")', text)
+        self.assertIn(f"mailbox:dashboard-chat: reply(message_ids=['{hub_ev['id']}'], text=\"...\")", text)
+
 
 if __name__ == '__main__':
     unittest.main()

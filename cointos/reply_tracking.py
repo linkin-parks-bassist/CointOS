@@ -195,8 +195,45 @@ def resolve_event_ids(db, identity_id, message_ids):
     return out
 
 
+def validate_event_ids(db, identity_id, message_ids):
+    """Ensure every evt_* string ID in message_ids refers to a real message for identity_id."""
+    event_ids = [item for item in message_ids if isinstance(item, str)]
+    if not event_ids:
+        return
+    known = set()
+    for rec in _requested_records(db, identity_id, event_ids):
+        if rec.get('event_id'):
+            known.add(rec['event_id'])
+    missing = [eid for eid in event_ids if eid not in known]
+    if missing:
+        for offset in range(0, len(missing), 400):
+            batch = missing[offset:offset + 400]
+            marks = ','.join('?' for _ in batch)
+            for row in db.execute(
+                f"SELECT id FROM events WHERE id IN ({marks}) AND stream='agent.messages' "
+                "AND type='message.sent' AND json_extract(payload,'$.to')=?",
+                (*batch, identity_id),
+            ):
+                known.add(row[0])
+    unknown = [eid for eid in event_ids if eid not in known]
+    if unknown:
+        unhandled = [
+            row[0] for row in db.execute(
+                "SELECT json_extract(body,'$.event_id') FROM objects WHERE kind='telegram_reply_state' "
+                "AND json_extract(body,'$.identity')=? AND json_extract(body,'$.handled_at') IS NULL "
+                "AND json_extract(body,'$.event_id') IS NOT NULL "
+                "ORDER BY json_extract(body,'$.received_at') ASC LIMIT 10",
+                (identity_id,),
+            )
+            if row[0]
+        ]
+        hint = f'; currently unhandled: {", ".join(unhandled)}' if unhandled else ''
+        raise ValueError(f'unknown message_id(s) for {identity_id}: {", ".join(unknown)}{hint}')
+
+
 def mark_handled(db, identity_id, message_ids, *, reply_event_id=None, now=None):
     """Mark the given user message IDs or event IDs handled for identity_id."""
+    validate_event_ids(db, identity_id, message_ids)
     ts = float(now if now is not None else time.time())
     records = _requested_records(db, identity_id, message_ids)
     by_mid = {r['message_id']: r for r in records if r.get('message_id') is not None}
@@ -273,11 +310,29 @@ def check_unhandled(service, publish_fn, *, now=None, kind=DEFAULT_ESCALATION_KI
                 'received_at': _now_iso(rec['received_at']),
             })
             lines.append(format_unhandled_line(rec, age))
-        ids_hint = [rec['message_id'] for rec, _ in items if rec.get('message_id') is not None]
+        by_channel = {}
+        for rec, _ in items:
+            if rec.get('message_id') is not None:
+                by_channel.setdefault(channel_label(rec), []).append(rec['message_id'])
+        if len(by_channel) > 1:
+            hint_lines = [
+                f'  - {chan}: reply(message_ids={mids}, text="...")'
+                for chan, mids in by_channel.items()
+            ]
+            action_hint = (
+                'Inspect with read_event if needed, then reply to each channel separately:\n'
+                + '\n'.join(hint_lines)
+            )
+        else:
+            ids_hint = next(iter(by_channel.values()), [])
+            action_hint = (
+                f'Inspect with read_event if needed, then call reply(message_ids={ids_hint}, text="...") '
+                'to reply and mark them handled.'
+            )
         text = (
             'Unhandled user message(s) exceeded the reply timeout:\n'
             + '\n'.join(lines)
-            + f'\nInspect with read_event if needed, then call reply(message_ids={ids_hint}, text="...") to reply and mark them handled.'
+            + '\n' + action_hint
         )
         event = publish_fn(
             service,
