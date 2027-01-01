@@ -1,6 +1,7 @@
 import time
 import asyncio
 import json
+import os
 from http.client import IncompleteRead
 from pathlib import Path
 import tempfile
@@ -12,6 +13,30 @@ from cointos import chat, context, external_sessions, lifecycle, reply_tracking,
 
 
 class VoiceRoute(unittest.IsolatedAsyncioTestCase):
+    def test_gofer_focus_with_opencode_and_tmux(self):
+        from cointos import voice_focus
+        pid = os.getpid()
+        gofer = 'cointos-harness_gofer'
+        sessions = [
+            {'client': 'opencode', 'pid': 10, 'id': 'opencode_ses_active'},
+            {'client': 'opencode', 'pid': 10, 'id': 'opencode_ses_old'},
+            {'client': 'cointos-harness', 'pid': pid, 'id': gofer},
+            {'client': 'cointos-harness', 'pid': -1, 'id': 'cointos-harness_dead'},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'active_opencode_10.json').write_text('{"id":"opencode_ses_active"}')
+            rows = list(voice.candidates(sessions, [], root))
+            sessions.append({'client': 'codex', 'pid': pid, 'ppid': 11, 'id': 'codex_one'})
+            self.assertEqual(list(voice.candidates(sessions, [], root, switching=True)), rows)
+        self.assertEqual(rows, [(10, 'opencode_ses_active', True), (pid, gofer, True)])
+        with patch.object(voice_focus, 'foreground_tty', return_value='/dev/pts/7'), \
+             patch.object(voice_focus.subprocess, 'run') as clients:
+            clients.return_value.stdout = '/dev/pts/8 51\n/dev/pts/7 52\n'
+            self.assertEqual(list(voice_focus.display_rows(rows)), [rows[0], (52, gofer, True)])
+            clients.return_value.stdout = ''
+            self.assertEqual(list(voice_focus.display_rows(rows)), rows)
+
     async def test_pinned_session_and_dedicated_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = storage.initialize(Path(directory) / 'state')
@@ -223,7 +248,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
             jobs = [dict(job, id='original', successor='child'), job, dict(job, id='old', state='stopped')]
             for change in [dict(start='stale'), dict(kind='monitor'), {}]:
                 path.write_text(json.dumps({**record, **change}))
-                rows = list(voice.candidates([], [], root, jobs=jobs, opencode_only=True))
+                rows = list(voice.candidates([], [], root, jobs=jobs, switching=True))
                 self.assertEqual(rows, [] if change else [(pid, 'job:child', True)])
             async with TestClient(TestServer(app)) as client:
                 endpoint = (str(client.make_url('/')).rstrip('/'), app['service']['token'])

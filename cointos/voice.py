@@ -18,7 +18,7 @@ from .viewer_window import _live
 ROOT = Path.home() / '.local/state/cointos/cointel'
 
 
-def candidates(sessions, identities, root=ROOT, *, jobs=(), opencode_only=False):
+def candidates(sessions, identities, root=ROOT, *, jobs=(), switching=False):
     """Only explicitly bound interactive sessions and registered viewers."""
     for job in jobs:
         if (job.get('driver') == 'external' or job.get('successor')
@@ -38,7 +38,7 @@ def candidates(sessions, identities, root=ROOT, *, jobs=(), opencode_only=False)
         try:
             record = json.loads(registry.read_text())
             pid = record['pid']
-            if _live(record) and (not opencode_only or record.get('kind') == 'tui'):
+            if _live(record) and (not switching or record.get('kind') == 'tui'):
                 yield pid, ident, False
         except (OSError, KeyError, ValueError, IndexError):
             continue
@@ -53,28 +53,29 @@ def candidates(sessions, identities, root=ROOT, *, jobs=(), opencode_only=False)
                     continue
             except (OSError, KeyError, ValueError):
                 continue
-        elif client == 'codex':
+        elif client == 'codex' and not switching:
             if not pid or not Path(f'/proc/{pid}').exists():
                 continue
             pid = job.get('ppid')
+        elif client == 'cointos-harness':
+            if not pid or not Path(f'/proc/{pid}').exists():
+                continue
         else:
             continue
         if pid:
             yield pid, ident, True
 
 
-def focused(api, *, opencode_only=False):
+def focused(api, *, switching=False):
     # Sample focus while CointOS returns its roster, before subscribing.
     with subprocess.Popen(['/usr/bin/python3', str(Path(__file__).with_name('voice_focus.py')),
-                           *(['--opencode'] if opencode_only else [])],
+                           *(['--switching'] if switching else [])],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True) as process:
         try:
             sessions = api('external_sessions')
-            if opencode_only:
-                sessions = [s for s in sessions if s['client'] == 'opencode']
             rows = list(candidates(sessions, api('identities'), jobs=api('ephemera'),
-                                   opencode_only=opencode_only))
+                                   switching=switching))
             output, error = process.communicate(json.dumps(rows), timeout=3)
         finally:
             if process.poll() is None:
@@ -82,8 +83,8 @@ def focused(api, *, opencode_only=False):
     if process.returncode:
         raise ValueError((error.strip() or 'No focused agent terminal').splitlines()[-1])
     target, external = json.loads(output)
-    if opencode_only and external and not target.startswith(('opencode_ses_', 'job:')):
-        raise ValueError('Not an OpenCode session')
+    if switching and external and not target.startswith(('opencode_ses_', 'cointos-harness_', 'job:')):
+        raise ValueError('Not a switchable session')
     if external and target.startswith('codex:'):
         _, pid, prefix = target.split(':')
         target = bind_codex(api, int(pid), prefix)
@@ -117,7 +118,7 @@ class Voice:
     def __init__(self, target, *, switch_from=None):
         self.endpoint = _events_endpoint()
         if target == 'focused':
-            target, external = (focused(self.api, opencode_only=True) if switch_from else focused(self.api))
+            target, external = focused(self.api, switching=True) if switch_from else focused(self.api)
             if target == switch_from:
                 raise ValueError('Already selected')
         else:

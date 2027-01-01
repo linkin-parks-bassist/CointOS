@@ -30,6 +30,8 @@ def silent_session(self, engine, kb, enter, source, proc=None):
     self.stop_evt = threading.Event()
     self.done = threading.Event()
     self.latched = False
+    self.total = self.peak = self._vad_hits = 0
+    self._samples = lambda start, end: ()
     self.t0 = time.time()
 
 
@@ -131,6 +133,8 @@ from concurrent.futures import Future
 with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
     for source, binding, target, follows in (
         ('voice-hold', 'focused', 'opencode_ses_one', False),
+        ('voice-hold', 'focused', 'cointos-harness_gofer', False),
+        ('voice-toggle', 'focused', 'cointos-harness_gofer', True),
         ('voice-toggle', 'focused', 'codex_one', False),
         ('voice-toggle', 'cointelamateur', 'cointelamateur', False),
         ('voice-toggle', 'focused', 'job:event_123', True),
@@ -140,7 +144,7 @@ with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.
         session = Session(engine, kb, False, source)
         assert kb.follow_clicks.called == follows
     with patch.object(Voice, 'api'), patch('cointos.voice._events_endpoint'), \
-            patch('cointos.voice.focused', side_effect=[('opencode_ses_one', True), ('opencode_ses_two', True)]):
+            patch('cointos.voice.focused', side_effect=[('opencode_ses_one', True), ('cointos-harness_gofer', True)]):
         first, second = Voice('focused'), Voice('focused')
     first.api, second.api = Mock(), Mock()
     first.binding = second.binding = 'focused'
@@ -161,7 +165,7 @@ with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.
     assert first.api.call_args.args[1]['payload']['text'] == 'before click'
     assert second.api.call_args.args[1]['payload']['text'] == 'after click'
     assert first.stream != second.stream
-print('Only focused OpenCode toggles follow clicks; audio and incomplete words stay on their own side')
+print('Focused OpenCode and Gofer toggles follow clicks; audio stays with its recipient')
 
 # Simulate a long physical hold and a split PCM sample without opening the mic.
 with patch('subprocess.Popen') as recorder, patch('threading.Thread.start'), \
