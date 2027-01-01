@@ -106,6 +106,30 @@ class UnattendedKnowledge(unittest.TestCase):
                 'roots': {allowed_root: 'allow', denied_root: 'deny'},
             })
 
+            # Per-root-only actor dict (no 'default') preserves omitted 'default', and
+            # explicit 'ask'/'deny' overrides survive on_demand_roots refresh.
+            revoked_root = str((base / 'revoked').resolve())
+            fresh_on_demand = str((base / 'ondemand').resolve())
+            (scope / 'roots.json').write_text(json.dumps({
+                'roots': {}, 'projects': {},
+                'actors': {
+                    'beta': {'roots': {allowed_root: 'allow', revoked_root: 'ask'}},
+                },
+            }))
+            env_beta = knowledge.environment(
+                personal, None, actor='beta',
+                on_demand_roots=[revoked_root, fresh_on_demand],
+            )
+            reg_beta = json.loads(Path(env_beta['KT_CONFIG']).read_text())
+            self.assertNotIn('default', reg_beta['actors']['beta'])
+            self.assertEqual(reg_beta['actors']['beta'], {
+                'roots': {
+                    allowed_root: 'allow',
+                    revoked_root: 'ask',
+                    fresh_on_demand: 'allow-on-demand',
+                },
+            })
+
     def test_worker_environment_binds_kt_env_consistently_with_mcp(self):
         from cointos_scheduler import worker
         with tempfile.TemporaryDirectory() as temporary:

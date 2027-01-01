@@ -97,7 +97,7 @@ def environment(directory, global_tree=None, *, project=None, forbidden=None, ac
     actors = value.setdefault('actors', {})
     existing = actors.get(actor_id)
     if isinstance(existing, dict):
-        base_default = existing.get('default', 'allow')
+        base_default = existing.get('default')
         roots_policy = dict(existing.get('roots') or {}) if isinstance(existing.get('roots'), dict) else {}
     elif isinstance(existing, str):
         base_default = existing
@@ -108,7 +108,7 @@ def environment(directory, global_tree=None, *, project=None, forbidden=None, ac
     if on_demand_roots:
         for path in on_demand_roots:
             resolved = str(Path(path).expanduser().resolve())
-            if roots_policy.get(resolved) != 'deny':
+            if roots_policy.get(resolved) not in ('deny', 'ask'):
                 roots_policy[resolved] = 'allow-on-demand'
     if forbidden is not None:
         current_forbidden = {str(Path(path).expanduser().resolve()) for path in forbidden}
@@ -117,7 +117,14 @@ def environment(directory, global_tree=None, *, project=None, forbidden=None, ac
                 roots_policy.pop(stale, None)
         for resolved in current_forbidden:
             roots_policy[resolved] = 'deny'
-    actor_policy = {'default': base_default, 'roots': roots_policy} if roots_policy else base_default
+    if roots_policy:
+        actor_policy = {'roots': roots_policy}
+        if base_default is not None:
+            actor_policy['default'] = base_default
+    elif base_default is not None:
+        actor_policy = base_default
+    else:
+        actor_policy = {}
     actor_changed = existing != actor_policy
     actors[actor_id] = actor_policy
     if value['roots']!=roots or actor_changed:
