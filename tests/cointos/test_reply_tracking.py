@@ -478,6 +478,7 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ok['already_handled'], [])
 
     def test_mixed_channel_unhandled_warning_separates_reply_hints(self):
+        import time
         with dbs.transaction(self.root) as db:
             dbs.put(db, 'streams', 'telegram.hub_agent.inbox', {'id': 'telegram.hub_agent.inbox'})
             tg_ev = service.publish_tx(
@@ -485,10 +486,10 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
                 {'route': 'bound', 'message': {'message_id': 42, 'text': 'Hi from Telegram'}},
                 'source:hub_agent.telegram', 'op-tg-mix', at=1000.0,
             )
-            reply_tracking.track_delivery(db, 'hub_agent', tg_ev, now=1000.0)
+            reply_tracking.track_delivery(db, tg_ev, {'target': 'hub_agent'})
         hub_ev = self._publish_hub('Hi from Hub', at=1001.0, op_id='op-hub-mix')
 
-        emitted = reply_tracking.check_unhandled(self.svc, service.publish, now=1200.0)
+        emitted = reply_tracking.check_unhandled(self.svc, service.publish, now=1700.0)
         self.assertEqual(len(emitted), 1)
         text = emitted[0]['payload']['text']
         self.assertIn('reply to each channel separately', text)
