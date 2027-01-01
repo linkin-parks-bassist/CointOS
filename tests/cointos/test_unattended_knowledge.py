@@ -69,3 +69,72 @@ class UnattendedKnowledge(unittest.TestCase):
             self.assertEqual(registry['projects'],{'/generated/project':{str(personal_tree):{'access':'allow','subdirectories':True}}})
             self.assertEqual(registry['roots']['station'],{'path':str((project/'.knowledge').resolve()),'access':'allow'})
             self.assertEqual(registry['actors'],{'managed-agent':'allow','alpha':'allow'})
+
+    def test_actor_policy_preserves_authorized_per_root_overrides_and_enforces_forbidden(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            personal = base / 'agent'
+            scope = personal / 'knowledge-tools'
+            scope.mkdir(parents=True)
+            allowed_root = str((base / 'shared').resolve())
+            denied_root = str((base / 'secret').resolve())
+            station_forbidden = str((base / 'station-forbid').resolve())
+            (scope / 'roots.json').write_text(json.dumps({
+                'roots': {}, 'projects': {},
+                'actors': {
+                    'alpha': {
+                        'default': 'ask',
+                        'roots': {allowed_root: 'allow', denied_root: 'deny'},
+                    },
+                },
+            }))
+            env = knowledge.environment(personal, None, actor='alpha', forbidden=[station_forbidden])
+            registry = json.loads(Path(env['KT_CONFIG']).read_text())
+            self.assertEqual(registry['actors']['alpha'], {
+                'default': 'ask',
+                'roots': {
+                    allowed_root: 'allow',
+                    denied_root: 'deny',
+                    station_forbidden: 'deny',
+                },
+            })
+            # Removing station_forbidden drops only the managed deny and keeps user overrides intact.
+            env = knowledge.environment(personal, None, actor='alpha', forbidden=[])
+            registry = json.loads(Path(env['KT_CONFIG']).read_text())
+            self.assertEqual(registry['actors']['alpha'], {
+                'default': 'ask',
+                'roots': {allowed_root: 'allow', denied_root: 'deny'},
+            })
+
+    def test_worker_environment_binds_kt_env_consistently_with_mcp(self):
+        from cointos_scheduler import worker
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            inst_dir = base / 'inst'
+            inst_dir.mkdir()
+            (inst_dir / 'password').write_text('pw')
+            kt_env = {
+                'KT_ACTOR': 'alpha',
+                'KT_CONFIG': str(base / 'roots.json'),
+                'KT_GLOBAL_ROOT': str(base / 'global'),
+                'KT_ACCESS_STATE_DIR': str(base / 'access'),
+                'KT_MCP_PROJECT_DIR': str(base / 'agent'),
+            }
+            instance = {
+                'id': 'inst_1',
+                'backend': 'b1',
+                'lifetime': 'job',
+                'station': {
+                    'directory': str(base),
+                    'mcp': {'knowledgetrees': {'type': 'local', 'environment': kt_env}},
+                },
+            }
+            config = {'backends': {'b1': {'mode': 'opencode', 'provider': 'p', 'model': 'm'}}}
+            env = worker.environment(inst_dir, instance, config)
+            for key in ('KT_ACTOR', 'KT_CONFIG', 'KT_GLOBAL_ROOT', 'KT_ACCESS_STATE_DIR'):
+                self.assertEqual(env[key], kt_env[key])
+            # Disabled knowledge strips inherited KT env vars.
+            instance_no_kt = {**instance, 'station': {'directory': str(base), 'knowledge': False, 'mcp': instance['station']['mcp']}}
+            env_no_kt = worker.environment(inst_dir, instance_no_kt, config)
+            for key in ('KT_ACTOR', 'KT_CONFIG', 'KT_GLOBAL_ROOT', 'KT_ACCESS_STATE_DIR'):
+                self.assertNotIn(key, env_no_kt)

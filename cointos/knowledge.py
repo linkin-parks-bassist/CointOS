@@ -84,20 +84,42 @@ def environment(directory, global_tree=None, *, project=None, forbidden=None, ac
         if tree.name != '.knowledge':tree=tree/'.knowledge'
         if tree.is_dir():roots['station']={'path':str(tree),'access':'allow'}
         else:roots.pop('station',None)
+    previous_managed_denies = set()
     if forbidden is not None:
+        previous_managed_denies = {
+            binding['path'] for name, binding in roots.items()
+            if name.startswith('managed-deny-') and isinstance(binding, dict) and binding.get('path')
+        }
         roots={name:binding for name,binding in roots.items() if not name.startswith('managed-deny-')}
         roots.update({f'managed-deny-{index}':{'path':str(Path(path).expanduser().resolve()),'access':'deny'}
                       for index,path in enumerate(forbidden)})
     actor_id = _actor_name(actor)
-    if on_demand_roots:
-        actor_policy = {
-            'default': 'allow',
-            'roots': {str(Path(p).expanduser().resolve()): 'allow-on-demand' for p in on_demand_roots},
-        }
+    actors = value.setdefault('actors', {})
+    existing = actors.get(actor_id)
+    if isinstance(existing, dict):
+        base_default = existing.get('default', 'allow')
+        roots_policy = dict(existing.get('roots') or {}) if isinstance(existing.get('roots'), dict) else {}
+    elif isinstance(existing, str):
+        base_default = existing
+        roots_policy = {}
     else:
-        actor_policy = 'allow'
-    actor_changed = value.setdefault('actors', {}).get(actor_id) != actor_policy
-    value['actors'][actor_id] = actor_policy
+        base_default = 'allow'
+        roots_policy = {}
+    if on_demand_roots:
+        for path in on_demand_roots:
+            resolved = str(Path(path).expanduser().resolve())
+            if roots_policy.get(resolved) != 'deny':
+                roots_policy[resolved] = 'allow-on-demand'
+    if forbidden is not None:
+        current_forbidden = {str(Path(path).expanduser().resolve()) for path in forbidden}
+        for stale in previous_managed_denies - current_forbidden:
+            if roots_policy.get(stale) == 'deny':
+                roots_policy.pop(stale, None)
+        for resolved in current_forbidden:
+            roots_policy[resolved] = 'deny'
+    actor_policy = {'default': base_default, 'roots': roots_policy} if roots_policy else base_default
+    actor_changed = existing != actor_policy
+    actors[actor_id] = actor_policy
     if value['roots']!=roots or actor_changed:
 
         value['roots']=roots

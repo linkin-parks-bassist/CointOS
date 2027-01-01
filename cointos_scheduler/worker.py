@@ -353,8 +353,17 @@ def environment(directory, instance, config):
     for backend in config['backends'].values():
         if backend.get('api_key_env'):
             env.pop(backend['api_key_env'], None)
-    for name in ('COINTOS_AGENT', 'COINTOS_TASK_ID', 'COINTOS_CONFIG', 'COINTOS_STATE', 'OPENCODE_SERVER'):
+    for name in ('COINTOS_AGENT', 'COINTOS_TASK_ID', 'COINTOS_CONFIG', 'COINTOS_STATE', 'OPENCODE_SERVER',
+                 'KT_ACTOR', 'KT_CONFIG', 'KT_GLOBAL_ROOT', 'KT_ACCESS_STATE_DIR'):
         env.pop(name, None)
+    kt_server = instance['station'].get('mcp', {}).get('knowledgetrees', {})
+    if (instance['station'].get('knowledge', True)
+            and not instance['station'].get('sandbox')
+            and kt_server.get('enabled') is not False and not kt_server.get('disabled')):
+        kt_env = kt_server.get('environment') or {}
+        for key in ('KT_ACTOR', 'KT_CONFIG', 'KT_GLOBAL_ROOT', 'KT_ACCESS_STATE_DIR'):
+            if kt_env.get(key):
+                env[key] = kt_env[key]
     selected = config['backends'][instance['backend']]
     orientation = station_orientation(instance)
     if orientation:
