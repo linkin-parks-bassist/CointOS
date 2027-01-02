@@ -69,18 +69,18 @@ class Channel(private val floor: Double) {
     fun input(now: Double, next: Double?) {
         advance(now)
         if (next != null && reading == null) {
-            if (points.isEmpty()) points.add(Point(now - WINDOW, 0.0, true))
-            else points.add(Point(now, value, true))
+            if (points.isEmpty()) {
+                points.add(Point(now - WINDOW, 0.0, true))
+                points.add(Point(now, 0.0))
+            } else {
+                points.add(Point(now, value, true))
+            }
         }
         reading = next
         if (next != null) {
             value = next
             if (value >= LIVE) lastLive = now
-            if (points.lastOrNull()?.at == now) {
-                points.addLast(points.removeLast().copy(value = value, transition = true))
-            } else {
-                points.add(Point(now, value, transition = true))
-            }
+            points.add(Point(now, value, transition = true))
         }
     }
 

@@ -61,6 +61,19 @@ class LiveRatesTest {
         assertEquals(300.0, rates.prefill.value, 0.0)
     }
 
+    @Test fun firstNonZeroSampleKeepsFlatZeroBaselineWithNoDiagonalRamp() {
+        val rates = LiveRates()
+        rates.ingest(10.0, Sample(10, 50.0, 1100.0))
+        val pts = rates.prefill.history
+        assertEquals(3, pts.size)
+        assertEquals(10.0 - WINDOW, pts[0].at, 0.0)
+        assertEquals(0.0, pts[0].value, 0.0)
+        assertEquals(10.0, pts[1].at, 0.0)
+        assertEquals(0.0, pts[1].value, 0.0)
+        assertEquals(10.0, pts[2].at, 0.0)
+        assertEquals(1100.0, pts[2].value, 0.0)
+    }
+
     @Test fun scaleHasItsOwnClockAndCannotClipASpike() {
         val rates = LiveRates()
         rates.ingest(0.0, Sample(1, 900.0, 20.0))

@@ -1395,7 +1395,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     const left = now - WINDOW_SECONDS;
     if (ch.cursor === null) {
       ch.cursor = now;
-      ch.history.push([left, 0]);
+      ch.history.push([left, 0], [now, 0]);
     }
     if (now <= ch.cursor) return;
     ch.ema = isNum(ch.reading) && ch.reading >= 0 ? ch.reading : 0;
