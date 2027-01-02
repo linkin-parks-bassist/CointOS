@@ -182,7 +182,8 @@ fun StatusDot(state: String, role: String = "Status", animateRunning: Boolean = 
     Hint("$role: $description") {
         val handoff = state.equals("refreshing_context", ignoreCase = true)
         val ink = if (handoff) Site.Handoff else tone(state).ink()
-        val pulse = if (handoff || (animateRunning && state.equals("running", ignoreCase = true))) {
+        val activeState = state.lowercase() in setOf("running", "prefilling", "decoding")
+        val pulse = if (handoff || (animateRunning && activeState)) {
             rememberInfiniteTransition(label = "Status dot").animateFloat(
                 initialValue = 1f, targetValue = .55f,
                 animationSpec = infiniteRepeatable(tween(1200, easing = EaseInOutSine), RepeatMode.Reverse),

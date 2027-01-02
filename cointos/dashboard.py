@@ -470,9 +470,18 @@ async def _build_snapshot(service, runtime):
         })
     schedules = _schedule_views(sources, cursors, hub_labels.labels(service['root'], 'schedules'))
     names = hub_labels.labels(service['root'], 'agents')
+    live_instances = (machine.get('instances') or {}) if isinstance(machine, dict) else {}
     for agent in views + children:
         if agent['id'] in names:
             agent['purpose'] = names[agent['id']]
+        inst_live = live_instances.get(agent.get('instance') or agent['id']) or {}
+        if agent.get('locality') == 'local':
+            if (inst_live.get('reading') or 0) > 0:
+                agent['engine_phase'] = 'prefill'
+            elif (inst_live.get('decoding') or 0) > 0:
+                agent['engine_phase'] = 'decode'
+            if inst_live.get('benched'):
+                agent['benched'] = True
     backends_list = sorted(backends.keys()) if isinstance(backends, dict) else []
     return {
         'generated_at': time.time(), 'identities': views, 'telemetry':machine,

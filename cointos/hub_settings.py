@@ -170,6 +170,10 @@ async def status(state, ident):
         phase = 'refreshing_context'
     elif sample.get('benched') and phase in ('idle', 'running', 'queued', 'waiting'):
         phase = 'benched'
+    elif phase == 'running' and engine == 'prefill':
+        phase = 'prefilling'
+    elif phase == 'running' and engine == 'decode':
+        phase = 'decoding'
     return {'phase': phase, 'on_engine': engine in ('prefill', 'decode'), 'engine_phase': engine}
 
 

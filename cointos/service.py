@@ -4879,8 +4879,20 @@ async def _chat(request, service, parts, body, *, paired=False):
                 fields += ('last_active', 'locality', 'address', 'active_children', 'refreshing_context',
                            'backend', 'local_model', 'context')
                 schedule_fields += ('owner_id',)
+            def _overview_phase(row):
+                phase = row.get('actual_phase')
+                if row.get('benched') and phase in ('idle', 'running', 'queued', 'waiting'):
+                    return 'benched'
+                if phase == 'running':
+                    eng = row.get('engine_phase')
+                    if eng == 'prefill':
+                        return 'prefilling'
+                    if eng == 'decode':
+                        return 'decoding'
+                return phase
+
             return web.json_response({
-                'identities': [{key: row.get(key) for key in fields} for row in rows],
+                'identities': [{key: (_overview_phase(row) if key == 'actual_phase' else row.get(key)) for key in fields} for row in rows],
                 'schedules': [{key: row[key] for key in schedule_fields if key in row}
                               for row in view['schedules'] if row['enabled'] and not row['finished']],
             }, headers=chat.HEADERS)

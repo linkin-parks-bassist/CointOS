@@ -29,14 +29,14 @@ data class ContextUsage(val used: Long, val limit: Long, val threshold: Float?)
 internal data class AgentStatus(val state: String, val label: String, val animateRunning: Boolean)
 
 internal fun Agent.status(phase: Phase?, live: OverviewStatus? = null): AgentStatus {
-    val own = phase?.actual ?: state
+    val own = live?.phase ?: phase?.actual ?: state
     val jobs = phase?.activeChildren ?: 0
     val shown = when {
         phase?.refreshingContext == true -> "refreshing_context"
         jobs > 0 && own in setOf("idle", "waiting", "queued", "active", "ready", "unknown") -> "running"
         else -> own
     }
-    return AgentStatus(shown, phaseName(shown), live?.animate(phase?.locality) ?: (phase?.locality == "hosted"))
+    return AgentStatus(shown, phaseName(shown), live?.animate(phase?.locality) ?: (phase?.locality == "hosted" || shown in setOf("prefilling", "decoding")))
 }
 
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
@@ -78,9 +78,9 @@ fun phaseName(state: String) = if (state.equals("refreshing_context", ignoreCase
 fun phaseCaption(state: String) = phaseName(state).takeUnless { it.equals("active", ignoreCase = true) }
 
 fun tone(state: String?) = when (state?.lowercase()) {
-    "running", "executing", "generating" -> Tone.Working
+    "running", "executing", "generating", "decoding" -> Tone.Working
     "active", "ready", "completed", "done" -> Tone.Ready
-    "paused", "held", "hold", "queued", "creating", "starting", "stopped" -> Tone.Waiting
+    "prefilling", "benched", "paused", "held", "hold", "queued", "creating", "starting", "stopped" -> Tone.Waiting
     "failed", "dead", "error", "crashed", "offline" -> Tone.Trouble
     else -> Tone.Quiet
 }
