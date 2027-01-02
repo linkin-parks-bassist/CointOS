@@ -9,7 +9,7 @@ import androidx.compose.ui.text.withStyle
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Shared with the Gofer timeline in cointos/transcript.html.
+// Shared with the transcript timeline in cointos/transcript.html.
 val TuiPage = Color(0xFF0D1117)
 val TuiPanel = TuiPage
 val TuiCodeSurface = Color(0xFF161B22)

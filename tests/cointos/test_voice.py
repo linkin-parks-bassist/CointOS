@@ -13,15 +13,13 @@ from cointos import chat, context, external_sessions, lifecycle, reply_tracking,
 
 
 class VoiceRoute(unittest.IsolatedAsyncioTestCase):
-    def test_gofer_focus_with_opencode_and_tmux(self):
-        from cointos import voice_focus
+    def test_focus_candidates_with_opencode(self):
         pid = os.getpid()
-        gofer = 'cointos-harness_gofer'
         sessions = [
             {'client': 'opencode', 'pid': 10, 'id': 'opencode_ses_active'},
             {'client': 'opencode', 'pid': 10, 'id': 'opencode_ses_old'},
-            {'client': 'cointos-harness', 'pid': pid, 'id': gofer},
-            {'client': 'cointos-harness', 'pid': -1, 'id': 'cointos-harness_dead'},
+            {'client': 'unknown', 'pid': pid, 'id': 'unknown_live'},
+            {'client': 'unknown', 'pid': -1, 'id': 'unknown_dead'},
         ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -29,13 +27,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
             rows = list(voice.candidates(sessions, [], root))
             sessions.append({'client': 'codex', 'pid': pid, 'ppid': 11, 'id': 'codex_one'})
             self.assertEqual(list(voice.candidates(sessions, [], root, switching=True)), rows)
-        self.assertEqual(rows, [(10, 'opencode_ses_active', True), (pid, gofer, True)])
-        with patch.object(voice_focus, 'foreground_tty', return_value='/dev/pts/7'), \
-             patch.object(voice_focus.subprocess, 'run') as clients:
-            clients.return_value.stdout = '/dev/pts/8 51\n/dev/pts/7 52\n'
-            self.assertEqual(list(voice_focus.display_rows(rows)), [rows[0], (52, gofer, True)])
-            clients.return_value.stdout = ''
-            self.assertEqual(list(voice_focus.display_rows(rows)), rows)
+        self.assertEqual(rows, [(10, 'opencode_ses_active', True)])
 
     async def test_external_session_replies_in_own_dashboard_thread(self):
         with tempfile.TemporaryDirectory() as directory:

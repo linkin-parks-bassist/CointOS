@@ -9,7 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranscriptTest {
-    @Test fun goferSummariesUseReportedStatusAndKeepFullFields() {
+    @Test fun transcriptSummariesUseReportedStatusAndKeepFullFields() {
         val blocks = transcriptBlocks(org.json.JSONObject("""{"messages":[{"role":"assistant","parts":[
             {"kind":"tool-call","name":"shell","status":"queued","text":"{\"command\":\"ls\\npwd\"}"},
             {"kind":"tool-output","display":["one","two"]},

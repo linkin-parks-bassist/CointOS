@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2027-01-02T09:02:39+00:00"
+revised_at: "2027-01-02T12:59:38+00:00"
 ---
 
 The Android Hub APK's version ledger: each published versionCode/versionName and what shipped to phones. Update this leaf at publish time (see `how/to/publish/the/android/hub/apk.md`). OTA compares versionCode only, so an unchanged code never reaches phones; since commit 70727c0e the publisher refuses a code that does not exceed the published manifest unless `--force` is given. Codes 50-52 were skipped when gradle jumped from 49 to 53 to align versionName with the code.
@@ -11,7 +11,7 @@ The Android Hub APK's version ledger: each published versionCode/versionName and
 | 64 | 0.61 | Removed `· Draft` status badge and `Drafts` menu filter from the Home directory. |
 | 63 | 0.60 | Emergency phone alarm (`raise_alarm`): full-screen lockscreen alert + looping alarm-stream siren and vibration persisting until dismissed (includes build 62 header fix). |
 | 62 | 0.59 | The agent header keeps the same height on every page because it shows only the agent name and status. |
-| 61 | 0.58 | Android transcripts use a flat Gofer-style timeline with live tool previews. |
+| 61 | 0.58 | Android transcripts use a flat terminal-style timeline with live tool previews. |
 | 60 | 0.57 | Home directory rows omit the model and provider while non-Chat agent headers retain them. |
 | 59 | 0.56 | Transcript events use compact rows with a vertical guide. Thinking text uses a warm grey tone. |
 | 58 | 0.55 | Removes the unused agent-page preview switch without changing notifications. Dictated messages carry a mic. Directory rows and non-Chat headers identify the model. Configure edits the agent’s orientation through paired settings. |
