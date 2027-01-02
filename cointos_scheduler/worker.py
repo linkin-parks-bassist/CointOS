@@ -1207,12 +1207,8 @@ def work(root, ident):
             instance.pop('active_request', None)
             instance.update(worker_protocol=2, pid=os.getpid(), process_started=process_start_time())
             store.put(db, 'instances', ident, instance)
-            for request in store.instance_requests(db, ident, states=('running',)):
-                request.update(state='interrupted', recovery=True)
-                request.pop('completed_at', None)
-                request.pop('retry_at', None)
-                store.put(db, 'requests', request['id'], request)
-                store.emit(db, ident, 'request.interrupted', {'id': request['id'], 'reason': 'worker-restart'})
+            worker_recovery.requeue_severed(db, instance,
+                                            cause='scheduler_restart', reason='scheduler_restart')
 
         boot_attempts = 0
         while True:

@@ -48,6 +48,25 @@ class DashboardTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_routine_refresh_and_requeue_events_are_neutral_activity(self):
+        now = 1000.0
+        tail = [
+            {'id': 'ev1', 'type': 'context.refreshed', 'at': now - 30, 'publisher': 'runtime',
+             'subject': 'alpha', 'execution': 'inst-new'},
+            {'id': 'ev2', 'type': 'ephemeral.requeued', 'at': now - 20, 'publisher': 'runtime',
+             'subject': 'job-1', 'execution': 'job-1'},
+            {'id': 'ev3', 'type': 'execution.request.requeued', 'at': now - 10, 'publisher': 'runtime',
+             'subject': 'alpha', 'execution': 'inst-new'},
+        ]
+        recent, probe, last_active, alerts = dashboard._event_views(tail, now)
+        self.assertEqual(alerts, [])
+        self.assertEqual([event['type'] for event in recent],
+                         ['context.refreshed', 'ephemeral.requeued', 'execution.request.requeued'])
+        self.assertIsNone(probe)
+        self.assertEqual(last_active['alpha'], now - 10)
+        page = dashboard.page()
+        self.assertIn("const ROUTINE_TYPES = ['context.refreshed', 'execution.request.requeued', 'ephemeral.requeued']", page)
+
     def _seed_state(self):
         with dbs.transaction(self.root) as db:
             dbs.put(db, 'stations', 'st-main', {

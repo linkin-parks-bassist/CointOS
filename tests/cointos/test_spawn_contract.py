@@ -87,6 +87,33 @@ class SpawnContract(unittest.IsolatedAsyncioTestCase):
         self.assertIn('step two', str(followup['context']['history']))
         self.assertIn('corrected assignment', str(followup['context']['history']))
 
+    async def test_job_context_refresh_emits_durable_context_refreshed_event(self):
+        svc = self.app['service']
+        job = await self.spawn()
+        old = job['id']
+        headers = self.child_headers(job)
+        self.requests[old][job['request']]['state'] = 'complete'
+        handoff = 'PRIVATE_JOB_HANDOFF verify counts at what/is/the/plan.md'
+        await self.post('/tools/refresh_context', {'handoff': handoff}, headers)
+        result = await service.context_control.advance(
+            svc, old, 'fixture', service.runtime, service.station_binding, service.execution)
+        new = result['execution']
+        with storage.connect(svc['root']) as db:
+            events = [event for event in storage.events(db, 'agent.lifecycle')
+                      if event['type'] == 'context.refreshed']
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event['publisher'], 'runtime')
+        payload = event['payload']
+        self.assertEqual(payload['kind'], 'ephemeral')
+        self.assertEqual(payload['identity'], 'librarian')
+        self.assertEqual(payload['job'], old)
+        self.assertEqual(payload['origin'], old)
+        self.assertEqual(payload['cause'], 'manual_refresh')
+        self.assertEqual(payload['previous_execution'], old)
+        self.assertEqual(payload['new_execution'], new)
+        self.assertNotIn('PRIVATE_JOB_HANDOFF', json.dumps(payload))
+
     async def test_pressure_loop_notifies_busy_job_without_a_delivery(self):
         svc = self.app['service']
         svc['config']['context_guard_threshold'] = .61

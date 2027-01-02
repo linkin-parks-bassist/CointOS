@@ -251,6 +251,44 @@ class LifecycleHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len([d for d in deliveries if d['subscription'] == 'exhaustion.job_1']), 1)
         self.assertEqual(len([d for d in deliveries if d['subscription'] == 'job.lifecycle.job_1']), 1)
 
+    async def test_request_requeued_projects_restart_cause_to_job_lifecycle(self):
+        _seed_identity(self.svc['root'], 'alice', 'exec_alice_1')
+        _seed_ephemeral(self.svc['root'], 'job_1', origin='job_1', parent='alice')
+        record = {
+            'seq': 9,
+            'owner': 'job_1',
+            'kind': 'request.requeued',
+            'at': 100.0,
+            'data': {
+                'id': 'req_job_1',
+                'request': 'req_job_1',
+                'previous_request': 'req_job_1',
+                'previous_execution': 'job_1',
+                'execution': 'job_1',
+                'cause': 'scheduler_restart',
+                'reason': 'scheduler_restart',
+            },
+        }
+        self.assertTrue(lifecycle.consume(self.svc, record, svc_mod.publish_tx))
+        with contextlib.closing(dbs.connect(self.svc['root'])) as db:
+            generic = [e for e in dbs.events(db, 'agent.lifecycle')
+                       if e['type'] == 'execution.request.requeued']
+            job_events = [e for e in dbs.events(db, 'agent.lifecycle.job_1')
+                          if e['type'] == 'ephemeral.requeued']
+        self.assertEqual(len(generic), 1)
+        self.assertEqual(generic[0]['payload']['cause'], 'scheduler_restart')
+        self.assertEqual(generic[0]['payload']['previous_execution'], 'job_1')
+        self.assertEqual(generic[0]['payload']['previous_request'], 'req_job_1')
+        self.assertEqual(generic[0]['payload']['job'], 'job_1')
+        self.assertEqual(len(job_events), 1)
+        details = job_events[0]['payload']['details']
+        self.assertEqual(job_events[0]['payload']['execution'], 'job_1')
+        self.assertEqual(job_events[0]['payload']['job'], 'job_1')
+        self.assertEqual(details['cause'], 'scheduler_restart')
+        self.assertEqual(details['previous_execution'], 'job_1')
+        self.assertEqual(details['previous_request'], 'req_job_1')
+        self.assertEqual(details['reason'], 'scheduler_restart')
+
     async def test_transcript_unavailable_flag_reconciles_against_runtime_and_does_not_deadlock(self):
         _seed_identity(self.svc['root'], 'alice', 'exec_alice_1')
         self.rt.instances['exec_alice_1'] = {'id': 'exec_alice_1', 'state': 'exhausted', 'exhausted': True, 'backend': 'local'}

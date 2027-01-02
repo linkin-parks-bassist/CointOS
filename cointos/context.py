@@ -643,8 +643,13 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         attempts = payload.get('attempts')
         if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 1:
             description += f' [attempt {attempts}; earlier attempts may have been delivered too]'
-    elif event.get('type') == 'context.refreshed' and isinstance(payload, dict) and isinstance(payload.get('handoff'), str):
-        description = ('Context refreshed. Resume from this handoff: ' + payload['handoff']) if payload['handoff'] else 'Context reset.'
+    elif event.get('type') == 'context.refreshed' and isinstance(payload, dict):
+        if isinstance(payload.get('handoff'), str):
+            description = ('Context refreshed. Resume from this handoff: ' + payload['handoff']) if payload['handoff'] else 'Context reset.'
+        else:
+            cause = payload.get('cause') or 'refresh'
+            summary = payload.get('handoff_summary') or 'no handoff summary'
+            description = f'Context refreshed ({cause}): {summary}'
     elif (event.get('type') == 'message.sent'
           and (str(event.get('stream') or '').startswith('mailbox.') or event.get('stream') == 'user.messages')
           and isinstance(payload, dict)):

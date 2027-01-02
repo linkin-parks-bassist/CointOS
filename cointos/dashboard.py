@@ -29,6 +29,11 @@ _STREAM_RETRY_MIN = 0.5
 _STREAM_RETRY_MAX = 30.0
 _ALERT_MARKERS = ('fail', 'died', 'exhausted', 'unresponsive', 'wedge', 'stall', 'stuck', 'broken',
                   'storm', 'pressure', 'memory.high', 'refusal', 'expired', 'hanging', 'push_lag', 'error')
+_ROUTINE_EVENT_TYPES = frozenset({
+    'context.refreshed',
+    'execution.request.requeued',
+    'ephemeral.requeued',
+})
 
 
 def _str_list(value):
@@ -154,7 +159,8 @@ def _event_views(tail, now):
             subject = next((value for value in (row['subject'], row['execution'])
                             if isinstance(value, str) and value), None)
             recent.append({'id': row['id'], 'type': kind, 'at': at, 'publisher': publisher, 'subject': subject})
-        if now - at <= _ALERT_WINDOW_SECONDS and any(marker in kind for marker in _ALERT_MARKERS):
+        if (kind not in _ROUTINE_EVENT_TYPES and now - at <= _ALERT_WINDOW_SECONDS
+                and any(marker in kind for marker in _ALERT_MARKERS)):
             entry = alerts.setdefault(kind, {'type': kind, 'count': 0, 'last_at': at})
             entry['count'] += 1
             entry['last_at'] = max(entry['last_at'], at)
@@ -1208,6 +1214,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   const ALERT_MARKERS = ['fail', 'died', 'exhausted', 'unresponsive', 'wedge', 'stall', 'stuck', 'broken',
     'storm', 'pressure', 'memory.high', 'refusal', 'expired', 'hanging', 'push_lag', 'error'];
   const FAULT_MARKERS = ['fail', 'died', 'wedge', 'broken', 'exhausted', 'error'];
+  const ROUTINE_TYPES = ['context.refreshed', 'execution.request.requeued', 'ephemeral.requeued'];
   const TERMINAL = ['complete', 'stopped', 'deleted', 'failed', 'cancelled'];
   const LIVE_HELP = 'Live share of decode throughput: this agent’s generated tokens per wall-clock second, smoothed over time.';
 
@@ -1356,6 +1363,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   }
   function markerTone(type) {
     if (!type) return '';
+    if (ROUTINE_TYPES.includes(type)) return '';
     if (FAULT_MARKERS.some((m) => type.includes(m))) return 'fault';
     if (ALERT_MARKERS.some((m) => type.includes(m))) return 'warn';
     return '';

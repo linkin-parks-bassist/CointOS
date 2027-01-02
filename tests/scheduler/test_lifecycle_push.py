@@ -137,6 +137,7 @@ class LifecyclePushTest(unittest.IsolatedAsyncioTestCase):
             'request.accepted', 'request.running', 'session.rotated', 'instance.backend',
             'request.complete',
             'request.interrupted',
+            'request.requeued',
             'request.cancelled',
             'request.exhausted',
             'instance.pause',

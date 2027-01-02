@@ -39,3 +39,34 @@ def healthy(db, instance):
     if recovery and not recovery.get('blocked') and time.time() >= recovery.get('stable_at', float('inf')):
         instance.pop('worker_recovery', None)
         store.put(db, 'instances', instance['id'], instance)
+
+
+def requeue_severed(db, instance, *, cause='scheduler_restart', reason='scheduler_restart'):
+    """Return an instance's in-flight running requests to the recovery queue.
+
+    Called when a scheduler/worker start severs an in-flight turn. Emits the
+    durable ``request.requeued`` fact so observers can distinguish an automatic
+    restart retry from a fresh job or an arbitrary failure.
+    """
+    ident = instance['id'] if isinstance(instance, dict) else instance
+    requeued = []
+    for request in store.instance_requests(db, ident, states=('running',)):
+        if request.get('state') != 'running':
+            continue
+        request.update(state='interrupted', recovery=True)
+        request.pop('completed_at', None)
+        request.pop('retry_at', None)
+        store.put(db, 'requests', request['id'], request)
+        store.emit(db, ident, 'request.interrupted', {'id': request['id'], 'reason': 'worker-restart'})
+        details = {
+            'id': request['id'],
+            'request': request['id'],
+            'previous_request': request['id'],
+            'previous_execution': ident,
+            'execution': ident,
+            'cause': cause,
+            'reason': reason,
+        }
+        store.emit(db, ident, 'request.requeued', details)
+        requeued.append(request['id'])
+    return requeued

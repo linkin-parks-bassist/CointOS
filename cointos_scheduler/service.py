@@ -626,6 +626,27 @@ def _reconcile_stale_inference_states(root):
                     store.put(db, 'inference', record['id'], record)
 
 
+def requeue_severed_on_restart(root):
+    """Return in-flight requests of dead workers to recovery after a controller restart."""
+    requeued = []
+    with store.transaction(root) as db:
+        for metadata in store.instance_metadata(db):
+            if metadata.get('driver') == 'external':
+                continue
+            instance = store.get(db, 'instances', metadata['id'])
+            if instance is None:
+                continue
+            if instance.get('state') in ('stopped', 'deleted', 'exhausted', 'complete') or instance.get('exhausted'):
+                continue
+            if (instance.get('worker_recovery') or {}).get('blocked'):
+                continue
+            if process_alive(instance.get('pid'), instance.get('process_started')):
+                continue
+            requeued.extend(worker_recovery.requeue_severed(
+                db, instance, cause='scheduler_restart', reason='scheduler_restart'))
+    return requeued
+
+
 async def control(service, ident, action, command_id=None, authority=None, sequence=None, result=None, after_requests=None):
     lock=service.setdefault('control_locks',{}).setdefault(ident,asyncio.Lock())
     async with lock:
@@ -3501,6 +3522,7 @@ def application(root, config, url):
                 store.put(db, 'inference', record['id'], record)
         with contextlib.closing(store.reader(root)) as db:
             instances = store.instance_metadata(db)
+        requeue_severed_on_restart(root)
         for instance in instances:
             await reconcile_backend(service, instance)
             if instance.get('retire_pending'):

@@ -266,6 +266,45 @@ class ContextControlTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'only the active'):
             control.request(self.svc, 'coin', 'foreign', 'text', 'handoff')
 
+    async def test_manual_refresh_emits_durable_context_refreshed_event(self):
+        handoff = 'PRIVATE_HANDOFF_SENTINEL continue at what/is/the/plan.md'
+        control.request(self.svc, 'coin', 'old', handoff, 'handoff-event')
+        self.busy = False
+        result = await self.advance()
+        self.assertEqual(result['action'], 'rolled_over')
+        with dbs.connect(self.root) as db:
+            events = [event for event in dbs.events(db, 'agent.lifecycle')
+                      if event['type'] == 'context.refreshed']
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event['stream'], 'agent.lifecycle')
+        self.assertEqual(event['publisher'], 'runtime')
+        payload = event['payload']
+        self.assertEqual(payload['identity'], 'coin')
+        self.assertEqual(payload['kind'], 'persistent')
+        self.assertEqual(payload['cause'], 'manual_refresh')
+        self.assertEqual(payload['previous_execution'], 'old')
+        self.assertEqual(payload['new_execution'], 'new')
+        self.assertNotIn(handoff, json.dumps(payload))
+        self.assertNotIn('PRIVATE_HANDOFF_SENTINEL', payload['handoff_summary'])
+        self.assertIn('chars', payload['handoff_summary'])
+
+    async def test_context_pressure_refresh_emits_context_refreshed_cause(self):
+        first = await self.advance()
+        self.assertEqual(first['action'], 'yield_requested')
+        self.busy = False
+        result = await self.advance()
+        self.assertEqual(result['action'], 'rolled_over')
+        with dbs.connect(self.root) as db:
+            events = [event for event in dbs.events(db, 'agent.lifecycle')
+                      if event['type'] == 'context.refreshed']
+        self.assertEqual(len(events), 1)
+        payload = events[0]['payload']
+        self.assertEqual(payload['cause'], 'context_pressure')
+        self.assertEqual(payload['previous_execution'], 'old')
+        self.assertEqual(payload['new_execution'], 'new')
+        self.assertEqual(payload['identity'], 'coin')
+
     async def test_existing_pressure_notice_migrates_without_reinjection(self):
         with dbs.transaction(self.root) as db:
             dbs.put(db, 'context_resets', 'coin', {'instance': 'old', 'phase': 'yielding',

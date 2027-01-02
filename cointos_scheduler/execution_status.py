@@ -16,6 +16,7 @@ ACTIVITY_EVENT_KINDS = (
     'request.complete',
     'request.failed',
     'request.interrupted',
+    'request.requeued',
     'request.exhausted',
     'instance.complete',
     'instance.exhausted',

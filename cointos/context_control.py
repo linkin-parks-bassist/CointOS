@@ -104,6 +104,44 @@ def job_active(db, job):
             and not _active_hereditary_holds(db, job['parent'], job.get('parent_job')))
 
 
+def _handoff_summary(handoff):
+    """Content-free metadata for the durable lifecycle observation."""
+    text = handoff if isinstance(handoff, str) else ''
+    if not text:
+        return 'empty handoff'
+    lines = len(text.splitlines())
+    return f'{len(text)} chars, {lines} line' + ('' if lines == 1 else 's')
+
+
+def _refresh_cause(record):
+    automated = (record.get('state') == 'draining'
+                 or str(record.get('operation') or '').startswith('automatic:'))
+    if automated:
+        return 'context_pressure'
+    return 'manual_refresh' if record.get('handoff') else 'manual_reset'
+
+
+def _publish_context_refreshed(db, *, identity_id, job, old, new, cause, handoff, at):
+    """Record a routine context refresh on the canonical lifecycle stream."""
+    from .service import publish_tx
+    if dbs.get(db, 'streams', 'agent.lifecycle') is None:
+        dbs.put(db, 'streams', 'agent.lifecycle', {'id': 'agent.lifecycle'})
+    payload = {
+        'identity': identity_id,
+        'kind': 'ephemeral' if job else 'persistent',
+        'execution': new,
+        'previous_execution': old,
+        'new_execution': new,
+        'cause': cause,
+        'handoff_summary': _handoff_summary(handoff),
+    }
+    if job:
+        origin = job.get('origin') or job.get('id') or old
+        payload.update(job=origin, origin=origin)
+    return publish_tx(db, 'agent.lifecycle', 'context.refreshed', payload,
+                      'runtime', 'context-refreshed:' + old, at=at)
+
+
 def key(subject, owner):
     return subject['id'] if 'instance' in subject else 'execution:' + (subject.get('origin') or owner)
 
@@ -296,6 +334,7 @@ async def advance(service, owner, request_id, api, binding, execution):
         if record is None:
             return None
     old = record['instance']
+    cause = _refresh_cause(record)
     if record['state'] in ('draining', 'requested'):
         status = await api(service, 'instances/' + old + '/status')
         if job and status.get('phase') in ('exhausted', 'complete', 'failed', 'cancelled'):
@@ -416,6 +455,14 @@ async def advance(service, owner, request_id, api, binding, execution):
                 dbs.put(db, 'previous_transcripts', old, {'execution': old, 'identity': identity['id'],
                         'path': None, 'native': True, 'kind': 'persistent',
                         'retired_at': time.time(), 'successor': new})
+            _publish_context_refreshed(
+                db,
+                identity_id=actor.get('identity') if job else identity['id'],
+                job=job,
+                old=old, new=new, cause=cause,
+                handoff=record.get('handoff') if isinstance(record.get('handoff'), str) else '',
+                at=record.get('at'),
+            )
             record['state'] = 'bound'
             dbs.put(db, 'context_controls', record['id'], record)
     await retire(service, old, api)

@@ -210,6 +210,7 @@ LIFECYCLE_KINDS = frozenset({
     "request.running",
     "request.complete",
     "request.interrupted",
+    "request.requeued",
     "request.cancelled",
     "request.exhausted",
     "instance.pause",

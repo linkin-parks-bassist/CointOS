@@ -372,6 +372,61 @@ class WorkerRecoveryTests(unittest.TestCase):
             expected_state = 'failed' if outcome == 'absent' else 'complete'
             self.assertEqual(store.require(db, 'requests', 'next')['state'], expected_state)
 
+    def test_restart_requeue_emits_explicit_lifecycle_fact(self):
+        root, inst = _setup_instance(self.root, 'restart-requeue', poll_seconds=0.01)
+        _add_request(root, 'restart-requeue', 'req-1', 'Severed in-flight turn', state='running')
+        prompts = []
+        messages = []
+        done = False
+
+        def fake_native(url, pw, action, body=None, method=None, **kwargs):
+            nonlocal done
+            if action.endswith('/prompt'):
+                prompts.append(body)
+                messages.append({'id': body['id'], 'type': 'user', 'text': body['text']})
+                messages.append({'type': 'assistant', 'finish': 'stop'})
+                return {}
+            if action.endswith('/export'):
+                if messages:
+                    done = True
+                return {'data': {'info': {'id': inst['session']}, 'messages': list(messages)}}
+            return {}
+
+        with patch('cointos_scheduler.worker.launch', return_value=(_make_proc(lambda: done), 'http://127.0.0.1:9994', {})), \
+                patch('cointos_scheduler.worker.native', side_effect=fake_native), \
+                patch('cointos_scheduler.worker.observe', return_value=None):
+            worker.work(root, 'restart-requeue')
+
+        with contextlib.closing(store.connect(root)) as db:
+            self.assertEqual(store.require(db, 'requests', 'req-1')['state'], 'complete')
+            events = [e for e in store.events(db, 'restart-requeue') if e['kind'] == 'request.requeued']
+        self.assertEqual(len(events), 1)
+        data = events[0]['data']
+        self.assertEqual(data['id'], 'req-1')
+        self.assertEqual(data['request'], 'req-1')
+        self.assertEqual(data['previous_request'], 'req-1')
+        self.assertEqual(data['previous_execution'], 'restart-requeue')
+        self.assertEqual(data['cause'], 'scheduler_restart')
+        self.assertEqual(data['reason'], 'scheduler_restart')
+        self.assertEqual(len(prompts), 1)
+
+    def test_controller_startup_requeues_severed_requests_with_explicit_cause(self):
+        from cointos_scheduler import service
+        root, inst = _setup_instance(self.root, 'severed-turn', poll_seconds=0.01)
+        _add_request(root, 'severed-turn', 'req-1', 'In-flight turn severed by restart', state='running')
+        requeued = service.requeue_severed_on_restart(root)
+        self.assertEqual(requeued, ['req-1'])
+        with contextlib.closing(store.connect(root)) as db:
+            request = store.require(db, 'requests', 'req-1')
+            events = [e for e in store.events(db, 'severed-turn') if e['kind'] == 'request.requeued']
+        self.assertEqual((request['state'], request['recovery']), ('interrupted', True))
+        self.assertEqual(len(events), 1)
+        data = events[0]['data']
+        self.assertEqual(data['previous_request'], 'req-1')
+        self.assertEqual(data['previous_execution'], 'severed-turn')
+        self.assertEqual(data['cause'], 'scheduler_restart')
+        self.assertTrue(data['reason'])
+
     def test_restart_with_running_request_missing_from_native_sends_prompt_not_synthetic(self):
         root, inst = _setup_instance(self.root, 'crash-before-prompt', poll_seconds=0.01)
         # Worker previously crashed after marking req-1 running, before /prompt reached OpenCode.
