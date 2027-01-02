@@ -454,6 +454,8 @@ def purge(root, ids, *, retired_before=None):
                         except OSError:
                             continue
                     shutil.rmtree(folder)
+            from . import worker
+            worker.cleanup_instance_tmpdir(folder)
             ready.append(ident)
     if ready:
         with store.transaction(root) as db:

@@ -348,6 +348,61 @@ def session_model(config, instance):
     return {'providerID': 'runtime', 'id': 'default'}
 
 
+def _tmpdir_base():
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if runtime and Path(runtime).is_dir() and os.access(runtime, os.W_OK | os.X_OK):
+        base = Path(runtime) / 'ctmp'
+    else:
+        base = Path(f'/tmp/ctmp-{os.getuid()}')
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(base, 0o700)
+    except OSError:
+        pass
+    return base
+
+
+def instance_tmpdir(directory):
+    """Return a short per-instance TMPDIR symlink under a 0700 runtime dir pointing to directory/tmp."""
+    target = Path(directory).resolve() / 'tmp'
+    target.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if len(str(target)) <= 50:
+        return target
+    import hashlib
+    tag = hashlib.sha256(str(target).encode()).hexdigest()[:12]
+    link = _tmpdir_base() / tag
+    try:
+        if link.is_symlink():
+            if Path(os.readlink(link)) == target:
+                return link
+            link.unlink()
+        elif link.exists():
+            return target
+        link.symlink_to(target)
+        return link
+    except OSError:
+        return target
+
+
+def cleanup_instance_tmpdir(directory):
+    """Remove the short TMPDIR symlink for a purged instance directory."""
+    import hashlib
+    target = Path(directory).resolve() / 'tmp'
+    tag = hashlib.sha256(str(target).encode()).hexdigest()[:12]
+    for candidate_base in (
+        Path(os.environ['XDG_RUNTIME_DIR']) / 'ctmp' if os.environ.get('XDG_RUNTIME_DIR') else None,
+        Path(f'/tmp/ctmp-{os.getuid()}'),
+    ):
+        if candidate_base is None:
+            continue
+        link = candidate_base / tag
+        try:
+            if link.is_symlink() and Path(os.readlink(link)) == target:
+                link.unlink()
+        except OSError:
+            pass
+
+
 def environment(directory, instance, config):
     env = dict(os.environ)
     for backend in config['backends'].values():
@@ -372,8 +427,9 @@ def environment(directory, instance, config):
         env.pop('COINTOS_STATION_ORIENTATION', None)
     env.pop('COINTOS_OPENAI_LEASE_DIR', None)
     env.pop('COINTOS_OPENAI_LEASE_ID', None)
+    tmpdir = instance_tmpdir(directory)
     env.update(OPENCODE_CONFIG=str(directory / 'opencode.json'), OPENCODE_PASSWORD=(directory / 'password').read_text(),
-        PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(directory / 'tmp'),
+        PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(tmpdir),
         OPENCODE_DISABLE_CLAUDE_CODE_SKILLS='1', OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER='1',
         OPENCODE_CONFIG_PROJECT_DISABLE='1')
     if selected.get('mode') == 'opencode':
@@ -455,9 +511,11 @@ def launch(directory, instance, config, url, credential):
             command = sandbox.bwrap_airgap_command(validated_sb, station['directory'], directory, base_command, ro_binds=ro_binds)
     elif 'filesystem_roots' in station:
         roots = station['filesystem_roots']
+        tmpdir_parent = str(Path(env['TMPDIR']).parent) if env.get('TMPDIR') else None
         writes = [*roots, str(directory), '/dev/null', *station.get('knowledge_write', [])]
         read_trees = [*roots, str(directory), str(Path(executable).parent),
                       str(Path(__file__).resolve().parents[1]), sys.prefix,
+                      *([tmpdir_parent] if tmpdir_parent and tmpdir_parent not in ('/', '/tmp') and Path(tmpdir_parent).exists() else []),
                       *station.get('knowledge_read', []), *station.get('read_paths', []),
                       *[p for p in ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/sys') if Path(p).exists()],
                       *_device_reads()]
