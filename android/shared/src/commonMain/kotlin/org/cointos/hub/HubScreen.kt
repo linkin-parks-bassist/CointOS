@@ -70,53 +70,71 @@ fun Screen(
     PlatformBackHandler(agent != null || dashboard || preferences) {
         if (agent != null) hub.select(null) else { dashboard = false; preferences = false }
     }
-    Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
-        OutageBanner(hub)
-        reviews()
-        val destination = agent?.let { "chat:${it.id}" } ?: when {
-            preferences -> "settings"
-            dashboard -> "dashboard"
-            else -> "home"
-        }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().screenEntry(destination)) {
-            val wide = maxWidth >= 840.dp
-            if (preferences && agent == null) settingsContent(hub) { settings = true }
-            else if (dashboard && agent == null) Dashboard(hub, dashboardState) else Row(Modifier.fillMaxSize()) {
-                if (wide || agent == null) {
-                    Column(if (wide) Modifier.width(370.dp) else Modifier.fillMaxWidth()) {
-                        Directory(hub, outline) { settings = true }
+    BoxWithConstraints(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
+        val wide = maxWidth >= 840.dp
+        Row(Modifier.fillMaxSize()) {
+            if (wide && agent == null) {
+                NavigationRail(
+                    modifier = Modifier.fillMaxHeight(),
+                    containerColor = colors.surfaceContainerLow,
+                    windowInsets = WindowInsets(0),
+                ) {
+                    NavigationRailItem(!dashboard && !preferences, { dashboard = false; preferences = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Home") })
+                    NavigationRailItem(dashboard, { dashboard = true; preferences = false }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
+                    NavigationRailItem(preferences, { preferences = true; dashboard = false }, icon = { Symbol(Glyph.Settings) }, label = { Text("Settings") })
+                }
+                VerticalDivider()
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                OutageBanner(hub)
+                reviews()
+                val destination = agent?.let { "chat:${it.id}" } ?: when {
+                    preferences -> "settings"
+                    dashboard -> "dashboard"
+                    else -> "home"
+                }
+                Box(Modifier.weight(1f).fillMaxWidth().screenEntry(destination)) {
+                    if (preferences && agent == null) settingsContent(hub) { settings = true }
+                    else if (dashboard && agent == null) Dashboard(hub, dashboardState) else Row(Modifier.fillMaxSize()) {
+                        if (wide || agent == null) {
+                            Column(if (wide) Modifier.width(370.dp) else Modifier.fillMaxWidth()) {
+                                Directory(hub, outline) { settings = true }
+                            }
+                        }
+                        if (wide) VerticalDivider()
+                        if (agent != null) key(agent.id) { AgentPage(hub, agent) }
+                        else if (wide) Placeholder(Glyph.Chat, "Choose an agent")
                     }
                 }
-                if (wide) VerticalDivider()
-                if (agent != null) key(agent.id) { AgentPage(hub, agent) }
-                else if (wide) Placeholder(Glyph.Chat, "Choose an agent")
+                if (!wide && agent == null && !isImeVisibleNow()) NavigationBar(windowInsets = WindowInsets(0),
+                    containerColor = colors.surfaceContainerLow, tonalElevation = 0.dp) {
+                    NavigationBarItem(!dashboard && !preferences, { dashboard = false; preferences = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Home") })
+                    NavigationBarItem(dashboard, { dashboard = true; preferences = false }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
+                    NavigationBarItem(preferences, { preferences = true; dashboard = false }, icon = { Symbol(Glyph.Settings) }, label = { Text("Settings") })
+                }
             }
-        }
-        if (agent == null && !isImeVisibleNow()) NavigationBar(windowInsets = WindowInsets(0),
-            containerColor = colors.surfaceContainerLow, tonalElevation = 0.dp) {
-            NavigationBarItem(!dashboard && !preferences, { dashboard = false; preferences = false }, icon = { Symbol(Glyph.Chat) }, label = { Text("Home") })
-            NavigationBarItem(dashboard, { dashboard = true; preferences = false }, icon = { Symbol(Glyph.Graph) }, label = { Text("Dashboard") })
-            NavigationBarItem(preferences, { preferences = true; dashboard = false }, icon = { Symbol(Glyph.Settings) }, label = { Text("Settings") })
         }
     }
 }
 
 @Composable
 fun DefaultSettingsPage(hub: Hub, openServer: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text("Settings", style = type.headlineMedium)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.fillMaxWidth().paperCard().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Hub server", style = type.titleMedium)
-            Text(hub.server.origin, style = type.bodyMedium, color = colors.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilledTonalButton(openServer) { Text("Change server") }
-                OutlinedButton({ hub.diagnose() }) { Text("Test connection") }
+            Text("Settings", style = type.headlineMedium)
+            Column(
+                Modifier.fillMaxWidth().paperCard().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Hub server", style = type.titleMedium)
+                Text(hub.server.origin, style = type.bodyMedium, color = colors.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilledTonalButton(openServer) { Text("Change server") }
+                    OutlinedButton({ hub.diagnose() }) { Text("Test connection") }
+                }
             }
         }
     }

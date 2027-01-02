@@ -3,6 +3,8 @@
 set -eu
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
+# Build the standalone desktop distribution once so launches skip Gradle.
+(cd "$REPO_ROOT/android" && ./gradlew :desktop:installDist --console=plain)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 app=org.cointos.Hub
 exe=$HOME/.local/bin/cointos-hub

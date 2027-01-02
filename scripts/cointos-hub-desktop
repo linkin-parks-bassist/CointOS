@@ -15,8 +15,9 @@ if [ -z "${JAVA_HOME:-}" ] || [ ! -f "${JAVA_HOME}/lib/libawt_xawt.so" ]; then
     done
 fi
 
-if [ "$#" -gt 0 ]; then
-    exec ./gradlew :desktop:run --console=plain --args="$*"
-else
-    exec ./gradlew :desktop:run --console=plain
+DIST="$REPO_ROOT/android/desktop/build/install/desktop"
+LAUNCHER="$DIST/bin/desktop"
+if [ ! -x "$LAUNCHER" ]; then
+    ./gradlew :desktop:installDist --console=plain
 fi
+exec "$LAUNCHER" "$@"

@@ -100,6 +100,9 @@ class HubLatencyTest {
         hub.openOverview()
         hub.messages = List(50) { Message("m$it", agent.id, "user", "Agenda $it" + " detail".repeat(it % 2 * 30), 0, false) }
         mount { AgentPage(hub, agent) }
+        // The page warms the transcript as soon as it mounts, before any tab switch.
+        compose.waitUntil(5000) { calls.get() >= 2 }
+        val warm = calls.get()
         repeat(18) { i ->
             val before = calls.get()
             measure("chat", i) { compose.onNodeWithText("Chat").performClick() }
@@ -108,7 +111,7 @@ class HubLatencyTest {
             assertEquals(if (baseline) 2 else 0, calls.get() - before)
             compose.onNode(hasText("Planner") and hasClickAction()).performClick()
             compose.waitForIdle()
-            if (!baseline) assertEquals(0, calls.get())
+            if (!baseline) assertEquals(warm, calls.get())
         }
     }
 

@@ -275,9 +275,14 @@ private val composerInput = PlatformTextInputInterceptor { request, session ->
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-actual fun PlatformComposerHost(onSend: () -> Unit, content: @Composable () -> Unit) {
+actual fun PlatformComposerHost(onSend: () -> Unit, onAttach: (Pick) -> Unit, onNewline: () -> Unit, content: @Composable () -> Unit) {
     InterceptPlatformTextInput(composerInput, content)
 }
+
+actual val platformSwipeReply: Boolean = true
+actual val platformComposerUsesTextFieldValue: Boolean = false
+
+actual fun Modifier.platformContextMenu(onOpen: () -> Unit): Modifier = this
 
 @Composable
 actual fun PlatformInlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: ListMenuGesture) {

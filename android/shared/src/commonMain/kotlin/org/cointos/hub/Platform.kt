@@ -1,6 +1,7 @@
 package org.cointos.hub
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +53,11 @@ expect fun rememberPlatformSend(hub: Hub, agentId: String): (retryPrevious: Bool
 expect fun rememberPlatformFilePicker(onPick: (Pick) -> Unit): () -> Unit
 
 @Composable
-expect fun PlatformComposerHost(onSend: () -> Unit, content: @Composable () -> Unit)
+expect fun PlatformComposerHost(onSend: () -> Unit, onAttach: (Pick) -> Unit, onNewline: () -> Unit, content: @Composable () -> Unit)
+
+expect val platformSwipeReply: Boolean
+expect val platformComposerUsesTextFieldValue: Boolean
+expect fun Modifier.platformContextMenu(onOpen: () -> Unit): Modifier
 
 @Composable
 expect fun PlatformInlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: ListMenuGesture)

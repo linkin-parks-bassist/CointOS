@@ -14,7 +14,7 @@ class ChatAppearanceTest {
         // A JVM test can guard the field configuration; actual IME visibility needs a device.
         val composer = File("../shared/src/commonMain/kotlin/org/cointos/hub/Conversation.kt").readText()
             .substringAfter("fun Composer(")
-        val field = composer.substringAfter("BasicTextField(draft,").substringBefore(") { editor ->")
+        val field = composer.substringAfter("BasicTextField(field,").substringBefore(") { editor ->")
         assertTrue(field.contains("hub.drafts[id]"))
         assertTrue(field.contains("keyboardOptions = composerKeyboardOptions"))
         assertFalse(Regex("""\b(readOnly|enabled)\s*=""").containsMatchIn(field))

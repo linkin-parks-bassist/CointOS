@@ -55,6 +55,10 @@ fun AgentPage(hub: Hub, agent: Agent) {
     // horizontal swipes but leaves vertical drags and taps to lists and the composer.
     // Reply travels physically right, so Chat stays at the physical left edge in every locale.
     val scope = rememberCoroutineScope()
+    val transcriptPrefetch = remember(hub, agent.id) { TranscriptPrefetch() }
+    LaunchedEffect(hub, agent.id, hub.chatSync) {
+        transcriptPrefetch.start(scope, hub, agent.id, hub.chatSync)
+    }
     val motion = remember(tabs, key) { SectionMotion(tabs.indexOf(section), scope) }
     LaunchedEffect(motion, section) { motion.settle(tabs.indexOf(section)) }
     // Taps choose one page. Only a drag should mount the pages along its path.
@@ -157,7 +161,7 @@ fun AgentPage(hub: Hub, agent: Agent) {
                 }) {
                     when (page) {
                         Section.Chat -> Conversation(hub, agent, times)
-                        Section.Transcript -> Transcript(hub, agent.id, sync)
+                        Section.Transcript -> Transcript(hub, agent.id, sync, transcriptPrefetch)
                         Section.Calendar -> Calendar(hub, agent)
                         Section.Overview -> OverviewPage(hub, agent, phase, live) { controls = true }
                     }

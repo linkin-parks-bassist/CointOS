@@ -1,3 +1,4 @@
+import org.gradle.jvm.application.tasks.CreateStartScripts
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
@@ -16,6 +17,22 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+}
+
+// Prebuilt JVM distribution used by scripts/cointos-hub-desktop to skip Gradle on launch.
+val desktopStartScripts = tasks.register<CreateStartScripts>("desktopStartScripts") {
+    applicationName = "desktop"
+    mainClass.set("org.cointos.hub.desktop.MainKt")
+    outputDir = layout.buildDirectory.dir("desktop-scripts").get().asFile
+    classpath = files(tasks.named("jar"), configurations.runtimeClasspath)
+}
+
+tasks.register<Sync>("installDist") {
+    dependsOn(desktopStartScripts)
+    into(layout.buildDirectory.dir("install/desktop"))
+    from(desktopStartScripts) { into("bin") }
+    from(tasks.named("jar")) { into("lib") }
+    from(configurations.runtimeClasspath) { into("lib") }
 }
 
 compose.desktop {

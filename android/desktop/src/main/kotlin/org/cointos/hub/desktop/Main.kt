@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -65,33 +66,35 @@ class DesktopHubSession(initial: Server, private val prefs: HubPrefs = desktopPr
 
 @Composable
 fun DesktopSettingsPage(hub: Hub, openServer: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("Settings", style = type.headlineMedium)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.fillMaxWidth().paperCard().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("Hub server", style = type.titleMedium)
-            Text(hub.server.origin, style = type.bodyMedium, color = colors.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilledTonalButton(openServer) { Text("Change server") }
-                OutlinedButton({ hub.diagnose() }) { Text("Test connection") }
-                OutlinedButton({ openExternalTarget("${hub.server.origin}/dashboard") }) { Text("Open web dashboard") }
+            Text("Settings", style = type.headlineMedium)
+            Column(
+                Modifier.fillMaxWidth().paperCard().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Hub server", style = type.titleMedium)
+                Text(hub.server.origin, style = type.bodyMedium, color = colors.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilledTonalButton(openServer) { Text("Change server") }
+                    OutlinedButton({ hub.diagnose() }) { Text("Test connection") }
+                    OutlinedButton({ openExternalTarget("${hub.server.origin}/dashboard") }) { Text("Open web dashboard") }
+                }
             }
-        }
-        Column(
-            Modifier.fillMaxWidth().paperCard().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text("CointOS Hub Desktop", style = type.titleMedium)
-            Text(
-                "Compose Multiplatform desktop client sharing UI, live throughput charts, and chat state with CointOS Hub for Android.",
-                style = type.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
+            Column(
+                Modifier.fillMaxWidth().paperCard().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("CointOS Hub Desktop", style = type.titleMedium)
+                Text(
+                    "Compose Multiplatform desktop client sharing UI, live throughput charts, and chat state with CointOS Hub for Android.",
+                    style = type.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
         }
     }
 }

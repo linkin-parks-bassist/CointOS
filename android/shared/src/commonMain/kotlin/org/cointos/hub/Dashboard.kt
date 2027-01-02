@@ -104,11 +104,15 @@ fun RateFeed(hub: Hub) {
     val rates = hub.rates
     val frame = hub.rateFrame
     ActiveEffect(server) {
-        // Only the graphics layer observes this clock. Use vsync time (not
-        // callback arrival time) in the same elapsed clock as rate input.
-        val offset = monotonicNanos() - System.nanoTime()
+        // Only the graphics layer observes this clock. Compose's frame clock is
+        // Android's System.nanoTime() epoch but a composition-relative clock on
+        // desktop, so anchor it to the platform monotonic clock on the first
+        // frame. Ingest and draw must share one timeline or the plot points land
+        // outside the 120s window.
+        var frameOffset: Long? = null
         val animation = launch {
             while (isActive) withFrameNanos { stamp ->
+                val offset = frameOffset ?: (monotonicNanos() - stamp).also { frameOffset = it }
                 val now = maxOf(frame.doubleValue, (stamp + offset) / 1e9)
                 rates.draw(now)
                 frame.doubleValue = now

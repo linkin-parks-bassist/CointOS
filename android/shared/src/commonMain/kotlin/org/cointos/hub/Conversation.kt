@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.ImeAction
@@ -166,19 +168,68 @@ suspend fun followTranscript(
     }
 }
 
+private fun transcriptRoute(address: String, older: Int? = null) =
+    "transcript?to=" + URLEncoder.encode(address, "UTF-8") + "&full=1" +
+        (older?.let { "&before=$it" } ?: "")
+
+// Warm the transcript while the agent page is open on Chat or Overview. The
+// Transcript tab consumes this snapshot immediately instead of waiting for its
+// first request after the switch.
+class TranscriptPrefetch {
+    data class Snapshot(val execution: String, val offset: Int, val blocks: List<TurnBlock>)
+
+    var snapshot by mutableStateOf<Snapshot?>(null)
+        private set
+    private var job: Job? = null
+    private var key: String? = null
+
+    fun start(scope: CoroutineScope, hub: Hub, address: String, syncId: Int = 0,
+              fetch: suspend (String) -> JSONObject = { route ->
+                  withContext(Dispatchers.IO) { JSONObject(hub.server.request(route)) }
+              }) {
+        val requestKey = "$syncId:$address"
+        if (key == requestKey) return
+        key = requestKey
+        job?.cancel()
+        snapshot = null
+        job = scope.launch {
+            try {
+                val page = hub.connection.observe { fetch(transcriptRoute(address)) }
+                val offset = if (page.has("cursor")) page.getInt("cursor") else page.getInt("before")
+                snapshot = Snapshot(page.getString("execution"), offset, transcriptBlocks(page, offset))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The Transcript tab owns visible errors and retries.
+            }
+        }
+    }
+}
+
 @Composable
 fun Transcript(hub: Hub, address: String, syncId: Int,
-                        fetch: suspend (String) -> JSONObject = { route -> withContext(Dispatchers.IO) { JSONObject(hub.server.request(route)) } }) {
-    var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
+               prefetch: TranscriptPrefetch? = null,
+               fetch: suspend (String) -> JSONObject = { route -> withContext(Dispatchers.IO) { JSONObject(hub.server.request(route)) } }) {
+    val preloaded = prefetch?.snapshot
+    var rows by remember { mutableStateOf(preloaded?.blocks ?: emptyList()) }
     var append by remember { mutableStateOf<TailAppend?>(null) }
     var expanded by remember { mutableStateOf(emptySet<String>()) }
     val lines by remember { derivedStateOf { visibleLines(rows, expanded) } }
-    var before by remember { mutableIntStateOf(0) }
+    var before by remember { mutableIntStateOf(preloaded?.offset ?: 0) }
     var cursor by remember { mutableStateOf<Int?>(null) }
-    var execution by remember { mutableStateOf("") }
+    var execution by remember { mutableStateOf(preloaded?.execution ?: "") }
     var error by remember(address) { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(preloaded == null) }
     var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(prefetch?.snapshot) {
+        val ready = prefetch?.snapshot ?: return@LaunchedEffect
+        if (rows.isEmpty()) {
+            rows = ready.blocks
+            before = ready.offset
+            execution = ready.execution
+            loading = false
+        }
+    }
     // The transcript pages are memory-only, so don't restore a history offset
     // without the corresponding rows after activity recreation.
     val list = remember { LazyListState() }
@@ -198,9 +249,7 @@ fun Transcript(hub: Hub, address: String, syncId: Int,
         val startedAtTail = !away
         loading = rows.isEmpty() || older != null
         try {
-            val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") + "&full=1" +
-                (older?.let { "&before=$it" } ?: "")
-            val page = hub.connection.observe { fetch(route) }
+            val page = hub.connection.observe { fetch(transcriptRoute(address, older)) }
             if (older == null && !motion.active && (away || list.isScrollInProgress)) return
             if (older != null && page.getString("execution") != execution) {
                 cursor = null
@@ -429,50 +478,52 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
     val mine = m.mine || (!m.directWith(hub.selected?.id) && m.from == hub.selected?.id)
     val fg = if (mine) colors.inverseOnSurface else colors.onSurface
     val accepted = m.mine && hub.receipts.values.contains(m.id)
-    Box(Modifier.fillMaxWidth().padding(top = if (grouped) 10.dp else 18.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
-        Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
-            .pointerInput(m.id) {
-                // Measure in stationary coordinates; only the bubble below this modifier moves.
-                val claim = 64.dp.toPx()
-                val limit = 96.dp.toPx()
-                var returnJob: Job? = null
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    var dragging = false
-                    var delta = Offset.Zero
-                    var start = 0f
-                    try {
-                        while (true) {
-                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
-                            if (change.id != down.id || change.isConsumed) break
-                            delta += change.position - change.previousPosition
-                            if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
-                                if (delta.x <= 2 * abs(delta.y)) break
-                                returnJob?.cancel()
-                                start = shift
-                                replyDrag.preview = m.reference()
-                                dragging = true
-                            }
-                            if (dragging) {
-                                // Take up touch slop continuously, then ease into resistance instead of a hard stop.
-                                val travel = (delta.x - viewConfiguration.touchSlop).coerceAtLeast(0f)
-                                shift = start + (limit - start) * tanh(travel / limit)
-                                if (hub.replies[hub.selected?.id] == null) replyDrag.progress = shift / limit
-                                change.consume()
-                                if (!change.pressed && delta.x >= claim) replyHere()
-                            }
-                            if (!change.pressed) break
-                        }
-                    } finally {
-                        if (dragging) {
-                            replyDrag.preview = null
-                            returnJob = scope.launch {
-                                animate(shift, 0f, animationSpec = replySpring) { value, _ -> shift = value }
-                            }
-                        }
+    val replyDragModifier = if (platformSwipeReply) Modifier.pointerInput(m.id) {
+        // Measure in stationary coordinates; only the bubble below this modifier moves.
+        val claim = 64.dp.toPx()
+        val limit = 96.dp.toPx()
+        var returnJob: Job? = null
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var dragging = false
+            var delta = Offset.Zero
+            var start = 0f
+            try {
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed) break
+                    delta += change.position - change.previousPosition
+                    if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
+                        if (delta.x <= 2 * abs(delta.y)) break
+                        returnJob?.cancel()
+                        start = shift
+                        replyDrag.preview = m.reference()
+                        dragging = true
+                    }
+                    if (dragging) {
+                        // Take up touch slop continuously, then ease into resistance instead of a hard stop.
+                        val travel = (delta.x - viewConfiguration.touchSlop).coerceAtLeast(0f)
+                        shift = start + (limit - start) * tanh(travel / limit)
+                        if (hub.replies[hub.selected?.id] == null) replyDrag.progress = shift / limit
+                        change.consume()
+                        if (!change.pressed && delta.x >= claim) replyHere()
+                    }
+                    if (!change.pressed) break
+                }
+            } finally {
+                if (dragging) {
+                    replyDrag.preview = null
+                    returnJob = scope.launch {
+                        animate(shift, 0f, animationSpec = replySpring) { value, _ -> shift = value }
                     }
                 }
             }
+        }
+    } else Modifier
+    Box(Modifier.fillMaxWidth().padding(top = if (grouped) 10.dp else 18.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+        Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
+            .platformContextMenu { menu = true }
+            .then(replyDragModifier)
             .graphicsLayer { translationX = shift },
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
             val (media, documents) = m.files.partition { it.inlineImage() || it.inlineVideo() }
@@ -480,29 +531,30 @@ private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, 
                 key(hub.server.origin, m.id, file) { PlatformInlineMedia(hub, m, file, gesture) }
                 Spacer(Modifier.height(4.dp))
             }
+            val holdModifier = if (platformSwipeReply) Modifier.pointerInput(m.id, gesture) {
+                // Observe before child file links. Media tiles own their own Save + message menu.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val releasedOrMoved = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        do {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                        } while (change.id == down.id && change.pressed && !change.isConsumed &&
+                            (change.position - down.position).getDistance() <= viewConfiguration.touchSlop)
+                        true
+                    }
+                    if (releasedOrMoved == null && gesture.allowsHold) {
+                        menu = true
+                        do {
+                            val held = awaitPointerEvent(PointerEventPass.Initial)
+                            held.changes.forEach { it.consume() }
+                        } while (held.changes.any { it.pressed })
+                    }
+                }
+            } else Modifier
             BubbleContent(accepted, fg, Modifier
                 .paperCard(outgoing = mine)
                 .semantics { onLongClick("Message actions") { menu = true; true } }
-                .pointerInput(m.id, gesture) {
-                    // Observe before child file links. Media tiles own their own Save + message menu.
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val releasedOrMoved = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            do {
-                                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
-                            } while (change.id == down.id && change.pressed && !change.isConsumed &&
-                                (change.position - down.position).getDistance() <= viewConfiguration.touchSlop)
-                            true
-                        }
-                        if (releasedOrMoved == null && gesture.allowsHold) {
-                            menu = true
-                            do {
-                                val held = awaitPointerEvent(PointerEventPass.Initial)
-                                held.changes.forEach { it.consume() }
-                            } while (held.changes.any { it.pressed })
-                        }
-                    }
-                }
+                .then(holdModifier)
                 .padding(start = 16.dp, end = 16.dp, top = if (mine && m.reply != null) 6.dp else 12.dp, bottom = 12.dp)) {
                 MessageMenu(hub, m, menu, { menu = false })
                 val route = "${name(m.from)} to ${name(m.to)}"
@@ -618,6 +670,31 @@ private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
 
 private val TypingRowCentre = HorizontalAlignmentLine { a, b -> minOf(a, b) }
 
+fun insertNewline(value: TextFieldValue): TextFieldValue {
+    val text = value.text
+    val start = minOf(value.selection.start, value.selection.end).coerceIn(0, text.length)
+    val end = maxOf(value.selection.start, value.selection.end).coerceIn(0, text.length)
+    val updated = text.replaceRange(start, end, "\n")
+    return TextFieldValue(updated, TextRange(start + 1))
+}
+
+@Composable
+private fun ComposerDecoration(
+    draft: String,
+    preview: VisualTransformation,
+    interactions: MutableInteractionSource,
+    editor: @Composable () -> Unit,
+) {
+    TextFieldDefaults.DecorationBox(
+        value = draft, innerTextField = editor, enabled = true, singleLine = false,
+        visualTransformation = preview, interactionSource = interactions,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
+        placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
+        shape = RectangleShape, colors = fieldColors().copy(
+            focusedIndicatorColor = Color.Transparent,
+            errorIndicatorColor = Color.Transparent))
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() },
@@ -626,6 +703,9 @@ fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag()
     val retry = !hub.connection.offline && hub.retrying(id)
     val voice = dictation ?: rememberDictation(hub, id)
     val draft = hub.drafts[id].orEmpty()
+    var field by remember(id) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    if (platformComposerUsesTextFieldValue && field.text != draft)
+        field = TextFieldValue(draft, TextRange(draft.length))
     // Keep the IME editing only the real draft. Selection in provisional words
     // maps to its end, so corrections cannot commit a stale ASR hypothesis.
     val preview = remember(voice.partial) {
@@ -643,7 +723,7 @@ fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag()
     fun canSend() = hub.sending[id] != true && !voice.listening &&
         (!hub.drafts[id].isNullOrBlank() || hub.picks[id] != null)
     val launchPicker = rememberPlatformFilePicker { replacement ->
-        hub.picks.put(id, replacement).discardSnapshots()
+        hub.attachPick(id, replacement)
     }
     Column {
         if (!voice.listening) hub.voiceDrafts[id]?.let { Notice("Voice draft: ${it.take(100)}") }
@@ -661,34 +741,90 @@ fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag()
                 }, verticalAlignment = Alignment.CenterVertically) {
                     IconButton(launchPicker, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
                     Column(Modifier.weight(1f)) {
-                        if (pick != null) {
-                            val name = pick.parts().joinToString { it.name ?: "File" }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                IconButton({ hub.picks.remove(id).discardSnapshots() }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
+                        val attachments = pick.parts()
+                        if (attachments.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
+                                    .testTag("Composer attachments"),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                attachments.forEachIndexed { index, part ->
+                                    val name = part.name ?: "File"
+                                    key(index, part.uri.toString(), name, part.snapshot?.file?.path) {
+                                        Row(
+                                            Modifier.heightIn(min = 34.dp)
+                                                .background(colors.surfaceContainerLow, RoundedCornerShape(8.dp))
+                                                .border(1.dp, colors.outlineVariant, RoundedCornerShape(8.dp))
+                                                .padding(start = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Symbol(Glyph.Attach, tint = colors.onSurfaceVariant, size = 15)
+                                            Text(
+                                                name,
+                                                Modifier.widthIn(max = 128.dp),
+                                                style = type.labelMedium,
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Box(
+                                                Modifier.size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .semantics { contentDescription = "Remove $name" }
+                                                    .clickable(enabled = !sending) { hub.removePick(id, index) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Symbol(Glyph.Close, tint = colors.onSurfaceVariant, size = 14)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         // Keep the IME session active and echo every edit, even during a send.
-                        PlatformComposerHost(onSend = { if (canSend()) send() }) {
+                        PlatformComposerHost(
+                            onSend = { if (canSend()) send() },
+                            onAttach = { hub.attachPick(id, it) },
+                            onNewline = {
+                                val updated = insertNewline(field)
+                                field = updated
+                                hub.drafts[id] = updated.text
+                            },
+                        ) {
                             val interactions = remember { MutableInteractionSource() }
-                            BasicTextField(draft, { hub.drafts[id] = it },
-                                Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
-                                textStyle = type.bodyMedium.copy(color = colors.onSurface),
-                                visualTransformation = preview,
-                                cursorBrush = SolidColor(colors.primary),
-                                interactionSource = interactions,
-                                maxLines = 4,
-                                keyboardOptions = composerKeyboardOptions, singleLine = false,
-                                keyboardActions = KeyboardActions(onSend = { if (canSend()) send() })
-                            ) { editor ->
-                                TextFieldDefaults.DecorationBox(
-                                    value = draft, innerTextField = editor, enabled = true, singleLine = false,
-                                    visualTransformation = preview, interactionSource = interactions,
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
-                                    placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
-                                    shape = RectangleShape, colors = fieldColors().copy(
-                                        focusedIndicatorColor = Color.Transparent,
-                                        errorIndicatorColor = Color.Transparent))
+                            if (platformComposerUsesTextFieldValue) {
+                                BasicTextField(field, { updated ->
+                                    field = updated
+                                    hub.drafts[id] = updated.text
+                                },
+                                    Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
+                                    textStyle = type.bodyMedium.copy(color = colors.onSurface),
+                                    visualTransformation = preview,
+                                    cursorBrush = SolidColor(colors.primary),
+                                    interactionSource = interactions,
+                                    maxLines = 4,
+                                    keyboardOptions = composerKeyboardOptions, singleLine = false,
+                                    keyboardActions = KeyboardActions(onSend = { if (canSend()) send() })
+                                ) { editor ->
+                                    ComposerDecoration(draft, preview, interactions, editor)
+                                }
+                            } else {
+                                BasicTextField(draft, { hub.drafts[id] = it },
+                                    Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
+                                    textStyle = type.bodyMedium.copy(color = colors.onSurface),
+                                    visualTransformation = preview,
+                                    cursorBrush = SolidColor(colors.primary),
+                                    interactionSource = interactions,
+                                    maxLines = 4,
+                                    keyboardOptions = composerKeyboardOptions, singleLine = false,
+                                    keyboardActions = KeyboardActions(onSend = { if (canSend()) send() })
+                                ) { editor ->
+                                    ComposerDecoration(draft, preview, interactions, editor)
+                                }
                             }
                         }
                     }

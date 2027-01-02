@@ -25,6 +25,13 @@ data class Pick(val uri: PlatformUri, val uploaded: ChatFile? = null, val name: 
 fun Pick?.parts(): List<Pick> = if (this == null) emptyList() else listOf(copy(additional = emptyList())) + additional
 fun Pick?.discardSnapshots() = parts().forEach { it.snapshot?.file?.delete() }
 fun List<Pick>.bundle(): Pick? = firstOrNull()?.copy(additional = drop(1))
+fun Pick?.appendAttachment(addition: Pick?): Pick? =
+    if (addition == null) this else (parts() + addition.parts()).bundle()
+fun Pick?.removeAttachment(index: Int): Pick? {
+    val all = parts()
+    if (index !in all.indices) return this
+    return all.filterIndexed { current, _ -> current != index }.bundle()
+}
 fun Pick?.encoded(text: String) = parts().fold(text) { body, part -> encodeText(body, part.uploaded) }
 
 private val ATTACHMENT_URL = Regex("/dashboard/chat/attachments/[a-f0-9]{32}")

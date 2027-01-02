@@ -62,6 +62,18 @@ class Hub constructor(initial: Server, parent: CoroutineScope,
 
     val picks = mutableStateMapOf<String, Pick>()
     private var test: Job? = null
+
+    fun attachPick(id: String, pick: Pick) {
+        picks[id] = picks[id].appendAttachment(pick) ?: return
+    }
+
+    fun removePick(id: String, index: Int) {
+        val existing = picks[id] ?: return
+        val removed = existing.parts().getOrNull(index) ?: return
+        removed.discardSnapshots()
+        val remaining = existing.removeAttachment(index)
+        if (remaining == null) picks.remove(id) else picks[id] = remaining
+    }
     var diagnosis by mutableStateOf<Diagnosis?>(null)
         private set
 

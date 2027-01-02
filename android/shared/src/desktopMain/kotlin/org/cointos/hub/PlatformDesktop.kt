@@ -3,6 +3,8 @@ package org.cointos.hub
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
@@ -15,6 +17,10 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import java.awt.FileDialog
@@ -250,22 +256,68 @@ actual fun rememberPlatformFilePicker(onPick: (Pick) -> Unit): () -> Unit {
     }
 }
 
+enum class ComposerEnterAction { Send, Newline, None }
+
+fun composerEnterAction(key: Key, shift: Boolean, keyDown: Boolean): ComposerEnterAction = when {
+    !keyDown || (key != Key.Enter && key != Key.NumPadEnter) -> ComposerEnterAction.None
+    shift -> ComposerEnterAction.Newline
+    else -> ComposerEnterAction.Send
+}
+
 @Composable
-actual fun PlatformComposerHost(onSend: () -> Unit, content: @Composable () -> Unit) {
+actual fun PlatformComposerHost(onSend: () -> Unit, onAttach: (Pick) -> Unit, onNewline: () -> Unit, content: @Composable () -> Unit) {
+    val cacheDir = rememberPlatformCacheDir()
     Box(Modifier.onPreviewKeyEvent { event ->
-        if (event.type == KeyEventType.KeyDown &&
-            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-            !event.isShiftPressed
-        ) {
-            onSend()
-            true
-        } else {
-            false
+        when (composerEnterAction(event.key, event.isShiftPressed, event.type == KeyEventType.KeyDown)) {
+            ComposerEnterAction.Send -> {
+                onSend()
+                true
+            }
+            ComposerEnterAction.Newline -> {
+                onNewline()
+                true
+            }
+            ComposerEnterAction.None -> {
+                if (event.type == KeyEventType.KeyDown &&
+                    event.key == Key.V && event.isCtrlPressed && !event.isAltPressed
+                ) {
+                    val pick = readClipboardImage(cacheDir)
+                    if (pick != null) {
+                        onAttach(pick)
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
         }
     }) {
         content()
     }
 }
+
+actual val platformSwipeReply: Boolean = false
+actual val platformComposerUsesTextFieldValue: Boolean = true
+
+actual fun Modifier.platformContextMenu(onOpen: () -> Unit): Modifier =
+    pointerInput(onOpen) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.type == PointerType.Mouse && currentEvent.buttons.isSecondaryPressed) {
+                down.consume()
+                onOpen()
+                // Swallow the rest of the right-click so the nested text
+                // SelectionContainer does not also open its Copy-only menu.
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                    if (event.changes.none { it.pressed }) break
+                }
+            }
+        }
+    }
 
 @Composable
 actual fun PlatformInlineMedia(hub: Hub, message: Message, file: ChatFile, gesture: ListMenuGesture) {
