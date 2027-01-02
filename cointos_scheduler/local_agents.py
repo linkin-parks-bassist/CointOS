@@ -38,7 +38,7 @@ DEFAULT_MIN_ACTIVE_SECONDS = 5.0
 DEFAULT_OVERLOAD_CAP = 1
 DEFAULT_OVERLOAD_WINDOW_SECONDS = 45.0
 DEFAULT_OVERLOAD_PREFILL_RATIO = 0.6
-DEFAULT_OVERLOAD_HOLD_SECONDS = 15.0
+DEFAULT_OVERLOAD_HOLD_SECONDS = 60.0
 DEFAULT_MIN_HEADROOM_BYTES = 1024 ** 3
 
 EVENT_LEVELS = ('normal', 'high', 'critical')
@@ -53,6 +53,7 @@ ADMISSION_FIELDS = (
     'local_admission',
     'local_admission_active_at',
     'local_admission_queued_at',
+    'local_admission_protected_until',
     'local_event_priority',
 )
 
@@ -148,6 +149,25 @@ def queue_order(record, now, aging_seconds):
     )
 
 
+def wait_overdue(record, now, max_wait_seconds):
+    """Whether a waiting record has reached the bounded admission wait."""
+    waiting_since = record.get('waiting_since')
+    if (isinstance(waiting_since, bool) or not isinstance(waiting_since, (int, float))
+            or not math.isfinite(waiting_since)):
+        return False
+    if (isinstance(max_wait_seconds, bool) or not isinstance(max_wait_seconds, (int, float))
+            or not math.isfinite(max_wait_seconds) or max_wait_seconds <= 0):
+        return False
+    return float(now) - float(waiting_since) >= float(max_wait_seconds)
+
+
+def overdue_order(record):
+    """Sort key for overdue waiters: oldest wait first, then id."""
+    waiting_since = record.get('waiting_since')
+    since = waiting_since if isinstance(waiting_since, (int, float)) and not isinstance(waiting_since, bool) else float('inf')
+    return (since, str(record.get('id', '')))
+
+
 def victim_order(record):
     """Sort key for choosing an active agent to bench (lowest value first)."""
     active_since = record.get('active_since')
@@ -168,6 +188,8 @@ def can_preempt(candidate, victim, *, now, preempt_ratio, min_active_seconds):
     the dwell guard; same-tier priority preemption requires the ratio and a
     minimum active dwell to avoid repeated kick-out/restore churn.
     """
+    if victim.get('protected_until') is not None:
+        return False
     candidate_tier = int(candidate.get('tier_rank', 0))
     victim_tier = int(victim.get('tier_rank', 0))
     if candidate_tier > victim_tier:

@@ -256,6 +256,15 @@ JOURNAL_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
         ),
     ),
     (
+        "inference.kv_cache_not_kept",
+        "halogen",
+        "high",
+        re.compile(
+            r"prompt cache: not kept: kept states would hold",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "inference.compaction_storm",
         "halogen",
         "high",

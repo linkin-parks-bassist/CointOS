@@ -2036,6 +2036,39 @@ def tool_catalog_revision(service, *, force=False):
     return result
 
 
+def _alert_prefill_hell(service, record):
+    """Wake cointos-maintainer immediately when sustained local prefill hell is detected."""
+    target = service.get('config', {}).get('prefill_fault_target', 'cointos-maintainer')
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        if dbs.get(db, 'identities', target) is None:
+            return None
+    data = record.get('data') or {}
+    seq = record.get('seq') or int(time.time())
+    duration = data.get('duration_seconds', 0)
+    active_ids = data.get('active_ids') or []
+    benched_ids = data.get('benched_ids') or []
+    detail = data.get('detail') or {}
+    return publish(service, {
+        'stream': 'agent.messages',
+        'type': 'message.sent',
+        'payload': {
+            'to': target,
+            'kind': 'local_agent.prefill_hell',
+            'scheduler_seq': seq,
+            'active_ids': active_ids,
+            'benched_ids': benched_ids,
+            'duration_seconds': duration,
+            'text': (
+                f'PREFILL HELL DETECTED: Local prefill overload has persisted for {duration}s '
+                f'(prefill_ratio={detail.get("prefill_ratio")}, active={active_ids}, benched={benched_ids}, '
+                f'general_cap={data.get("general_cap")}, exempt_cap={data.get("exempt_cap")}). '
+                f'Investigate Halogen KV pressure and local admission immediately.'
+            ),
+        },
+        'id': f'prefill-hell:{seq}',
+    }, 'system')
+
+
 def _alert_alarm_failure(service, seq, sender, title, reason):
     """Wake cointos-maintainer immediately when an emergency phone alarm fails to fire."""
     target = service.get('config', {}).get('alarm_fault_target', 'cointos-maintainer')
@@ -5839,6 +5872,8 @@ def application(root, config, url):
                     after=(dbs.get(db,'runtime_cursors','push') or {'after':0})['after']
                 async for record in runtime_feed.iter_lifecycle_events(service['config']['scheduler_url'],service['runtime_token'],after=after,sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0),reconnect_delay=service['config'].get('lifecycle_reconnect_seconds',0.25)):
                     wake_viewer(service,record)
+                    if record.get('kind') == 'local_agent.prefill_hell':
+                        _alert_prefill_hell(service, record)
                     if record.get('kind') in ('instance.resume', 'context.exhausted', 'daemon.ready'):
                         _clear_owner_delivery_backoff(service, record.get('owner'))
                     async with service['delivery_lock']:
