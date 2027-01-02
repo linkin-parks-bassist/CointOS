@@ -310,25 +310,12 @@ class AutonomousAuditFixesTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res['ok'])
         self.assertEqual(closed_fds, [])
 
-    # E14: mcp tools/list uses finite timeout and wait_for_events retries 408/429/500 with backoff
+    # E14: mcp tools/list uses finite timeout
     def test_e14_mcp_tools_list_timeout_and_wait_retry_backoff(self):
         with patch.dict(os.environ, {'COINTOS_URL': 'http://x', 'COINTOS_TOKEN': 't', 'COINTOS_TIMEOUT': '15'}), \
              patch.object(mcp, 'call', return_value=[]) as mock_call:
             mcp.respond({'method': 'tools/list'})
         self.assertEqual(mock_call.call_args.kwargs['timeout'], 15.0)
-
-        sleeps = []
-        side_effects = [
-            ValueError('HTTP 429: rate limited'),
-            ValueError('HTTP 500: restarting'),
-            {'events': []},
-        ]
-        with patch.dict(os.environ, {'COINTOS_URL': 'http://x', 'COINTOS_TOKEN': 't'}), \
-             patch.object(mcp, 'call', side_effect=side_effects), \
-             patch.object(mcp.time, 'sleep', side_effect=sleeps.append):
-            reply = mcp.respond({'method': 'tools/call', 'params': {'name': 'wait_for_events', 'arguments': {}}})
-        self.assertNotIn('isError', reply)
-        self.assertEqual(sleeps, [0.25, 0.5])
 
     # E15: schedule_event rejects unknown fields and sets owner
     async def test_e15_schedule_event_validates_fields_and_sets_owner(self):

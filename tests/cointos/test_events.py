@@ -177,28 +177,6 @@ class Events(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             return await response.json()
 
-    async def start_wait(self, body, headers, child):
-        async def lifecycle(*args, **kwargs):
-            while True:
-                await asyncio.sleep(.001)
-                yield {'kind':'generated.status.changed'}
-        patcher=patch.object(service.runtime_feed,'iter_lifecycle_events',new=lifecycle)
-        patcher.start();self.addCleanup(patcher.stop)
-        task=asyncio.create_task(self.post('/tools/wait_for_events',body,headers))
-        self.addAsyncCleanup(self.cancel_wait,task)
-        for _ in range(1000):
-            if self.instances[child].get('awaiting_event'):return task
-            await asyncio.sleep(.001)
-        self.fail('wait was not registered')
-
-    async def cancel_wait(self, task):
-        task.cancel();await asyncio.gather(task,return_exceptions=True)
-
-    async def admit_wait(self, task, child):
-        for request in self.requests[child].values():
-            if request['state']=='queued':request.update(state='running',admitted_at=1)
-        await asyncio.wait_for(task,1)
-
     def actor_headers(self, identity):
         instance = service.execution(self.app['service'], 'identity:' + identity)
         return {'Authorization': 'Bearer ' + service.tool_token(self.app['service'], instance)}
@@ -631,7 +609,7 @@ class Events(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(subscribed['subscriptions'][0]['id'],'messages.'+child)
         startup=self.requests[child][job['request']]['context']['instructions']
         self.assertIn('Your parent is librarian',startup)
-        self.assertIn('wait_for_events',startup)
+        self.assertNotIn('wait_for_events',startup)
         self.assertIn('If exposed directly',startup)
         self.assertIn('return await tools.cointos.complete_job({result:"your verified summary"})',startup)
         self.assertIn('parent-tree and job-private information must not be sent to unrelated identities',startup)
@@ -641,27 +619,20 @@ class Events(unittest.IsolatedAsyncioTestCase):
         parent=service.execution(self.app['service'],'identity:librarian')
         self.assertTrue(any('Question from child' in request['text'] for request in self.requests[parent].values()))
         for request in self.requests[child].values():request['state']='complete'
-        # An ordinary assistant turn ended: the job remains idle and can wait.
+        # An ordinary assistant turn ended: the job remains idle and receives subscribed events.
         self.assertEqual((await self.get('/ephemera'))[0]['state'],'idle')
-        waiting=await self.start_wait({'streams':['files','findings'],'type':'ready','id':'wait-first'},headers,child)
-        self.assertEqual((await self.get('/ephemera'))[0]['state'],'waiting')
+        await self.post('/tools/subscribe_events',{'streams':['files','findings'],'type':'ready'},headers)
         await self.post('/events',{'stream':'findings','type':'wrong-kind','payload':{'text':'not a match'}})
         await self.post('/tick',{})
-        self.assertTrue(self.instances[child]['awaiting_event'])
         self.assertEqual(len(self.requests[child]),1)
         await self.post('/events',{'stream':'findings','type':'ready','payload':{'text':'first matching event'}})
         await self.post('/tick',{})
-        self.assertFalse(self.instances[child]['awaiting_event'])
         self.assertEqual(len(self.requests[child]),2)
-        await self.admit_wait(waiting,child)
         for request in self.requests[child].values():request['state']='complete'
         await self.post('/tools/unsubscribe_events',{'streams':['files','findings','agent.messages']},headers)
-        waiting=await self.start_wait({'id':'wait-parent'},headers,child)
         await self.post('/tools/send_message',{'to':child,'text':'Parent can always wake you','id':'wake-child'},parent_headers)
         await self.post('/tick',{})
-        self.assertFalse(self.instances[child]['awaiting_event'])
         self.assertEqual(len(self.requests[child]),3)
-        await self.admit_wait(waiting,child)
         result=await self.post('/tools/complete_job',{'id':'finished','result':'Verified generated result'},headers)
         self.assertEqual(result['state'],'complete')
         await self.post('/tick',{})
@@ -716,10 +687,8 @@ class Events(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message['publisher'],new)
         await self.post('/tools/unsubscribe_events',{'streams':['agent.messages']},revived_headers)
         for request in self.requests[new].values():request['state']='complete'
-        waiting=await self.start_wait({'id':'wait-new-address'},revived_headers,new)
         await self.post('/tools/send_message',{'to':new,'text':'Reply to current publisher','id':'new-handle-wake'},parent_headers)
         await self.post('/tick',{})
-        await self.admit_wait(waiting,new)
         self.assertEqual(len(self.requests[new]),2)  # exactly one delivery for each address
         previous=await self.post('/tools/read_previous_transcript',{'execution':old,'format':'raw','index':0},revived_headers)
         self.assertEqual(previous['transcript'],transcript['data']['messages'][:1])

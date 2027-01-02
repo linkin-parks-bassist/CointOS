@@ -326,12 +326,12 @@ class SecondPassAuditTests(unittest.IsolatedAsyncioTestCase):
             return {'ok': True}
 
         with patch.dict(os.environ, env), patch.object(mcp, 'call', side_effect=fake_call):
-            req = {'method': 'tools/call', 'params': {'name': 'wait_for_events', 'arguments': None}}
+            req = {'method': 'tools/call', 'params': {'name': 'list_streams', 'arguments': None}}
             res = mcp.respond(req)
-            self.assertEqual(res, {'content': []})
+            self.assertFalse(res.get('isError'))
             self.assertIsNone(req['params']['arguments'])
-            self.assertEqual(seen[0][0], 'tools/wait_for_events')
-            self.assertIn('id', seen[0][1])
+            self.assertEqual(seen[0][0], 'tools/list_streams')
+            self.assertEqual(seen[0][1], {})
 
             res_bad = mcp.respond({'method': 'tools/call', 'params': {'name': 'list_streams', 'arguments': 'not-a-dict'}})
             self.assertTrue(res_bad.get('isError'))

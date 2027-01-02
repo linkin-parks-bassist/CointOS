@@ -107,7 +107,8 @@ class ExternalSpawnContractTests(unittest.TestCase):
                 storage.put(db,'ephemera','sibling',{'id':'sibling','parent':'__interactive__'})
             catalog=asyncio.run(service._tool(svc,actor,'catalog',{}))
             names={item['name'] for item in catalog}
-            self.assertTrue({'create_stream','configure_source','wait_for_events'} <= names)
+            self.assertTrue({'create_stream','configure_source','subscribe_events'} <= names)
+            self.assertNotIn('wait_for_events', names)
             self.assertFalse({'schedule_event','schedules','cancel_schedule'} & names)
             event_resources.manage(svc,actor,identity,binding,'create_stream',{'id':'child.wake'})
             event_resources.manage(svc,actor,identity,binding,'configure_source',

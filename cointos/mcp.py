@@ -51,7 +51,6 @@ TOOLS = [
           'when':{'type':['string','object'],'description':'Optional model-free condition gate: shorthand string (e.g. "gpu.busy_percent <= 5" or "payload.load <= 5") or object {metric|path|field, op, value} / {all/any/not}.'},
           'delivery_mode':{'type':'string','enum':['inject','queue']},'require_ack':{'type':'boolean'},'condition':{'type':'string'},'result_stream':{'type':'string'},'result_type':{'type':'string'},'emit_payload':{'type':'object','description':'Extra fields merged into derived events when using deterministic result_stream without condition.'},'evaluator_backend':{'type':'string'},'evaluator_station':{'type':'string'}},('streams',)),
     tool('unsubscribe_events','Disable your matching stream subscriptions. A job keeps its addressed parent-message inbox until completion.',{'streams':{'type':'array','items':{'type':'string'},'minItems':1},'type':{'type':'string'},'equals':{'type':'object'}},('streams',)),
-    tool('wait_for_events','Suspend this agent tool call until a matching event or addressed message is admitted to the same conversation. Optionally subscribe to multiple streams and send parent_message to your immediate parent explaining the wait. Returns no content; no inference runs while waiting. Do not end a turn to simulate waiting. This does not complete an ephemeral job.',{'streams':{'type':'array','items':{'type':'string'}},'type':{'type':'string'},'equals':{'type':'object'},'id':{'type':'string'},'parent_message':{'type':'string'}}),
     tool('refresh_context','Save durable knowledge and the remaining plan first. Request a fresh context for your persistent identity or non-compacting local job with a handoff describing the next step and tree addresses. Call this last, then end your turn. CointOS waits while the turn is measurably working; if it cannot finish, it continues from the handoff in a fresh context.',{'handoff':{'type':'string','description':'Next step and relevant knowledge-tree addresses for the fresh context.'}},('handoff',)),
     tool('reset_context','Replace your own persistent identity context with a genuinely empty slate carrying no handoff prose. Takes no arguments (passing handoff is rejected) and emits a normal context.refreshed lifecycle observation. Call this last, then end your turn.',{}),
     tool('complete_job','Finish your own assigned CointOS job and deliver the verified result through its lifecycle stream. This ends the job and revokes its tools.',{'result':{'type':'string'},'id':{'type':'string'}},('result',)),
@@ -221,23 +220,13 @@ def respond(request, token=None):
             arguments = dict(raw_args)
         else:
             return {'isError': True, 'content': [{'type': 'text', 'text': 'tool arguments must be an object'}]}
-        waiting=parameters['name']=='wait_for_events'
-        if waiting or parameters['name'] in ('send_message', 'reply'):
+        if parameters['name'] in ('send_message', 'reply'):
             arguments.setdefault('id',uuid.uuid4().hex)
         try:
-            call_timeout = None if waiting else float(os.environ.get('COINTOS_TIMEOUT', '120'))
-            retry_delay = 0.25
-            while True:
-                try:
-                    request_call = call if waiting else _call_with_connect_retry
-                    result = request_call(_connection_setting('URL'), token,
-                                          'tools/' + parameters['name'], arguments, timeout=call_timeout)
-                    break
-                except (OSError,ValueError) as error:
-                    if not waiting or (isinstance(error,ValueError) and not str(error).startswith(('HTTP 408:','HTTP 429:','HTTP 500:','HTTP 502:','HTTP 503:','HTTP 504:'))):raise
-                    time.sleep(retry_delay)  # Reattach the same durable wait after controller replacement.
-                    retry_delay = min(retry_delay * 2, 5.0)
-            if waiting or parameters['name']=='complete_job':return {'content': []}
+            call_timeout = float(os.environ.get('COINTOS_TIMEOUT', '120'))
+            result = _call_with_connect_retry(_connection_setting('URL'), token,
+                                              'tools/' + parameters['name'], arguments, timeout=call_timeout)
+            if parameters['name']=='complete_job':return {'content': []}
             if not any(tool['name'] == parameters['name'] for tool in TOOLS) and _provider_content(result):
                 return result
             response = {'content': [{'type': 'text', 'text': json.dumps(result)}]}
@@ -300,9 +289,6 @@ def main(request_observer=None):
                     if request.get('method')=='notifications/initialized' and watcher is None:
                         watcher=threading.Thread(target=watch_tools,args=(stop,send),daemon=True)
                         watcher.start()
-                    continue
-                if request.get('method')=='tools/call' and request.get('params',{}).get('name')=='wait_for_events':
-                    threading.Thread(target=dispatch,args=(request,token),daemon=True).start()
                     continue
                 response = {'jsonrpc': '2.0', 'id': request['id'], 'result': respond(request, token)}
             except Exception as error:

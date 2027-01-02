@@ -51,7 +51,6 @@ const tool = samples[7];
 check('Running tool code','idle',tool,{executing:0});
 check('Running a command','running',{...tool,tool:'bash'},{decoding:1});
 check('Waiting for events','waiting',tool);
-check('Waiting for events','running',{...tool,tool:'cointos_wait_for_events'});
 check('Input queued','queued');
 check('Inference queued','running',samples[1],{executing:0, generated_tokens:20});
 check('Inference in progress','running',null,{running:1,queued:1});

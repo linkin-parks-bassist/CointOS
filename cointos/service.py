@@ -2030,91 +2030,6 @@ def tool_catalog_revision(service, *, force=False):
     return result
 
 
-async def suspended_tool(request, service, actor, name, body):
-    """A disconnected MCP client leaves durable wait authority, not an orphan reader."""
-    async def disconnected():
-        transport = request.transport
-        if transport is None or transport.is_closing():
-            return
-        # The request body has already been consumed, so the parser will not
-        # read the payload again. aiohttp cancels it on connection loss or
-        # server shutdown; reuse that waiter future instead of polling.
-        payload = getattr(request, '_payload', None)
-        loop = asyncio.get_running_loop()
-        closed = loop.create_future()
-        if payload is None or not hasattr(payload, '_waiter'):
-            await loop.create_future()
-        payload._waiter = closed
-        if getattr(payload, '_exception', None) is not None or request.transport is None or request.transport.is_closing():
-            payload._waiter = None
-            return
-        try:
-            await closed
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
-            return
-        finally:
-            if getattr(payload, '_waiter', None) is closed:
-                payload._waiter = None
-    operation=asyncio.create_task(tool(service,actor,name,body))
-    pending=service.setdefault('suspended_tools',set());pending.add(operation)
-    disconnect=asyncio.create_task(disconnected())
-    try:
-        done,_=await asyncio.wait((operation,disconnect),return_when=asyncio.FIRST_COMPLETED)
-        if operation in done:return await operation
-        raise asyncio.CancelledError()
-    finally:
-        operation.cancel();disconnect.cancel()
-        await asyncio.gather(operation,disconnect,return_exceptions=True)
-        pending.discard(operation)
-
-
-async def wait_for_admission(service, actor, body, observed):
-    """Suspend the tool until an event is actually in the native session."""
-    message = body.get('parent_message')
-    if message is not None and not isinstance(message, str):
-        raise ValueError('parent_message must be a string')
-    operation='wait:'+actor['execution']+':'+str(body.get('id') or secrets.token_hex(16))
-    with dbs.transaction(service['root']) as db:
-        waiting=dbs.get(db,'tool_waits',operation)
-        if waiting is not None and waiting.get('parent_message') != message:
-            raise ValueError('wait ID reused with a different parent_message')
-        if waiting is None:
-            job = dbs.get(db, 'ephemera', actor['execution']) if actor.get('ephemeral') else None
-            parent = (job.get('parent_job') or job.get('parent')) if job else None
-            if parent in ('__interactive__', '__standalone__'):
-                parent = None
-            waiting={'parent_message':message, 'parent':parent, 'id':operation,'after':observed['revision'],
-                     'admitted':[r['id'] for r in observed['requests']
-                                 if r['state']!='queued' and not (r['state']=='running' and r.get('native_inbox')=='enqueued')]}
-            dbs.put(db,'tool_waits',operation,waiting)
-    if waiting.get('complete'):return None
-    await execution_state.control(service,actor['execution'],'wait',operation,runtime,
-                                  after_requests=waiting['admitted'])
-    if waiting.get('parent') and message is not None:
-        publish(service, {'id':operation+':parent-message', 'stream':'agent.messages',
-            'type':'message.sent', 'payload':{'to':waiting['parent'], 'text':message,
-                'waiting':True}}, actor['execution'])
-    async def ready():
-        status=await execution_state.snapshot(service,actor['execution'],runtime)
-        if status['phase'] in ('stopped','deleted','complete','cancelled','exhausted','failed'):
-            raise ValueError('execution ended while waiting')
-        if status['phase']=='paused':return False
-        return any(r['id'] not in waiting['admitted'] and
-                   (r['state']=='running' or r.get('admitted_at')) for r in status['requests'])
-    if not await ready():
-        async for event in runtime_feed.iter_lifecycle_events(
-                service['config']['scheduler_url'],service['runtime_token'],
-                after=waiting['after'],owner=actor['execution'],
-                sock_read_timeout=service['config'].get('lifecycle_sock_read_timeout',60.0)):
-            if await ready():break
-    with dbs.transaction(service['root']) as db:
-        waiting['complete']=True
-        dbs.put(db,'tool_waits',operation,waiting)
-    return None
-
-
 async def _desktop_speech(service, body):
     """Resolve the recorder's pinned binding before publishing anything."""
     stream = body['stream']
@@ -2847,7 +2762,7 @@ async def _tool(service, actor, name, body):
                     if row.get('target') == identity['id'] and
                     (row.get('execution') == actor['execution'] if actor['ephemeral'] else
                      not row.get('execution') or row.get('execution') == actor['execution'])]
-    if name in ('subscribe_events','unsubscribe_events','wait_for_events'):
+    if name in ('subscribe_events','unsubscribe_events'):
         if name=='subscribe_events' and body.get('condition'):
             with contextlib.closing(dbs.reader(service['root'])) as db:
                 parent,stations,_=parentage.resolve(db,actor['identity'],actor['execution'] if actor['ephemeral'] else None)
@@ -2862,8 +2777,7 @@ async def _tool(service, actor, name, body):
                     if not spawning.provider_permitted(info['location'], provider, limits):
                         raise ValueError('local-only or provider-restricted stream cannot be disclosed to evaluator')
         subscriptions=event_subscriptions(service,actor,body,remove=name=='unsubscribe_events')
-        if name!='wait_for_events':return {'subscriptions':subscriptions}
-        return await wait_for_admission(service,actor,body,observed)
+        return {'subscriptions':subscriptions}
     if name == 'emit_event':
         if '*' not in identity['publish'] and body['stream'] not in identity['publish']:
             raise ValueError('stream publication is not granted')
@@ -4623,10 +4537,9 @@ async def _nudge_idle_ephemeral(service, ephemeral):
         'id': 'complete_nudge_' + ephemeral['id'],
         'mode': 'inject',
         'text': (
-            'Your turn ended idle without calling complete_job or wait_for_events. '
+            'Your turn ended idle without calling complete_job. '
             'Prose replies are not delivered to your parent (' + parent_ref + ') and do not finish this job. '
-            'If your task is done, call tools.cointos.complete_job({result: "<your verified answer>"}) inside execute now. '
-            'If you are waiting for an event or parent reply, call tools.cointos.wait_for_events(...) instead.'
+            'If your task is done, call tools.cointos.complete_job({result: "<your verified answer>"}) inside execute now.'
         ),
     }
     await runtime(service, 'instances/' + ephemeral['id'] + '/inputs', nudge)
@@ -4904,8 +4817,6 @@ async def handle(request):
             if metadata_events:
                 await tool(service,actor,'version',{});metadata_auth=True
             else:
-                if parts[1]=='wait_for_events':
-                    return web.json_response(await suspended_tool(request,service,actor,parts[1],body))
                 return web.json_response(await tool(service, actor, parts[1], body))
         dashboard_auth=parts[0]=='dashboard' and dashboard_session.authorized(service,request)
         if parts==['dashboard','data'] and request.method=='GET' and request.remote in ('127.0.0.1','::1'):
@@ -5470,7 +5381,6 @@ async def close_service(service):
     """Stop every parked reader so graceful shutdown cannot outlast the health window."""
     service['closing'] = True
     _notify_event(service);_notify_sources(service)
-    for task in tuple(service.get('suspended_tools',())):task.cancel()
     # SSE relays can be parked in a bounded upstream read or retry backoff;
     # cancel them so a restart never waits out those timeouts.
     for task in tuple(service.get('stream_tasks',())):task.cancel()

@@ -1594,7 +1594,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     if (p === 'interrupted') return { label: 'Interrupted', tone: 'warn' };
     const a = s.activity && s.activity.busy ? s.activity : null;
     const running = (label) => ({ label, tone: 'live', pulse: true, group: 'running' });
-    if (p === 'waiting' || (a && a.doing === 'tool' && isWait(a.tool)))
+    if (p === 'waiting')
       return { label: 'Waiting for events', tone: 'idle', group: 'waiting' };
     if (a && a.doing === 'tool') return running(toolWords(a.tool));
     if (a && a.doing === 'retrying') return { label: 'Retry scheduled', tone: 'warn', group: 'retrying' };
@@ -1846,11 +1846,9 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
   const TOOL_WORDS = { shell: 'Running a command', bash: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file',
     grep: 'Searching files', glob: 'Finding files', webfetch: 'Fetching a web page', websearch: 'Searching the web',
     subagent: 'Running a subagent', skill: 'Loading a skill', todowrite: 'Updating its plan', execute: 'Running tool code' };
-  const isWait = (name) => /(^|[_.:-])wait_for_events$/.test(name || '');
   function toolWords(name) {
     if (!name) return 'Using a tool';
     if (Object.hasOwn(TOOL_WORDS, name)) return TOOL_WORDS[name];
-    if (isWait(name)) return 'Waiting for events';
     return 'Using ' + name.replace(/_+/g, ' ');
   }
   function workingNow(data) {

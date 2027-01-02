@@ -1,7 +1,7 @@
 ---
 status: green
 revised_at: "2026-12-23T12:50:52+00:00"
-checked_at: "2026-12-14T01:34:30+00:00"
+checked_at: '2027-01-02T05:59:26+00:00'
 ---
 
 `cointos_scheduler/activity.py` follows the event stream (`GET <server_url>/api/event`, Basic auth `opencode:<password>`) of every running native OpenCode server. It keeps, in memory only, a content-free record per instance of its current session:
