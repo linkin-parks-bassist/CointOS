@@ -15,7 +15,7 @@ import math
 import threading
 import time
 
-DEFAULT_TAU_SECONDS = 3.0
+DEFAULT_TAU_SECONDS = 1.5
 _PRUNE_TOKENS = 1e-3
 
 _sink = contextvars.ContextVar('cointos_scheduler_token_sink', default=None)
