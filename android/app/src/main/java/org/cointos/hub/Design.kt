@@ -54,6 +54,7 @@ internal object Site {
     val Prompt = Color(0xFFFFB1B5)
     val Supporting = Color(0xFFE6D9D3)
     val Running = Color(0xFF4D8152)
+    val Prefill = Color(0xFF3A7CA5)
     val Handoff = Color(0xFF2777DA)
     val Amber = Color(0xFF994611)
 }
@@ -181,7 +182,12 @@ fun StatusDot(state: String, role: String = "Status", animateRunning: Boolean = 
     val description = phaseName(state)
     Hint("$role: $description") {
         val handoff = state.equals("refreshing_context", ignoreCase = true)
-        val ink = if (handoff) Site.Handoff else tone(state).ink()
+        val prefill = state.equals("prefilling", ignoreCase = true)
+        val ink = when {
+            handoff -> Site.Handoff
+            prefill -> Site.Prefill
+            else -> tone(state).ink()
+        }
         val activeState = state.lowercase() in setOf("running", "prefilling", "decoding")
         val pulse = if (handoff || (animateRunning && activeState)) {
             rememberInfiniteTransition(label = "Status dot").animateFloat(

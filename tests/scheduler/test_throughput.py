@@ -130,11 +130,12 @@ class MeterTests(unittest.TestCase):
         self.assertFalse(meter.state()['prefilling'])
         self.assertFalse(meter.state()['decoding'])
 
-    def test_prefill_with_exact_batch_seconds_reports_true_rate_on_first_chunk(self):
+    def test_prefill_uses_continuous_token_ema_same_as_decode(self):
         clock = Clock()
         meter = throughput.Meter(3.0, clock=clock)
         meter.record_prefill('a', 1024, seconds=1.0, position=1024, total=8192)
-        self.assertAlmostEqual(meter.rates()['prefill_tps'], 1024.0, delta=0.5)
+        self.assertAlmostEqual(meter.rates()['prefill_tps'], 1024.0 / 3.0, delta=0.5)
+        self.assertAlmostEqual(meter.state()['prefill_tps'], 1024.0 / 3.0, delta=0.5)
 
 
 class SinkTests(unittest.IsolatedAsyncioTestCase):
@@ -237,13 +238,13 @@ def test_raw_readings_are_independent_of_phase_and_smoothed_rates():
     clock = Clock()
     meter = throughput.Meter(3.0, clock=clock)
     meter.set_phase('probe', 'prefill')
-    for _ in range(20):
+    for _ in range(120):
         clock.now += 0.125
         meter.record_prefill('probe', 32, seconds=0.125)
     meter.set_phase('probe', None)
     assert not meter.state()['prefilling']
     assert meter.state()['prefill_reading'] == 256
-    assert abs(meter.rates()['prefill_tps'] - 256) < 0.001
+    assert abs(meter.rates()['prefill_tps'] - 256) < 10.0
     meter.set_phase('probe', 'decode')
     clock.now += 0.125
     meter.record('probe', 6)
@@ -265,7 +266,7 @@ def test_layer_samples_move_the_graph_without_counting_uncommitted_tokens():
             assert state['prefill']['job']['at'] == clock.now
             assert meter.rates()['prefill_tps'] == 0
         throughput.observe_prefill(256, seconds=.32, position=256, total=2048)
-        assert meter.rates()['prefill_tps'] == 800
+        assert abs(meter.rates()['prefill_tps'] - 256 / meter.tau) < 0.01
         clock.now += .1
         before = meter.rates()
         throughput.observe_prefill_sample(950)

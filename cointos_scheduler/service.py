@@ -1556,6 +1556,7 @@ def _dispatch_instances(db, owners, previous):
 
 async def dispatch_pool(service, name):
     holder, since = None, 0
+    wait_since = {}
     queue = service['pools'][name]
     wake = _pool_wake(service, name)
     watcher = lifecycle_push.get_watcher(service)
@@ -1701,17 +1702,28 @@ async def dispatch_pool(service, name):
             and not item.get('benched')
             and (not _is_local_job(item) or (admission_pool is not None and admission_pool.is_active(item['id'])))
         ]
+        eligible_ids = {item['id'] for item in candidates if not item.get('paused')}
+        for stale_id in list(wait_since):
+            if stale_id not in eligible_ids:
+                wait_since.pop(stale_id, None)
+        for eligible_id in eligible_ids:
+            wait_since.setdefault(eligible_id, now)
         if not candidates:
             next_retry = min((item.get('retry_at', 0) for item in live_items if item.get('retry_at', 0) > now), default=None)
             wait_timeout = max(0.005, next_retry - now) if next_retry is not None else None
             await _wait_pool_signal(wake, dirty, timeout=wait_timeout)
             continue
-        selected = scheduler.pick(candidates, time.monotonic(), service['config']['slice_seconds'], holder, since)
+        selected = scheduler.pick(
+            candidates, now, service['config']['slice_seconds'], holder, since,
+            wait_since=wait_since,
+            max_wait_seconds=service['config'].get('max_wait_seconds', scheduler.DEFAULT_MAX_WAIT_SECONDS),
+        )
         if selected is None:
             await _wait_pool_signal(wake, dirty, timeout=None)
             continue
+        wait_since[selected] = now
         if selected != holder:
-            holder, since = selected, time.monotonic()
+            holder, since = selected, now
         job = queue.get(selected)
         if job is None or job['future'].done():
             holder = None
@@ -2845,23 +2857,35 @@ async def throughput_stream(service, request):
             pass
 
     activity_task = asyncio.create_task(push_activity()) if activity_changed is not None else None
+    def _is_live(state):
+        return (state.get('decoding') or state.get('prefilling')
+                or (state.get('decode_tps') or 0.0) >= 0.05
+                or (state.get('prefill_tps') or 0.0) >= 0.05)
+
     try:
-        await send(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
+        cur = meter.state()
+        await send(('data: ' + json.dumps(cur) + '\n\n').encode())
+        tail_active = _is_live(cur)
         while not service.get('closing'):
+            wait_s = THROUGHPUT_PUSH_INTERVAL if tail_active else THROUGHPUT_KEEPALIVE_SECONDS
             try:
-                await asyncio.wait_for(changed.wait(), THROUGHPUT_KEEPALIVE_SECONDS)
+                await asyncio.wait_for(changed.wait(), wait_s)
             except asyncio.TimeoutError:
-                await send(b': keepalive\n\n')
-                continue
+                if not tail_active:
+                    await send(b': keepalive\n\n')
+                    continue
             changed.clear()
             phase_changed.clear()
-            await send(('data: ' + json.dumps(meter.state()) + '\n\n').encode())
-            # A short verification between Halogen batches must not become
-            # a full interval of zero input to the dashboard EMA.
-            try:
-                await asyncio.wait_for(phase_changed.wait(), THROUGHPUT_PUSH_INTERVAL)
-            except asyncio.TimeoutError:
-                pass
+            cur = meter.state()
+            tail_active = _is_live(cur)
+            if not tail_active:
+                cur = {**cur, 'decode_tps': 0.0, 'prefill_tps': 0.0}
+            await send(('data: ' + json.dumps(cur) + '\n\n').encode())
+            if tail_active:
+                try:
+                    await asyncio.wait_for(phase_changed.wait(), THROUGHPUT_PUSH_INTERVAL)
+                except asyncio.TimeoutError:
+                    pass
     except (ConnectionError, asyncio.CancelledError):
         pass
     finally:

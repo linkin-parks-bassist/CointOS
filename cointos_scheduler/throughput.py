@@ -126,16 +126,9 @@ class Meter:
             decayed = value * math.exp(-max(0.0, at - then) / self.tau)
             if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds) and seconds > 0:
                 self._sample("prefill", at, tokens, seconds)
-                target_acc = (tokens / float(seconds)) * self.tau
-                if decayed < _PRUNE_TOKENS:
-                    next_val = target_acc
-                else:
-                    alpha = 1.0 - math.exp(-float(seconds) / self.tau)
-                    # Wall-time decay already includes the measured interval.
-                    next_val = decayed + target_acc * alpha
             else:
                 self._sample("prefill", at, tokens)
-                next_val = decayed + tokens
+            next_val = decayed + tokens
             self._live_prefill = None
             self._prefill_acc[owner] = (next_val, max(at, then))
             phase_changed = self._phases.get(owner) != 'prefill'
@@ -171,12 +164,16 @@ class Meter:
                     pf_items[owner] = (value * math.exp(-max(0, stamp - then) / self.tau), stamp)
             decoding = any(p == 'decode' for p in self._phases.values())
             prefilling = any(p == 'prefill' for p in self._phases.values())
+        decode_tps = sum(value * math.exp(-max(0.0, now - then) / self.tau) / self.tau for value, then in items.values())
+        prefill_tps = sum(value * math.exp(-max(0.0, now - then) / self.tau) / self.tau for value, then in pf_items.values())
         out = {
             **readings,
             'tau_seconds': self.tau,
             'now': now,
             'decoding': decoding,
             'prefilling': prefilling,
+            'decode_tps': round(decode_tps, 3),
+            'prefill_tps': round(prefill_tps, 3),
             'instances': {owner: {'tokens': value, 'at': then} for owner, (value, then) in items.items()},
         }
         if pf_items:

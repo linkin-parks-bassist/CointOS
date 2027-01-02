@@ -68,35 +68,31 @@ class Channel(private val floor: Double) {
 
     fun input(now: Double, next: Double?) {
         advance(now)
-        if (next != reading && points.lastOrNull()?.at == now) {
-            points.addLast(points.removeLast().copy(transition = true))
-        }
         if (next != null && reading == null) {
             if (points.isEmpty()) points.add(Point(now - WINDOW, 0.0, true))
             else points.add(Point(now, value, true))
         }
         reading = next
+        if (next != null) {
+            value = next
+            if (value >= LIVE) lastLive = now
+            if (points.lastOrNull()?.at == now) {
+                points.addLast(points.removeLast().copy(value = value, transition = true))
+            } else {
+                points.add(Point(now, value, transition = true))
+            }
+        }
     }
 
-    // As in dashboard.py, finish the old interval before accepting a change.
-    // An absent phone sample decays the meter but leaves a hole in the trace.
+    // Plot the scheduler's single authoritative EMA rate directly without a
+    // second client-side smoothing pass.
     private fun advance(now: Double) {
         val start = cursor ?: now
         if (now < start) return
         cursor = now
         val left = now - WINDOW
         if (now > start) {
-            val x = reading ?: 0.0
-            val initial = value
-            fun sample(t: Double) = x + (initial - x) * exp(-(t - start) / SMOOTH)
-            if (reading != null) {
-                var t = maxOf(left, start + STEP)
-                while (t < now - .000001) {
-                    points.add(Point(t, sample(t)))
-                    t += STEP
-                }
-            }
-            value = sample(now)
+            value = reading ?: 0.0
             if (value >= LIVE) lastLive = now
             if (reading != null) points.add(Point(now, value))
         }

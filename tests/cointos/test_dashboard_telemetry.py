@@ -117,7 +117,7 @@ class SchedulerControls(unittest.IsolatedAsyncioTestCase):
         self.assertIn('tok/s prefill', dashboard._HTML)
         self.assertIn('id="spark-pf-line"', dashboard._HTML)
         self.assertIn('function advanceChannel', dashboard._HTML)
-        self.assertIn('x + (value - x) * Math.exp(-(t - start) / SMOOTH)', dashboard._HTML)
+        self.assertIn('ch.ema = isNum(ch.reading)', dashboard._HTML)
         self.assertNotIn('Math.exp(-Math.max(0, now - lane.at)', dashboard._HTML)
         self.assertNotIn('Configured model', dashboard._HTML)
         self.assertIn('ram_resident_bytes', dashboard._HTML)

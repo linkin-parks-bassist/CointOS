@@ -575,6 +575,11 @@ def _chart_sample(raw):
     if not isinstance(raw, dict) or not all(
             isinstance(raw.get(key), bool) for key in ('decoding', 'prefilling')):
         return None
+    now = telemetry.number(raw.get('now'))
+    direct_dec = telemetry.number(raw.get('decode_tps'))
+    direct_pf = telemetry.number(raw.get('prefill_tps'))
+    if now is not None and direct_dec is not None and direct_pf is not None:
+        return {'at': int(now), 'decode_tps': direct_dec, 'prefill_tps': direct_pf}
     view = _throughput_view(raw)
     if view['now'] is None or not view['tau_seconds']:
         return None
@@ -1393,14 +1398,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       ch.history.push([left, 0]);
     }
     if (now <= ch.cursor) return;
-    const x = ch.running ? ch.reading : 0;
-    const value = ch.ema, start = ch.cursor;
-    // Evaluate the same one-pole response across missed frames. Only the
-    // visible window needs points, even after a long browser suspension.
-    const sample = t => x + (value - x) * Math.exp(-(t - start) / SMOOTH);
-    for (let t = Math.max(left, start + 1/30); t < now - 0.000001; t += 1/30)
-      ch.history.push([t, sample(t)]);
-    ch.ema = sample(now);
+    ch.ema = isNum(ch.reading) && ch.reading >= 0 ? ch.reading : 0;
     ch.cursor = now;
     if (ch.ema >= 0.05) ch.lastNonzero = now;
     ch.history.push([now, ch.ema]);
@@ -1498,8 +1496,7 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
     }
     ch.lanes = lanes;
     ch.running = Boolean(isRunning);
-    const candidate = isNum(reading) && reading > 0 ? reading : (isNum(fallbackTps) && fallbackTps > 0 ? fallbackTps : sum);
-    if ((ch.running || at > ch.lastAt) && candidate > 0) ch.reading = candidate;
+    ch.reading = isNum(fallbackTps) && fallbackTps >= 0 ? fallbackTps : sum;
     ch.lastAt = Math.max(at, ch.lastAt);
   }
   function ingest(d) {
