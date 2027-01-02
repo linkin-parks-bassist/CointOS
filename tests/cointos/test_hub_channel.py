@@ -86,7 +86,8 @@ def test_rates_push_phase_changes_and_strip_instance_data():
             for phase in ('decoding', 'prefilling', 'idle'):
                 event = dict(now=100, tau_seconds=3, decoding=phase == 'decoding',
                              prefilling=phase == 'prefilling', decode_reading=24, prefill_reading=320,
-                             instances={'secret': {'at': 100, 'tokens': 500}})
+                             instances={'secret': {'at': 100, 'tokens': 60}},
+                             prefill={'secret': {'at': 100, 'tokens': 120}})
                 await response.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
             return response
 
@@ -98,7 +99,7 @@ def test_rates_push_phase_changes_and_strip_instance_data():
             stream = await service._chat(SimpleNamespace(method='GET'), state, ['dashboard', 'chat', 'rates'],
                                          {}, paired=True)
             rows = [json.loads(frame[6:]) async for frame in stream]
-            assert rows == [dict(at=100, decode_tps=d, prefill_tps=p) for d, p in ((24, 0), (0, 320), (0, 0))]
+            assert rows == [dict(at=100, decode_tps=20.0, prefill_tps=40.0)] * 3
             assert calls == ['/telemetry/stream']
     asyncio.run(run())
 

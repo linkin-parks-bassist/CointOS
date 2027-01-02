@@ -570,12 +570,11 @@ def _chart_sample(raw):
     if view['now'] is None or not view['tau_seconds']:
         return None
     sample = {'at': int(view['now'])}
-    for channel, phase in (('decode', 'decoding'), ('prefill', 'prefilling')):
-        key = channel + '_tps'
-        rate = view.get(channel + '_reading', view[key])
+    for key in ('decode_tps', 'prefill_tps'):
+        rate = view.get(key)
         if telemetry.number(rate) is None:
             return None
-        sample[key] = rate if view[phase] else 0.0
+        sample[key] = rate
     return sample
 
 

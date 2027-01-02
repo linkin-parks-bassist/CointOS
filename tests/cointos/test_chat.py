@@ -337,10 +337,10 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         with patch.dict(state['config'], scheduler_url=str(server.make_url('/'))), \
                 patch.object(service.dashboard.telemetry, 'snapshot', return_value=snapshot):
             self.assertEqual(await self.get(path), dict(window_seconds=120, bucket_seconds=1,
-                samples=[dict(at=123, decode_tps=42.25, prefill_tps=0)], gauges=gauges))
+                samples=[dict(at=123, decode_tps=20, prefill_tps=40)], gauges=gauges))
             frame.update(decoding=False, prefilling=True)
             del frame['prefill_reading']
-            self.assertEqual((await self.get(path))['samples'], [dict(at=123, decode_tps=0, prefill_tps=40)])
+            self.assertEqual((await self.get(path))['samples'], [dict(at=123, decode_tps=20, prefill_tps=40)])
             frame.clear()
             self.assertEqual((await self.get(path))['samples'], [])
             await server.close()
