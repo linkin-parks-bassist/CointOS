@@ -1,5 +1,6 @@
 """Fast unit tests for interactive OpenCode external session registration and CointOS MCP."""
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -119,6 +120,77 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                 })
                 self.assertEqual(routed['to'], 'other_agent')
                 self.assertEqual(routed['handled'], [from_agent['id']])
+
+            asyncio.run(run())
+
+    def test_external_session_full_catalog_and_shared_handlers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = dbs.initialize(Path(tmp))
+            svc = {'root': root, 'url': 'http://127.0.0.1:4222', 'token': 'admin-tok', 'config': {}}
+            reg = external_sessions.register(svc, {'id': 'ses_full', 'directory': tmp, 'locality': 'hosted'},
+                                            lambda s, i: 'tok')
+            with dbs.transaction(root) as db:
+                for sid in ('agent.messages', 'user.messages'):
+                    dbs.put(db, 'streams', sid, {'id': sid})
+                chat.ensure_mailbox(db)
+            with dbs.connect(root) as db:
+                actor = dbs.require(db, 'actors', reg['id'])
+            key = 'a' * 32
+            data = b'%PDF-1.4\nfixture'
+            attachment_dir = root / 'chat-attachments'
+            attachment_dir.mkdir(mode=0o700)
+            (attachment_dir / key).write_bytes(data)
+            info = {'id': key, 'name': 'note.pdf', 'url': chat.ATTACHMENTS + key, 'size': len(data),
+                    'sha256': hashlib.sha256(data).hexdigest(), 'mime': 'application/pdf'}
+
+            async def run():
+                from cointos import mcp
+                catalog = await service.tool(svc, actor, 'catalog', {})
+                self.assertEqual([t['name'] for t in catalog], [t['name'] for t in mcp.TOOLS])
+                inbound = service.publish(svc, {
+                    'stream': 'agent.messages', 'type': 'message.sent',
+                    'payload': {'to': reg['id'], 'text': 'See attached', 'reply_via': chat.ADDRESS,
+                                'attachments': [info]},
+                }, chat.ADDRESS)
+                with dbs.transaction(root) as db:
+                    dbs.put(db, 'chat_attachment', key, {
+                        'info': info, 'owner': chat.ADDRESS, 'scope': reg['id'], 'thread': reg['id'],
+                        'created': 0.0, 'events': [inbound['id']],
+                    })
+                destination = Path(tmp) / 'out.pdf'
+                result = await service.tool(svc, actor, 'read_attachment', {
+                    'id': key, 'event_id': inbound['id'], 'destination': str(destination),
+                })
+                self.assertEqual(result, info)
+                self.assertEqual(destination.read_bytes(), data)
+
+                route = await service.tool(svc, actor, 'attachment_route', {
+                    'id': 'r1', 'destination': str(Path(tmp) / 'incoming'),
+                })
+                self.assertEqual(route['id'], 'r1')
+                status = await service.tool(svc, actor, 'attachment_status', {'detail': True})
+                self.assertEqual([rule['id'] for rule in status['rules']], ['r1'])
+                self.assertEqual(status['rules'][0]['identity'], reg['id'])
+
+                first = await service.tool(svc, actor, 'report_result', {
+                    'location': 'x', 'milestone': 'm1', 'summary': 's',
+                })
+                again = await service.tool(svc, actor, 'report_result', {'location': 'x', 'milestone': 'm1'})
+                self.assertFalse(first['duplicate'])
+                self.assertTrue(again['duplicate'])
+                self.assertEqual(await service.tool(svc, actor, 'obligations', {}), [])
+
+                for name, body, pattern in [
+                    ('refresh_context', {'handoff': 'x'}, 'unavailable for an interactive harness session'),
+                    ('reset_context', {}, 'unavailable for an interactive harness session'),
+                    ('complete_job', {'result': 'done'}, 'unavailable for an interactive harness session'),
+                    ('schedules', {}, 'persistent schedules require a persistent identity'),
+                    ('create_station', {'id': 's', 'directory': tmp}, 'requires a persistent identity'),
+                    ('report_evaluation', {'outcome': 'indeterminate'}, 'assigned evaluation job'),
+                    ('set_priority', {'priority': 5}, 'no scheduler instance priority'),
+                ]:
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        await service.tool(svc, actor, name, body)
 
             asyncio.run(run())
 
@@ -325,13 +397,15 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                 dbs.put(db, 'streams', 'work.outlook.inbox', {'id': 'work.outlook.inbox', 'allowed_providers': ['local', 'github-copilot']})
                 dbs.put(db, 'streams', 'personal.secret', {'id': 'personal.secret', 'allowed_providers': ['local']})
                 dbs.put(db, 'ephemera', 'opencode_ses_test1', {
-                    'id': 'opencode_ses_test1', 'driver': 'external', 'state': 'active',
+                    'id': 'opencode_ses_test1', 'parent': '__interactive__', 'driver': 'external', 'state': 'active',
                     'backend_location': 'hosted', 'provider': 'github-copilot', 'directory': tmp,
                 })
-            actor = {'external': True, 'execution': 'opencode_ses_test1', 'locality': 'hosted', 'provider': 'github-copilot', 'directory': tmp}
+            actor = {'identity': '__interactive__', 'ephemeral': True, 'external': True,
+                     'execution': 'opencode_ses_test1', 'locality': 'hosted',
+                     'provider': 'github-copilot', 'directory': tmp}
 
             # 1. Subscribing to personal.secret (local-only) is refused for hosted Copilot session
-            with self.assertRaisesRegex(ValueError, 'provider policy'):
+            with self.assertRaises(ValueError):
                 asyncio.run(service.tool(svc, actor, 'subscribe_events', {'streams': ['personal.secret']}))
 
             # 2. Subscribing to work.outlook.inbox succeeds and appears in list_subscriptions

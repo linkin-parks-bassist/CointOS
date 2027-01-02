@@ -70,13 +70,8 @@ class CodexIntegrationTests(unittest.TestCase):
                 oc_catalog = await service.tool(svc, actors[0], 'catalog', {})
                 cx_catalog = await service.tool(svc, actors[1], 'catalog', {})
                 self.assertEqual(cx_catalog, oc_catalog)
-                self.assertEqual({t['name'] for t in cx_catalog}, {
-                    'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_metrics', 'list_streams',
-                    'create_stream', 'configure_source', 'remove_source', 'list_sources',
-                    'send_message', 'reply', 'inbox', 'emit_event', 'ack_event', 'read_event', 'spawn_ephemeral',
-                    'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
-                    'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
-                })
+                from cointos import mcp
+                self.assertEqual(cx_catalog, mcp.TOOLS)
                 for sender, target in ((actors[1], opencode), (actors[0], codex)):
                     sent = await service.tool(svc, sender, 'send_message', {'to': target['id'], 'text': 'generated fixture'})
                     self.assertTrue(sent['accepted'])

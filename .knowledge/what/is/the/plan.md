@@ -1,11 +1,9 @@
 ---
 status: green
-revised_at: "2027-01-02T12:00:03+00:00"
+revised_at: "2027-01-02T12:04:48+00:00"
 ---
 
 Verify Android on-device per [[what/is/the/desktop/hub/implementation/plan.md]].
-
-Unify interactive harness session tool serving with the shared CointOS catalogue and dispatcher instead of the legacy external-branch allowlist; expose applicable omitted tools such as `read_attachment` and give persistent-identity or runtime-job tools an explicit capability response. See [[what/tools/can/an/interactive/external/session/call.md]].
 
 Verify [[how/should/voice/dictation/reach/agents.md]] during ordinary live use across fresh terminals, focus changes, all three direct bindings and a deliberate toggle-off beyond ten minutes. Measure hotkey-to-cue latency, first-syllable capture and cue audibility after speaker suspension. Check real room noise, quiet speech and word continuity across decoder windows against the [[how/to/verify/voice/dictation/and/storage/isolation/without/live/speech.md]] baseline. Confirm overlay spacing, centering and disappearance on the compositor.
 

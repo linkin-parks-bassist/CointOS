@@ -2360,41 +2360,14 @@ async def _tool(service, actor, name, body):
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
         if not catalog_request and ephemeral.get('state') not in ('active', 'running', 'idle', 'queued', 'waiting'):
             raise ValueError('external session is inactive')
-        identity = {
-            'id': '__interactive__', 'state': 'active', 'station': None,
-            'publish': ['*'],
-            'backend_location': actor.get('locality', 'hosted'),
-            'definition': {'tool_providers': []},
-        }
         sender = actor['execution']
         binding = {'directory': actor.get('directory', str(Path.home()))}
         if service.get('config', {}).get('protected_roots'):
             denied = grants.forbidden_roots(['__interactive__'], service.get('config', {}))
             if denied:
                 binding['forbidden_roots'] = denied
-        if name == 'version':
-            return tool_catalog_revision(service)
-        if name == 'catalog':
-            from . import mcp as mcp_module
-            allowed = {
-                'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_metrics', 'list_streams',
-                'create_stream', 'configure_source', 'remove_source', 'list_sources',
-                'send_message', 'reply', 'inbox', 'emit_event', 'ack_event', 'read_event',
-                'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
-                'spawn_ephemeral', 'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
-            }
-            if ephemeral.get('standalone') and context_control.local_job(ephemeral):
-                allowed.update(('refresh_context', 'complete_job'))
-            return [item for item in mcp_module.TOOLS if item['name'] in allowed]
-        if ephemeral.get('standalone') and context_control.local_job(ephemeral):
-            if name == 'refresh_context':
-                return await _request_refresh(service, actor, body, ephemeral)
-            if name == 'complete_job':
-                return await _complete_job(service, actor, body)
-        if name in ('create_stream','configure_source','list_sources','remove_source'):
-            return await _manage_event_resource(service, actor, identity, binding, name, body)
-        if name == 'read_event':
-            return read_archived_event(service, service['root'] / 'ephemera' / sender, body)
+        # Harness-specific overrides only. Every other tool falls through to the
+        # shared dispatcher below, using the same catalogue as persistent agents.
         if name == 'session_info':
             from .external_sessions import resource_guidance
             return {
@@ -2426,93 +2399,6 @@ async def _tool(service, actor, name, body):
                     and not (stations_map.get(item.get('station')) or {}).get('sandbox')
                 ]
             return {'identities': idents, 'ephemera': exts}
-        if name in ('list_backends', 'get_provider_usage'):
-            with contextlib.closing(dbs.reader(service['root'])) as db:
-                parent, stations, _ = parentage.resolve(db, '__interactive__', sender)
-            stations.setdefault(parent['station'], binding)
-            return await _spawn_backend_catalog(service, body, parent, stations, usage_only=name == 'get_provider_usage')
-        if name == 'list_metrics':
-            from . import system_metrics
-            return await asyncio.to_thread(
-                system_metrics.catalog,
-                include_values=bool(body.get('include_values', True)),
-                group=body.get('group'),
-                service=service,
-            )
-        if name == 'list_streams':
-            loc = actor.get('locality', 'hosted')
-            prov = actor.get('provider')
-            with contextlib.closing(dbs.reader(service['root'])) as db:
-                return [s for s in dbs.objects(db, 'streams')
-                        if spawning.provider_permitted(loc, prov, spawning.effective_allowed_providers(s))]
-        if name == 'list_subscriptions':
-            with contextlib.closing(dbs.reader(service['root'])) as db:
-                return [
-                    {key: row[key] for key in ('id', 'stream', 'type', 'equals', 'enabled', 'delivery_mode', 'require_ack', 'action') if key in row}
-                    for row in dbs.objects(db, 'subscriptions')
-                    if row.get('target') == '__interactive__' and row.get('execution') == sender
-                ]
-        if name in ('subscribe_events', 'unsubscribe_events'):
-            streams_arg = body.get('streams') or ([body['stream']] if body.get('stream') else [])
-            if not isinstance(streams_arg, list) or not streams_arg or any(not isinstance(s, str) or not s.strip() for s in streams_arg):
-                raise ValueError('streams must be a non-empty list of stream names')
-            event_type = body.get('type')
-            if event_type is not None and (not isinstance(event_type, str) or not event_type.strip()):
-                raise ValueError('type must be a non-empty string')
-            equals = body.get('equals') or {}
-            if not isinstance(equals, dict):
-                raise ValueError('equals must be a JSON object')
-            require_ack = body.get('require_ack', False)
-            if not isinstance(require_ack, bool):
-                raise ValueError('require_ack must be a boolean')
-            loc = actor.get('locality', 'hosted')
-            prov = actor.get('provider')
-            remove = (name == 'unsubscribe_events')
-            updated = []
-            with dbs.transaction(service['root']) as db:
-                for stream_name in dict.fromkeys(streams_arg):
-                    sdef = dbs.require(db, 'streams', named(stream_name))
-                    if not remove and not spawning.provider_permitted(loc, prov, spawning.effective_allowed_providers(sdef)):
-                        raise ValueError('stream provider policy refuses subscription: ' + stream_name)
-                    if stream_name.startswith('mailbox.'):
-                        raise ValueError('mailbox streams are not agent inboxes')
-                    sub_id = 'extsub.' + dbs.digest([sender, stream_name, event_type or '', equals,
-                                                     bool(require_ack)])[:24]
-                    existing = dbs.get(db, 'subscriptions', sub_id)
-                    if remove:
-                        if existing and existing.get('execution') == sender:
-                            existing['enabled'] = False
-                            dbs.put(db, 'subscriptions', sub_id, existing)
-                            updated.append(existing)
-                        else:
-                            for row in dbs.objects(db, 'subscriptions'):
-                                if row.get('target') == '__interactive__' and row.get('execution') == sender and row.get('stream') == stream_name and row.get('enabled', True):
-                                    if (event_type is None or row.get('type') == event_type) and (not equals or row.get('equals', {}) == equals):
-                                        row['enabled'] = False
-                                        dbs.put(db, 'subscriptions', row['id'], row)
-                                        updated.append(row)
-                    else:
-                        rec = {
-                            'id': sub_id,
-                            'stream': stream_name,
-                            'target': '__interactive__',
-                            'execution': sender,
-                            'enabled': True,
-                            **({'type': event_type} if event_type else {}),
-                            **({'equals': equals} if equals else {}),
-                            **({'require_ack': True} if require_ack else {}),
-                        }
-                        conflict = _find_conflicting_model_facing_subscription(db, rec)
-                        if conflict is not None:
-                            raise ValueError(
-                                f"already subscribed to stream {stream_name} ({conflict['id']}); unsubscribe first before changing subscription"
-                            )
-                        dbs.put(db, 'subscriptions', sub_id, rec)
-                        updated.append(rec)
-            _notify_event(service)
-            return {'subscriptions': updated}
-        if name == 'ack_event':
-            return ack_event(service, actor, body)
         if name == 'inbox':
             after = body.get('after', 0) or 0
             loc = actor.get('locality', 'hosted')
@@ -2580,8 +2466,6 @@ async def _tool(service, actor, name, body):
                 service, job, body['action'], body.get('operation'), '__interactive__',
                 hereditary=bool(body.get('hereditary')),
             )
-        if name == 'reply':
-            return await _reply_tool(service, actor, body, sender)
         if name == 'send_message':
             if body.get('attachments'):
                 raise ValueError('Attachments require a managed dashboard chat sender')
@@ -2635,16 +2519,13 @@ async def _tool(service, actor, name, body):
                 'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher', 'causation') if k in event},
                     'ok': True, 'accepted': True, 'to': resolved_to, 'delivery': 'queued'}
-        if name == 'emit_event':
-            event = publish(service, body, sender)
-            return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher') if k in event}, 'accepted': True}
-        raise ValueError('unsupported tool for external session: ' + str(name))
     with contextlib.closing(dbs.reader(service['root'])) as db:
         if actor['identity'] == '__interactive__' and actor.get('ephemeral'):
             identity = {
                 'id': '__interactive__', 'state': 'active', 'station': None,
                 'publish': ['*'],
                 'backend_location': actor.get('locality', 'hosted'),
+                'provider': actor.get('provider'),
                 'definition': {'tool_providers': []},
             }
         else:
@@ -2661,36 +2542,47 @@ async def _tool(service, actor, name, body):
         if not (catalog_request and transition.get('state') == 'creating'
                 and transition.get('execution') == actor['execution']):
             raise ValueError('execution has been retired')
+    interactive = False
     if actor['ephemeral']:
         with contextlib.closing(dbs.reader(service['root'])) as db:
             ephemeral = dbs.require(db, 'ephemera', actor['execution'])
+            interactive = ephemeral.get('driver') == 'external'
             is_evaluator = dbs.get(db, 'evaluations', actor['execution']) is not None
             hereditary_held = bool(_active_hereditary_holds(db, ephemeral['parent'], ephemeral.get('parent_job')))
         if not catalog_request:
             if hereditary_held and not settling_job:
                 raise ValueError('ephemeral execution is not active in runtime')
-            observed=await execution_state.snapshot(service,actor['execution'],runtime)
-            if execution_state.job_view(ephemeral,observed)['state'] not in ('idle','queued','running','waiting'):
-                raise ValueError('ephemeral execution is not active in runtime')
+            if interactive:
+                if ephemeral.get('state') not in ('active', 'running', 'idle', 'queued', 'waiting'):
+                    raise ValueError('external session is inactive')
+            else:
+                observed=await execution_state.snapshot(service,actor['execution'],runtime)
+                if execution_state.job_view(ephemeral,observed)['state'] not in ('idle','queued','running','waiting'):
+                    raise ValueError('ephemeral execution is not active in runtime')
     if not catalog_request and not actor['ephemeral']:
         observed=await execution_state.snapshot(service,actor['execution'],runtime)
         if observed['phase'] not in ('idle','queued','running','waiting'):
             raise ValueError('identity execution is not active in runtime')
     sender = actor['execution'] if actor['ephemeral'] else actor['identity']
     with contextlib.closing(dbs.reader(service['root'])) as db:
-        binding = dbs.require(db, 'stations', ephemeral.get('station', identity['station']) if actor['ephemeral'] else identity['station'])
+        if interactive:
+            binding = {'directory': actor.get('directory', str(Path.home()))}
+        else:
+            binding = dbs.require(db, 'stations', ephemeral.get('station', identity['station']) if actor['ephemeral'] else identity['station'])
     if not catalog_request:
-        binding=dict(observed['instance'].get('station',binding))
+        if not interactive:
+            binding=dict(observed['instance'].get('station',binding))
     else:
         # Discovery cannot wait for the native worker it is starting. Include
         # actor-owned storage in its declared grants without contacting runtime.
         binding=dict(binding)
-        folder=(service['root']/'ephemera'/ephemeral.get('origin',ephemeral['id']) if actor['ephemeral']
-                else Path(identity['private_tree']).parent if identity.get('private_tree') else None)
-        if folder is not None:
-            for field in ('knowledge_read','knowledge_write'):
-                binding[field]=list(dict.fromkeys([*binding.get(field,[]),str(folder)]))
-            grants.validate_station_config(binding,[actor['identity']],service.get('config',{}))
+        if not interactive:
+            folder=(service['root']/'ephemera'/ephemeral.get('origin',ephemeral['id']) if actor['ephemeral']
+                    else Path(identity['private_tree']).parent if identity.get('private_tree') else None)
+            if folder is not None:
+                for field in ('knowledge_read','knowledge_write'):
+                    binding[field]=list(dict.fromkeys([*binding.get(field,[]),str(folder)]))
+                grants.validate_station_config(binding,[actor['identity']],service.get('config',{}))
     if service.get('config', {}).get('protected_roots'):
         denied = grants.forbidden_roots([actor['identity']], service.get('config', {}))
         if denied:
@@ -2724,6 +2616,8 @@ async def _tool(service, actor, name, body):
     )
 
     def allowed(tool_name):
+        if actor.get('external'):
+            return True
         if tool_name == 'refresh_context':
             return not actor['ephemeral'] or context_control.local_job(ephemeral)
         if tool_name == 'reset_context':
@@ -2740,11 +2634,19 @@ async def _tool(service, actor, name, body):
     provider_catalog=[item for _,_,catalog in providers for item in catalog if allowed(item['name'])]
     if name=='catalog':
         from .mcp import TOOLS
+        if actor.get('external'):
+            return list(TOOLS) + provider_catalog
         persistent_only={'reset_context','schedule_event','schedules','cancel_schedule','pause_schedule','resume_schedule','reply','create_station'}
         return [item for item in TOOLS if allowed(item['name']) and
                 not (actor['ephemeral'] and item['name'] in persistent_only)]+provider_catalog
     if name == 'provider_tools':return provider_catalog
     if not allowed(name):raise ValueError('agent tool is not granted')
+    if interactive and name in ('refresh_context', 'reset_context', 'complete_job'):
+        raise ValueError(f'{name} is unavailable for an interactive harness session; its context and completion are owned by the harness')
+    if interactive and name == 'report_evaluation':
+        raise ValueError('report_evaluation requires an assigned evaluation job')
+    if interactive and name == 'set_priority' and not body.get('id'):
+        raise ValueError('interactive sessions have no scheduler instance priority; pass a child id to set a child priority')
     if name == 'refresh_context':
         return await _request_refresh(service, actor, body, ephemeral if actor['ephemeral'] else None)
     if name == 'reset_context':
@@ -2781,9 +2683,9 @@ async def _tool(service, actor, name, body):
                     return {**result,**warning} if isinstance(result,dict) else {'result':result,**warning}
             return result
     if name=='obligations':
-        return obligations.list_owned(service['root'],actor['identity'])
+        return obligations.list_owned(service['root'], sender if interactive else actor['identity'])
     if name=='finish_obligation':
-        record=obligations.finish(service['root'],actor['identity'],body['id'])
+        record=obligations.finish(service['root'], sender if interactive else actor['identity'], body['id'])
         return {key:record[key] for key in ('id','identity','state','finished_at') if key in record}
     if name == 'read_previous_transcript':
         from . import transcript_cli
@@ -2898,27 +2800,28 @@ async def _tool(service, actor, name, body):
         _notify_sources(service)
         return {'enabled':saved.get('enabled',True),'spawn':spawn_mode,**({'backend':body.get('backend')} if spawn_mode and body.get('backend') else {}),
                 **{key:saved[key] for key in ('id','stream','at','daily','every_seconds','cron','timezone','missed','when') if key in saved}}
-    if name == 'attachment_route':
-        from . import attachment_routing
-        with dbs.transaction(service['root']) as db:
-            return attachment_routing.add_rule(db, rule_id=named(body['id']), identity=identity['id'], destination=body['destination'],
-                                               kinds=body.get('kinds'), match_captionless_only=body.get('captionless_only', True))
-    if name == 'attachment_route_stop':
-        from . import attachment_routing
-        with dbs.transaction(service['root']) as db:
-            return attachment_routing.stop_rule(db, named(body['id']), identity=identity['id'])
-    if name == 'attachment_status':
-        from . import attachment_routing
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            return attachment_routing.status(db, identity=identity['id'])
-    if name == 'attachment_retry':
-        from . import attachment_routing
-        with dbs.transaction(service['root']) as db:
-            return attachment_routing.retry_failed(db, identity=identity['id'])
-    if name == 'report_result':
+    if name in ('attachment_route', 'attachment_route_stop', 'attachment_status', 'attachment_retry', 'report_result'):
+        owner = sender if interactive else identity['id']
+        if name == 'attachment_route':
+            from . import attachment_routing
+            with dbs.transaction(service['root']) as db:
+                return attachment_routing.add_rule(db, rule_id=named(body['id']), identity=owner, destination=body['destination'],
+                                                   kinds=body.get('kinds'), match_captionless_only=body.get('captionless_only', True))
+        if name == 'attachment_route_stop':
+            from . import attachment_routing
+            with dbs.transaction(service['root']) as db:
+                return attachment_routing.stop_rule(db, named(body['id']), owner)
+        if name == 'attachment_status':
+            from . import attachment_routing
+            with contextlib.closing(dbs.reader(service['root'])) as db:
+                return attachment_routing.status(db, identity=owner)
+        if name == 'attachment_retry':
+            from . import attachment_routing
+            with dbs.transaction(service['root']) as db:
+                return attachment_routing.retry_failed(db, identity=owner)
         from . import report_dedup
         with dbs.transaction(service['root']) as db:
-            return report_dedup.record_or_check(db, identity=identity['id'], location=body['location'], milestone=body['milestone'], summary=body.get('summary', ''))
+            return report_dedup.record_or_check(db, identity=owner, location=body['location'], milestone=body['milestone'], summary=body.get('summary', ''))
     if name == 'read_event':
         folder = service['root'] / 'ephemera' / ephemeral.get('origin',actor['execution']) if actor['ephemeral'] else event_context.identity_directory(service['root'], identity)
         return read_archived_event(service, folder, body)
@@ -2952,7 +2855,7 @@ async def _tool(service, actor, name, body):
         event=publish(service, body, sender)
         return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},'accepted':True}
     if name == 'reply':
-        if actor['ephemeral']:
+        if actor['ephemeral'] and not interactive:
             raise ValueError('reply requires a persistent identity')
         return await _reply_tool(service, actor, body, sender)
     if name == 'raise_alarm':

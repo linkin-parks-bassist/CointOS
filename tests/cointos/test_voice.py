@@ -44,8 +44,8 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
             with storage.transaction(root) as db:
                 storage.put(db, 'streams', 'agent.messages', dict(id='agent.messages', recipient_field='payload.to'))
                 for ident in ('codex_first', 'codex_second'):
-                    storage.put(db, 'ephemera', ident, dict(id=ident, driver='external', state='active'))
-            actor = dict(external=True, execution='codex_first')
+                    storage.put(db, 'ephemera', ident, dict(id=ident, parent='__interactive__', driver='external', state='active'))
+            actor = dict(external=True, identity='__interactive__', ephemeral=True, execution='codex_first')
             event = service.publish(svc, dict(stream='agent.messages', type='message.sent',
                                     payload=dict(to='codex_first', text='corner')), chat.ADDRESS)
             reply = dict(to=chat.ADDRESS, text='Understood', reply_to=event['id'])
@@ -134,7 +134,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
                     from cointos.codex_inbox import addressed_voice
                     self.assertTrue(all(addressed_voice('first', e) for e in events))
                     self.assertEqual(len({e['payload']['recording'] for e in events}), 1)
-                    actor = {'external':True, 'execution':'codex_first'}
+                    actor = {'external': True, 'identity': '__interactive__', 'ephemeral': True, 'execution': 'codex_first'}
                     ref = {'id': events[0]['seq']}
                     self.assertEqual(await service.tool(svc, actor, 'read_event', ref), events[0])
                     with self.assertRaises(ValueError):
