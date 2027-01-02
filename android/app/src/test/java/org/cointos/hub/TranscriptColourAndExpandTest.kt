@@ -59,22 +59,27 @@ class TranscriptColourAndExpandTest {
         val status = androidx.compose.runtime.mutableStateOf("running")
         compose.setContent { ToolMark(status.value, status.value == "failed") }
         compose.onNodeWithContentDescription("Running").assertIsDisplayed()
+        compose.onNodeWithText("⟳").assertIsDisplayed()
         compose.onNodeWithText("running").assertDoesNotExist()
         compose.runOnIdle { status.value = "completed" }
         compose.onNodeWithContentDescription("Running").assertDoesNotExist()
         compose.onNodeWithContentDescription("Completed").assertIsDisplayed()
+        compose.onNodeWithText("✓").assertIsDisplayed()
         compose.runOnIdle { status.value = "failed" }
         compose.onNodeWithContentDescription("Failed").assertIsDisplayed()
+        compose.onNodeWithText("✗").assertIsDisplayed()
+        compose.runOnIdle { status.value = "cancelled" }
+        compose.onNodeWithText("· stopped").assertIsDisplayed()
+        compose.runOnIdle { status.value = "" }
+        compose.onNodeWithText("·").assertIsDisplayed()
     }
 
     @Test fun toolOnlyTurnsOmitAssistantHeaderAndExecuteUnpacksCode() {
         val blocks = transcriptBlocks(colourPassTranscriptPage(), 0)
         val collapsed = visibleLines(blocks)
-        // Tool-only turns (14:50:47Z and 14:50:53Z) must carry no assistant header.
-        assertTrue(collapsed.none { it.header == "2026-12-30 14:50:47Z" })
-        assertTrue(collapsed.none { it.header == "2026-12-30 14:50:53Z" })
-        // Turn with text keeps its assistant header timestamp.
-        assertEquals(listOf("2026-12-30 14:51:00Z"), collapsed.mapNotNull { it.header })
+        assertEquals(listOf("Summarize findings for David."), collapsed.filter { it.kind == TuiKind.Thinking }.map { it.text })
+        assertEquals(listOf("{\"ok\": true, \"status\": \"clean\"}", "ReferenceError: badVar is not defined", "All checks green."),
+            collapsed.filter { it.kind == TuiKind.Tool }.map { it.preview })
 
         val execCompleted = collapsed.first { it.kind == TuiKind.Tool && it.text.startsWith("execute") && !it.failed }
         val execFailed = collapsed.first { it.kind == TuiKind.Tool && it.text.startsWith("execute") && it.failed }
@@ -113,11 +118,15 @@ class TranscriptColourAndExpandTest {
             // Tool-only turns must NOT render their empty assistant headers.
             compose.onNodeWithText("14:50:47Z", substring = true).assertDoesNotExist()
             compose.onNodeWithText("14:50:53Z", substring = true).assertDoesNotExist()
-            // Turn with text keeps its assistant header and timestamp.
-            compose.onNodeWithText("14:51:00Z", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("assistant").assertIsDisplayed()
+            compose.onNodeWithText("you").assertIsDisplayed()
+            compose.onNodeWithText("14:51:00Z", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("assistant").assertDoesNotExist()
             compose.onNodeWithText("Asked and recorded", substring = true).assertIsDisplayed()
             capture("transcript-tool-only-collapsed-light")
+            compose.onNodeWithText("Summarize findings for David.").performClick()
+            compose.onNodeWithText("Summarize findings for David.").assertDoesNotExist()
+            compose.onNodeWithText("Thought").performClick()
+            compose.onNodeWithText("Summarize findings for David.").assertIsDisplayed()
 
             // Expanding the execute row reveals the actual unescaped JavaScript program & embedded shell command.
             compose.onNodeWithText("git status -s", substring = true).performClick()
@@ -157,7 +166,7 @@ class TranscriptColourDarkModeTest {
             }
             compose.waitForIdle()
             compose.onNodeWithText("14:50:47Z", substring = true).assertDoesNotExist()
-            compose.onNodeWithText("14:51:00Z", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("14:51:00Z", substring = true).assertDoesNotExist()
             compose.onNodeWithText("git status -s", substring = true).performClick()
             compose.waitForIdle()
             compose.onNodeWithText(sampleExecuteCode).assertIsDisplayed()

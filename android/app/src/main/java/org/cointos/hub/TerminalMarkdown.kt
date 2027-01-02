@@ -15,28 +15,35 @@ import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val inline = Regex("""`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_(?!\w)""")
+private val inline = Regex("""`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_(?!\w)|(?<![^\s(\["'])([.~]/[\w./~:-]*|/[a-zA-Z0-9][\w./~:-]*)(?<![.:])""")
 private val heading = Regex("""^(#{1,6})\s+(.+)""")
 private val listItem = Regex("""^(\s*)([-+*]|\d+[.)])\s+(.+)""")
 private val separator = Regex("""\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?""")
 
-internal fun terminalSpans(text: String) = buildAnnotatedString {
+internal fun terminalSpans(text: String): AnnotatedString = buildAnnotatedString {
     var offset = 0
     for (token in inline.findAll(text)) {
         append(text.substring(offset, token.range.first))
         val style = when {
-            token.groups[1] != null -> SpanStyle(color = TuiAmber, background = TuiCodeSurface)
+            token.groups[1] != null -> SpanStyle(color = TuiCode, background = TuiCodeSurface,
+                fontStyle = FontStyle.Normal, fontWeight = FontWeight.Normal)
+            token.groups[6] != null -> SpanStyle(color = TuiPath)
             token.groups[2] != null || token.groups[3] != null -> SpanStyle(fontWeight = FontWeight.Bold)
             else -> SpanStyle(fontStyle = FontStyle.Italic)
         }
-        withStyle(style) { append(token.groupValues.drop(1).first { it.isNotEmpty() }) }
+        val value = token.groupValues.drop(1).first { it.isNotEmpty() }
+        withStyle(style) {
+            if (style.fontWeight == FontWeight.Bold) append(terminalSpans(value)) else append(value)
+        }
         offset = token.range.last + 1
     }
     append(text.substring(offset))
 }
 
 internal data class TerminalBlock(val text: String, val level: Int = 0, val indent: Int = 0,
-                                  val code: Boolean = false, val table: Boolean = false)
+                                  val code: Boolean = false, val table: Boolean = false,
+                                  val quote: Boolean = false, val rule: Boolean = false,
+                                  val language: String = "", val closed: Boolean = false)
 
 internal fun terminalBlocks(text: String): List<TerminalBlock> = buildList {
     val lines = text.lines()
@@ -56,7 +63,8 @@ internal fun terminalBlocks(text: String): List<TerminalBlock> = buildList {
                 flush()
                 val start = index
                 while (index < lines.size && !lines[index].trimStart().startsWith(fence)) index++
-                add(TerminalBlock(lines.subList(start, index).joinToString("\n"), code = true))
+                add(TerminalBlock(lines.subList(start, index).joinToString("\n"), code = true,
+                    language = line.trimStart().drop(3).ifBlank { "code" }, closed = index < lines.size))
                 index++
             }
             '|' in line && index < lines.size && separator.matches(lines[index].trim()) -> {
@@ -73,6 +81,8 @@ internal fun terminalBlocks(text: String): List<TerminalBlock> = buildList {
                 table.add(1, widths.joinToString("─┼─") { "─".repeat(it) })
                 add(TerminalBlock(table.joinToString("\n"), table = true))
             }
+            line == ">" || line.startsWith("> ") -> { flush(); add(TerminalBlock(line.drop(2), quote = true)) }
+            line.startsWith("---") && line.length <= 6 -> { flush(); add(TerminalBlock("─".repeat(32), rule = true)) }
             h != null -> { flush(); add(TerminalBlock(h.groupValues[2], level = h.groupValues[1].length)) }
             item != null -> {
                 flush()
@@ -89,22 +99,38 @@ internal fun terminalBlocks(text: String): List<TerminalBlock> = buildList {
 @Composable
 internal fun TerminalMarkdown(text: String, ink: Color, modifier: Modifier, compact: Boolean = false) {
     val blocks = remember(text) { terminalBlocks(text) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(modifier) {
+        val size = if (compact) 13 else 15
+        val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = size.sp, lineHeight = (size + 6).sp)
         for (block in blocks) {
-            val size = if (compact) 13 else when (block.level) { 0 -> 15; 1 -> 22; 2 -> 19; else -> 16 }
-            val surface = if (block.table || block.code) Modifier.fillMaxWidth().background(TuiCodeSurface)
-                .horizontalScroll(rememberScrollState()).padding(8.dp) else Modifier
+            val surface = when {
+                block.table -> Modifier.fillMaxWidth().background(TuiCodeSurface).horizontalScroll(rememberScrollState())
+                block.quote || block.code -> Modifier.fillMaxWidth().terminalRail(TuiRule)
+                else -> Modifier
+            }
             val blockInk = when {
-                block.level > 0 && ink == TuiInk -> TuiAssistant
+                block.level >= 3 -> TuiAffordance
+                block.level > 0 -> TuiPrompt
+                block.quote -> TuiTimestamp
+                block.rule -> TuiRule
                 block.code -> TuiCode
                 else -> ink
             }
-            val content = remember(block) { if (block.code) AnnotatedString(block.text) else terminalSpans(block.text) }
-            val family = if (compact && !block.code && !block.table) FontFamily.SansSerif else FontFamily.Monospace
-            Text(content, surface, color = blockInk, fontFamily = family,
+            val content = remember(block) {
+                if (block.code) AnnotatedString(block.text) else buildAnnotatedString {
+                    append(terminalSpans(block.text))
+                    val bullet = block.indent - 2
+                    if (bullet >= 0 && block.text.getOrNull(bullet) == '•')
+                        addStyle(SpanStyle(TuiPrompt), bullet, bullet + 1)
+                }
+            }
+            if (block.code) Text("┌─ ${block.language}", color = TuiAffordance, style = style)
+            Text(content, if (block.code) surface.background(TuiCodeSurface) else surface, color = blockInk,
                 fontWeight = if (block.level > 0) FontWeight.Bold else FontWeight.Normal,
-                fontSize = size.sp, lineHeight = (size + 4).sp,
-                style = TextStyle(textIndent = TextIndent(restLine = (block.indent * 9).sp)))
+                fontStyle = if (block.quote) FontStyle.Italic else FontStyle.Normal,
+                maxLines = if (block.rule) 1 else Int.MAX_VALUE,
+                style = style.copy(textIndent = TextIndent(restLine = (block.indent * 9).sp)))
+            if (block.closed) Text("└────────", color = TuiRule, style = style)
         }
     }
 }

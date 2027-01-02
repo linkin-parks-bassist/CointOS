@@ -9,6 +9,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranscriptTest {
+    @Test fun goferSummariesUseReportedStatusAndKeepFullFields() {
+        val blocks = transcriptBlocks(org.json.JSONObject("""{"messages":[{"role":"assistant","parts":[
+            {"kind":"tool-call","name":"shell","status":"queued","text":"{\"command\":\"ls\\npwd\"}"},
+            {"kind":"tool-output","display":["one","two"]},
+            {"kind":"tool-call","name":"grep","text":"{\"pattern\":\"TODO\",\"path\":\"./src\"}"},
+            {"kind":"tool-output","text":"partial"},{"kind":"error","text":"read failed"}
+        ]}]}"""), 8)
+        val (shell, grep) = visibleLines(blocks)
+        assertEquals("$ ls pwd", shell.text)
+        assertTrue(shell.shell)
+        assertEquals("queued", shell.status)
+        assertEquals("one\ntwo", shell.preview)
+        assertEquals(TuiAffordance, shell.summary!!.spanStyles.single().item.color)
+        assertEquals("grep  \"TODO\" ./src", grep.text)
+        assertEquals(listOf(TuiAmber, TuiCode, TuiPath), grep.summary!!.spanStyles.map { it.item.color })
+        assertEquals("", grep.status)
+        assertTrue(grep.failed)
+        assertEquals("read failed", grep.preview)
+        val opened = visibleLines(blocks, setOf(shell.key, grep.key))
+        assertTrue(opened.all { it.preview.isEmpty() })
+        assertTrue(opened.map { it.text }.containsAll(listOf("ls\npwd", "one", "two", "partial", "read failed")))
+    }
+
+    @Test fun pathsExcludePunctuationWhileCodeStaysLiteral() {
+        val spans = terminalSpans("**See ~/notes.** (/tmp/out) `./code` https://example.com")
+        assertEquals("See ~/notes. (/tmp/out) ./code https://example.com", spans.text)
+        assertEquals(listOf("~/notes", "/tmp/out"), spans.spanStyles.filter { it.item.color == TuiPath }
+            .map { spans.text.substring(it.start, it.end) })
+        assertEquals(TuiCodeSurface, spans.spanStyles.single { it.item.color == TuiCode }.item.background)
+        val blocks = terminalBlocks("> A quote\n---\n```kt\n*raw*\n```")
+        assertTrue(blocks[0].quote)
+        assertTrue(blocks[1].rule)
+        assertEquals("kt", blocks[2].language)
+        assertEquals("*raw*", blocks[2].text)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun boundedTailAndEarlyWake() = kotlinx.coroutines.test.runTest {
         fun page(text: String, kind: String = "Thinking", role: String = "assistant") =

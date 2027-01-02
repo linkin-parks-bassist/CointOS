@@ -143,9 +143,9 @@ class ChatFilterTest {
             }
             compose.waitForIdle()
             compose.onNodeWithText("@coin  INTER-AGENT: investigate the cache").assertIsDisplayed()
-            compose.onNodeWithText("send_message", substring = true).performClick()
+            compose.onNodeWithText("message → coin", substring = true).performClick()
             compose.waitForIdle()
-            compose.onNodeWithText("INTER-AGENT: cache looks healthy", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("""{"to":"coin","text":"INTER-AGENT: cache looks healthy"}""").assertIsDisplayed()
             compose.onNodeWithText("Reported back to Coin.").assertIsDisplayed()
             capture(view, "transcript-shows-all")
         } finally {
