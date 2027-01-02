@@ -1,6 +1,7 @@
 """Vision request-mode turns must not block forever on KV-pool kept states."""
 import asyncio
 import json
+import math
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -18,9 +19,10 @@ class VisionTelemetryTests(InferenceHTTPFixture):
             model='Qwen3.8-Flash-Next-Halogen', pool='local-gpu')
         self._create_instance(app)
         meter = svc['throughput']
+        meter.clock = lambda: 1000.0
         meter.record_prefill('previous', 7, seconds=1)
         meter.set_phase('previous', None)
-        samples = []
+        samples, readings = [], []
         output = _sse_chunk('ok') + _sse_chunk(finish='stop') + b'data: [DONE]\n\n'
 
         async def forward(backend, body, emit):
@@ -31,6 +33,7 @@ class VisionTelemetryTests(InferenceHTTPFixture):
                 await emit(('data: ' + json.dumps(dict(prompt_progress=progress, choices=[]))
                             + '\n\n').encode())
                 state = meter.state()
+                readings.append(state.get('prefill_reading'))
                 samples.append((dashboard._chart_sample(state), state.get('prefill', {}).get('agent1')))
             await emit(output)
             samples.append((dashboard._chart_sample(meter.state()), None))
@@ -50,7 +53,11 @@ class VisionTelemetryTests(InferenceHTTPFixture):
             receipts = ''.join(e['data']['chunk'] for e in store.events(db, kind='chunk'))
         self.assertEqual(receipts.encode(), wire)
         self.assertIsNone(samples[0][1])
-        self.assertEqual([s['prefill_tps'] for s, _ in samples], [0, 1000, 3000, 0])
+        self.assertEqual(readings, [7, 1000, 3000])
+        # The chart includes the previous owner's residual and retains its EMA
+        # after decode starts, even though the instantaneous prefill has ended.
+        final = round(1007 + 3000 * (1 - math.exp(-.010 / meter.tau)), 3)
+        self.assertEqual([s['prefill_tps'] for s, _ in samples], [7, 1007, final, final])
         self.assertEqual([(p['position'], p['total']) for _, p in samples[1:3]], [(60, 90), (90, 90)])
         self.assertGreater(samples[-1][0]['decode_tps'], 0)
 
