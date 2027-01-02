@@ -348,40 +348,62 @@ def session_model(config, instance):
     return {'providerID': 'runtime', 'id': 'default'}
 
 
-def _tmpdir_base():
-    runtime = os.environ.get('XDG_RUNTIME_DIR')
-    if runtime and Path(runtime).is_dir() and os.access(runtime, os.W_OK | os.X_OK):
-        base = Path(runtime) / 'ctmp'
-    else:
-        base = Path(f'/tmp/ctmp-{os.getuid()}')
-    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+_MAX_TMPDIR_BYTES = 50  # leaves >= 58 bytes under Linux's 108-byte sockaddr_un.sun_path
+
+
+def _ensure_private_dir(base):
+    """Ensure base is a real directory (not a symlink), owned by current UID, mode 0700."""
+    import stat
+    uid = os.getuid()
     try:
-        os.chmod(base, 0o700)
+        try:
+            st = os.lstat(base)
+        except FileNotFoundError:
+            os.mkdir(base, 0o700)
+            st = os.lstat(base)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+            return False
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.chmod(base, 0o700)
+            st = os.lstat(base)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or stat.S_IMODE(st.st_mode) != 0o700:
+                return False
+        return os.access(base, os.W_OK | os.X_OK)
     except OSError:
-        pass
-    return base
+        return False
 
 
 def instance_tmpdir(directory):
-    """Return a short per-instance TMPDIR symlink under a 0700 runtime dir pointing to directory/tmp."""
+    """Return a short per-instance TMPDIR symlink under a verified 0700 dir pointing to directory/tmp."""
+    import hashlib
     target = Path(directory).resolve() / 'tmp'
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if len(str(target)) <= 50:
+    if len(str(target).encode('utf-8')) <= _MAX_TMPDIR_BYTES:
         return target
-    import hashlib
-    tag = hashlib.sha256(str(target).encode()).hexdigest()[:12]
-    link = _tmpdir_base() / tag
-    try:
-        if link.is_symlink():
-            if Path(os.readlink(link)) == target:
-                return link
-            link.unlink()
-        elif link.exists():
-            return target
-        link.symlink_to(target)
-        return link
-    except OSError:
-        return target
+    tag = hashlib.sha256(str(target).encode('utf-8')).hexdigest()[:12]
+    candidates = []
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if runtime and Path(runtime).is_dir():
+        candidates.append(Path(runtime) / 'ctmp')
+    candidates.append(Path(f'/tmp/ctmp-{os.getuid()}'))
+    for base in candidates:
+        link = base / tag
+        if len(str(link).encode('utf-8')) > _MAX_TMPDIR_BYTES:
+            continue
+        if not _ensure_private_dir(base):
+            continue
+        try:
+            if link.is_symlink():
+                if Path(os.readlink(link)) == target:
+                    return link
+                link.unlink()
+            elif link.exists():
+                continue
+            link.symlink_to(target)
+            return link
+        except OSError:
+            continue
+    return target
 
 
 def cleanup_instance_tmpdir(directory):
@@ -427,9 +449,9 @@ def environment(directory, instance, config):
         env.pop('COINTOS_STATION_ORIENTATION', None)
     env.pop('COINTOS_OPENAI_LEASE_DIR', None)
     env.pop('COINTOS_OPENAI_LEASE_ID', None)
-    tmpdir = instance_tmpdir(directory)
+    tmpdir = '/tmp' if instance['station'].get('sandbox') else str(instance_tmpdir(directory))
     env.update(OPENCODE_CONFIG=str(directory / 'opencode.json'), OPENCODE_PASSWORD=(directory / 'password').read_text(),
-        PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(tmpdir),
+        PWD=instance['station']['directory'], PYTHONDONTWRITEBYTECODE='1', TMPDIR=tmpdir,
         OPENCODE_DISABLE_CLAUDE_CODE_SKILLS='1', OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER='1',
         OPENCODE_CONFIG_PROJECT_DISABLE='1')
     if selected.get('mode') == 'opencode':

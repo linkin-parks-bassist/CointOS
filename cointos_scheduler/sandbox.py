@@ -68,6 +68,7 @@ def scrubbed_env(env, sandbox_workspace='/workspace'):
     cleaned['LOGNAME'] = 'agent'
     cleaned['HOSTNAME'] = 'sandbox'
     cleaned['HOME'] = '/tmp/sandbox-home'
+    cleaned['TMPDIR'] = '/tmp'
     cleaned['PWD'] = sandbox_workspace
     return cleaned
 
