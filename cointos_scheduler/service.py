@@ -1717,7 +1717,13 @@ async def dispatch_pool(service, name):
             holder = None
             continue
         try:
-            pending = job['yield_check']()
+            native_state = job.get('native')
+            native_prefilling = (
+                isinstance(native_state, dict)
+                and isinstance(native_state.get('tokens'), list)
+                and int(native_state.get('prefill_position') or 0) < len(native_state['tokens'])
+            )
+            pending = None if native_prefilling else job['yield_check']()
             if pending:
                 raise injection.ContextInjected(pending)
             if job['backend']['mode'] == 'step':
@@ -2243,7 +2249,7 @@ async def inference(request, service):
                 await response.write(data)
                 phase['delivered_terminal'] = terminal
                 phase['tail'] = (phase['tail'] + data)[-4:]
-                if not phase['terminal']:
+                if not phase['terminal'] and telemetry['live'].get('phase') != 'prefill':
                     pending = yield_check()
                     if pending:
                         raise injection.ContextInjected(pending)
