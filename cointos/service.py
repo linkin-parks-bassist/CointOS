@@ -1498,7 +1498,13 @@ async def _deliver(service, row):
         if 'mode' not in request:
             with contextlib.closing(dbs.reader(service['root'])) as db:
                 stream_config = dbs.require(db, 'streams', event['stream'])
-            request['mode'] = event_context.delivery_mode(config, stream_config, subscription)
+            mode = event_context.delivery_mode(config, stream_config, subscription)
+            # System unhandled-reply reminders must never inject/abort an active
+            # prefill or turn that is trying to answer the user.
+            if (event.get('publisher') == 'system' and isinstance(event.get('payload'), dict)
+                    and event['payload'].get('kind') in (reply_tracking.DEFAULT_ESCALATION_KIND, reply_tracking.LEGACY_ESCALATION_KIND)):
+                mode = 'queue'
+            request['mode'] = mode
         status=observed if observed is not None and (not ephemeral or observed['instance'].get('id')==recipient) else await execution_state.snapshot(service,recipient,runtime)
         awaiting=bool(status['instance'].get('awaiting_event'))
         if awaiting:request['mode']='inject'

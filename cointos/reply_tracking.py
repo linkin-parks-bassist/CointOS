@@ -287,6 +287,7 @@ def check_unhandled(service, publish_fn, *, now=None, kind=DEFAULT_ESCALATION_KI
     timeout = reply_timeout_seconds(service.get('config'))
     ts = float(now if now is not None else time.time())
     due_by_identity = {}
+    recent_esc_by_identity = {}
     with contextlib.closing(dbs.reader(service['root'])) as db:
         rows = db.execute(
             "SELECT r.body FROM objects r JOIN objects i ON i.kind='identities' "
@@ -295,13 +296,23 @@ def check_unhandled(service, publish_fn, *, now=None, kind=DEFAULT_ESCALATION_KI
         for row in rows:
             rec = json.loads(row[0])
             ident_id = rec['identity']
+            last_esc = rec.get('escalated_at')
+            if last_esc is not None:
+                prev = recent_esc_by_identity.get(ident_id)
+                if prev is None or float(last_esc) > prev:
+                    recent_esc_by_identity[ident_id] = float(last_esc)
             age = ts - float(rec.get('received_at') or ts)
             if age < timeout:
                 continue
-            last_esc = rec.get('escalated_at')
             if last_esc is not None and (ts - float(last_esc)) < timeout:
                 continue
             due_by_identity.setdefault(ident_id, []).append((rec, int(age)))
+    # Enforce per-identity cooldown so a burst of user messages never emits
+    # rapid-fire back-to-back unhandled reminders seconds apart.
+    for ident_id in list(due_by_identity):
+        last_ident_esc = recent_esc_by_identity.get(ident_id)
+        if last_ident_esc is not None and (ts - last_ident_esc) < timeout:
+            del due_by_identity[ident_id]
 
     emitted = []
     for ident_id, items in due_by_identity.items():
