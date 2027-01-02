@@ -2426,6 +2426,8 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
     Surviving scopes must also be adopted by HealthSidecar to preserve spawn bounds.
     Bounding swap (`MemorySwapMax=512M`) and runtime (`RuntimeMaxSec=1800`) prevents an orphaned or
     runaway diagnostic child from exhausting host swap and driving system-wide memory PSI stalls.
+    The 8G/10G RAM bounds leave room for a diagnostic's own scheduler test batch (6.6 GiB measured) because
+    crossing a 3G high limit livelocks reclaim/refault in `mem_cgroup_handle_over_high` and stalls host PSI.
     """
     base_cmd = ["env", "KT_ACTOR=cointos-health", sys.executable, "-m", "cointos.health_sidecar",
                 "--run-diagnostic", json.dumps(event), "--diagnostic-prompt", prompt]
@@ -2440,9 +2442,9 @@ def build_diag_command(event: dict, prompt: str) -> list[str]:
             "--collect",
             f"--unit={unit.removesuffix('.scope')}",
             "-p",
-            "MemoryHigh=3G",
+            "MemoryHigh=8G",
             "-p",
-            "MemoryMax=4G",
+            "MemoryMax=10G",
             "-p",
             "MemorySwapMax=512M",
             "-p",

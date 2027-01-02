@@ -17,6 +17,8 @@ Noncritical alerts use a five-minute per-target cooldown; advisory KV/memory ale
 
 Surviving `cointos-health-diag-*.scope` units are adopted on startup and refreshed before spawning. Durable event IDs recover their keys/severities. Every scope counts separately toward concurrency, including legacy duplicates; recovered keys also prevent duplicate launches. Enumeration failure or unidentified survivors defer new launches. Adopted scopes are never stopped by adoption/reaping and leave accounting only after systemd reports them gone. Scope isolation alone does not preserve accounting across restarts.
 
+Diagnostic scopes are bounded at `MemoryHigh=8G`, `MemoryMax=10G`, `MemorySwapMax=512M` and `RuntimeMaxSec=1800`. The RAM bounds were raised from 3G/4G after a diagnostic's own scheduler pytest batch reached 6.6 GiB on 2 January 2027 and livelocked the 3G high limit in `mem_cgroup_handle_over_high`, driving host memory PSI to 50%+.
+
 ![[how/does/health/diagnostic/escalation/stay/bounded.md]]
 
 `HEALTH_REPAIR_POLICY` supplies standing authority, restart coordination, causal-attribution, and silent-when-benign rules to prompts and private orientations (excluding ~/Work/ and ~/Personal/). Benign RSS growth is not an immediate-restart emergency: planned scheduler/controller tuning restarts must coordinate with active runtime/measurement owners and use the maintenance mechanism while preserving memory wakes. Autonomous reports require a major ongoing problem needing operator action. Existing private orientations require reconciliation when policy changes.
