@@ -113,6 +113,76 @@ def test_native_transcript(monkeypatch):
 
 
 @pytest.mark.skipif(os.environ.get('HUB_TEST_XVFB') != '1', reason='requires private Xvfb')
+def test_overview_calendar_and_home_coins(monkeypatch):
+    Hub = hub.window_type()
+    from gi.repository import GLib, Gtk
+
+    def wait(condition):
+        end = time.monotonic() + 4
+        while not condition():
+            assert time.monotonic() < end
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.002)
+
+    agents = [dict(id='a', title='Alpha purpose', name='a', state='active', archived=False,
+                   temporary=False, parent=None),
+              dict(id='job', title='Dead child', name='Job', state='stopped', archived=True,
+                   temporary=True, parent='a')]
+    summary = dict(
+        identities=[dict(id='a', actual_phase='idle', desired_phase='active', backend='local',
+                         context=dict(used=25, limit=100, threshold=.75), active_children=1,
+                         refreshing_context=False, last_active=1000.0,
+                         station_grants=dict(directory='/work/a'),
+                         counts=dict(pending_deliveries=0))],
+        telemetry=dict(host=dict(gpu_busy_percent=42, ram_available_bytes=4 << 30),
+                       local_generation=dict(tps=12.5)),
+        local_models=dict(local='Model-X'),
+        children=dict(items=[dict(id='job', parent='a', title='Running child', actual_phase='running')]),
+        schedules=[dict(id='s1', owner_id='a', purpose='Daily check', label='Daily at 4:00am',
+                        enabled=True, finished=False, next_due=1798909200.0),
+                   dict(id='s2', owner_id='a', purpose='Old check', label='One-time',
+                        enabled=False, finished=False, next_due=1798900000.0)])
+
+    def request(path, body=None):
+        assert path == 'data?fresh=1' or path == 'chat/agents', path
+        return summary if path == 'data?fresh=1' else agents
+
+    monkeypatch.setattr(hub, 'request', request)
+    monkeypatch.setattr(hub.ChatStream, 'read', lambda *_: None)
+    window = Hub(None)
+    window.present()
+    try:
+        wait(lambda: not window.busy)
+        assert list(window.rows) == ['a']
+        assert window.home.get_visible() and not window.pages.get_visible()
+
+        def texts(widget):
+            found = []
+            if isinstance(widget, Gtk.Label):
+                found.append(widget.get_text())
+            child = widget.get_first_child()
+            while child:
+                found.extend(texts(child))
+                child = child.get_next_sibling()
+            return found
+
+        home = ' '.join(texts(window.home))
+        assert '42%' in home and '12.5 tok/s' in home and 'Coins' in home
+        window.rows['a'][0].emit('clicked')
+        window.pages.set_visible_child(window.overview)
+        overview = ' '.join(texts(window.overview))
+        assert 'Context 25%' in overview and '25 / 100 tokens' in overview
+        assert 'Model: Model-X' in overview and 'State: Running' in overview
+        assert 'Active children' in overview and 'Running child' in overview
+        window.pages.set_visible_child(window.calendar)
+        calendar = ' '.join(texts(window.calendar))
+        assert 'Daily check' in calendar and 'Daily at 4:00am' in calendar
+        assert 'Old check' not in calendar
+    finally:
+        window.close()
+
+
+@pytest.mark.skipif(os.environ.get('HUB_TEST_XVFB') != '1', reason='requires private Xvfb')
 def test_native_conversations(monkeypatch):
     Hub = hub.window_type()
     from gi.repository import Gdk, Gtk, GLib
@@ -127,7 +197,8 @@ def test_native_conversations(monkeypatch):
 
     agents = [dict(id=key, title=title, name=key, state='paused', temporary=bool(parent),
                    archived=bool(parent), parent=parent) for key, title, parent in
-              [('a', 'Alpha', None), ('job', 'Nested task', 'a'), ('b', 'Beta', None)]]
+              [('a', 'Alpha', None), ('b', 'Beta', None), ('job', 'Nested task', 'a')]]
+    agents[-1]['archived'] = True
     sent = []
 
     def request(path, body=None):
@@ -158,13 +229,13 @@ def test_native_conversations(monkeypatch):
     window.present()
     try:
         wait(lambda: not window.busy)
-        assert list(window.rows) == [None, 'a', 'b', 'job']
-        window.search.set_text('NESTED')
+        assert list(window.rows) == ['a', 'b']
+        window.search.set_text('BETA')
         wait(lambda: not window.rows['a'][0].get_visible())
-        assert window.rows['job'][0].get_visible()
-        window.rows['job'][0].emit('clicked')
-        assert 'Archived' in window.live.get_text()
-        window.buffer.set_text('draft')
+        assert window.rows['b'][0].get_visible()
+        window.rows['b'][0].emit('clicked')
+        assert window.heading.get_text() == 'B'
+        window.buffer.set_text('draft-b')
         window.search.set_text('')
         wait(lambda: window.rows['a'][0].get_visible())
         window.rows['a'][0].emit('clicked')
@@ -186,18 +257,21 @@ def test_native_conversations(monkeypatch):
         assert window.unread == 1 and window.more.get_visible()
         window.more.emit('clicked')
         assert window.follow and window.unread == 0
-        window.select('job')
-        assert not window.bubbles and window.text() == 'draft'
+        window.buffer.set_text('draft-a')
+        window.rows['b'][0].emit('clicked')
+        assert window.text() == 'draft-b'
+        window.rows['a'][0].emit('clicked')
+        assert window.text() == 'draft-a'
         window.send_button.emit('clicked')
         wait(lambda: not window.busy)
-        assert 'unknown' in window.status.get_text() and window.text() == 'draft'
+        assert 'unknown' in window.status.get_text() and window.text() == 'draft-a'
         window.send_button.emit('clicked')
         wait(lambda: not window.busy)
-        assert len(sent) == 2 and sent[0] == sent[1] and sent[0]['to'] == 'job'
+        assert len(sent) == 2 and sent[0] == sent[1] and sent[0]['to'] == 'a'
         assert window.text() == '' and 'delivery unconfirmed' in window.status.get_text()
         window.receive('removed', None)
         assert window.target is None and not window.composer.get_visible()
-        assert 'job' not in window.rows
+        assert 'a' not in window.rows and not window.pages.get_visible() and window.home.get_visible()
     finally:
         window.close()
         Gtk.StyleContext.remove_provider_for_display(display, css)

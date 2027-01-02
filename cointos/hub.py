@@ -133,6 +133,24 @@ textview { padding: 10px 14px; }
 .gofer .thought { border-left: 2px dashed #30363d; padding-left: 14px; color: #7d8590; font-style: italic; }
 .gofer .preview { border-left: 2px solid #30363d; padding-left: 14px; color: #8b949e; }
 .gofer .shell { background: #161b22; }
+.home, .overview, .calendar { padding: 24px; }
+.home-title { font-size: 28px; font-weight: 800; letter-spacing: -1px; }
+.section-title { font-size: 16px; font-weight: 800; color: @accent; }
+.card {
+    background: @paper;
+    border: 1px solid @line;
+    box-shadow: 4px 4px #e9d9d6;
+    padding: 16px;
+}
+.card-title { font-size: 18px; font-weight: 700; }
+.purpose, .subtle { font-size: 14px; color: #5d565b; }
+.metric-value { font-size: 24px; font-weight: 800; color: @accent; }
+.context-bar progressbar { background: @wash; border: 1px solid @line; }
+.context-bar progress { background: @accent; }
+.danger { background: #b3261e; color: #ffffff; }
+.controls button { min-height: 40px; padding: 0 16px; }
+.coin-card { padding: 12px; }
+.coin-card button { background: transparent; border: none; padding: 0; }
 """
 
 
@@ -352,6 +370,53 @@ def tool_summary(part):
     return (f'<span foreground="{color}">{escape(badge)}</span> '
             f'<span foreground="{tint}"><b>{escape(name)}</b></span> '
             + escape(' '.join(str(detail)[:140].splitlines())))
+
+
+def display_name(agent, fallback=''):
+    name = agent.get('name') or agent.get('id') or fallback
+    if not name:
+        return 'Agent'
+    if name.startswith(('event_', 'evt_', 'ses_')):
+        return 'Agent'
+    return name[:1].upper() + name[1:]
+
+
+def status_label(state):
+    if not state:
+        return 'Unknown'
+    if str(state).lower() == 'refreshing_context':
+        return 'Refreshing'
+    return str(state).replace('_', ' ').capitalize()
+
+
+def agent_phase(agent, identity):
+    raw = None
+    if identity:
+        raw = identity.get('actual_phase')
+        if identity.get('benched') and raw in ('idle', 'running', 'queued', 'waiting'):
+            raw = 'benched'
+        elif raw == 'running' and identity.get('engine_phase') == 'prefill':
+            raw = 'prefilling'
+        elif raw == 'running' and identity.get('engine_phase') == 'decode':
+            raw = 'decoding'
+    if raw is None:
+        raw = agent.get('state') or 'unknown'
+    if identity:
+        if identity.get('refreshing_context'):
+            return 'refreshing_context'
+        if int(identity.get('active_children') or 0) > 0 and raw in ('idle', 'waiting', 'queued', 'active', 'ready', 'unknown'):
+            return 'running'
+    return raw
+
+
+def model_label(identity, summary):
+    backend = identity.get('backend') or ''
+    local = ((summary or {}).get('local_models') or {}).get(backend)
+    if local:
+        return local
+    if '/' in backend:
+        return backend.split('/', 1)[1]
+    return backend or None
 
 
 def window_type():
@@ -579,13 +644,187 @@ def window_type():
             if button.get_active():
                 self.live.set_active(False)
 
+    class Overview(Gtk.ScrolledWindow):
+        def __init__(self, hub):
+            super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+            self.hub = hub
+            self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                               css_classes=['overview'], margin_top=8, margin_bottom=20,
+                               margin_start=8, margin_end=8)
+            self.set_child(self.box)
+            self.target = None
+            self.confirm_delete = False
+
+        def clear(self):
+            while child := self.box.get_first_child():
+                self.box.remove(child)
+
+        def select(self, target):
+            self.target = target
+            self.confirm_delete = False
+            self.render()
+
+        def render(self, *_):
+            self.clear()
+            target = self.target
+            if not target:
+                return
+            agent = self.hub.agents.get(target) or {}
+            identity = self.hub.identities.get(target) or {}
+            state = agent_phase(agent, identity)
+            context = identity.get('context')
+            if isinstance(context, dict) and context.get('limit'):
+                used = int(context.get('used') or 0)
+                limit = int(context.get('limit') or 0)
+                fraction = min(1.0, max(0.0, used / limit)) if limit else 0.0
+                meter = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                row = Gtk.Box(spacing=12)
+                row.append(label(f'Context {round(fraction * 100)}%', css_classes=['card-title']))
+                row.append(label(f'{used:,} / {limit:,} tokens', css_classes=['subtle']))
+                meter.append(row)
+                bar = Gtk.ProgressBar(fraction=fraction, hexpand=True, css_classes=['context-bar'])
+                meter.append(bar)
+                self.box.append(meter)
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=['card'])
+            state_row = Gtk.Box(spacing=8)
+            dot = Gtk.Box(valign=Gtk.Align.CENTER, css_classes=['dot'])
+            if state in ('active', 'running', 'refreshing_context'):
+                dot.add_css_class(state)
+            state_row.append(dot)
+            state_row.append(label(f'State: {status_label(state)}', css_classes=['card-title']))
+            card.append(state_row)
+            model = model_label(identity, self.hub.summary)
+            if model:
+                card.append(label(f'Model: {model}', css_classes=['subtle']))
+            name = display_name(agent, target)
+            card.append(label(f'Persistent agent · {name}', css_classes=['subtle']))
+            purpose = agent.get('title') or (identity.get('purpose')) or name
+            card.append(label(purpose, css_classes=['card-title']))
+            last_active = identity.get('last_active')
+            if isinstance(last_active, (int, float)):
+                card.append(label('Last active ' + datetime.fromtimestamp(last_active).strftime('%d %b at %H:%M'),
+                                  css_classes=['subtle']))
+            station = (identity.get('station_grants') or {}).get('directory') or identity.get('station')
+            if station:
+                card.append(label(f'Station: {station}', css_classes=['subtle']))
+            counts = identity.get('counts') or {}
+            active_children = int(identity.get('active_children') or 0)
+            detail = []
+            if active_children:
+                detail.append(f'{active_children} active child agents')
+            if counts.get('pending_deliveries'):
+                detail.append(f"{counts['pending_deliveries']} pending deliveries")
+            if detail:
+                card.append(label(' · '.join(detail), css_classes=['subtle']))
+            self.box.append(card)
+            controls = Gtk.Box(spacing=10, css_classes=['controls'])
+            for action, text in (('resume', 'Resume'), ('pause', 'Pause'), ('stop', 'Stop')):
+                button = Gtk.Button(label=text)
+                button.connect('clicked', lambda _b, a=action: self.hub.control(a))
+                controls.append(button)
+            self.box.append(controls)
+            children = [row for row in ((self.hub.summary or {}).get('children') or {}).get('items', [])
+                        if row.get('parent') == target and row.get('actual_phase') in
+                        ('running', 'prefilling', 'decoding', 'queued', 'waiting', 'idle')]
+            if children:
+                self.box.append(label('Active children', css_classes=['section-title']))
+                for child in children:
+                    child_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=['card'])
+                    title = child.get('title') or child.get('name') or child.get('id')
+                    child_box.append(label(title, css_classes=['card-title']))
+                    child_box.append(label(status_label(child.get('actual_phase')), css_classes=['subtle']))
+                    self.box.append(child_box)
+            self.box.append(label('Configure', css_classes=['section-title']))
+            if not self.confirm_delete:
+                delete = Gtk.Button(label='Delete agent…', css_classes=['danger'])
+                delete.connect('clicked', lambda *_: self.ask_delete())
+                self.box.append(delete)
+            else:
+                warning = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=['card'])
+                warning.append(label('Delete this agent and its dependent jobs? This cannot be undone.',
+                                     css_classes=['card-title']))
+                row = Gtk.Box(spacing=10, css_classes=['controls'])
+                cancel = Gtk.Button(label='Cancel')
+                cancel.connect('clicked', lambda *_: self.cancel_delete())
+                confirm = Gtk.Button(label='Delete agent and jobs', css_classes=['danger'])
+                confirm.connect('clicked', lambda *_: self.confirm_agent_delete())
+                row.append(cancel)
+                row.append(confirm)
+                warning.append(row)
+                self.box.append(warning)
+
+        def ask_delete(self):
+            self.confirm_delete = True
+            self.render()
+
+        def cancel_delete(self):
+            self.confirm_delete = False
+            self.render()
+
+        def confirm_agent_delete(self):
+            self.confirm_delete = False
+            self.hub.delete_agent()
+
+    class Calendar(Gtk.ScrolledWindow):
+        def __init__(self, hub):
+            super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+            self.hub = hub
+            self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                               css_classes=['calendar'], margin_top=8, margin_bottom=20,
+                               margin_start=8, margin_end=8)
+            self.set_child(self.box)
+            self.target = None
+
+        def clear(self):
+            while child := self.box.get_first_child():
+                self.box.remove(child)
+
+        def select(self, target):
+            self.target = target
+            self.render()
+
+        def render(self, *_):
+            self.clear()
+            target = self.target
+            if not target:
+                return
+            agent = self.hub.agents.get(target) or {}
+            name = display_name(agent, target)
+            schedules = [
+                row for row in ((self.hub.summary or {}).get('schedules') or [])
+                if row.get('owner_id') == target and row.get('enabled', True)
+                and not row.get('finished') and isinstance(row.get('next_due'), (int, float))
+            ]
+            schedules.sort(key=lambda row: row['next_due'])
+            if not schedules:
+                empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=24)
+                empty.append(label('Nothing scheduled', css_classes=['card-title']))
+                empty.append(label(f'No upcoming tasks for {name}.', css_classes=['subtle']))
+                self.box.append(empty)
+                return
+            groups = defaultdict(list)
+            for row in schedules:
+                groups[datetime.fromtimestamp(row['next_due']).strftime('%a %d %b %Y')].append(row)
+            for day, rows in groups.items():
+                self.box.append(label(day, css_classes=['section-title']))
+                for row in rows:
+                    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=['card'])
+                    card.append(label(row.get('purpose') or row.get('label') or row.get('id'), css_classes=['card-title']))
+                    card.append(label(datetime.fromtimestamp(row['next_due']).strftime('%H:%M'),
+                                      css_classes=['subtle']))
+                    card.append(label(row.get('label') or 'Timer', css_classes=['subtle']))
+                    self.box.append(card)
+
     class Hub(Gtk.ApplicationWindow):
         def __init__(self, app):
-            super().__init__(application=app, title="CointOS Hub", icon_name="org.cointos.Hub", default_width=1024, default_height=680)
+            super().__init__(application=app, title="CointOS Hub", icon_name="org.cointos.Hub", default_width=1120, default_height=720)
             self.target = None
             self.drafts = {}
             self.pending = {}
             self.agents = {}
+            self.summary = {}
+            self.identities = {}
+            self.visible = []
             self.stream = ChatStream(GLib.idle_add, self.receive)
             self.connect("close-request", self.close_stream)
             self.busy = False
@@ -594,12 +833,13 @@ def window_type():
             refresh.connect("clicked", lambda *_: self.refresh())
             header.pack_end(refresh)
             self.set_titlebar(header)
-            self.split = Gtk.Paned(position=280, shrink_start_child=False)
+            self.split = Gtk.Paned(position=320, shrink_start_child=False)
             self.set_child(self.split)
             self.nav = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sidebar"])
-            sidebar.append(Gtk.Label(label="Chats", xalign=0, css_classes=["heading"]))
-            self.search = Gtk.SearchEntry(placeholder_text="Search conversations")
+            self.sidebar_title = Gtk.Label(label="CointOS", xalign=0, css_classes=["heading"])
+            sidebar.append(self.sidebar_title)
+            self.search = Gtk.SearchEntry(placeholder_text="Find an agent")
             self.search.connect("search-changed", self.filter_rows)
             sidebar.append(self.search)
             sidebar.append(Gtk.ScrolledWindow(child=self.nav, vexpand=True,
@@ -613,11 +853,27 @@ def window_type():
             self.pages = Gtk.Stack(vexpand=True)
             self.tabs = Gtk.StackSwitcher(stack=self.pages, visible=False)
             page.append(self.tabs)
-            page.append(self.pages)
+
+            self.home = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+            home_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, css_classes=['home'])
+            self.home.set_child(home_box)
+            home_box.append(label('CointOS', css_classes=['home-title']))
+            home_box.append(label('Choose an agent for Chat, Transcript, Overview and Calendar.',
+                                  css_classes=['subtle']))
+            self.home_rates = Gtk.Box(spacing=12)
+            home_box.append(self.home_rates)
+            home_box.append(label('Coins', css_classes=['section-title']))
+            self.home_coins = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            home_box.append(self.home_coins)
+
             self.chat = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             self.transcript = Transcript()
+            self.overview = Overview(self)
+            self.calendar = Calendar(self)
             self.pages.add_titled(self.chat, 'chat', 'Chat')
             self.pages.add_titled(self.transcript, 'transcript', 'Transcript')
+            self.pages.add_titled(self.overview, 'overview', 'Overview')
+            self.pages.add_titled(self.calendar, 'calendar', 'Calendar')
             self.pages.connect('notify::visible-child', self.switch_page)
             self.content = Gtk.Label(xalign=0, yalign=0, selectable=True, wrap=True,
                                      wrap_mode=Pango.WrapMode.WORD_CHAR)
@@ -635,6 +891,8 @@ def window_type():
             self.more = Gtk.Button(visible=False)
             self.more.connect("clicked", self.scroll_to_end)
             self.chat.append(self.more)
+            page.append(self.pages)
+            page.append(self.home)
             self.live = Gtk.Label(xalign=0, wrap=True, css_classes=["phase"])
             page.append(self.live)
             self.status = Gtk.Label(xalign=0, wrap=True, css_classes=["status"])
@@ -650,8 +908,7 @@ def window_type():
             self.composer.append(Gtk.ScrolledWindow(
                 child=self.entry, min_content_height=56, max_content_height=160,
                 hexpand=True, propagate_natural_height=True, has_frame=True))
-            self.send_button = Gtk.Button(label="Send",
-                                          valign=Gtk.Align.CENTER)
+            self.send_button = Gtk.Button(label="Send", valign=Gtk.Align.CENTER)
             self.send_button.connect("clicked", lambda *_: self.send())
             self.composer.append(self.send_button)
             page.append(self.composer)
@@ -660,12 +917,21 @@ def window_type():
         def close_stream(self, *_):
             self.stream.select(None)
             self.transcript.select(None)
+            self.overview.select(None)
+            self.calendar.select(None)
             self.target = None
 
         def switch_page(self, *_):
-            viewing = self.pages.get_visible_child() == self.transcript
-            self.transcript.select(self.target if viewing else None)
-            self.send_button.set_label('Send chat' if viewing else 'Send')
+            viewing = self.pages.get_visible_child()
+            self.transcript.select(self.target if viewing == self.transcript else None)
+            if self.target and viewing == self.overview:
+                self.overview.select(self.target)
+            elif not self.target:
+                self.overview.select(None)
+            if self.target and viewing == self.calendar:
+                self.calendar.select(self.target)
+            elif not self.target:
+                self.calendar.select(None)
 
         def key_pressed(self, controller, key, code, state):
             if key not in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) or state & Gdk.ModifierType.SHIFT_MASK:
@@ -700,7 +966,7 @@ def window_type():
 
         def refresh(self):
             def load():
-                summary = overview(request("data?fresh=1"))
+                summary = request("data?fresh=1")
                 try:
                     return summary, request("chat/agents")
                 except OSError:
@@ -708,10 +974,15 @@ def window_type():
 
             def render(result):
                 self.summary, roster = result
+                self.identities = {item['id']: item for item in self.summary.get('identities', [])}
                 self.roster(roster or [])
-                self.select(self.target if self.target in self.agents else None)
+                self.update_home()
+                if self.target in self.rows:
+                    self.select(self.target)
+                else:
+                    self.select(None)
                 if roster is None:
-                    self.status.set_text("Overview only · chat unavailable. Check local dashboard access.")
+                    self.status.set_text("Directory unavailable · snapshot loaded.")
 
             self.run_request(load, render, "Refresh failed · any previous snapshot is stale")
 
@@ -719,40 +990,38 @@ def window_type():
             while child := self.nav.get_first_child():
                 self.nav.remove(child)
             self.rows.clear()
-            self.link("Overview", None, 0)
             self.agents = {a["id"]: a for a in agents}
-            # Keep persistent conversations within reach above long job histories.
-            ordered = list(branches(agents))
-            for agent, depth in sorted(ordered, key=lambda pair: bool(pair[0].get("temporary"))):
-                self.link(agent["title"] or agent["name"], agent["id"], depth)
+            self.visible = [agent for agent, _depth in branches(agents)
+                            if not agent.get("temporary") and not agent.get("archived")]
+            for agent in self.visible:
+                self.link(agent)
             self.filter_rows()
 
-        def link(self, title, target, depth):
+        def link(self, agent):
+            target = agent['id']
+            name = display_name(agent, target)
             row = Gtk.Box(spacing=10, margin_top=5, margin_bottom=5)
-            if target and not depth:
-                row.append(Gtk.Label(label=title[:1].upper(), css_classes=["avatar"]))
-            else:
-                icon = "go-next-symbolic" if depth else "view-grid-symbolic"
-                row.append(Gtk.Image(icon_name=icon, pixel_size=20, css_classes=["avatar", "job"]))
+            row.append(Gtk.Label(label=name[:1].upper(), css_classes=["avatar"]))
             labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
             row.append(labels)
-            labels.append(Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END))
-            terms = [title]
-            if target:
-                agent = self.agents[target]
-                parent = self.agents.get(agent["parent"], {})
-                owner = parent.get("name") or agent["parent"]
-                detail = agent["state"] + (f" · {owner}" if owner else "")
-                terms.extend([target, agent["name"], detail])
-                state = Gtk.Box(spacing=6)
-                dot = Gtk.Box(valign=Gtk.Align.CENTER, css_classes=["dot"])
-                if agent["state"] in ("active", "running", "refreshing_context"):
-                    dot.add_css_class(agent["state"])
-                state.append(dot)
-                state.append(Gtk.Label(label=detail, xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                                       css_classes=["detail"]))
-                labels.append(state)
-            button = Gtk.Button(child=row, tooltip_text=target or title, css_classes=["flat"])
+            labels.append(Gtk.Label(label=name, xalign=0, ellipsize=Pango.EllipsizeMode.END))
+            identity = self.identities.get(target) or {}
+            state = agent_phase(agent, identity)
+            status = Gtk.Box(spacing=6)
+            dot = Gtk.Box(valign=Gtk.Align.CENTER, css_classes=["dot"])
+            if state in ("active", "running", "refreshing_context"):
+                dot.add_css_class(state)
+            status.append(dot)
+            detail = status_label(state)
+            active = int(identity.get('active_children') or 0)
+            if active:
+                detail += f" · {active} active"
+            status.append(Gtk.Label(label=detail, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                    css_classes=["detail"]))
+            labels.append(status)
+            purpose = agent.get('title') or identity.get('purpose') or ''
+            terms = [name, target, purpose or '', detail]
+            button = Gtk.Button(child=row, tooltip_text=purpose or name, css_classes=["flat"])
             button.connect("clicked", lambda *_: self.select(target))
             self.nav.append(button)
             self.rows[target] = button, " ".join(terms).casefold()
@@ -764,8 +1033,50 @@ def window_type():
             for button, terms in self.rows.values():
                 button.set_visible(query in terms)
 
+        def update_home(self):
+            while child := self.home_rates.get_first_child():
+                self.home_rates.remove(child)
+            while child := self.home_coins.get_first_child():
+                self.home_coins.remove(child)
+            telemetry = self.summary.get('telemetry') or {}
+            host = telemetry.get('host') or {}
+            metrics = []
+            gpu = host.get('gpu_busy_percent')
+            if isinstance(gpu, (int, float)):
+                metrics.append((f'{gpu:.0f}%', 'GPU busy'))
+            available = host.get('ram_available_bytes')
+            if isinstance(available, (int, float)):
+                metrics.append((f'{available / (1 << 30):.1f} GiB', 'RAM available'))
+            tps = None
+            generation = telemetry.get('local_generation') or {}
+            if isinstance(generation.get('tps'), (int, float)):
+                tps = generation['tps']
+            else:
+                throughput = telemetry.get('generation') or {}
+                tps = throughput.get('live_ewma_tps') or throughput.get('native_chunk_tps')
+            if isinstance(tps, (int, float)):
+                metrics.append((f'{tps:.1f} tok/s', 'Decode'))
+            for value, caption in metrics:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=['card'],
+                               hexpand=True)
+                card.append(label(value, css_classes=['metric-value']))
+                card.append(label(caption, css_classes=['subtle']))
+                self.home_rates.append(card)
+            for agent in self.visible:
+                identity = self.identities.get(agent['id']) or {}
+                name = display_name(agent, agent['id'])
+                state = agent_phase(agent, identity)
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=['card', 'coin-card'])
+                button = Gtk.Button(child=card)
+                button.connect('clicked', lambda _b, target=agent['id']: self.select(target))
+                card.append(label(name, css_classes=['card-title']))
+                purpose = agent.get('title') or identity.get('purpose')
+                if purpose:
+                    card.append(label(purpose, css_classes=['subtle']))
+                card.append(label(status_label(state), css_classes=['subtle']))
+                self.home_coins.append(button)
+
         def render_messages(self, messages):
-            # Retain surviving widgets across stream deltas to preserve text selection.
             remaining = {m["id"] for m in messages}
             for key in self.bubbles.keys() - remaining:
                 self.timeline.remove(self.bubbles.pop(key)[0])
@@ -803,13 +1114,12 @@ def window_type():
                 self.drafts[self.target] = self.text()
             if self.target in self.rows:
                 self.rows[self.target][0].remove_css_class("selected-chat")
-            self.rows[target][0].add_css_class("selected-chat")
+            if target in self.rows:
+                self.rows[target][0].add_css_class("selected-chat")
             self.target = target
             self.tabs.set_visible(bool(target))
-            if not target:
-                self.pages.set_visible_child(self.chat)
-            self.switch_page()
-            self.stream.select(target)
+            self.pages.set_visible(bool(target))
+            self.home.set_visible(not target)
             self.composer.set_visible(bool(target))
             self.buffer.set_text(self.drafts.get(target, ""))
             self.messages = []
@@ -821,23 +1131,69 @@ def window_type():
             self.scroll.get_vadjustment().set_value(0)
             self.follow = bool(target)
             if target is None:
-                self.heading.set_text("Overview")
+                self.pages.set_visible_child(self.chat)
+                self.transcript.select(None)
+                self.overview.select(None)
+                self.calendar.select(None)
+                self.heading.set_text("CointOS")
                 self.heading.set_tooltip_text(None)
-                self.content.set_text(self.summary)
-                self.status.set_text("Snapshot · refresh for changes. Select an agent or job to chat.")
+                self.status.set_text("Select an agent to open Chat, Transcript, Overview and Calendar.")
+                self.update_home()
                 return
+            self.stream.select(target)
+            if self.pages.get_visible_child() in (self.overview,):
+                self.overview.select(target)
+            elif self.pages.get_visible_child() in (self.calendar,):
+                self.calendar.select(target)
+            else:
+                self.overview.select(target)
+                self.calendar.select(target)
+            self.switch_page()
             self.show_agent()
             self.live.set_text(self.agent_status + " · Connecting…")
             self.status.set_text("Enter sends · Shift+Enter adds a line.")
             self.entry.grab_focus()
 
         def show_agent(self):
-            agent = self.agents[self.target]
-            title = agent.get("title") or agent["name"]
-            warning = " · Archived: sending may create a successor." if agent.get("archived") else ""
-            self.heading.set_text(title)
-            self.heading.set_tooltip_text(self.target)
-            self.agent_status = agent["state"] + warning
+            if self.target is None:
+                return
+            agent = self.agents.get(self.target, {'id': self.target, 'name': self.target, 'state': 'unknown'})
+            identity = self.identities.get(self.target) or {}
+            name = display_name(agent, self.target)
+            self.heading.set_text(name)
+            self.heading.set_tooltip_text(agent.get('title') or self.target)
+            self.agent_status = status_label(agent_phase(agent, identity))
+
+        def control(self, action):
+            target = self.target
+            if not target:
+                return
+            operation = uuid4().hex
+
+            def work():
+                return request(f'identities/{target}/{action}', {'id': operation})
+
+            def done(result):
+                self.status.set_text(f'{action.title()} sent' + (f" · {result.get('state') or result.get('phase') or ''}" if isinstance(result, dict) else ''))
+                self.refresh()
+
+            self.run_request(work, done, f'{action.title()} failed')
+
+        def delete_agent(self):
+            target = self.target
+            if not target:
+                return
+            operation = uuid4().hex
+
+            def work():
+                return request(f'identities/{target}/delete', {'id': operation})
+
+            def done(_result):
+                self.status.set_text(f'{display_name(self.agents.get(target, {}), target)} deleted.')
+                self.target = None
+                self.refresh()
+
+            self.run_request(work, done, 'Delete failed')
 
         def receive(self, kind, update):
             if kind in ("removed", "unavailable"):
@@ -852,7 +1208,8 @@ def window_type():
                 return
             if "agents" in update:
                 self.roster(update["agents"])
-                self.show_agent()
+                if self.target in self.rows:
+                    self.show_agent()
             messages = merge(self.messages, update)
             self.live.set_text(self.agent_status + " · Live" +
                                (" · latest 100 only; older messages may be missing." if len(messages) == 100 else ""))
