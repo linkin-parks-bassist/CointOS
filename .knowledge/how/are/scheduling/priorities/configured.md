@@ -1,9 +1,11 @@
 ---
 status: green
-revised_at: "2027-01-02T10:07:00+00:00"
+revised_at: "2027-01-02T10:43:57+00:00"
 ---
 
-The CointOS Scheduler runs a single-pool priority lottery over eligible admitted contenders using one positive finite `priority` value (the old separate `weight` / integer-tier split is removed with no compatibility alias). Without the initial-prefill group adjustment, each slice gives contender n probability p(n)/Σp. `dispatch_pool` records each continuously eligible contender's wait since last selection; at `max_wait_seconds` (default 60 s, positive finite config override) it is overdue and wins ahead of the lottery, oldest first, one slice each when simultaneous. Paused, benched and retry-delayed contenders do not accrue wait; selection resets it. Weights still govern every non-overdue draw; this is a bounded-wait reservation, not strict levels or cumulative debt. Nonpreemptible native calls extend wall-clock wait by the current call and other overdue slices. While both groups exist, initial-prefill priorities are scaled to the configured maximum-prefill share (default 75%); an overdue decoder overrides that boost. Local admission orders the wait queue by descending `priority` (FIFO tie-break) and may preempt strictly lower-`priority` active slots.
+The CointOS Scheduler runs a single-pool priority lottery over eligible admitted contenders using one positive finite `priority` value (the old separate `weight` / integer-tier split is removed with no compatibility alias). Without the initial-prefill group adjustment, each slice gives contender n probability p(n)/Σp. `dispatch_pool` records each continuously eligible contender's wait since last selection; at `max_wait_seconds` (default 60 s, positive finite config override) it is overdue and wins ahead of the lottery, oldest first, one slice each when simultaneous. Paused/retry-delayed contenders do not accrue wait; benched and admission-queued local waiters preserve wait across suspension; selection resets it. Weights still govern every non-overdue draw; this is a bounded-wait reservation, not strict levels or cumulative debt. Nonpreemptible native calls extend wall-clock wait by the current call and other overdue slices. While both groups exist, initial-prefill priorities are scaled to the configured maximum-prefill share (default 75%); an overdue decoder overrides that boost. Local admission ordering and preemption are unchanged; bounded wait:
+
+![[how/are/local/agent/admission/waits/bounded.md]]
 
 Scheduler background_priority orders foreign commands independently of inference selection; see [[how/to/run/background/gpu/commands/with/the/scheduler.md]].
 
