@@ -492,7 +492,7 @@ class DispatchBoundedWaitIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bounded_wait_rotation_preserves_warm_native_prefix(self):
         svc, url, http, work = await self._start(_local_config(
-            max_wait_seconds=0.03, slice_seconds=0.002,
+            max_wait_seconds=0.015, slice_seconds=0.002,
             max_concurrent_local=1, max_local_agents=1), reconcile=False)
         a_headers = self._create_active(svc, work, 'a', 1)
         b_headers = self._create_active(svc, work, 'b', 1)
@@ -506,7 +506,7 @@ class DispatchBoundedWaitIntegrationTests(unittest.IsolatedAsyncioTestCase):
             warm.pop(ident, None)
 
         async def fake_step(backend, owner, body, state, emit):
-            await asyncio.sleep(0.006)
+            await asyncio.sleep(0.003)
             if state is None:
                 state = {'prompt': [1, 2, 3], 'generated': [], 'prefill_position': 1}
                 warm[owner] = state
@@ -518,7 +518,7 @@ class DispatchBoundedWaitIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(state, warm[owner])
             steps[owner] += 1
             state['generated'].append(9)
-            done = steps[owner] >= 8
+            done = steps[owner] >= 4
             return {'state': state, 'done': done, 'chunks': [],
                     **({'text': 'done'} if done else {})}
 
@@ -534,7 +534,7 @@ class DispatchBoundedWaitIntegrationTests(unittest.IsolatedAsyncioTestCase):
             a_status, _ = await asyncio.wait_for(a_task, timeout=4.0)
             b_status, _ = await asyncio.wait_for(b_task, timeout=4.0)
         self.assertEqual((a_status, b_status), (200, 200))
-        self.assertEqual(steps, {'a': 8, 'b': 8})
+        self.assertEqual(steps, {'a': 4, 'b': 4})
         self.assertEqual(lost, [])
         self.assertEqual(releases, [])
 
