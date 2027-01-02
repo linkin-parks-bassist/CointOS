@@ -2185,14 +2185,32 @@ class HealthSidecarTests(unittest.TestCase):
             queries = []
             connect = sqlite3.connect
 
-            def traced(*args, **kwargs):
-                reader = connect(*args, **kwargs)
-                reader.set_trace_callback(queries.append)
-                return reader
+            # An index name alone doesn't prove a range seek. Count VM work
+            # while growing history without changing the live set.
+            def probe(cursor):
+                steps = 0
 
-            with patch.object(sqlite3, 'connect', traced):
-                hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1600.0)
-                self.assertEqual(health_sidecar.check_kv_cache_misses(db, cursor), (cursor, []))
+                def tick():
+                    nonlocal steps
+                    steps += 1
+
+                def traced(*args, **kwargs):
+                    reader = connect(*args, **kwargs)
+                    reader.set_trace_callback(queries.append)
+                    reader.set_progress_handler(tick, 1)
+                    return reader
+
+                with patch.object(sqlite3, 'connect', traced):
+                    hanging = health_sidecar.check_hanging_requests(db, max_age_seconds=300.0, now=1600.0)
+                    self.assertEqual(health_sidecar.check_kv_cache_misses(db, 0), (cursor, []))
+                    self.assertEqual(health_sidecar.check_kv_cache_misses(db, cursor), (cursor, []))
+                self.assertEqual(
+                    {item['request_id'] for item in hanging},
+                    {'req_priv_queued_stalled', 'req_priv_failed', 'req_priv_stale', 'req_priv_predated'},
+                )
+                return steps
+
+            baseline = probe(cursor)
             conn = store.reader(db.parent)
             try:
                 plans = [row[3] for sql in queries if sql.lstrip().startswith('SELECT')
@@ -2201,10 +2219,19 @@ class HealthSidecarTests(unittest.TestCase):
                 conn.close()
             for index in ('requests_live', 'metrics_completed_at', 'metrics_cursor'):
                 self.assertTrue(any(index in plan for plan in plans), plans)
-            self.assertEqual(
-                {item['request_id'] for item in hanging},
-                {'req_priv_queued_stalled', 'req_priv_failed', 'req_priv_stale', 'req_priv_predated'},
-            )
+            self.assertGreater(baseline, 0)
+            writer = store.connect(db.parent)
+            try:
+                for kind in ('metrics', 'requests'):
+                    writer.executemany("INSERT INTO records VALUES (?, ?, ?)", (
+                        (kind, str(i), '{"instance":"old","state":"complete","recorded_at":1}')
+                        for i in range(1000, 5000)
+                    ))
+                cursor = writer.execute("SELECT MAX(rowid) FROM records WHERE kind='metrics'").fetchone()[0]
+                writer.commit()
+            finally:
+                writer.close()
+            self.assertLess(probe(cursor), 2 * baseline)
 
     def test_find_scheduler_started_at_matches_runtime_root_and_falls_back_to_btime(self):
         with tempfile.TemporaryDirectory() as tmp:

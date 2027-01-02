@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2027-01-02T12:04:48+00:00"
+revised_at: "2027-01-02T16:48:17+00:00"
 ---
 
 Verify Android on-device per [[what/is/the/desktop/hub/implementation/plan.md]].
@@ -11,7 +11,7 @@ When an operator enables [[how/do/persistent/agents/wake/themselves.md]], compar
 
 Profile Qwen4 native prefill cadence, restore, select and generation under controlled memory pressure. See [[how/to/measure/local/ephemeral/inference/overhead.md]].
 
-Compare whole-drive writes and flushes against baseline during the next local two-agent conversation; measure fresh workers externally, separating scheduler, event service and journal traffic. After normal scheduler initialization, check the live health-probe plans for `requests_live`, `metrics_cursor` and `metrics_completed_at`. Account for index maintenance separately from first-build writes. Compare logical reads with physical I/O.
+Compare whole-drive writes and flushes against baseline during the next local two-agent conversation; measure fresh workers externally, separating scheduler, event service and journal traffic. Account for index maintenance separately from first-build writes. Compare logical reads with physical I/O.
 
 Attribute any recurrence of the 7 December timeout/pressure through bounded writer/checkpoint timing and endpoint latency, preserving sessions and inference.
 
