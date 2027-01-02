@@ -39,6 +39,17 @@ class InboxTest {
             "inbox?after=200&since=0"), routes)
     }
 
+    @Test fun stationQueryPropagatesAcrossInboxPages() {
+        val routes = mutableListOf<String>()
+        fetchInbox(0, 1234, "android") { route ->
+            routes += route
+            burst(route, 203)
+        }
+        assertEquals(listOf("inbox?after=0&since=1234&station=android",
+            "inbox?after=100&since=0&station=android",
+            "inbox?after=200&since=0&station=android"), routes)
+    }
+
     @Test fun interruptedAndBoundedPollsResumeWithoutGapsOrDuplicates() {
         fun poll(after: Long, failAt: Int = -1): Inbox {
             var calls = 0

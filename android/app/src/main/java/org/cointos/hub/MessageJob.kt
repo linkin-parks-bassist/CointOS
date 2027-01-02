@@ -238,7 +238,11 @@ internal fun Context.alertsEnabled() = preferences.getLong(ENABLED_AT, 0) != 0L 
 
 private fun SharedPreferences.endpoint() = Server.restore(getString("server", null), getBoolean("byIp", false))
 
-internal suspend fun Context.checkInbox(fetch: suspend Server.(Long, Long) -> JSONObject = Server::inboxBatch) {
+internal suspend fun Context.checkInbox(
+    fetch: suspend Server.(Long, Long) -> JSONObject = { after, enabled ->
+        inboxBatch(after, enabled, station = ANDROID_STATION)
+    },
+) {
     val prefs = preferences
     val enabled = prefs.getLong(ENABLED_AT, 0)
     if (enabled == 0L || !canNotify()) return
@@ -256,7 +260,12 @@ internal suspend fun Context.checkInbox(fetch: suspend Server.(Long, Long) -> JS
     }
 }
 
-internal suspend fun Context.runInboxJob(id: Int, fetch: suspend Server.(Long, Long) -> JSONObject = Server::inboxBatch) {
+internal suspend fun Context.runInboxJob(
+    id: Int,
+    fetch: suspend Server.(Long, Long) -> JSONObject = { after, enabled ->
+        inboxBatch(after, enabled, station = ANDROID_STATION)
+    },
+) {
     try {
         // A deadline can override the network constraint.
         if (getSystemService(ConnectivityManager::class.java)!!.activeNetwork != null) checkInbox(fetch)

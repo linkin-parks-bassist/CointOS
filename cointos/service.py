@@ -27,7 +27,7 @@ class RevivalUnavailable(ValueError):
 from aiohttp import web
 from cointos_scheduler import client as runtime_client
 from cointos_router import from_telemetry, policy as router_policy
-from . import backend_access, bundles, chat, chat_media, context as event_context, event_priority, self_wake, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, reply_tracking
+from . import backend_access, bundles, chat, chat_media, context as event_context, event_priority, self_wake, sources, storage as dbs, transports, lifecycle, context_control, knowledge, spawning, job_lifecycle, execution as execution_state, runtime_feed, grants, obligations, dashboard, retention, disclosure, dashboard_session, parentage, names, priorities, reply_tracking, interaction_station
 
 
 def _clean_title(value):
@@ -4772,10 +4772,24 @@ async def _chat(request, service, parts, body, *, paired=False, loopback=False):
             from . import hub_speech
             return await hub_speech.dictate(request, service.setdefault('hub_speech', {}))
         return await chat.dictate(request)
-    if paired and request.method == 'GET' and parts[2:] == ['inbox']:
+    if trusted and request.method == 'GET' and parts[2:] == ['inbox']:
+        station = request.query.get('station') or None
         page = await asyncio.to_thread(chat.inbox, service['root'], int(request.query['after']),
-                                       int(request.query.get('since', 0)) / 1000)
+                                       int(request.query.get('since', 0)) / 1000, station=station)
         return web.json_response(page, headers=chat.HEADERS)
+    if trusted and parts[2:] == ['station']:
+        if request.method == 'GET':
+            record = await asyncio.to_thread(interaction_station.current, service['root'])
+            return web.json_response(record, headers=chat.HEADERS)
+        if request.method == 'POST':
+            try:
+                record = await asyncio.to_thread(
+                    interaction_station.claim, service['root'], body.get('station'),
+                    body.get('reason') or 'manual', capabilities=body.get('capabilities'))
+            except ValueError as error:
+                raise web.HTTPBadRequest(text=str(error)) from None
+            return web.json_response(record, headers=chat.HEADERS)
+        raise web.HTTPMethodNotAllowed(request.method, ['GET', 'POST'])
     if paired and request.method == 'POST' and parts[2:] == ['alarm_status']:
         seq = body.get('seq')
         status_val = body.get('status')
@@ -4889,6 +4903,15 @@ async def _chat(request, service, parts, body, *, paired=False, loopback=False):
     if request.method == 'POST' and parts[2:] == ['messages']:
         named(body['to'])
         named(body['id'])
+        hint = body.get('station')
+        if not isinstance(hint, str) or not hint.strip():
+            headers = getattr(request, 'headers', None) or {}
+            hint = headers.get('X-CointOS-Station') if hasattr(headers, 'get') else None
+        if isinstance(hint, str) and hint.strip():
+            try:
+                await asyncio.to_thread(interaction_station.claim, service['root'], hint, 'send')
+            except Exception as error:
+                print(f'cointos.service: ignoring unusable station hint {hint!r}: {error}', file=sys.stderr)
         event = await _hub_send(service, chat.ADDRESS, body)
         return web.json_response({'accepted': True, 'id': event['id']}, headers=chat.HEADERS)
     raise web.HTTPNotFound()

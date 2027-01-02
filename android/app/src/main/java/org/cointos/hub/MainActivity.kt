@@ -8,10 +8,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var chatLink by mutableStateOf<Intent?>(null)
     private var settingsLink by mutableStateOf(false)
+    private val stationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -28,6 +34,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         syncAlerts()
         checkUpdates()
+        val server = Server.restore(preferences.getString("server", null), preferences.getBoolean("byIp", false))
+        stationScope.launch { server.claimStationBestEffort(ANDROID_STATION, "open") }
+    }
+
+    override fun onDestroy() {
+        stationScope.cancel()
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

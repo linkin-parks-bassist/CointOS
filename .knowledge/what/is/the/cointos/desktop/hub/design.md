@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2027-01-02T13:41:58+00:00"
+revised_at: "2027-01-02T14:50:57+00:00"
 ---
 
 CointOS Hub is a unified Kotlin Compose Multiplatform client in `android/` (`shared/`, `app/`, `desktop/`) serving both Android and Linux Desktop. The app opens on Home with live throughput charts, hardware gauges and a searchable agent directory. A row opens the preferred agent page, while its speech bubble opens Chat directly. The directory shows delegated work and context refresh through [[how/does/android/hub/show/delegated/work/and/context/refresh.md]].
@@ -14,4 +14,4 @@ Each agent has four pages in physical left-to-right order:
 
 The top panel has the same height across Chat, Transcript, Overview and Calendar. Its only text is the agent’s display name and status. Never add a model or backend field to this panel, even conditionally. Home directory rows likewise omit model and provider information.
 
-Both targets render cached message content before refreshing the selected thread. Background alerts deliver message text and alarms on Android via `MessageJob.kt` (see [[how/does/the/android/hub/background/message/notification/work.md]]) and on Linux Desktop via `notify-send` (`DesktopNotifications.kt`). Browser chat and the local web dashboard remain available alongside Telegram. See [[how/does/the/desktop/hub/map/cointos/features.md]] and [[what/is/the/desktop/hub/implementation/plan.md]].
+Both targets render cached message content before refreshing the selected thread. Background alerts deliver message text and alarms on Android via `MessageJob.kt` (see [[how/does/the/android/hub/background/message/notification/work.md]]) and on Linux Desktop via `notify-send` (`DesktopNotifications.kt`), routed by the active interaction station ([[how/do/notifications/route/by/the/user/s/active/interaction/station.md]]). Browser chat and the local web dashboard remain available alongside Telegram. See [[how/does/the/desktop/hub/map/cointos/features.md]] and [[what/is/the/desktop/hub/implementation/plan.md]].

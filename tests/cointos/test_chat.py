@@ -428,7 +428,8 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         root = state['root']
         baseline = chat.inbox(root, 0, 0)['cursor']
         async with self.http.get(self.url + '/dashboard/chat/inbox?after=0', headers=self.headers) as result:
-            self.assertEqual(result.status, 404)
+            self.assertEqual(result.status, 200)
+            self.assertEqual((await result.json())['messages'], [])
         await self.post('/tools/send_message', {'to': 'librarian', 'text': 'peer'}, self.actor_headers('planner'))
         await self.post('/tools/send_message', {'to': 'user', 'text': 'direct'}, self.actor_headers('planner'))
         with storage.transaction(root) as db:

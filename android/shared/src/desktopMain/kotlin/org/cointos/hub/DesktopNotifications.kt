@@ -81,7 +81,7 @@ class DesktopAlertTracker(val startedAtMs: Long = System.currentTimeMillis()) {
             val title = if (msg.alarm) {
                 msg.alarmTitle?.takeIf { it.isNotBlank() } ?: "CointOS Alarm · $sender"
             } else {
-                sender
+                "CointOS — $sender"
             }
             val body = msg.text.ifBlank {
                 if (msg.files.isNotEmpty()) "Sent ${msg.files.size} attachment(s)" else "New message"
@@ -131,11 +131,10 @@ fun DesktopAlertMonitor(
         )
     }
     LaunchedEffect(hub.server.origin) {
-        if (!hub.server.origin.startsWith("https://")) return@LaunchedEffect
         while (isActive) {
             try {
                 val page = withContext(Dispatchers.IO) {
-                    hub.server.inboxBatch(tracker.cursor, tracker.startedAtMs)
+                    hub.server.inboxBatch(tracker.cursor, tracker.startedAtMs, station = DESKTOP_STATION)
                 }
                 val names = hub.index.mapValues { it.value.displayName }
                 tracker.processInbox(

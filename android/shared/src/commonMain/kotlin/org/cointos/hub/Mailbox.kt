@@ -124,12 +124,14 @@ val Server.http get() = when {
 private const val INBOX_PAGE_SIZE = 100
 private const val INBOX_MAX_PAGES = 5
 
-fun fetchInbox(after: Long, enabled: Long, request: (String) -> String): JSONObject {
+fun fetchInbox(after: Long, enabled: Long, station: String? = null, request: (String) -> String): JSONObject {
     var cursor = after
     val messages = JSONArray()
+    val stationQuery = station?.takeIf { it.isNotBlank() }
+        ?.let { "&station=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
     for (index in 0 until INBOX_MAX_PAGES) {
         val raw = try {
-            request("inbox?after=$cursor&since=${if (cursor == 0L) enabled else 0}")
+            request("inbox?after=$cursor&since=${if (cursor == 0L) enabled else 0}$stationQuery")
         } catch (e: IOException) {
             if (index == 0) throw e
             break // Deliver complete pages; resume at the failed page next poll.
@@ -147,13 +149,13 @@ fun fetchInbox(after: Long, enabled: Long, request: (String) -> String): JSONObj
 }
 
 // Cancel either leg of the paired exchange immediately on opt-out or job stop.
-suspend fun Server.inboxBatch(after: Long, enabled: Long) = coroutineScope {
+suspend fun Server.inboxBatch(after: Long, enabled: Long, station: String? = null) = coroutineScope {
     suspendCancellableCoroutine<JSONObject> { result ->
         val active = AtomicReference<okhttp3.Call>()
         result.invokeOnCancellation { active.get()?.cancel() }
         launch(Dispatchers.IO) {
             result.resumeWith(runCatching {
-                fetchInbox(after, enabled) { route ->
+                fetchInbox(after, enabled, station) { route ->
                     pairedExchange(http, route, null, started = {
                         active.set(it)
                         ensureActive()

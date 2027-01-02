@@ -11,10 +11,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.cointos.hub.*
 
 fun resolveDesktopServer(args: Array<String>, prefs: HubPrefs = desktopPrefs()): Server {
@@ -109,6 +112,18 @@ fun main(args: Array<String>) = application {
     ) {
         HubTheme {
             val hub = session.hub
+            val scope = rememberCoroutineScope()
+            DisposableEffect(window, hub.server.origin) {
+                fun claimStation() {
+                    scope.launch { hub.server.claimStationBestEffort(DESKTOP_STATION, "focus") }
+                }
+                claimStation()
+                val focusListener = object : WindowAdapter() {
+                    override fun windowGainedFocus(e: WindowEvent?) = claimStation()
+                }
+                window.addWindowFocusListener(focusListener)
+                onDispose { window.removeWindowFocusListener(focusListener) }
+            }
             RateFeed(hub)
             DesktopAlertMonitor(hub, windowFocused = { window.isFocused })
             key(hub.server.origin) {

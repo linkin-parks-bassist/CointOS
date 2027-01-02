@@ -184,7 +184,7 @@ class DesktopPlatformTest {
         assertEquals(13L, tracker.cursor)
         assertEquals(
             listOf(
-                Triple("Librarian", "Background reply", "normal"),
+                Triple("CointOS — Librarian", "Background reply", "normal"),
                 Triple("Disk Alert", "Disk full", "critical"),
             ),
             sent,
