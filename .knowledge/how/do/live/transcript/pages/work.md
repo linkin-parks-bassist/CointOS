@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T18:52:34+00:00"
+revised_at: "2027-01-02T05:55:33+00:00"
 ---
 
 Open Transcript from the Android pager or from the loopback dashboard’s Working Now or Chat links (`/dashboard/transcript?to=ID`). Both page backwards by 30 messages. Serial tail reads restart after 500 ms unless a chat message wakes Android earlier. Scroll up to pause. Tap the circular down arrow to resume on Android or use Live in the browser.
@@ -9,4 +9,6 @@ Android requests `full=1` on its encrypted transcript route. `cointos/chat.py` r
 
 Android’s TuiTranscript.kt keeps incoming event content without transport headers. Complete object and array bodies, including message.sent, display fields with nested paths and one-based batch indices. Partial JSON stays literal. Tap a one-line tool summary to see the call details. A spinner indicates execution, while a check or cross marks success or failure. Reasoning appears only when supplied. TerminalMarkdown.kt styles prose, lists, headings, code and tables. TailAppend.kt reveals growing assistant text or reasoning in up to nine local steps spaced 48 ms apart. A newer page supersedes the animation.
 
-Older paired clients still receive label rows. New Android clients accept those rows from older controllers, which cannot supply the live contract. The browser keeps its authenticated data route with expandable tool fields and thoughts in cointos/transcript.html.
+Older paired clients still receive label rows. New Android clients accept those rows from older controllers, which cannot supply the live contract.
+
+The desktop transcript is the local browser page in cointos/transcript.html. GTK4 has Chat and Overview but no transcript widget. The browser renders the normalized parts from /dashboard/transcript/data in Gofer timeline style (native-harness 4de89fd2, harness/tui.c, build_timeline_lines). Blue “you” rails distinguish user input from unlabelled assistant Markdown. Toggle italic reasoning at the dashed gutter. Tool summaries show a status badge and up to four wrapped output lines (six for shell); expand for the full fields. Hover a turn for role and timestamp. Live indicates scroll following, not execution state. Run node tests/cointos/transcript_browser.cjs with Node Playwright and Chromium for the isolated browser fixture.
