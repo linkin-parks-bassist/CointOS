@@ -53,19 +53,12 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             Action(Glyph.Close, "Close search", action = ::closeSearch)
             LaunchedEffect(Unit) { request.requestFocus() }
         } else {
-            Text(if (hub.filter == Filter.All) "CointOS" else "Drafts", Modifier.weight(1f),
+            Text("CointOS", Modifier.weight(1f),
                 style = type.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Action(Glyph.Search, "Search agents") { searching = true }
             Box {
                 Action(Glyph.More, "More options") { options = true }
                 DropdownMenu(options, { options = false }) {
-                    if (drafts.any { hub.index[it]?.temporary == false } || hub.filter == Filter.Drafts) {
-                        DropdownMenuItem({ Text(if (hub.filter == Filter.All) "Drafts" else "All agents") }, {
-                            hub.filter = if (hub.filter == Filter.All) Filter.Drafts else Filter.All
-                            options = false
-                            top()
-                        })
-                    }
                     DropdownMenuItem({ Text("Sync") }, { options = false; hub.loadRoster() })
                     DropdownMenuItem({ Text("Server") }, { options = false; settings() })
                 }
@@ -117,10 +110,7 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGe
                     StatusDot(indicator.state)
                     val status = buildList {
                         add(indicator.label)
-                        if (draft) add(when {
-                            hub.sending[agent.id] == true -> "Sending"
-                            else -> "Draft"
-                        })
+                        if (hub.sending[agent.id] == true) add("Sending")
                     }
                     Text(status.joinToString(" · "), style = type.bodySmall, color = colors.onSurfaceVariant)
                 }

@@ -1,12 +1,13 @@
 ---
 status: green
-revised_at: "2027-01-02T08:40:17+00:00"
+revised_at: "2027-01-02T09:00:36+00:00"
 ---
 
 The Android Hub APK's version ledger: each published versionCode/versionName and what shipped to phones. Update this leaf at publish time (see `how/to/publish/the/android/hub/apk.md`). OTA compares versionCode only, so an unchanged code never reaches phones; since commit 70727c0e the publisher refuses a code that does not exceed the published manifest unless `--force` is given. Codes 50-52 were skipped when gradle jumped from 49 to 53 to align versionName with the code.
 
 | Code | versionName | Shipped |
 |---|---|---|
+| 64 | 0.61 | Removed `· Draft` status badge and `Drafts` menu filter from the Home directory. |
 | 63 | 0.60 | Emergency phone alarm (`raise_alarm`): full-screen lockscreen alert + looping alarm-stream siren and vibration persisting until dismissed (includes build 62 header fix). |
 | 62 | 0.59 | The agent header keeps the same height on every page because it shows only the agent name and status. |
 | 61 | 0.58 | Android transcripts use a flat Gofer-style timeline with live tool previews. |
