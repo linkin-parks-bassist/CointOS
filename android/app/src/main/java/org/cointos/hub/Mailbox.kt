@@ -201,7 +201,9 @@ internal fun JSONArray.messages() = rows().map {
                 ?.map(::decodeFile)?.firstInlineImage()
             ReplyReference(id, preview?.optString("publisher").orEmpty(),
                 preview?.optString("snippet") ?: "Original message unavailable", previewImage)
-        }, dictated = it.optBoolean("dictated"))
+        }, dictated = it.optBoolean("dictated"),
+        alarm = it.optBoolean("alarm") || it.optInt("alarm", 0) != 0,
+        alarmTitle = it.optional("alarm_title"))
 }
 
 // Shared SSE pump: hand each `data:` payload to the parser, react to removals.

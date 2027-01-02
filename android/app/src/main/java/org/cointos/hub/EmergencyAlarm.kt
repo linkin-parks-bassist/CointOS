@@ -5,22 +5,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
-import android.os.IBinder
 import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -50,11 +44,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import org.json.JSONObject
 
-internal const val ALARM_CHANNEL_ID = "emergency_alarm_v1"
+internal const val ALARM_CHANNEL_ID = "emergency_alarm_v2"
 internal const val ALARM_NOTIFICATION_ID = 9110
-internal const val ACTION_START_ALARM = "org.cointos.hub.START_EMERGENCY_ALARM"
-internal const val ACTION_DISMISS_ALARM = "org.cointos.hub.DISMISS_EMERGENCY_ALARM"
 internal const val ACTION_ALARM_DISMISSED = "org.cointos.hub.EMERGENCY_ALARM_DISMISSED"
 internal const val EXTRA_ALARM_ORIGIN = "alarm.origin"
 internal const val EXTRA_ALARM_AGENT = "alarm.agent"
@@ -64,84 +57,85 @@ internal const val EXTRA_ALARM_MESSAGE = "alarm.message"
 internal const val EXTRA_ALARM_SEQ = "alarm.seq"
 private const val PREF_LAST_ALARM_SEQ = "alarm.lastSeq"
 
-internal fun startEmergencyAlarm(context: Context, origin: String, alert: Alert): Boolean {
+private fun alarmSoundUri(): Uri? =
+    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+internal fun ensureEmergencyAlarmChannel(nm: NotificationManager) {
+    if (nm.getNotificationChannel(ALARM_CHANNEL_ID) != null) return
+    val attrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ALARM)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+    val channel = NotificationChannel(ALARM_CHANNEL_ID, "Emergency alarms", NotificationManager.IMPORTANCE_HIGH).apply {
+        description = "Full-screen looping alarms raised by CointOS agents for genuine emergencies."
+        setSound(alarmSoundUri(), attrs)
+        enableVibration(true)
+        vibrationPattern = longArrayOf(0, 700, 300, 700, 300)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        setBypassDnd(true)
+    }
+    nm.createNotificationChannel(channel)
+}
+
+private fun reportAlarmStatus(server: Server?, seq: Long, status: String, error: String? = null) {
+    if (server == null || seq <= 0L) return
+    Thread {
+        runCatching {
+            val body = JSONObject().put("seq", seq).put("status", status)
+            if (!error.isNullOrBlank()) body.put("error", error.take(300))
+            server.request("alarm_status", body)
+        }.onFailure { Log.w("HubAlarm", "Failed to report alarm_status=$status for seq=$seq", it) }
+    }.start()
+}
+
+// Post directly via NotificationManager with FLAG_INSISTENT + USAGE_ALARM channel +
+// setFullScreenIntent so alarms fire reliably from background JobService on Android 12–16
+// (targetSdk 36) without hitting ForegroundServiceStartNotAllowedException.
+internal fun startEmergencyAlarm(
+    context: Context,
+    origin: String,
+    alert: Alert,
+    server: Server? = null,
+): Boolean {
     val prefs = context.preferences
     val lastSeq = prefs.getLong(PREF_LAST_ALARM_SEQ, 0L)
     if (alert.seq <= lastSeq) return false
     prefs.edit { putLong(PREF_LAST_ALARM_SEQ, alert.seq) }
-    val intent = Intent(context, EmergencyAlarmService::class.java).apply {
-        action = ACTION_START_ALARM
-        putExtra(EXTRA_ALARM_ORIGIN, origin)
-        putExtra(EXTRA_ALARM_AGENT, alert.agent)
-        putExtra(EXTRA_ALARM_NAME, alert.name)
-        putExtra(EXTRA_ALARM_TITLE, alert.alarmTitle ?: "Emergency Alarm")
-        putExtra(EXTRA_ALARM_MESSAGE, alert.text)
-        putExtra(EXTRA_ALARM_SEQ, alert.seq)
-    }
-    try {
-        ContextCompat.startForegroundService(context, intent)
-        return true
-    } catch (e: Exception) {
-        Log.e("HubAlarm", "Failed to start EmergencyAlarmService", e)
+
+    val nm = context.getSystemService(NotificationManager::class.java)
+    if (nm == null || !nm.areNotificationsEnabled()) {
+        reportAlarmStatus(server, alert.seq, "failed", "Notifications disabled on device")
         return false
     }
-}
-
-internal fun dismissEmergencyAlarm(context: Context) {
-    context.startService(Intent(context, EmergencyAlarmService::class.java).setAction(ACTION_DISMISS_ALARM))
-    context.sendBroadcast(Intent(ACTION_ALARM_DISMISSED).setPackage(context.packageName))
-}
-
-class DismissAlarmReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        dismissEmergencyAlarm(context)
-    }
-}
-
-class EmergencyAlarmService : Service() {
-    private var player: MediaPlayer? = null
-    private var vibrator: Vibrator? = null
-    private var wakeLock: PowerManager.WakeLock? = null
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_DISMISS_ALARM) {
-            stopAlarm()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val origin = intent?.getStringExtra(EXTRA_ALARM_ORIGIN) ?: ""
-        val agent = intent?.getStringExtra(EXTRA_ALARM_AGENT) ?: ""
-        val name = intent?.getStringExtra(EXTRA_ALARM_NAME) ?: agent.ifBlank { "CointOS" }
-        val title = intent?.getStringExtra(EXTRA_ALARM_TITLE) ?: "Emergency Alarm"
-        val message = intent?.getStringExtra(EXTRA_ALARM_MESSAGE) ?: "Emergency alert from CointOS"
-        val seq = intent?.getLongExtra(EXTRA_ALARM_SEQ, 0L) ?: 0L
-
-        ensureAlarmChannel()
-        val fullScreenIntent = Intent(this, EmergencyAlarmActivity::class.java).apply {
+    return try {
+        ensureEmergencyAlarmChannel(nm)
+        val title = alert.alarmTitle ?: "Emergency Alarm"
+        val name = alert.name.ifBlank { alert.agent.ifBlank { "CointOS" } }
+        val fullScreenIntent = Intent(context, EmergencyAlarmActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(EXTRA_ALARM_ORIGIN, origin)
-            putExtra(EXTRA_ALARM_AGENT, agent)
+            putExtra(EXTRA_ALARM_AGENT, alert.agent)
             putExtra(EXTRA_ALARM_NAME, name)
             putExtra(EXTRA_ALARM_TITLE, title)
-            putExtra(EXTRA_ALARM_MESSAGE, message)
-            putExtra(EXTRA_ALARM_SEQ, seq)
+            putExtra(EXTRA_ALARM_MESSAGE, alert.text)
+            putExtra(EXTRA_ALARM_SEQ, alert.seq)
         }
         val fullScreenPi = PendingIntent.getActivity(
-            this, ALARM_NOTIFICATION_ID, fullScreenIntent,
+            context, ALARM_NOTIFICATION_ID, fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val dismissPi = PendingIntent.getBroadcast(
-            this, ALARM_NOTIFICATION_ID + 1,
-            Intent(this, DismissAlarmReceiver::class.java),
+            context, ALARM_NOTIFICATION_ID + 1,
+            Intent(context, DismissAlarmReceiver::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(this, ALARM_CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, ALARM_CHANNEL_ID)
             .setSmallIcon(R.drawable.mark)
             .setContentTitle("$title — $name")
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentText(alert.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(alert.text))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -151,107 +145,47 @@ class EmergencyAlarmService : Service() {
             .setContentIntent(fullScreenPi)
             .addAction(0, "Dismiss Alarm", dismissPi)
             .build()
+        notification.flags = notification.flags or Notification.FLAG_INSISTENT or Notification.FLAG_NO_CLEAR
+        nm.notify(ALARM_NOTIFICATION_ID, notification)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(ALARM_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(ALARM_NOTIFICATION_ID, notification)
-        }
-
-        acquireWakeLock()
-        startSiren()
-        startVibration()
-        runCatching { startActivity(fullScreenIntent) }
-        return START_REDELIVER_INTENT
-    }
-
-    override fun onDestroy() {
-        stopAlarm()
-        super.onDestroy()
-    }
-
-    private fun ensureAlarmChannel() {
-        val nm = getSystemService(NotificationManager::class.java) ?: return
-        if (nm.getNotificationChannel(ALARM_CHANNEL_ID) != null) return
-        val channel = NotificationChannel(ALARM_CHANNEL_ID, "Emergency alarms", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Full-screen looping alarms raised by CointOS agents for genuine emergencies."
-            setSound(null, null) // Siren plays directly on USAGE_ALARM MediaPlayer.
-            enableVibration(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            setBypassDnd(true)
-        }
-        nm.createNotificationChannel(channel)
-    }
-
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(PowerManager::class.java) ?: return
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CointOS:EmergencyAlarm").apply {
-            acquire(10 * 60 * 1000L)
-        }
-    }
-
-    private fun startSiren() {
-        if (player?.isPlaying == true) return
-        stopPlayer()
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ?: return
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ALARM)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        try {
-            player = MediaPlayer().apply {
-                setAudioAttributes(attrs)
-                setDataSource(this@EmergencyAlarmService, uri)
-                isLooping = true
-                prepare()
-                start()
-            }
-        } catch (e: Exception) {
-            Log.e("HubAlarm", "Failed to start alarm MediaPlayer", e)
-            stopPlayer()
-        }
-    }
-
-    private fun startVibration() {
-        val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            getSystemService(VibratorManager::class.java)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Vibrator::class.java)
-        } ?: return
-        vibrator = vib
-        val pattern = longArrayOf(0, 700, 300, 700, 300)
+        // Briefly wake the CPU if the screen is off so the full-screen intent displays immediately.
         runCatching {
-            vib.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            val pm = context.getSystemService(PowerManager::class.java)
+            if (pm != null && !pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "CointOS:EmergencyAlarmWake",
+                ).acquire(5000L)
+            }
         }
+        // If the app is already in the foreground, launch the full-screen alert immediately too.
+        runCatching { context.startActivity(fullScreenIntent) }
+        reportAlarmStatus(server, alert.seq, "fired")
+        true
+    } catch (e: Exception) {
+        Log.e("HubAlarm", "Failed to fire emergency alarm seq=${alert.seq}", e)
+        reportAlarmStatus(server, alert.seq, "failed", "${e.javaClass.simpleName}: ${e.message}")
+        false
     }
+}
 
-    private fun stopPlayer() {
-        player?.let { p ->
-            runCatching { if (p.isPlaying) p.stop() }
-            runCatching { p.release() }
-        }
-        player = null
-    }
+internal fun dismissEmergencyAlarm(context: Context) {
+    context.getSystemService(NotificationManager::class.java)?.cancel(ALARM_NOTIFICATION_ID)
+    context.sendBroadcast(Intent(ACTION_ALARM_DISMISSED).setPackage(context.packageName))
+}
 
-    private fun stopAlarm() {
-        stopPlayer()
-        vibrator?.let { v -> runCatching { v.cancel() } }
-        vibrator = null
-        wakeLock?.let { wl -> if (wl.isHeld) runCatching { wl.release() } }
-        wakeLock = null
-        getSystemService(NotificationManager::class.java)?.cancel(ALARM_NOTIFICATION_ID)
-        sendBroadcast(Intent(ACTION_ALARM_DISMISSED).setPackage(packageName))
+class DismissAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        dismissEmergencyAlarm(context)
     }
 }
 
 class EmergencyAlarmActivity : ComponentActivity() {
+    private var player: MediaPlayer? = null
     private val dismissedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            stopPlayer()
             finish()
         }
     }
@@ -274,18 +208,47 @@ class EmergencyAlarmActivity : ComponentActivity() {
         ContextCompat.registerReceiver(
             this, dismissedReceiver, IntentFilter(ACTION_ALARM_DISMISSED), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        startForegroundSiren()
         renderAlarm(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        startForegroundSiren()
         renderAlarm(intent)
     }
 
     override fun onDestroy() {
+        stopPlayer()
         runCatching { unregisterReceiver(dismissedReceiver) }
         super.onDestroy()
+    }
+
+    private fun startForegroundSiren() {
+        if (player?.isPlaying == true) return
+        val uri = alarmSoundUri() ?: return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        runCatching {
+            player = MediaPlayer().apply {
+                setAudioAttributes(attrs)
+                setDataSource(this@EmergencyAlarmActivity, uri)
+                isLooping = true
+                prepare()
+                start()
+            }
+        }
+    }
+
+    private fun stopPlayer() {
+        player?.let { p ->
+            runCatching { if (p.isPlaying) p.stop() }
+            runCatching { p.release() }
+        }
+        player = null
     }
 
     private fun renderAlarm(intent: Intent?) {
@@ -300,10 +263,12 @@ class EmergencyAlarmActivity : ComponentActivity() {
                 sender = name,
                 message = message,
                 onDismiss = {
+                    stopPlayer()
                     dismissEmergencyAlarm(this)
                     finish()
                 },
                 onOpenChat = {
+                    stopPlayer()
                     dismissEmergencyAlarm(this)
                     if (origin.isNotBlank() && agent.isNotBlank()) {
                         val link = Uri.Builder().scheme("hub").authority("chat")

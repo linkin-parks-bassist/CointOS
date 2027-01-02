@@ -48,8 +48,16 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     val context = LocalContext.current
     LaunchedEffect(owner, section, agent.id, hub.messages.lastOrNull()?.seq) {
         if (section == Section.Chat) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val seq = hub.messages.lastOrNull()?.seq ?: return@repeatOnLifecycle
-            context.markSeen(server.origin, agent.id, seq)
+            val latest = hub.messages.lastOrNull() ?: return@repeatOnLifecycle
+            if (latest.alarm && System.currentTimeMillis() - latest.at <= 120_000L) {
+                startEmergencyAlarm(
+                    context, server.origin,
+                    Alert(latest.seq, agent.id, agent.displayName, latest.text, latest.at,
+                        alarm = true, alarmTitle = latest.alarmTitle),
+                    server = server,
+                )
+            }
+            context.markSeen(server.origin, agent.id, latest.seq)
         }
     }
     val tabs = Section.entries

@@ -10,7 +10,8 @@ fun String.displayName(): String {
 }
 val Agent.displayName get() = title.displayName()
 data class Message(val id: String, val from: String, val to: String, val text: String, val at: Long, val mine: Boolean,
-                   val files: List<ChatFile> = emptyList(), val seq: Long = 0, val reply: ReplyReference? = null, val dictated: Boolean = false)
+                   val files: List<ChatFile> = emptyList(), val seq: Long = 0, val reply: ReplyReference? = null,
+                   val dictated: Boolean = false, val alarm: Boolean = false, val alarmTitle: String? = null)
 private val USER_ENDPOINTS = setOf("mailbox:dashboard-chat", "user", "dashboard")
 fun Message.directWith(agent: String?) = if (mine) to == agent
     else from == agent && to in USER_ENDPOINTS

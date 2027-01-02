@@ -1,11 +1,15 @@
 package org.cointos.hub
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,7 +19,7 @@ import org.robolectric.Shadows.shadowOf
 @RunWith(RobolectricTestRunner::class)
 class EmergencyAlarmTest {
     @Test
-    fun parseInboxExtractsAlarmFlagAndTitle() {
+    fun parseInboxExtractsAlarmFlagAndBypassesSeenFilterForAlarms() {
         val page = JSONObject().put("cursor", 42L).put(
             "messages",
             JSONArray()
@@ -39,35 +43,35 @@ class EmergencyAlarmTest {
                         .put("alarm_title", "Power Outage"),
                 ),
         )
-        val inbox = parseInbox(page, after = 40L, seen = { 0L })
+        // Even if chat screen already marked seq=42 seen, alarm=true must survive parseInbox.
+        val inbox = parseInbox(page, after = 40L, seen = { 42L })
         val items = inbox.chats.getValue("cointelamateur")
-        assertEquals(2, items.size)
-        assertFalse(items[0].alarm)
-        assertTrue(items[1].alarm)
-        assertEquals("Power Outage", items[1].alarmTitle)
+        assertEquals(1, items.size)
+        assertTrue(items[0].alarm)
+        assertEquals("Power Outage", items[0].alarmTitle)
     }
 
     @Test
-    fun startEmergencyAlarmDeduplicatesBySeqAndStartsService() {
+    fun startEmergencyAlarmPostsInsistentFullScreenAlarmNotificationAndDeduplicates() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val nm = context.getSystemService(NotificationManager::class.java)!!
         val alert = Alert(
             seq = 100L, agent = "cointelamateur", name = "Cointelamateur",
             text = "Wake up immediately", time = 1700000000000L,
             alarm = true, alarmTitle = "Urgent Alert",
         )
         assertTrue(startEmergencyAlarm(context, "https://halomit.example", alert))
-        val started = shadowOf(context as android.app.Application).nextStartedService
-        assertEquals(ACTION_START_ALARM, started.action)
-        assertEquals("Urgent Alert", started.getStringExtra(EXTRA_ALARM_TITLE))
-        assertEquals("Wake up immediately", started.getStringExtra(EXTRA_ALARM_MESSAGE))
-        assertEquals(100L, started.getLongExtra(EXTRA_ALARM_SEQ, 0L))
+        val posted = shadowOf(nm).getNotification(ALARM_NOTIFICATION_ID)
+        assertNotNull(posted)
+        assertNotNull(posted.fullScreenIntent)
+        assertTrue((posted.flags and Notification.FLAG_INSISTENT) != 0)
+        assertEquals(Notification.CATEGORY_ALARM, posted.category)
 
         // Same seq must not re-trigger the alarm after dismissal.
         assertFalse(startEmergencyAlarm(context, "https://halomit.example", alert))
 
-        // Dismiss sends ACTION_DISMISS_ALARM to EmergencyAlarmService.
+        // Dismiss cancels the insistent notification.
         dismissEmergencyAlarm(context)
-        val dismissed = shadowOf(context).nextStartedService
-        assertEquals(ACTION_DISMISS_ALARM, dismissed.action)
+        assertNull(shadowOf(nm).getNotification(ALARM_NOTIFICATION_ID))
     }
 }

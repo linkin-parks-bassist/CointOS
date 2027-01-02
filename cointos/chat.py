@@ -390,6 +390,12 @@ def project_message(db, row):
                    to_chat=row['recipient'] in (ADDRESS, 'user'))
     if message.pop('dictated', False):
         message['dictated'] = True
+    if message.pop('alarm', False):
+        message['alarm'] = True
+    else:
+        message.pop('alarm_title', None)
+    if message.get('alarm_title') is None:
+        message.pop('alarm_title', None)
     message.pop('refs', None)
     message.pop('tg_payload', None)
     handled = message.pop('handled', None)
@@ -502,7 +508,9 @@ def _thread_rows(db, address, bounds, cursors, *, user_only=False):
         json_extract(e.payload,'$.text') AS text,
         CASE WHEN json_type(e.payload,'$.attachments')='array' THEN json_extract(e.payload,'$.attachments') END AS refs,
         CASE WHEN json_type(e.payload,'$.reply_to')='text' THEN json_extract(e.payload,'$.reply_to') END AS reply_to,
-        json_type(e.payload,'$.dictated')='true' AS dictated, NULL AS tg_payload,
+        json_type(e.payload,'$.dictated')='true' AS dictated,
+        coalesce(json_extract(e.payload,'$.alarm'),0) AS alarm,
+        json_extract(e.payload,'$.alarm_title') AS alarm_title, NULL AS tg_payload,
         CASE WHEN t.id IS NOT NULL THEN (json_extract(t.body,'$.handled_at') IS NOT NULL) END AS handled
         FROM events e
         LEFT JOIN objects t ON t.kind='telegram_reply_state'
@@ -514,7 +522,7 @@ def _thread_rows(db, address, bounds, cursors, *, user_only=False):
         UNION ALL
         SELECT e.id, e.seq, e.at, ?, ?, coalesce(json_extract(e.payload,'$.message.text'),
             json_extract(e.payload,'$.message.caption'), '[Attachment]'), NULL, NULL,
-            NULL, e.payload,
+            NULL, 0, NULL, e.payload,
             (json_extract(t.body,'$.handled_at') IS NOT NULL)
         FROM events e JOIN objects t ON t.kind='telegram_reply_state'
             AND t.id=? || ':' || json_extract(e.payload,'$.message.message_id')

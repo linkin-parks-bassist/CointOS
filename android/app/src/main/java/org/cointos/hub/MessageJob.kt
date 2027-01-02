@@ -189,8 +189,9 @@ internal fun parseInbox(page: JSONObject, after: Long, seen: (String) -> Long): 
             row.getString("text").take(400), (row.getDouble("at") * 1000).toLong(),
             alarm = isAlarm, alarmTitle = title)
     }
-    return Inbox(maxOf(cursor, after), items.filter { it.seq > maxOf(after, seen(it.agent)) && it.seq <= cursor }
-        .distinctBy { it.seq }.sortedBy { it.seq }.groupBy { it.agent })
+    return Inbox(maxOf(cursor, after), items.filter {
+        it.seq <= cursor && (if (it.alarm) it.seq > after else it.seq > maxOf(after, seen(it.agent)))
+    }.distinctBy { it.seq }.sortedBy { it.seq }.groupBy { it.agent })
 }
 
 private fun Context.senderIcon(agent: String, name: String): IconCompat {
@@ -241,7 +242,7 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
         manager.notify(agent, MESSAGE, notification(item).setContentTitle(sender.name).setContentText(item.text)
             .setLargeIcon(icon.toIcon(this)).setStyle(style).build())
         rows.lastOrNull { it.alarm }?.let { alarmItem ->
-            startEmergencyAlarm(this, origin, alarmItem)
+            startEmergencyAlarm(this, origin, alarmItem, server = preferences.endpoint())
         }
     }
 }

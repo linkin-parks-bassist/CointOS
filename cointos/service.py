@@ -2036,6 +2036,45 @@ def tool_catalog_revision(service, *, force=False):
     return result
 
 
+def _alert_alarm_failure(service, seq, sender, title, reason):
+    """Wake cointos-maintainer immediately when an emergency phone alarm fails to fire."""
+    target = service.get('config', {}).get('alarm_fault_target', 'cointos-maintainer')
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        if dbs.get(db, 'identities', target) is None:
+            return None
+    return publish(service, {
+        'stream': 'agent.messages',
+        'type': 'message.sent',
+        'payload': {
+            'to': target,
+            'kind': 'emergency_alarm.failed',
+            'alarm_seq': seq,
+            'sender': sender,
+            'title': title,
+            'text': (
+                f'URGENT ALARM DELIVERY FAULT: Emergency alarm seq={seq} (from {sender}, title="{title}") '
+                f'failed to confirm firing on David\'s phone: {reason}. Investigate immediately.'
+            ),
+        },
+        'id': f'alarm-fault:{seq}',
+    }, 'system')
+
+
+async def _watch_alarm_confirmation(service, seq, sender, title, timeout):
+    try:
+        await asyncio.sleep(timeout)
+    except asyncio.CancelledError:
+        return
+    if service.get('closing'):
+        return
+    key = f'alarm:{seq}'
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        rec = dbs.get(db, 'emergency_alarms', key)
+    if rec and rec.get('status') in ('fired', 'failed'):
+        return
+    _alert_alarm_failure(service, seq, sender, title, f'no phone confirmation within {int(timeout)}s')
+
+
 async def _desktop_speech(service, body):
     """Resolve the recorder's pinned binding before publishing anything."""
     stream = body['stream']
@@ -2875,6 +2914,21 @@ async def _tool(service, actor, name, body):
             },
             'id': body.get('id'),
         }, sender)
+        with dbs.transaction(service['root']) as db:
+            dbs.put(db, 'emergency_alarms', f"alarm:{event['seq']}", {
+                'id': f"alarm:{event['seq']}",
+                'seq': event['seq'],
+                'event_id': event['id'],
+                'sender': sender,
+                'title': clean_title,
+                'status': 'pending',
+                'created_at': time.time(),
+            })
+        timeout = float(service['config'].get('alarm_confirm_seconds', 45.0))
+        if timeout > 0:
+            task = asyncio.create_task(_watch_alarm_confirmation(service, event['seq'], sender, clean_title, timeout))
+            service.setdefault('stream_tasks', set()).add(task)
+            task.add_done_callback(lambda t: service.get('stream_tasks', set()).discard(t))
         return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher') if key in event},
                 'ok': True, 'accepted': True, 'alarm': True, 'to': chat.ADDRESS, 'delivery': 'delivered'}
     if name == 'read_attachment' or (name == 'send_message' and body.get('attachments')):
@@ -4750,6 +4804,24 @@ async def _chat(request, service, parts, body, *, paired=False):
         page = await asyncio.to_thread(chat.inbox, service['root'], int(request.query['after']),
                                        int(request.query.get('since', 0)) / 1000)
         return web.json_response(page, headers=chat.HEADERS)
+    if paired and request.method == 'POST' and parts[2:] == ['alarm_status']:
+        seq = body.get('seq')
+        status_val = body.get('status')
+        if type(seq) is not int or seq <= 0 or status_val not in ('fired', 'failed'):
+            raise ValueError('alarm_status requires integer seq and status fired|failed')
+        err_text = str(body.get('error') or '').strip()
+        key = f'alarm:{seq}'
+        with dbs.transaction(service['root']) as db:
+            rec = dbs.get(db, 'emergency_alarms', key) or {'id': key, 'seq': seq, 'sender': 'unknown', 'title': 'Emergency Alarm'}
+            rec['status'] = status_val
+            rec['updated_at'] = time.time()
+            if err_text:
+                rec['error'] = err_text
+            dbs.put(db, 'emergency_alarms', key, rec)
+        if status_val == 'failed':
+            _alert_alarm_failure(service, seq, rec.get('sender', 'unknown'), rec.get('title', 'Emergency Alarm'),
+                                 f'Android Hub reported alarm fire failure: {err_text or "unknown error"}')
+        return web.json_response({'ok': True, 'seq': seq, 'status': status_val}, headers=chat.HEADERS)
     if paired and request.method == 'GET' and parts[2:] == ['status']:
         from . import hub_settings
         return web.json_response(await hub_settings.status(service, named(request.query['to'])), headers=chat.HEADERS)
