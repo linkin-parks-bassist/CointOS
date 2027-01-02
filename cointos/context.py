@@ -256,7 +256,12 @@ def delivered_event_ids(db, target, *, execution=None, origin=None):
 
 
 def conversation_reply_flags(db, identity_id, events):
-    """Derive handled=true flags for inbound agent/mailbox messages answered via explicit causation."""
+    """Derive handled=true flags for inbound peer agent messages answered via explicit causation.
+
+    User-chat messages (mailbox:*) and system unhandled-message escalations are owned
+    exclusively by reply_tracking and never receive causation-derived flags here.
+    """
+    from . import reply_tracking
     if not identity_id or not events:
         return {}
     inbound = [
@@ -265,6 +270,8 @@ def conversation_reply_flags(db, identity_id, events):
         and e.get('type') == 'message.sent'
         and e.get('publisher') != identity_id
         and e.get('id')
+        and reply_tracking.mailbox_channel(e) is None
+        and not reply_tracking.is_escalation_event(e)
     ]
     if not inbound:
         return {}
@@ -648,7 +655,20 @@ def brief(event, path, limit=DEFAULT_EVENT_CHARS, *, flags=None, job=None, burst
         ref_note = f' (in reply to {reply_ref})' if isinstance(reply_ref, str) and reply_ref else ''
         description = f'Delivered to user{ref_note}{att_note}: {body_text}' if body_text else f'Delivered to user{ref_note}{att_note}'
     elif isinstance(payload, dict) and isinstance(payload.get('text'), str):
-        description = payload['text']
+        from . import reply_tracking
+        if reply_tracking.is_escalation_event(event) and isinstance(flags, dict) and flags.get('handled') is True:
+            refs = [
+                str(item.get('event_id') or item.get('message_id'))
+                for item in reply_tracking.escalation_unhandled_items(event)
+            ]
+            ref_text = ', '.join(refs)
+            description = (
+                f'Resolved unhandled-message escalation (already handled: {ref_text}; no action needed).'
+                if ref_text else
+                'Resolved unhandled-message escalation (already handled; no action needed).'
+            )
+        else:
+            description = payload['text']
         sender = event.get('publisher') or ''
         if (event.get('stream') == 'agent.messages' and sender.startswith('mailbox:')
                 and payload.get('reply_via') == sender):
@@ -762,17 +782,27 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
     if not any(event['id'] == current['id'] for event in candidates):
         candidates.append(current)
     candidates.sort(key=lambda event: event['seq'])
-    retained = window(candidates, setting) if setting else [current]
-    # The wake's current event is never dropped, including trim==max_events.
-    if not retained or retained[-1]['id'] != current['id']:
-        retained = [event for event in retained if event['id'] != current['id']]
-        retained.append(current)
     jobs = {}
-    ids = {event_display.job_id(item) for item in retained if item.get('publisher') == 'runtime'} - {None}
     settings = {}
     burst = Burst()
     if job_root:
         with closing(dbs.reader(job_root)) as db:
+            if flag_identity:
+                from . import reply_tracking
+                resolved_escalations = {
+                    e['id'] for e in candidates
+                    if e['id'] != current['id']
+                    and reply_tracking.is_escalation_event(e)
+                    and reply_tracking.escalation_resolved(db, flag_identity, e)
+                }
+                if resolved_escalations:
+                    candidates = [e for e in candidates if e['id'] not in resolved_escalations]
+            retained = window(candidates, setting) if setting else [current]
+            # The wake's current event is never dropped, including trim==max_events.
+            if not retained or retained[-1]['id'] != current['id']:
+                retained = [event for event in retained if event['id'] != current['id']]
+                retained.append(current)
+            ids = {event_display.job_id(item) for item in retained if item.get('publisher') == 'runtime'} - {None}
             jobs = _by_ids(db, 'ephemera', ids)
             if flag_identity:
                 from . import reply_tracking
@@ -780,6 +810,12 @@ def packet(directory, definition, events, current, global_tree=None, *, delivere
                 tracked_flags = reply_tracking.event_flags(db, flag_identity, retained)
                 event_flags = {**derived, **tracked_flags, **(event_flags or {})}
             settings = display_settings(db, retained)
+    else:
+        retained = window(candidates, setting) if setting else [current]
+        # The wake's current event is never dropped, including trim==max_events.
+        if not retained or retained[-1]['id'] != current['id']:
+            retained = [event for event in retained if event['id'] != current['id']]
+            retained.append(current)
     messages = []
     for event in retained:
         event = immediate_message(event) or event

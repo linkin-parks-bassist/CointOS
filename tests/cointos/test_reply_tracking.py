@@ -542,6 +542,245 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('telegram: reply(message_ids=[42], text="...")', text)
         self.assertIn(f"mailbox:dashboard-chat: reply(message_ids=['{hub_ev['id']}'], text=\"...\")", text)
 
+    async def test_voice_transcription_dictated_message_uses_single_handled_authority(self):
+        ev_voice = service.publish(self.svc, {
+            'stream': 'agent.messages',
+            'type': 'message.sent',
+            'at': 1000.0,
+            'id': 'hub-voice-1',
+            'payload': {
+                'to': 'hub_agent',
+                'text': 'Dictated user request',
+                'reply_via': chat.ADDRESS,
+                'dictated': True,
+            },
+        }, chat.ADDRESS)
+        # Even if an unrelated outbound event carries causation=ev_voice['id'] without
+        # reply_tracking marking the record handled, conversation_reply_flags must never
+        # contradict reply_tracking by tagging a mailbox:* message handled=true.
+        service.publish(self.svc, {
+            'stream': 'agent.messages',
+            'type': 'message.sent',
+            'at': 1005.0,
+            'causation': ev_voice['id'],
+            'payload': {'to': 'peer_agent', 'text': 'Internal side note'},
+        }, 'hub_agent')
+
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            self.assertEqual(event_context.conversation_reply_flags(db, 'hub_agent', [ev_voice]), {})
+            self.assertEqual(reply_tracking.event_flags(db, 'hub_agent', [ev_voice]), {ev_voice['id']: {'handled': False}})
+
+        folder = self.root / 'identities' / 'hub_agent'
+        definition = {
+            'id': 'hub_agent', 'station': 'st', 'backend': 'local',
+            'event_history': {'max_events': 20, 'trim_events': 10},
+        }
+        wake = {
+            'id': 'wake_voice_1', 'seq': 999, 'stream': 'agent.lifecycle', 'type': 'context.refreshed',
+            'publisher': 'hub_agent', 'at': 1010.0, 'payload': {'handoff': 'resume'},
+        }
+        with mock.patch('cointos.context.knowledge.bootstrap'), \
+             mock.patch('cointos.context.knowledge.startup', return_value='inst'):
+            pkt_before = event_context.packet(
+                folder, definition, [ev_voice], wake,
+                delivered_ids={ev_voice['id']}, flag_identity='hub_agent', job_root=self.root,
+            )
+            self.assertIn('handled=false] User (via voice transcription):', pkt_before['context']['history'][0]['content'])
+
+            with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+                res = await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [ev_voice['id']],
+                    'text': 'Answered voice request',
+                })
+                self.assertEqual(res['handled'], [ev_voice['id']])
+
+            pkt_after = event_context.packet(
+                folder, definition, [ev_voice], wake,
+                delivered_ids={ev_voice['id']}, flag_identity='hub_agent', job_root=self.root,
+            )
+            self.assertIn('handled=true] User (via voice transcription):', pkt_after['context']['history'][0]['content'])
+            self.assertEqual(reply_tracking.check_unhandled(self.svc, service.publish, now=5000.0), [])
+
+    async def test_resolved_escalation_not_represented_as_actionable_after_context_refresh(self):
+        ev1 = service.publish(self.svc, {
+            'stream': 'agent.messages',
+            'type': 'message.sent',
+            'at': 1000.0,
+            'id': 'hub-voice-esc-1',
+            'payload': {
+                'to': 'hub_agent',
+                'text': 'First voice message',
+                'reply_via': chat.ADDRESS,
+                'dictated': True,
+            },
+        }, chat.ADDRESS)
+        ev2 = service.publish(self.svc, {
+            'stream': 'agent.messages',
+            'type': 'message.sent',
+            'at': 1001.0,
+            'id': 'hub-voice-esc-2',
+            'payload': {
+                'to': 'hub_agent',
+                'text': 'Second voice message',
+                'reply_via': chat.ADDRESS,
+                'dictated': True,
+            },
+        }, chat.ADDRESS)
+
+        emitted = reply_tracking.check_unhandled(self.svc, service.publish, now=1305.0)
+        self.assertEqual(len(emitted), 1)
+        esc = emitted[0]
+
+        folder = self.root / 'identities' / 'hub_agent'
+        definition = {
+            'id': 'hub_agent', 'station': 'st', 'backend': 'local',
+            'event_history': {'max_events': 20, 'trim_events': 10},
+        }
+        wake = {
+            'id': 'wake_refresh_1', 'seq': 9999, 'stream': 'agent.lifecycle', 'type': 'context.refreshed',
+            'publisher': 'hub_agent', 'at': 1400.0,
+            'payload': {'handoff': 'All user messages handled as of this refresh'},
+        }
+
+        with mock.patch('cointos.context.knowledge.bootstrap'), \
+             mock.patch('cointos.context.knowledge.startup', return_value='inst'):
+            # While both messages are still unhandled, the escalation remains visible and actionable.
+            pkt_unhandled = event_context.packet(
+                folder, definition, [ev1, ev2, esc], wake,
+                delivered_ids={ev1['id'], ev2['id'], esc['id']}, flag_identity='hub_agent', job_root=self.root,
+            )
+            hist_unhandled = [m['content'] for m in pkt_unhandled['context']['history']]
+            self.assertTrue(any('handled=false]' in h and 'Unhandled user message(s)' in h for h in hist_unhandled))
+
+            # Partially handling only ev1 leaves the escalation unresolved.
+            with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+                r1 = await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [ev1['id']],
+                    'text': 'Handled first message',
+                })
+            with contextlib.closing(dbs.reader(self.root)) as db:
+                self.assertFalse(reply_tracking.escalation_resolved(db, 'hub_agent', esc))
+                reply_ev1 = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (r1['sent'],)).fetchone())
+            pkt_partial = event_context.packet(
+                folder, definition, [ev1, ev2, esc, reply_ev1], wake,
+                delivered_ids={ev1['id'], ev2['id'], esc['id'], reply_ev1['id']},
+                flag_identity='hub_agent', job_root=self.root,
+            )
+            hist_partial = [m['content'] for m in pkt_partial['context']['history']]
+            self.assertTrue(any('handled=false]' in h and 'Unhandled user message(s)' in h for h in hist_partial))
+
+            # Handling ev2 resolves all messages referenced by the escalation.
+            with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+                r2 = await service.tool(self.svc, self.actor, 'reply', {
+                    'message_ids': [ev2['id']],
+                    'text': 'Handled second message',
+                })
+            with contextlib.closing(dbs.reader(self.root)) as db:
+                self.assertTrue(reply_tracking.escalation_resolved(db, 'hub_agent', esc))
+                self.assertEqual(reply_tracking.event_flags(db, 'hub_agent', [esc]), {esc['id']: {'handled': True}})
+                reply_ev2 = dbs.event(db.execute('SELECT * FROM events WHERE id=?', (r2['sent'],)).fetchone())
+
+            # Refreshed context carries both inbound messages (handled=true) and outbound replies,
+            # while filtering out the resolved escalation so it is never re-presented as actionable.
+            pkt_refreshed = event_context.packet(
+                folder, definition, [ev1, ev2, esc, reply_ev1, reply_ev2], wake,
+                delivered_ids={ev1['id'], ev2['id'], esc['id'], reply_ev1['id'], reply_ev2['id']},
+                flag_identity='hub_agent', job_root=self.root,
+            )
+            hist_refreshed = [m['content'] for m in pkt_refreshed['context']['history']]
+            self.assertTrue(any(f'Delivered to user (in reply to {ev1["id"]})' in h for h in hist_refreshed))
+            self.assertTrue(any(f'Delivered to user (in reply to {ev2["id"]})' in h for h in hist_refreshed))
+            self.assertFalse(any('Unhandled user message(s) exceeded the reply timeout' in h for h in hist_refreshed))
+            self.assertFalse(any('call reply(message_ids=' in h for h in hist_refreshed))
+
+            # Defense in depth: even direct brief() rendering of a resolved escalation is non-actionable.
+            rendered = event_context.brief(esc, folder / 'events' / (esc['id'] + '.json'), flags={'handled': True})
+            self.assertIn('handled=true]', rendered)
+            self.assertIn('Resolved unhandled-message escalation', rendered)
+            self.assertNotIn('call reply(', rendered)
+
+    async def test_already_handled_escalation_suppressed_at_delivery_time(self):
+        with dbs.transaction(self.root) as db:
+            chat.ensure_mailbox(db)
+        ev = self._publish_hub('Race condition message', at=1000.0, op_id='hub-race-1')
+        emitted = reply_tracking.check_unhandled(self.svc, service.publish, now=1305.0)
+        self.assertEqual(len(emitted), 1)
+        esc = emitted[0]
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            esc_row = dict(db.execute('SELECT * FROM deliveries WHERE event=?', (esc['id'],)).fetchone())
+
+        # In-flight reply lands before the escalation delivery is admitted.
+        with mock.patch.object(service, 'runtime', side_effect=self._fake_runtime):
+            await service.tool(self.svc, self.actor, 'reply', {
+                'message_ids': [ev['id']],
+                'text': 'In-flight reply landed',
+            })
+
+        folder = self.root / 'identities' / 'hub_agent'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'agent.json').write_text(json.dumps({}))
+        posted = []
+
+        async def fake_runtime(_svc, path, body=None):
+            if path.endswith('/status'):
+                return {
+                    'revision': 1, 'phase': 'idle', 'requests': [],
+                    'instance': {'id': 'exec_hub_1', 'state': 'idle', 'awaiting_event': False},
+                }
+            if path.endswith('/inputs') and body is not None:
+                posted.append(body)
+                return {'request': {'id': body['id']}}
+            return {}
+
+        with mock.patch.object(service, 'runtime', side_effect=fake_runtime), \
+             mock.patch.object(event_context, 'configuration', return_value=({'instructions': 'inst'}, 'inst')):
+            await service.deliver(self.svc, esc_row)
+
+        self.assertEqual(posted, [])
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            saved = db.execute('SELECT status,error FROM deliveries WHERE id=?', (esc_row['id'],)).fetchone()
+        self.assertEqual(saved['status'], 'cancelled')
+        self.assertEqual(saved['error'], 'escalation already resolved')
+
+    async def test_mid_delivery_reply_suppresses_escalation_before_admission(self):
+        with dbs.transaction(self.root) as db:
+            chat.ensure_mailbox(db)
+        ev = self._publish_hub('Mid-delivery race message', at=1000.0, op_id='hub-race-2')
+        emitted = reply_tracking.check_unhandled(self.svc, service.publish, now=1305.0)
+        self.assertEqual(len(emitted), 1)
+        esc = emitted[0]
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            esc_row = dict(db.execute('SELECT * FROM deliveries WHERE event=?', (esc['id'],)).fetchone())
+
+        folder = self.root / 'identities' / 'hub_agent'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'agent.json').write_text(json.dumps({}))
+        posted = []
+
+        async def racing_runtime(_svc, path, body=None):
+            if path.endswith('/status'):
+                # Simulate the in-flight reply landing after projection and before admitting.
+                with dbs.transaction(self.root) as db:
+                    reply_tracking.mark_handled(db, 'hub_agent', [ev['id']], now=1306.0)
+                return {
+                    'revision': 1, 'phase': 'idle', 'requests': [],
+                    'instance': {'id': 'exec_hub_1', 'state': 'idle', 'awaiting_event': False},
+                }
+            if path.endswith('/inputs') and body is not None:
+                posted.append(body)
+                return {'request': {'id': body['id']}}
+            return {}
+
+        with mock.patch.object(service, 'runtime', side_effect=racing_runtime), \
+             mock.patch.object(event_context, 'configuration', return_value=({'instructions': 'inst'}, 'inst')):
+            await service.deliver(self.svc, esc_row)
+
+        self.assertEqual(posted, [])
+        with contextlib.closing(dbs.reader(self.root)) as db:
+            saved = db.execute('SELECT status,error FROM deliveries WHERE id=?', (esc_row['id'],)).fetchone()
+        self.assertEqual(saved['status'], 'cancelled')
+        self.assertEqual(saved['error'], 'escalation already resolved')
+
 
 if __name__ == '__main__':
     unittest.main()

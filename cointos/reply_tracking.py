@@ -57,6 +57,106 @@ def mailbox_channel(event):
     return None
 
 
+def is_tracked_user_message(event):
+    """Return True if event is a user-chat message tracked by reply_tracking."""
+    return telegram_message_id(event) is not None or mailbox_channel(event) is not None
+
+
+def is_escalation_event(event):
+    """Return True if event is a system unhandled-message escalation reminder."""
+    if not isinstance(event, dict):
+        return False
+    if (event.get('stream') != 'agent.messages'
+            or event.get('type') != 'message.sent'
+            or event.get('publisher') != 'system'):
+        return False
+    payload = event.get('payload')
+    return (isinstance(payload, dict)
+            and payload.get('kind') in (DEFAULT_ESCALATION_KIND, LEGACY_ESCALATION_KIND))
+
+
+def escalation_unhandled_items(event):
+    """Return the referenced unhandled message item dicts carried by an escalation event."""
+    if not is_escalation_event(event):
+        return []
+    raw = event.get('payload', {}).get('unhandled')
+    if not isinstance(raw, list):
+        return []
+    return [
+        item for item in raw
+        if isinstance(item, dict) and (item.get('event_id') or item.get('message_id') is not None)
+    ]
+
+
+def _handled_state_for_items(db, identity_id, items):
+    """Batch-load handled booleans from telegram_reply_state for escalation item dicts."""
+    keys = []
+    eids = []
+    seen_keys = set()
+    seen_eids = set()
+    for item in items:
+        mid = item.get('message_id')
+        if mid is not None and not isinstance(mid, bool):
+            key = f'{identity_id}:{mid}'
+            if key not in seen_keys:
+                seen_keys.add(key)
+                keys.append(key)
+        eid = item.get('event_id')
+        if isinstance(eid, str) and eid and eid not in seen_eids:
+            seen_eids.add(eid)
+            eids.append(eid)
+    by_eid = {}
+    by_mid = {}
+    for column, values in (('id', keys), ("json_extract(body,'$.event_id')", eids)):
+        for offset in range(0, len(values), 400):
+            batch = values[offset:offset + 400]
+            marks = ','.join('?' for _ in batch)
+            for (raw_body,) in db.execute(
+                f"SELECT body FROM objects WHERE kind='telegram_reply_state' "
+                f"AND {column} IN ({marks}) AND json_extract(body,'$.identity')=?",
+                (*batch, identity_id),
+            ):
+                rec = json.loads(raw_body)
+                handled = rec.get('handled_at') is not None
+                if rec.get('event_id'):
+                    by_eid[rec['event_id']] = handled
+                if rec.get('message_id') is not None:
+                    by_mid[rec['message_id']] = handled
+    return by_eid, by_mid
+
+
+def _items_all_handled(items, by_eid, by_mid):
+    if not items:
+        return False
+    for item in items:
+        eid = item.get('event_id')
+        if isinstance(eid, str) and eid in by_eid:
+            if not by_eid[eid]:
+                return False
+            continue
+        mid = item.get('message_id')
+        if mid is not None and not isinstance(mid, bool) and mid in by_mid:
+            if not by_mid[mid]:
+                return False
+            continue
+        return False
+    return True
+
+
+def escalation_resolved(db, identity_id, event):
+    """Return True iff event is an escalation for identity_id whose referenced messages are all handled."""
+    if not identity_id or not is_escalation_event(event):
+        return False
+    to = event.get('payload', {}).get('to')
+    if to is not None and to != identity_id:
+        return False
+    items = escalation_unhandled_items(event)
+    if not items:
+        return False
+    by_eid, by_mid = _handled_state_for_items(db, identity_id, items)
+    return _items_all_handled(items, by_eid, by_mid)
+
+
 def channel_label(record):
     """Return the human-readable channel label for a tracked reply record."""
     channel = record.get('channel') if isinstance(record, dict) else None
@@ -148,23 +248,52 @@ def normalize_message_ids(raw):
 
 
 def event_flags(db, identity_id, events=None):
-    """Look up handled flags only for messages the recipient will see."""
+    """Look up handled flags only for messages and escalations the recipient will see."""
     if not identity_id:
         return {}
-    query = """SELECT json_extract(body,'$.event_id'),json_extract(body,'$.handled_at') IS NOT NULL
-               FROM objects WHERE kind='telegram_reply_state' AND json_extract(body,'$.identity')=?"""
-    args = [identity_id]
-    if events is not None:
-        ids = [
-            e['id'] for e in events
-            if e.get('type') == 'telegram.message'
-            or (e.get('stream') == 'agent.messages' and e.get('type') == 'message.sent')
-        ]
-        if not ids:
-            return {}
-        query += " AND json_extract(body,'$.event_id') IN (" + ','.join('?' for _ in ids) + ')'
-        args.extend(ids)
-    return {eid: {'handled': bool(handled)} for eid, handled in db.execute(query, args) if eid}
+    if events is None:
+        query = """SELECT json_extract(body,'$.event_id'),json_extract(body,'$.handled_at') IS NOT NULL
+                   FROM objects WHERE kind='telegram_reply_state' AND json_extract(body,'$.identity')=?"""
+        return {eid: {'handled': bool(handled)} for eid, handled in db.execute(query, (identity_id,)) if eid}
+
+    ids = [
+        e['id'] for e in events
+        if e.get('id') and (
+            e.get('type') == 'telegram.message'
+            or (e.get('stream') == 'agent.messages' and e.get('type') == 'message.sent' and not is_escalation_event(e))
+        )
+    ]
+    flags = {}
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
+        query = (
+            "SELECT json_extract(body,'$.event_id'),json_extract(body,'$.handled_at') IS NOT NULL "
+            "FROM objects WHERE kind='telegram_reply_state' AND json_extract(body,'$.identity')=? "
+            f"AND json_extract(body,'$.event_id') IN ({marks})"
+        )
+        for eid, handled in db.execute(query, (identity_id, *batch)):
+            if eid:
+                flags[eid] = {'handled': bool(handled)}
+
+    escalations = [
+        e for e in events
+        if e.get('id') and is_escalation_event(e)
+        and e.get('payload', {}).get('to') in (None, identity_id)
+    ]
+    if escalations:
+        all_items = []
+        esc_items = []
+        for esc in escalations:
+            items = escalation_unhandled_items(esc)
+            if items:
+                esc_items.append((esc['id'], items))
+                all_items.extend(items)
+        if all_items:
+            by_eid, by_mid = _handled_state_for_items(db, identity_id, all_items)
+            for esc_id, items in esc_items:
+                flags[esc_id] = {'handled': _items_all_handled(items, by_eid, by_mid)}
+    return flags
 
 
 def _requested_records(db, identity_id, message_ids):
@@ -316,6 +445,15 @@ def check_unhandled(service, publish_fn, *, now=None, kind=DEFAULT_ESCALATION_KI
 
     emitted = []
     for ident_id, items in due_by_identity.items():
+        with contextlib.closing(dbs.reader(service['root'])) as db:
+            live_items = []
+            for rec, age in items:
+                fresh = dbs.get(db, KIND, rec['id'])
+                if fresh and fresh.get('handled_at') is None:
+                    live_items.append((fresh, age))
+        if not live_items:
+            continue
+        items = live_items
         items.sort(key=lambda pair: (pair[0].get('received_at', 0.0), str(pair[0].get('message_id') or '')))
         summary_items = []
         lines = []

@@ -1368,6 +1368,17 @@ async def _deliver(service, row):
             return
         if original_recipient != recipient:
             observed=None
+    if not ephemeral and not standalone_target and reply_tracking.is_escalation_event(event):
+        with contextlib.closing(dbs.reader(service['root'])) as db:
+            already_resolved = reply_tracking.escalation_resolved(db, identity['id'], event)
+        if already_resolved:
+            with dbs.transaction(service['root']) as db:
+                db.execute(
+                    "UPDATE deliveries SET status='cancelled',error='escalation already resolved' "
+                    "WHERE id=? AND status IN ('pending','admitting')",
+                    (row['id'],),
+                )
+            return
     if ephemeral:
         if observed is None:
             observed = await execution_state.snapshot(service, recipient, runtime)
@@ -1501,8 +1512,7 @@ async def _deliver(service, row):
             mode = event_context.delivery_mode(config, stream_config, subscription)
             # System unhandled-reply reminders must never inject/abort an active
             # prefill or turn that is trying to answer the user.
-            if (event.get('publisher') == 'system' and isinstance(event.get('payload'), dict)
-                    and event['payload'].get('kind') in (reply_tracking.DEFAULT_ESCALATION_KIND, reply_tracking.LEGACY_ESCALATION_KIND)):
+            if reply_tracking.is_escalation_event(event):
                 mode = 'queue'
             request['mode'] = mode
         status=observed if observed is not None and (not ephemeral or observed['instance'].get('id')==recipient) else await execution_state.snapshot(service,recipient,runtime)
@@ -1511,6 +1521,12 @@ async def _deliver(service, row):
         with dbs.transaction(service['root']) as db:
             current=db.execute('SELECT status,request FROM deliveries WHERE id=?',(row['id'],)).fetchone()
             if current['status'] not in ('pending', 'admitting'):return
+            if not ephemeral and not standalone_target and reply_tracking.escalation_resolved(db, identity['id'], event):
+                db.execute(
+                    "UPDATE deliveries SET status='cancelled',error='escalation already resolved' WHERE id=?",
+                    (row['id'],),
+                )
+                return
             current_identity = identity if standalone_target else dbs.require(db,'identities',identity['id'])
             parent_blocked = (
                 current_identity['state'] in ('stopped', 'deleted')
@@ -3077,7 +3093,8 @@ async def _tool(service, actor, name, body):
                 **({'from_name': sender_name} if sender_name else {}),
             },
             'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
-        if (resolved_to == 'user' and not actor['ephemeral'] and not body.get('_skip_reply_mark')
+        if ((resolved_to == 'user' or resolved_to.startswith('mailbox:'))
+                and not actor['ephemeral'] and not body.get('_skip_reply_mark')
                 and isinstance(body.get('reply_to'), str) and body['reply_to'].strip()):
             with dbs.transaction(service['root']) as db:
                 reply_tracking.mark_handled(
