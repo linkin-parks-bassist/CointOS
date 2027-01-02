@@ -4,4 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT/android"
 
-exec ./gradlew :desktop:run --console=plain --args="$*"
+if [ "$#" -gt 0 ]; then
+    exec ./gradlew :desktop:run --console=plain --args="$*"
+else
+    exec ./gradlew :desktop:run --console=plain
+fi

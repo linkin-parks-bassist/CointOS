@@ -363,22 +363,42 @@ actual fun rememberPlatformCacheDir(): File = remember { desktopCacheDir() }
 @Composable
 actual fun rememberDictation(hub: Hub, id: String): Dictation {
     val cacheDir = rememberPlatformCacheDir()
-    return remember(hub, id, cacheDir) {
+    val voice = remember(hub, id, cacheDir) {
+        fun feedback(message: String) {
+            hubLog("Dictation", message)
+            sendDesktopNotification("CointOS Hub · Dictation", message)
+        }
         Dictation(
             scope = hub.voiceScope,
             cache = cacheDir,
-            record = { _, _ -> },
-            transcribe = { "" },
-            permitted = { false },
-            feedback = { hubLog("Dictation", it) },
+            record = { file, stopped -> recordDesktopSpeech(file, stopped) },
+            transcribe = { pcm -> hub.request { hub.server.transcribe(pcm) } },
+            permitted = {
+                if (desktopMicrophoneAvailable()) true
+                else {
+                    feedback("No microphone available.")
+                    false
+                }
+            },
+            feedback = ::feedback,
             send = { hub.queueVoice(id, it) },
-        )
+        ).apply {
+            exchange = { route, bytes -> hub.request { hub.server.speechChunk(route, bytes) } }
+        }
     }
+    DisposableEffect(voice) {
+        onDispose {
+            if (!voice.finishing) voice.cancel()
+        }
+    }
+    return voice
 }
 
 @Composable
 actual fun rememberOnChatMessageSeen(): (Server, Agent, Message) -> Unit = remember {
-    { _, _, _ -> }
+    { _, _, message ->
+        DesktopNotificationRegistry.tracker.markSeen(message.seq)
+    }
 }
 
 @Composable

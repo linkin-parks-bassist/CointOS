@@ -66,4 +66,47 @@ class DesktopAppTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun loopbackGaugesAndDictationEndpointsWorkOverPlainHttp() {
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.createContext("/dashboard/chat/gauges") { exchange ->
+            val body = """{"window_seconds":120,"bucket_seconds":1,"samples":[],"gauges":{"gpu_busy_percent":48.0,"ram_used_bytes":2048,"ram_total_bytes":4096}}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        http.createContext("/dashboard/chat/dictate") { exchange ->
+            val received = exchange.requestBody.readBytes()
+            val query = exchange.requestURI.query.orEmpty()
+            val body = if (query.contains("live=")) {
+                """{"partial":"hel","finals":["hello desktop"],"committed":${received.size},"received":${received.size}}""".toByteArray()
+            } else {
+                """{"text":"hello loopback"}""".toByteArray()
+            }
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        http.start()
+        val dir = Files.createTempDirectory("cointos-desktop-dictate").toFile()
+        try {
+            val server = Server.parse("http://127.0.0.1:${http.address.port}")!!
+            val gauges = server.gauges()
+            assertNotNull(gauges)
+            assertEquals(48.0, gauges!!.busy!!, 0.01)
+            assertEquals(2048L, gauges.used)
+
+            val pcm = File(dir, "clip.pcm").apply { writeBytes(ByteArray(320) { 1 }) }
+            assertEquals("hello loopback", server.transcribe(pcm))
+
+            val chunk = server.speechChunk("dictate?live=test&offset=0&start=1&finish=1", ByteArray(320) { 2 })
+            assertNotNull(chunk)
+            assertEquals(listOf("hello desktop"), chunk!!.finals)
+            assertEquals(320L, chunk.committed)
+        } finally {
+            http.stop(0)
+            dir.deleteRecursively()
+        }
+    }
 }

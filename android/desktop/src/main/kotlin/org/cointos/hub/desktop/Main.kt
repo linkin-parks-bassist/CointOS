@@ -110,6 +110,7 @@ fun main(args: Array<String>) = application {
         HubTheme {
             val hub = session.hub
             RateFeed(hub)
+            DesktopAlertMonitor(hub, windowFocused = { window.isFocused })
             key(hub.server.origin) {
                 Screen(
                     hub = hub,

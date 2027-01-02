@@ -1,14 +1,20 @@
 #!/bin/bash
-# Install only the standalone GTK client. No services or checkout needed at runtime.
+# Install the Compose Multiplatform CointOS Hub desktop launcher and desktop entry.
 set -eu
-cd "$(dirname "$0")/.."
-/usr/bin/python3 -I -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk'
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_ROOT"
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 app=org.cointos.Hub
 exe=$HOME/.local/bin/cointos-hub
-install -Dm755 cointos/hub.py "$exe"
-install -Dm644 desktop/$app.svg "$data/icons/hicolor/scalable/apps/$app.svg"
-install -Dm644 desktop/$app.desktop "$data/applications/$app.desktop"
+mkdir -p "$(dirname "$exe")"
+cat > "$exe" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$REPO_ROOT/scripts/cointos-hub-desktop" "\$@"
+EOF
+chmod 755 "$exe"
+install -Dm644 "desktop/$app.svg" "$data/icons/hicolor/scalable/apps/$app.svg"
+install -Dm644 "desktop/$app.desktop" "$data/applications/$app.desktop"
 /usr/bin/python3 - "$data/applications/$app.desktop" "$exe" <<'PY'
 from pathlib import Path
 import sys

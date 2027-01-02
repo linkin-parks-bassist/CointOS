@@ -1,16 +1,10 @@
 ---
 status: green
-revised_at: "2026-12-30T18:35:55+00:00"
+revised_at: "2027-01-02T13:41:58+00:00"
 ---
 
-Install or update the standalone GTK4 desktop client with `scripts/install-desktop-hub` from the checkout in the desktop user environment. It needs system Python with PyGObject and GTK4. Launch **CointOS Hub** from Applications or `~/.local/bin/cointos-hub`. The installer copies the standalone script and installs the `org.cointos.Hub` desktop entry and icon under the user XDG data directory. It does not deploy services. `/usr/bin/python3 -m cointos.hub` runs the checkout directly. Both use the local dashboard on 127.0.0.1:4222. Only the selected conversation streams; refresh Overview manually. The client supports text sending with in-memory drafts and unchanged retries within the same session. For attachments use web chat. See [[how/does/the/desktop/hub/chat/work.md]] for routing.
+Install or update the Compose Multiplatform Linux Desktop Hub launcher with `scripts/install-desktop-hub` from the repository root. It installs `~/.local/bin/cointos-hub` (wrapping `scripts/cointos-hub-desktop`) along with the `org.cointos.Hub` desktop entry and icon under the user XDG data directory. It does not deploy or restart CointOS services.
 
-Because the launcher is a copy, pulling a theme change does not update it. For a script-only refresh from a clean cointos/hub.py on main, run the installer's copy step from the repository root in Bash:
+Launch **CointOS Hub** from Applications, `~/.local/bin/cointos-hub`, or directly from the checkout with `scripts/cointos-hub-desktop [URL]`. By default it connects to loopback `http://127.0.0.1:4222` (override via CLI argument, `COINTOS_HUB_URL`, or saved settings in `~/.config/cointos/hub-desktop.properties`).
 
-```bash
-cmp cointos/hub.py <(git show HEAD:cointos/hub.py) &&
-  install -Dm755 cointos/hub.py "$HOME/.local/bin/cointos-hub" &&
-  cmp "$HOME/.local/bin/cointos-hub" <(git show HEAD:cointos/hub.py)
-```
-
-The next launch uses the refreshed script without a service restart.
+Desktop Hub shares its UI, conversation cache (`~/.cache/cointos-hub/`), live throughput charts, hardware gauges, Gofer transcript viewer and voice dictation with Android Hub. Voice dictation uses `javax.sound.sampled` (16 kHz mono 16-bit PCM) against `/dashboard/chat/dictate`; background message and alarm alerts use `notify-send` when available. See [[how/does/the/desktop/hub/map/cointos/features.md]] for routes.

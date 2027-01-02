@@ -1072,6 +1072,67 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(alarm_rows[0]['alarm_title'], 'Server Down')
         self.assertIn('Disk full on halomit', alarm_rows[0]['text'])
 
+    async def test_loopback_rates_status_gauges_and_transcript(self):
+        from cointos import dashboard, hub_settings
+
+        state = self.app['service']
+        for path in ('/dashboard/chat/rates', '/dashboard/chat/status?to=planner',
+                     '/dashboard/chat/gauges', '/dashboard/chat/transcript?to=planner'):
+            async with self.http.get(self.url + path) as response:
+                self.assertEqual(response.status, 401, path)
+
+        state['config']['dashboard_local_controls'] = True
+
+        # /dashboard/chat/rates streams SSE frames with text/event-stream
+        async def fake_chart_frames(_service):
+            yield b': keepalive\n\n'
+            yield b'data: {"at": 1700000000, "decode_tps": 42.5, "prefill_tps": 1200.0}\n\n'
+
+        with patch.object(dashboard, 'chart_frames', side_effect=fake_chart_frames):
+            async with self.http.get(self.url + '/dashboard/chat/rates') as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.content_type, 'text/event-stream')
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                body = await response.text()
+        self.assertIn(': keepalive\n\n', body)
+        self.assertIn('"decode_tps": 42.5', body)
+        self.assertIn('"prefill_tps": 1200.0', body)
+
+        # /dashboard/chat/status returns live agent status JSON
+        with patch.object(hub_settings, 'status', return_value={'phase': 'decoding', 'active': True}) as mock_status:
+            async with self.http.get(self.url + '/dashboard/chat/status?to=planner') as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                self.assertEqual(await response.json(), {'phase': 'decoding', 'active': True})
+            mock_status.assert_awaited_once_with(state, 'planner')
+
+        # /dashboard/chat/gauges returns gauges JSON without rates
+        fake_gauges = {
+            'window_seconds': 120,
+            'bucket_seconds': 1,
+            'samples': [],
+            'gauges': {'gpu_busy_percent': 65.0, 'ram_used_bytes': 1024},
+        }
+        with patch.object(dashboard, 'chat_metrics', return_value=fake_gauges) as mock_metrics:
+            async with self.http.get(self.url + '/dashboard/chat/gauges') as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), fake_gauges)
+            mock_metrics.assert_awaited_once_with(state, with_rates=False)
+
+        # /dashboard/chat/transcript returns transcript JSON
+        fake_transcript = web.json_response({'turns': [{'role': 'assistant', 'text': 'hi'}], 'has_more': False})
+        with patch.object(chat, 'transcript', return_value=fake_transcript) as mock_transcript:
+            async with self.http.get(self.url + '/dashboard/chat/transcript?to=planner&full=1') as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {'turns': [{'role': 'assistant', 'text': 'hi'}], 'has_more': False})
+            mock_transcript.assert_awaited_once_with(state, service.runtime, 'planner', None, full=True)
+
+        # Un-paired, non-loopback preview calls remain denied (404) for these routes.
+        fake_req = SimpleNamespace(method='GET', query={'to': 'planner'})
+        for route in ('rates', 'status', 'gauges', 'transcript'):
+            with self.assertRaises(web.HTTPNotFound):
+                await service._chat(fake_req, state, ['dashboard', 'chat', route], {}, paired=False, loopback=False)
+
 
 async def expire_job(state):
     # Advance the retention clock without publishing another event to wake SSE.

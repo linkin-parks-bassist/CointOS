@@ -4762,12 +4762,13 @@ async def tick(service, poll=True, reconcile_runtime=True, owners=None, *, respe
     await _drain_deliveries(service, respect_backoff, attempted)
 
 
-async def _chat(request, service, parts, body, *, paired=False):
+async def _chat(request, service, parts, body, *, paired=False, loopback=False):
+    trusted = paired or loopback
     if request.method == 'POST' and parts[2:] == ['dictate']:
         if not paired:
             if not dashboard_session.authorized(service, request):
                 raise web.HTTPUnauthorized()
-        if paired and 'live' in request.query:
+        if trusted and 'live' in request.query:
             from . import hub_speech
             return await hub_speech.dictate(request, service.setdefault('hub_speech', {}))
         return await chat.dictate(request)
@@ -4793,17 +4794,29 @@ async def _chat(request, service, parts, body, *, paired=False):
             _alert_alarm_failure(service, seq, rec.get('sender', 'unknown'), rec.get('title', 'Emergency Alarm'),
                                  f'Android Hub reported alarm fire failure: {err_text or "unknown error"}')
         return web.json_response({'ok': True, 'seq': seq, 'status': status_val}, headers=chat.HEADERS)
-    if paired and request.method == 'GET' and parts[2:] == ['status']:
+    if trusted and request.method == 'GET' and parts[2:] == ['status']:
         from . import hub_settings
         return web.json_response(await hub_settings.status(service, named(request.query['to'])), headers=chat.HEADERS)
     if paired and parts[2:] in (['settings'], ['scheduler']):
         from . import hub_settings
         return await hub_settings.handle(service, request, parts[2], body)
-    if paired and request.method == 'GET' and parts[2:] == ['gauges']:
+    if trusted and request.method == 'GET' and parts[2:] == ['gauges']:
         return web.json_response(await dashboard.chat_metrics(service, with_rates=False), headers=chat.HEADERS)
-    if paired and request.method == 'GET' and parts[2:] == ['rates']:
-        return dashboard.chart_frames(service)
-    if paired and request.method == 'GET' and parts[2:] == ['transcript']:
+    if trusted and request.method == 'GET' and parts[2:] == ['rates']:
+        if paired:
+            return dashboard.chart_frames(service)
+        response = web.StreamResponse(headers={**chat.HEADERS, 'Content-Type': 'text/event-stream'})
+        await response.prepare(request)
+        async with contextlib.aclosing(dashboard.chart_frames(service)) as updates:
+            try:
+                async for frame in updates:
+                    if request.transport is None:
+                        break
+                    await response.write(frame)
+            except ConnectionError:
+                pass
+        return response
+    if trusted and request.method == 'GET' and parts[2:] == ['transcript']:
         return await chat.transcript(service, runtime, named(request.query['to']), request.query.get('before'),
                                      full=request.query.get('full') == '1')
     if paired and parts[2:] == ['authenticate']:
@@ -4843,7 +4856,7 @@ async def _chat(request, service, parts, body, *, paired=False):
             rows = view['identities']
             fields = ('id', 'actual_phase', 'desired_phase')
             schedule_fields = ('id', 'label', 'next_due', 'purpose', 'owner')
-            if paired:
+            if trusted:
                 rows = [*rows, *view.get('children', {}).get('items', [])]
                 models = view.get('local_models', {})
                 rows = [dict(row, local_model=models.get(row.get('backend'))) for row in rows]
@@ -4938,7 +4951,7 @@ async def handle(request):
             raise web.HTTPNotFound()
         if parts[:2] == ['dashboard', 'chat']:
             chat.restrict(request)
-            return await _chat(request, service, parts, body)
+            return await _chat(request, service, parts, body, loopback=True)
         if parts==['dashboard','logout'] and request.method=='POST':
             service.setdefault('dashboard_sessions',{}).pop(request.cookies.get(dashboard_session.COOKIE,''),None)
             response=web.json_response({'signed_out':True});response.del_cookie(dashboard_session.COOKIE,path='/dashboard');return response
