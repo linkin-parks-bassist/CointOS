@@ -75,7 +75,7 @@
          self.total = 0
          self.buf_lock = threading.Lock()
          self.q = queue.Queue()            # finished segments (start, end) or None at end
-@@ -191,41 +199,160 @@
+@@ -191,41 +199,132 @@
          self.stop_evt = threading.Event()
          self.done = threading.Event()
          self.t0 = time.time()
@@ -92,13 +92,6 @@
 +            self.vad_pos = 0
 +            self.voice_end = None
 +            self.deferred_release = None
-+            self.voice_floor = 0
-+            self.changes = queue.SimpleQueue()
-+            self.route = None
-+            self.buffered = []
-+            if (source == "voice-toggle" and getattr(kb, "binding", None) == "focused"
-+                    and not kb.target.startswith("codex_")):
-+                kb.follow_clicks(RUN / "voice-click.sock", self.stop_evt, self.changes)
 +        else:
 +            self.vad = engine.vad()
          threading.Thread(target=self._capture, daemon=True).start()
@@ -155,27 +148,6 @@
 +        if continuing:
 +            self.speech_start = end
 +
-+    def _route_audio(self, samples=None):
-+        if self.route is None and not self.changes.empty():
-+            self.route = self.changes.get()
-+        if self.route is not None:
-+            if samples is not None and not self.route.done():
-+                self.buffered.append(samples)
-+                return
-+            output = self.route.result()
-+            self.route = None
-+            if output is not None:
-+                self._voice_segment()
-+                self.q.put(("recipient", output))
-+                self.vad.reset()
-+                self.voice_end = None
-+                self.voice_floor = self.vad_pos = self.total
-+            for chunk in self.buffered:
-+                self._voice_audio(chunk)
-+            self.buffered.clear()
-+        if samples is not None:
-+            self._voice_audio(samples)
-+
 +    def _voice_audio(self, samples):
 +        self._append(samples)
 +        rms = float(np.linalg.norm(samples)) / len(samples)**.5
@@ -190,12 +162,12 @@
 +                if self.deferred_release is not None:
 +                    self.deferred_release = self.vad_pos
 +                if self.speech_start is None:
-+                    self.speech_start = max(self.voice_floor, self.vad_pos - WINDOW - LEAD)
++                    self.speech_start = max(0, self.vad_pos - WINDOW - LEAD)
 +                self.voice_end = self.vad_pos
 +            elif self.voice_end is not None:
 +                quiet = self.vad_pos - self.voice_end
 +                if quiet >= 8 * RATE:
-+                    # Ordered behind the final decode and before any recipient change.
++                    # Ordered behind the final decode.
 +                    self.q.put("long_pause")
 +                    self.voice_end = None
 +                elif quiet >= 1 * RATE and self.speech_start is not None:
@@ -243,7 +215,7 @@
 +                    n = len(chunk) // 2
 +                    pending = chunk[2*n:]
 +                    if n:
-+                        self._route_audio(np.frombuffer(chunk, dtype=np.int16, count=n).astype(np.float32) / 32768)
++                        self._voice_audio(np.frombuffer(chunk, dtype=np.int16, count=n).astype(np.float32) / 32768)
 +                    continue
                  pending += chunk
                  n = (len(pending) // frame) * frame
@@ -258,7 +230,7 @@
              time.sleep(0.15)  # tail of last word
              if self.proc.poll() is None:
                  self.proc.send_signal(signal.SIGINT)
-@@ -252,10 +382,15 @@
+@@ -252,10 +382,14 @@
                  except subprocess.TimeoutExpired:
                      self.proc.kill()
              if self.proc.returncode not in (0, None, -2, 130) and not self.total:
@@ -269,7 +241,6 @@
 -            self.vad.flush()
 -            self._drain_vad()
 +            if self.source.startswith("voice"):
-+                self._route_audio()
 +                self._voice_segment()
 +            else:
 +                self.vad.flush()
@@ -335,16 +306,11 @@
                      if not committed and could_be_command(hyp):
                          prev = hyp  # might be a voice command: type nothing until the phrase ends
                          continue
-@@ -356,11 +513,35 @@
+@@ -356,11 +513,30 @@
                      continue
                  if item is None:
                      break
 -                s, e = item
-+                if item[0] == "recipient":
-+                    self.kb.flush(finishing=True)
-+                    self.kb = item[1]
-+                    self.kb.progress()
-+                    continue
 +                s, e = item[:2]
                  t = time.time()
 -                raw_final = clean(self.engine.transcribe(self._samples(s - PAD, e + PAD))).split()

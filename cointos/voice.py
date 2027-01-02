@@ -5,11 +5,8 @@ from http.client import HTTPException
 import json
 from pathlib import Path
 import secrets
-import socket
 import subprocess
-import threading
 import time
-from concurrent.futures import Future
 import urllib.request
 
 from .interactive_mcp import _events_endpoint, call
@@ -18,7 +15,7 @@ from .viewer_window import _live
 ROOT = Path.home() / '.local/state/cointos/cointel'
 
 
-def candidates(sessions, identities, root=ROOT, *, jobs=(), switching=False):
+def candidates(sessions, identities, root=ROOT, *, jobs=()):
     """Only explicitly bound interactive sessions and registered viewers."""
     for job in jobs:
         if (job.get('driver') == 'external' or job.get('successor')
@@ -38,7 +35,7 @@ def candidates(sessions, identities, root=ROOT, *, jobs=(), switching=False):
         try:
             record = json.loads(registry.read_text())
             pid = record['pid']
-            if _live(record) and (not switching or record.get('kind') == 'tui'):
+            if _live(record):
                 yield pid, ident, False
         except (OSError, KeyError, ValueError, IndexError):
             continue
@@ -53,7 +50,7 @@ def candidates(sessions, identities, root=ROOT, *, jobs=(), switching=False):
                     continue
             except (OSError, KeyError, ValueError):
                 continue
-        elif client == 'codex' and not switching:
+        elif client == 'codex':
             if not pid or not Path(f'/proc/{pid}').exists():
                 continue
             pid = job.get('ppid')
@@ -66,16 +63,14 @@ def candidates(sessions, identities, root=ROOT, *, jobs=(), switching=False):
             yield pid, ident, True
 
 
-def focused(api, *, switching=False):
+def focused(api):
     # Sample focus while CointOS returns its roster, before subscribing.
-    with subprocess.Popen(['/usr/bin/python3', str(Path(__file__).with_name('voice_focus.py')),
-                           *(['--switching'] if switching else [])],
+    with subprocess.Popen(['/usr/bin/python3', str(Path(__file__).with_name('voice_focus.py'))],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True) as process:
         try:
             sessions = api('external_sessions')
-            rows = list(candidates(sessions, api('identities'), jobs=api('ephemera'),
-                                   switching=switching))
+            rows = list(candidates(sessions, api('identities'), jobs=api('ephemera')))
             output, error = process.communicate(json.dumps(rows), timeout=3)
         finally:
             if process.poll() is None:
@@ -83,8 +78,6 @@ def focused(api, *, switching=False):
     if process.returncode:
         raise ValueError((error.strip() or 'No focused agent terminal').splitlines()[-1])
     target, external = json.loads(output)
-    if switching and external and not target.startswith(('opencode_ses_', 'cointos-harness_', 'job:')):
-        raise ValueError('Not a switchable session')
     if external and target.startswith('codex:'):
         _, pid, prefix = target.split(':')
         target = bind_codex(api, int(pid), prefix)
@@ -115,12 +108,10 @@ def voice_stream(target, external):
 
 
 class Voice:
-    def __init__(self, target, *, switch_from=None):
+    def __init__(self, target):
         self.endpoint = _events_endpoint()
         if target == 'focused':
-            target, external = focused(self.api, switching=True) if switch_from else focused(self.api)
-            if target == switch_from:
-                raise ValueError('Already selected')
+            target, external = focused(self.api)
         else:
             if not any(row['id'] == target for row in self.api('identities')):
                 raise ValueError('Unknown agent ' + target)
@@ -165,36 +156,6 @@ class Voice:
 
     def api(self, path, body=None):
         return call(*self.endpoint, path, body, timeout=2)
-
-    def follow_clicks(self, path, stopped, changes):
-        """Queue a boundary before resolving focus so new audio cannot leak backwards."""
-        def listen():
-            current = self.target
-            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
-                path.unlink(missing_ok=True)
-                listener.bind(str(path))
-                listener.settimeout(.25)
-                while not stopped.is_set():
-                    try:
-                        listener.recv(1)
-                    except socket.timeout:
-                        continue
-                    if stopped.is_set():
-                        break
-                    boundary = Future()
-                    changes.put(boundary)
-                    new = None
-                    try:
-                        time.sleep(.06)  # allow the compositor to activate the clicked window
-                        new = Voice('focused', switch_from=current)
-                        new.binding = 'focused'
-                        new.indicator = self.indicator
-                        current = new.target
-                    except (ValueError, OSError, subprocess.SubprocessError):
-                        pass
-                    finally:
-                        boundary.set_result(new)
-        threading.Thread(target=listen, daemon=True).start()
 
     def progress(self, draft=''):
         if self.indicator:

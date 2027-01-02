@@ -1,9 +1,9 @@
 ---
 status: green
-revised_at: "2027-01-02T11:34:52+00:00"
+revised_at: "2027-01-02T14:21:31+00:00"
 ---
 
-Ctrl+Pause holds and Ctrl+Scroll Lock toggles for the focused terminal. Focused OpenCode and Gofer toggles support [[how/to/switch/opencode/voice/recipients/with/a/click.md]]. Otherwise recipients stay pinned. Shift versions do nothing. Ctrl+Left Alt with A (Amateur), W (Professional) or Q (Personal) holds direct speech. Add Shift to toggle. GNOME reserves those six chords via `scripts/dictation/install-agent-keys` with `/usr/bin/true` so they stay out of applications. The root input helper routes the actual press and release. `scripts/dictation/check-agent-keys` simulates the chords. Bare keys retain ordinary [[global:how/to/dictate/with/speech/to/text.md]]. The user daemon patch is installed with a `dictate.service` drop-in adding this checkout to PYTHONPATH. The installed root helper matches `scripts/dictation/dictate-hotkeyd`.
+Ctrl+Pause holds and Ctrl+Scroll Lock toggles for the focused terminal. Both hold and toggle pin one recipient when recording starts: the target is resolved once and stays fixed for the whole session, even if focus moves to another window, until dictation stops and a new session resolves the now-focused window. Shift versions do nothing. Ctrl+Left Alt with A (Amateur), W (Professional) or Q (Personal) holds direct speech. Add Shift to toggle. GNOME reserves those six chords via `scripts/dictation/install-agent-keys` with `/usr/bin/true` so they stay out of applications. The root input helper routes the actual press and release. `scripts/dictation/check-agent-keys` simulates the chords. Bare keys retain ordinary [[global:how/to/dictate/with/speech/to/text.md]]. The user daemon patch is installed with a `dictate.service` drop-in adding this checkout to PYTHONPATH. The installed root helper matches `scripts/dictation/dictate-hotkeyd`.
 
 ![[how/does/desktop/voice/focus/resolve/recipients.md]]
 

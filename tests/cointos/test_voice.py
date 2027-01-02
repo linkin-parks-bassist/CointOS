@@ -27,8 +27,6 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
             root = Path(directory)
             (root / 'active_opencode_10.json').write_text('{"id":"opencode_ses_active"}')
             rows = list(voice.candidates(sessions, [], root))
-            sessions.append({'client': 'codex', 'pid': pid, 'ppid': 11, 'id': 'codex_one'})
-            self.assertEqual(list(voice.candidates(sessions, [], root, switching=True)), rows)
         self.assertEqual(rows, [(10, 'opencode_ses_active', True), (pid, gofer, True)])
         with patch.object(voice_focus, 'foreground_tty', return_value='/dev/pts/7'), \
              patch.object(voice_focus.subprocess, 'run') as clients:
@@ -268,7 +266,7 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
             jobs = [dict(job, id='original', successor='child'), job, dict(job, id='old', state='stopped')]
             for change in [dict(start='stale'), dict(kind='monitor'), {}]:
                 path.write_text(json.dumps({**record, **change}))
-                rows = list(voice.candidates([], [], root, jobs=jobs, switching=True))
+                rows = list(voice.candidates([], [], root, jobs=jobs))
                 self.assertEqual(rows, [] if change else [(pid, 'job:child', True)])
             async with TestClient(TestServer(app)) as client:
                 endpoint = (str(client.make_url('/')).rstrip('/'), app['service']['token'])
@@ -498,6 +496,38 @@ class VoiceBatch(unittest.TestCase):
             output.progress('Yes. ' * 50)
             output.finish()
             self.assertEqual(batches, [])
+
+    def test_focus_pinned_once_and_resolved_per_session(self):
+        # The dictation target is resolved once when a session starts and stays
+        # pinned for every utterance, even while the focused window moves.
+        published = []
+        def api(path, body=None):
+            if path == 'events':
+                published.append(body)
+                return body
+            return {}
+
+        with patch.object(voice, '_events_endpoint', return_value=('http://x/', 'token')), \
+             patch.object(voice, 'focused', return_value=('first', True)) as focus, \
+             patch.object(voice.Voice, 'api', side_effect=api):
+            output = voice.Voice('focused')
+            pinned_stream = output.stream
+            self.assertEqual(output.target, 'first')
+            self.assertEqual(focus.call_count, 1)
+
+            # Focus moves to another window mid-session: the pinned target holds.
+            focus.return_value = ('second', True)
+            output.type('still on the first window.')
+            output.flush()
+            self.assertEqual(published[-1]['stream'], pinned_stream)
+            self.assertEqual(pinned_stream, voice.voice_stream('first', True))
+            self.assertEqual(focus.call_count, 1)
+
+            # A new dictation session resolves the newly focused window.
+            other = voice.Voice('focused')
+            self.assertEqual(other.target, 'second')
+            self.assertEqual(focus.call_count, 2)
+            self.assertNotEqual(other.stream, pinned_stream)
 
 
 def test_mic_envelope_tracks_speech_without_changing_with_packet_size():
