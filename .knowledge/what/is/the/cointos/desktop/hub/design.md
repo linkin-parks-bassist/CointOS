@@ -1,18 +1,18 @@
 ---
 status: green
-revised_at: "2027-01-02T06:45:26+00:00"
+revised_at: "2027-01-02T08:36:11+00:00"
 ---
 
 Android Hub is the primary native client. The Kotlin/Compose app opens on Home with live throughput and a searchable directory. A row opens the preferred agent page, while its speech bubble opens Chat directly. The directory shows delegated work and context refresh through [[how/does/android/hub/show/delegated/work/and/context/refresh.md]].
 
 Each agent has four pages in physical left-to-right order:
 
-- **Chat** occupies the left edge so a rightward reply swipe cannot page away. The header omits the model name and tab strip. The server filters out exchanges between agents for all three clients under the [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] contract. Enter inserts a newline. Send submits the draft. See [[how/does/the/android/hub/composer/work.md]] for quotes, attachments and dictation.
+- **Chat** occupies the left edge so a rightward reply swipe cannot page away. Chat omits the page tab strip. The server filters out exchanges between agents for all three clients under the [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] contract. Enter inserts a newline. Send submits the draft. See [[how/does/the/android/hub/composer/work.md]] for quotes, attachments and dictation.
 - **Transcript** presents session messages and their parts in strict chronological order. Tool summaries expand in place, so inspecting an outcome preserves its position. Scrolling back pauses following until the reader returns to the live end. See [[how/do/live/transcript/pages/work.md]].
 - **Overview** shows context usage, agent details, controls and delegated jobs. Configure opens the available agent settings.
 - **Calendar** groups upcoming runs by device date using the schedule’s public description rather than private instructions.
 
-Home directory rows must omit model and provider information as of 0.57. Non-Chat agent headers still show model information when available.
+The Android top panel has the same height across Chat, Transcript, Overview and Calendar. Its only text is the agent’s display name and status. Never add a model or backend field to this panel, even conditionally. Home directory rows likewise omit model and provider information.
 
 Android renders cached message content before refreshing the selected thread. Opt-in background alerts include message text and open the sender’s Chat. See [[how/does/android/hub/cache/conversations.md]] and [[how/does/the/android/hub/background/message/notification/work.md]].
 

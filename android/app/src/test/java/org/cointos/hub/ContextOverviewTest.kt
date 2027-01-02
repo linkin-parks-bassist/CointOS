@@ -72,7 +72,7 @@ class ContextOverviewTest {
                 compose.onNodeWithText("$used,000 / 100,000 tokens").assertIsDisplayed()
                 compose.onNodeWithText("Ephemera").assertIsDisplayed()
                 compose.onNodeWithText("Persistent agent").assertIsDisplayed()
-                compose.onNodeWithText("Qwen3.8-Flash-Next · Halogen (local)").assertIsDisplayed()
+                compose.onNodeWithText("Qwen3.8-Flash-Next · Halogen (local)").assertDoesNotExist()
                 compose.onNodeWithText("Helper").assertIsDisplayed()
                 compose.onNodeWithText("Configure").assertIsDisplayed()
                 for (caption in listOf("Manage agent", "Related agents", "Working for this agent", "Runs on your computer", "Recent activity",

@@ -57,7 +57,7 @@ class AgentMenuTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun ephemeralHeaderShowsCurrentModelExceptInChat() {
+    @Test fun agentHeaderKeepsItsHeightAndOmitsModelsInEverySection() {
         val scope = MainScope()
         val child = Agent("helper", agent.id, "Helper", "active", false)
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[
@@ -71,39 +71,34 @@ class AgentMenuTest {
             hub.selected = child
             hub.summary = hosted
             hub.section = Section.Chat
-            lateinit var view: View
-            compose.setContent { view = LocalView.current; Surface { AgentPage(hub, child) } }
-            fun checkHeader(label: String, name: String) {
-                compose.onNodeWithText("Running").assertIsDisplayed()
-                compose.onNodeWithText(label).assertDoesNotExist()
-                compose.onNodeWithText("retired").assertDoesNotExist()
-                System.getenv("HUB_MOTION_FRAMES")?.let { dir -> compose.runOnIdle {
-                    val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-                    view.draw(Canvas(image))
-                    File(dir, "model-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                } }
+            compose.setContent { Surface { AgentPage(hub, child) } }
+            val header = compose.onNodeWithTag("agent-header", useUnmergedTree = true)
+            val height = header.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.height
+            fun checkSections() {
+                compose.runOnIdle { hub.section = Section.Chat }
+                compose.waitForIdle()
+                for (section in Section.entries) {
+                    if (section != Section.Chat) header.performTouchInput { swipeLeft() }
+                    compose.waitForIdle()
+                    assertEquals(section, hub.section)
+                    assertEquals(section.name, height, header.fetchSemanticsNode().boundsInRoot.height, 0f)
+                    val inHeader = hasAnyAncestor(hasTestTag("agent-header"))
+                    compose.onNode(inHeader and hasText("Helper"), useUnmergedTree = true).assertIsDisplayed()
+                    compose.onNode(inHeader and hasText("Running"), useUnmergedTree = true).assertIsDisplayed()
+                    compose.onAllNodes(inHeader and hasText("", substring = true), useUnmergedTree = true)
+                        .assertCountEquals(2)
+                }
             }
-            checkHeader("Hosted model: openai/gpt-6.3-astra", "hosted")
-            compose.runOnIdle { hub.openOverview() }
-            compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertIsDisplayed()
-            compose.runOnIdle { hub.section = Section.Calendar }
-            compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertIsDisplayed()
-            compose.runOnIdle { hub.section = Section.Chat }
-            compose.onNodeWithText("Hosted model: openai/gpt-6.3-astra").assertDoesNotExist()
+            checkSections()
             compose.runOnIdle {
                 hub.summary = sample(""","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
-            checkHeader("Qwen4-35B (local)", "local")
-            compose.runOnIdle { hub.openOverview() }
-            compose.onNodeWithText("Qwen4-35B (local)").assertIsDisplayed()
-            compose.onNodeWithText("local-ollama").assertDoesNotExist()
-            compose.runOnIdle { hub.section = Section.Chat }
-            compose.onNodeWithText("Qwen4-35B (local)").assertDoesNotExist()
+            checkSections()
         } finally { scope.cancel() }
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun rowAndOverviewShareStatusButOnlyOverviewShowsModel() {
+    @Test fun rowAndOverviewShareStatusWithoutModelLabels() {
         val scope = MainScope()
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
         val first = parseOverview(JSONObject("""{"identities":[
@@ -125,10 +120,6 @@ class AgentMenuTest {
                 Column(Modifier.weight(1f).testTag("home")) { Directory(hub, androidx.compose.foundation.lazy.rememberLazyListState()) {} }
                 Column(Modifier.weight(1f).testTag("overview")) { AgentPage(hub, agent) }
             } } }
-            fun overviewOnly(label: String) {
-                compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("home"))).assertDoesNotExist()
-                compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("overview"))).assertIsDisplayed()
-            }
             fun both(label: String) {
                 val nodes = compose.onAllNodesWithText(label)
                 nodes.assertCountEquals(2)
@@ -141,11 +132,11 @@ class AgentMenuTest {
                 } }
             }
             both("Running")
-            overviewOnly("openai/gpt-6.3-astra")
+            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.runOnIdle {
                 hub.summary = sample(""""actual_phase":"running","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
-            overviewOnly("Qwen4-35B (local)")
+            compose.onNodeWithText("Qwen4-35B (local)").assertDoesNotExist()
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.onNodeWithText("Idle").assertDoesNotExist()

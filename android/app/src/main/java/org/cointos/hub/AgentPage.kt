@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,7 +73,6 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     var controls by remember { mutableStateOf(false) }
     if (controls) ControlSheet(hub, agent) { controls = false }
     val phase = hub.summary?.phases?.get(agent.id)
-    val indicator = agent.status(phase)
     LaunchedEffect(owner, server, agent.id, hub.chatSync) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { hub.follow(agent.id, server) }
     }
@@ -96,18 +96,11 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
         val header = if (section == Section.Chat)
             swipe.clickable(onClickLabel = "Open agent overview", onClick = { selectTab(Section.Overview) })
         else swipe
-        Row(header.fillMaxWidth().paperBar().padding(vertical = 8.dp, horizontal = 4.dp),
+        Row(header.testTag("agent-header").fillMaxWidth().paperBar().padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(agent.displayName, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusDot(indicator.state)
-                    Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
-                }
-                if (section != Section.Chat) AgentModel(phase)
-            }
+            HeaderIdentity(agent.displayName, agent.status(phase))
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
                 DropdownMenu(options, { options = false }) {
@@ -161,6 +154,18 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                     }
                 }
             }
+        }
+    }
+}
+
+// Keep the shared panel independent of the page and its model metadata.
+@Composable
+private fun RowScope.HeaderIdentity(name: String, indicator: AgentStatus) {
+    Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(name, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusDot(indicator.state)
+            Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
         }
     }
 }
