@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T02:35:55+00:00"
+revised_at: "2027-01-02T10:07:08+00:00"
 ---
 
 Local agent admission has two configurable pools in `cointos_scheduler/local_agents.py` and `service.reconcile_local_agents` (settings through `/scheduler`, persisted like other scheduler tuning):
@@ -12,7 +12,7 @@ Ordering and preemption use event tier (critical > high > normal) and standing p
 
 Benching suspends an active inference request through `LocalAdmissionPool.suspend` without promoting another or spilling snapshots: the paused native state stays warm in RAM and Halogen prompt-cache mode 2 avoids SSD snapshot writes (`HALOGEN_CACHE_DIR` disk mode is not enabled).
 
-Events have levels normal/high/critical in `cointos/event_priority.py`. Explicit `priority` on publish is stored in event_labels; otherwise `event_priorities` config classifies streams/types/publishers, with bound Telegram messages, dashboard messages and dashboard chat defaulting to critical (`user`). Delivery passes `event_priority` to the scheduler input; the scheduler stores the normalized level and derives the instance's `local_event_priority` from its pending inputs. Numeric scheduling uses multipliers 1000/1e6 in `scheduling_tier`; a critical request is unbenched or given a dominant share until its input finishes. When all active contenders are critical, priority+age decides.
+Events have levels normal/high/critical in `cointos/event_priority.py`. Explicit `priority` on publish is stored in event_labels; otherwise `event_priorities` config classifies streams/types/publishers, with bound Telegram messages, dashboard messages and dashboard chat defaulting to critical (`user`). Delivery passes `event_priority` to the scheduler input; the scheduler stores the normalized level and derives the instance's `local_event_priority` from its pending inputs. Numeric scheduling uses multipliers 1000/1e6 in `scheduling_tier`; a critical request is unbenched or given a dominant lottery share while lower-weight contenders still receive overdue slices after `max_wait_seconds`. When all active contenders are critical, priority+age decides.
 
 `local_agents_loop` clears and waits on `local_agents_wake` + WAL inotify (`timeout=None` when idle; timed deadlines only when benched/overloaded), querying via `instances_local_admission` and `requests_admission_status` batched pending-only lookups and skipping no-op write transactions.
 
@@ -21,5 +21,5 @@ Overload detection records step samples (prefill vs generated tokens) in `dispat
 Proof:
 
 ```bash
-cd /home/david/Projects/CointOS && .venv/bin/python -m pytest -q tests/scheduler/test_local_agent_admission.py tests/scheduler/test_local_admission_cap.py tests/cointos/test_event_priority.py tests/cointos/test_local_agent_property.py
+cd /home/david/Projects/CointOS && .venv/bin/python -m pytest -q tests/scheduler/test_local_agent_admission.py tests/scheduler/test_local_admission_cap.py tests/scheduler/test_scheduler_fairness.py tests/cointos/test_event_priority.py tests/cointos/test_local_agent_property.py
 ```
