@@ -210,7 +210,11 @@ private fun Context.senderIcon(agent: String, name: String): IconCompat {
     return IconCompat.createWithBitmap(bitmap)
 }
 
-private fun Context.postAlerts(origin: String, inbox: Inbox) {
+private fun Context.postAlerts(
+    origin: String,
+    inbox: Inbox,
+    alarmReports: MutableList<AlarmStatusReport>? = null,
+) {
     if (inbox.chats.isEmpty()) return
     val channel = manager.messageChannel()
     val active = manager.activeNotifications.filter { it.id == MESSAGE }.associateBy { it.tag }
@@ -242,7 +246,7 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
         manager.notify(agent, MESSAGE, notification(item).setContentTitle(sender.name).setContentText(item.text)
             .setLargeIcon(icon.toIcon(this)).setStyle(style).build())
         rows.lastOrNull { it.alarm }?.let { alarmItem ->
-            startEmergencyAlarm(this, origin, alarmItem, server = preferences.endpoint())
+            startEmergencyAlarm(this, origin, alarmItem, server = preferences.endpoint(), statusCollector = alarmReports)
         }
     }
 }
@@ -268,8 +272,14 @@ internal suspend fun Context.checkInbox(fetch: suspend Server.(Long, Long) -> JS
     val key = "${server.origin}/inbox/$enabled"
     val batch = server.fetch(prefs.getLong(key, 0), enabled)
     if (!canNotify() || prefs.getLong(ENABLED_AT, 0) != enabled || prefs.endpoint().origin != server.origin) return
+    val alarmReports = mutableListOf<AlarmStatusReport>()
     deliverInbox(batch, prefs.getLong(key, 0), { prefs.getLong("${server.origin}/seen/$it", 0) },
-        { postAlerts(server.origin, it) }, { prefs.edit { putLong(key, it) } })
+        { postAlerts(server.origin, it, alarmReports) }, { prefs.edit { putLong(key, it) } })
+    if (alarmReports.isNotEmpty()) {
+        withContext(Dispatchers.IO) {
+            for (report in alarmReports) sendAlarmStatusBlocking(server, report)
+        }
+    }
 }
 
 internal suspend fun Context.runInboxJob(id: Int, fetch: suspend Server.(Long, Long) -> JSONObject = Server::inboxBatch) {

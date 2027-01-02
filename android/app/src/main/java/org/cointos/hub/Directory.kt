@@ -37,8 +37,8 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
     LaunchedEffect(owner, hub) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
-                if (System.currentTimeMillis() - (hub.rosterTime ?: 0L) >= 14000) hub.loadRoster()
-                delay(15000)
+                if (System.currentTimeMillis() - (hub.rosterTime ?: 0L) >= 2500) hub.loadRoster()
+                delay(3000)
             }
         }
     }

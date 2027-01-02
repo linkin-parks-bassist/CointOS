@@ -2924,7 +2924,7 @@ async def _tool(service, actor, name, body):
                 'status': 'pending',
                 'created_at': time.time(),
             })
-        timeout = float(service['config'].get('alarm_confirm_seconds', 45.0))
+        timeout = float(service['config'].get('alarm_confirm_seconds', 75.0))
         if timeout > 0:
             task = asyncio.create_task(_watch_alarm_confirmation(service, event['seq'], sender, clean_title, timeout))
             service.setdefault('stream_tasks', set()).add(task)

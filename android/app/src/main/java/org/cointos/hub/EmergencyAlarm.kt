@@ -79,15 +79,28 @@ internal fun ensureEmergencyAlarmChannel(nm: NotificationManager) {
     nm.createNotificationChannel(channel)
 }
 
-private fun reportAlarmStatus(server: Server?, seq: Long, status: String, error: String? = null) {
-    if (server == null || seq <= 0L) return
-    Thread {
-        runCatching {
-            val body = JSONObject().put("seq", seq).put("status", status)
-            if (!error.isNullOrBlank()) body.put("error", error.take(300))
-            server.request("alarm_status", body)
-        }.onFailure { Log.w("HubAlarm", "Failed to report alarm_status=$status for seq=$seq", it) }
-    }.start()
+internal data class AlarmStatusReport(val seq: Long, val status: String, val error: String? = null)
+
+internal fun sendAlarmStatusBlocking(server: Server?, report: AlarmStatusReport) {
+    if (server == null || report.seq <= 0L) return
+    runCatching {
+        val body = JSONObject().put("seq", report.seq).put("status", report.status)
+        if (!report.error.isNullOrBlank()) body.put("error", report.error.take(300))
+        server.request("alarm_status", body)
+    }.onFailure { Log.w("HubAlarm", "Failed to report alarm_status=${report.status} for seq=${report.seq}", it) }
+}
+
+private fun reportAlarmStatus(
+    server: Server?,
+    report: AlarmStatusReport,
+    collector: MutableList<AlarmStatusReport>?,
+) {
+    if (collector != null) {
+        collector.add(report)
+        return
+    }
+    if (server == null || report.seq <= 0L) return
+    Thread { sendAlarmStatusBlocking(server, report) }.start()
 }
 
 // Post directly via NotificationManager with FLAG_INSISTENT + USAGE_ALARM channel +
@@ -98,6 +111,7 @@ internal fun startEmergencyAlarm(
     origin: String,
     alert: Alert,
     server: Server? = null,
+    statusCollector: MutableList<AlarmStatusReport>? = null,
 ): Boolean {
     val prefs = context.preferences
     val lastSeq = prefs.getLong(PREF_LAST_ALARM_SEQ, 0L)
@@ -106,7 +120,7 @@ internal fun startEmergencyAlarm(
 
     val nm = context.getSystemService(NotificationManager::class.java)
     if (nm == null || !nm.areNotificationsEnabled()) {
-        reportAlarmStatus(server, alert.seq, "failed", "Notifications disabled on device")
+        reportAlarmStatus(server, AlarmStatusReport(alert.seq, "failed", "Notifications disabled on device"), statusCollector)
         return false
     }
     return try {
@@ -161,11 +175,11 @@ internal fun startEmergencyAlarm(
         }
         // If the app is already in the foreground, launch the full-screen alert immediately too.
         runCatching { context.startActivity(fullScreenIntent) }
-        reportAlarmStatus(server, alert.seq, "fired")
+        reportAlarmStatus(server, AlarmStatusReport(alert.seq, "fired"), statusCollector)
         true
     } catch (e: Exception) {
         Log.e("HubAlarm", "Failed to fire emergency alarm seq=${alert.seq}", e)
-        reportAlarmStatus(server, alert.seq, "failed", "${e.javaClass.simpleName}: ${e.message}")
+        reportAlarmStatus(server, AlarmStatusReport(alert.seq, "failed", "${e.javaClass.simpleName}: ${e.message}"), statusCollector)
         false
     }
 }
