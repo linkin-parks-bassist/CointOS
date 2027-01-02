@@ -35,6 +35,9 @@ class CompactedProjection(unittest.TestCase):
 
 class CompactionResidentRelease(unittest.IsolatedAsyncioTestCase):
     async def test_compaction_releases_resident_after_completion_and_failure_only(self):
+        patcher = mock.patch.object(service, 'ensure_worker')
+        patcher.start()
+        self.addCleanup(patcher.stop)
         with tempfile.TemporaryDirectory(prefix='compaction-release-') as temporary:
             root = Path(temporary)
             work = root / 'work'
