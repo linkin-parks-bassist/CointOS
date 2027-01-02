@@ -1532,20 +1532,12 @@ def reconcile_local_agents(service, *, now=None, read_db=None):
         record = fresh_records.get(ident)
         if record is not None:
             ensure_worker(service, record)
-    # Release Halogen KV cache handles for benched local agents so they do not
-    # pin half the KV pool and force active agents into cache-eviction prefill hell.
-    released_benched = service.setdefault('_benched_released', set())
-    for ident in active_ids:
-        released_benched.discard(ident)
-    for ident in benched_ids:
-        if ident in released_benched:
-            continue
-        rec = engaged.get(ident)
-        inst = rec['instance'] if rec else None
-        backend_name = inst.get('backend') if inst else None
-        if backend_name:
-            released_benched.add(ident)
-            _schedule_release_benched_owner(service, ident, backend_name)
+    # Benching only suspends the agent's seat; keep its warm native resident in
+    # Halogen. Releasing it here raced an in-flight native step (the release
+    # task locked the backend name while dispatch locks the pool name) and
+    # destroyed the retained prefix of a continuing turn, forcing cold prefill
+    # or a lost-prefix failure when bounded-wait rotation resumed it. Actual
+    # admission evictions still release their victim's resident in dispatch_pool.
     if changed_pools or became_active or active_exempt != service.get('_local_active_exempt_previous'):
         service['_local_active_exempt_previous'] = active_exempt
         _notify_all_pools(service)
@@ -1624,37 +1616,6 @@ def _record_slow_prefill_step(service, now, prefill_seconds, decode_seconds):
         except Exception:
             pass
     return newly_triggered, snapshot
-
-
-def _schedule_release_benched_owner(service, owner, backend_name):
-    if service.get('closing'):
-        return
-    backends = (service.get('config') or {}).get('backends') or {}
-    backend = backends.get(backend_name)
-    if not isinstance(backend, dict):
-        return
-    if backend.get('mode') != 'step' or backend.get('adapter') != 'cointos_scheduler.control_socket':
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-
-    async def _release():
-        timeout = backend.get('timeout')
-        bounded = timeout if type(timeout) in (int, float) and 0 < timeout < RETIRE_TIMEOUT_SECONDS else RETIRE_TIMEOUT_SECONDS
-        release_backend = {**backend, 'timeout': bounded}
-        lock = service['backend_locks'].setdefault(backend_name, asyncio.Lock())
-        try:
-            async with lock:
-                await asyncio.to_thread(control_socket.release, release_backend, owner)
-        except Exception:
-            pass
-
-    task = loop.create_task(_release())
-    tasks = service.setdefault('background_tasks', set())
-    tasks.add(task)
-    task.add_done_callback(lambda t: tasks.discard(t))
 
 
 async def _release_evicted_resident(service, pool, job):

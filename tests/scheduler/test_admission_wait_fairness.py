@@ -248,15 +248,87 @@ def _local_config(**overrides):
     return config
 
 
+class BenchedOwnerKvRetentionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bench_keeps_in_flight_native_turn_resident_warm(self):
+        tmp = tempfile.TemporaryDirectory(prefix='bench-resident-')
+        self.addCleanup(tmp.cleanup)
+        root = store.initialize(Path(tmp.name) / 'state')
+        config = {
+            'slice_seconds': 1.0,
+            'max_concurrent_local': 1,
+            'max_local_agents': 1,
+            'max_local_exempt_agents': 1,
+            'local_agent_min_active_seconds': 0.0,
+            'local_agent_overload_hold_seconds': 0.0,
+            'max_wait_seconds': 60.0,
+            'backends': {
+                'local': {
+                    'mode': 'step', 'location': 'local',
+                    'adapter': 'cointos_scheduler.control_socket',
+                    'url': 'http://127.0.0.1:1', 'namespace': 'testns',
+                    'pool': 'local-gpu', 'model': 'fixture-local',
+                    'context': 131072, 'output': 128, 'snapshots': False,
+                }
+            },
+        }
+        svc = {
+            'root': root, 'config': config, 'url': 'http://generated',
+            'pools': {}, 'admission_pools': {}, 'local_agents_samples': [],
+            'local_agents_status': {}, 'closing': False, 'backend_locks': {},
+        }
+        for ident, priority in (('holder', 1), ('finishing', 10)):
+            instance = {
+                'id': ident, 'backend': 'local', 'backend_location': 'local',
+                'state': 'idle', 'lifetime': 'persistent', 'priority': priority,
+                'local_agent_exempt': False,
+                'station': {'directory': '/tmp', 'tools': []},
+            }
+            request = {
+                'id': 'req-' + ident, 'instance': ident, 'state': 'queued',
+                'created_at': 100.0, 'text': 'fixture', 'mode': 'queue',
+            }
+            with store.transaction(root) as db:
+                store.put(db, 'instances', ident, instance)
+                store.put(db, 'requests', request['id'], request)
+        # An in-flight native turn owns a warm 42078-token resident and has
+        # not yet finished prefilling; benching it must not release its KV.
+        future = asyncio.get_running_loop().create_future()
+        native = {
+            'prompt': [7] * 42078,
+            'generated': [],
+            'prefill_position': 4096,
+        }
+        svc['pools']['local-gpu'] = {
+            'job-holder': {
+                'id': 'job-holder', 'owner': 'holder', 'client': 'holder',
+                'backend': config['backends']['local'], 'paused': False,
+                'native': native, 'future': future, 'body': {},
+                'emit': lambda _chunk: None, 'yield_check': lambda: [],
+                'priority': 1, 'purpose': 'generation', 'queued_at': 100.0,
+            }
+        }
+        with mock.patch.object(service, 'ensure_worker'), \
+             mock.patch.object(service.control_socket, 'release') as release:
+            status = service.reconcile_local_agents(svc, now=100.0)
+            await asyncio.sleep(0.02)
+        self.assertEqual(status['active_ids'], ['finishing'])
+        self.assertIn('holder', status['benched_ids'])
+        release.assert_not_called()
+        self.assertIs(svc['pools']['local-gpu']['job-holder']['native'], native)
+        self.assertEqual(native['prefill_position'], 4096)
+        future.cancel()
+
+
 class DispatchBoundedWaitIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def _start(self, config):
+    async def _start(self, config, *, reconcile=True):
         tmp = tempfile.TemporaryDirectory(prefix='admission-fairness-')
         self.addCleanup(tmp.cleanup)
         work = Path(tmp.name) / 'work'
         work.mkdir()
         root = Path(tmp.name) / 'state'
         self.enterContext(mock.patch.object(service, 'ensure_worker'))
-        self.enterContext(mock.patch.object(service, 'reconcile_local_agents', return_value={}))
+        if reconcile:
+            self.enterContext(mock.patch.object(service, 'reconcile_local_agents', return_value={}))
         app = service.application(root, config, 'http://placeholder')
         runner, url = await start(app)
         self.addAsyncCleanup(runner.cleanup)
@@ -417,6 +489,54 @@ class DispatchBoundedWaitIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(peak_active, 1)
         status = svc['admission_pools']['local-gpu'].status()
         self.assertEqual((status['active'], status['queued']), (0, 0))
+
+    async def test_bounded_wait_rotation_preserves_warm_native_prefix(self):
+        svc, url, http, work = await self._start(_local_config(
+            max_wait_seconds=0.03, slice_seconds=0.002,
+            max_concurrent_local=1, max_local_agents=1), reconcile=False)
+        a_headers = self._create_active(svc, work, 'a', 1)
+        b_headers = self._create_active(svc, work, 'b', 1)
+        warm = {}
+        lost = []
+        releases = []
+        steps = {'a': 0, 'b': 0}
+
+        def fake_release(config, ident):
+            releases.append(ident)
+            warm.pop(ident, None)
+
+        async def fake_step(backend, owner, body, state, emit):
+            await asyncio.sleep(0.006)
+            if state is None:
+                state = {'prompt': [1, 2, 3], 'generated': [], 'prefill_position': 1}
+                warm[owner] = state
+            elif owner not in warm:
+                # Simulates Halogen releasing the owner between continuation
+                # steps: the retained prefix is gone on resume.
+                lost.append(owner)
+            else:
+                self.assertIs(state, warm[owner])
+            steps[owner] += 1
+            state['generated'].append(9)
+            done = steps[owner] >= 8
+            return {'state': state, 'done': done, 'chunks': [],
+                    **({'text': 'done'} if done else {})}
+
+        async def post(headers, text):
+            async with http.post(url + '/v1/chat/completions', headers=headers,
+                                 json={'stream': True, 'messages': [{'role': 'user', 'content': text}]}) as response:
+                return response.status, await response.text()
+
+        with mock.patch.object(service.model, 'step', side_effect=fake_step), \
+             mock.patch.object(service.control_socket, 'release', side_effect=fake_release):
+            a_task = asyncio.create_task(post(a_headers, 'a'))
+            b_task = asyncio.create_task(post(b_headers, 'b'))
+            a_status, _ = await asyncio.wait_for(a_task, timeout=4.0)
+            b_status, _ = await asyncio.wait_for(b_task, timeout=4.0)
+        self.assertEqual((a_status, b_status), (200, 200))
+        self.assertEqual(steps, {'a': 8, 'b': 8})
+        self.assertEqual(lost, [])
+        self.assertEqual(releases, [])
 
     async def test_failed_step_releases_slot_and_promotes_queued_waiter(self):
         svc, url, http, work = await self._start(_local_config(
