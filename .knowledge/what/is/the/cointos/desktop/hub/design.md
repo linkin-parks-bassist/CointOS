@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-30T19:36:25+00:00"
+revised_at: "2027-01-02T06:45:26+00:00"
 ---
 
 Android Hub is the primary native client. The Kotlin/Compose app opens on Home with live throughput and a searchable directory. A row opens the preferred agent page, while its speech bubble opens Chat directly. The directory shows delegated work and context refresh through [[how/does/android/hub/show/delegated/work/and/context/refresh.md]].
@@ -16,4 +16,4 @@ Home directory rows must omit model and provider information as of 0.57. Non-Cha
 
 Android renders cached message content before refreshing the selected thread. Opt-in background alerts include message text and open the sender’s Chat. See [[how/does/android/hub/cache/conversations.md]] and [[how/does/the/android/hub/background/message/notification/work.md]].
 
-The standalone GTK4 client pairs a searchable agent tree with a live text thread. Browser chat and the local web dashboard remain available alongside Telegram. See [[how/does/the/desktop/hub/map/cointos/features.md]] for client boundaries and [[what/is/the/desktop/hub/implementation/plan.md]] for installation and updates.
+The standalone GTK4 client pairs a searchable agent tree with Chat and Transcript tabs above a shared text composer. Browser chat and the local web dashboard remain available alongside Telegram. See [[how/does/the/desktop/hub/map/cointos/features.md]] for client boundaries and [[what/is/the/desktop/hub/implementation/plan.md]] for installation and updates.

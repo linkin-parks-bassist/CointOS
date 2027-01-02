@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2027-01-02T06:39:16+00:00"
+revised_at: "2027-01-02T06:45:26+00:00"
 ---
 
 Android Hub ships over the owner HTTPS OTA channel. The standalone GTK4 client installs separately via [[how/to/install/the/desktop/hub.md]]. The browser client runs at /dashboard/chat without a desktop installation.
@@ -23,6 +23,6 @@ Only a higher versionCode qualifies. Hub checks the download size and SHA-256 ag
 
 ## Desktop next steps
 
-1. Match Android’s four agent pages in the GTK split view. Embed the live Gofer-style transcript first, checking partial output, tool expansion, scrollback and typing wherever input is supported.
+1. Add per-agent Overview and Calendar alongside Chat and Transcript in the GTK split view. Check keyboard navigation across all four pages.
 2. Close the chat and notification gaps before adding live Working Now and operator controls. Use [[what/is/the/desktop/hub/parity/gap/analysis.md]] as the comparison checklist.
 3. Verify native workflows against Android and the local dashboard side by side. Retire the web dashboard only once native parity is demonstrated.

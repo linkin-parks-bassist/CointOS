@@ -2,7 +2,9 @@
 """Native CointOS operator hub. Run with /usr/bin/python3 -m cointos.hub."""
 from collections import defaultdict
 from datetime import datetime
+from html import escape
 import json
+import re
 from http.client import HTTPConnection, HTTPException
 import socket
 from threading import Event, Lock, Thread
@@ -117,6 +119,20 @@ textview, textview text { background: @paper; color: @ink; caret-color: @accent;
 textview { padding: 10px 14px; }
 .composer button { background: @accent; color: @paper; min-height: 46px; padding: 0 18px; }
 .composer button:hover { background: @bright; }
+.gofer {
+    background: #0d1117; color: #e2e8f0;
+    font: 16px monospace;
+}
+.gofer button { font-weight: normal; background: transparent; color: #8b949e; padding: 2px; }
+.gofer button:hover, .gofer .controls { background: #1c2128; }
+.gofer .controls { padding: 6px 14px; color: #8b949e; }
+.gofer .controls button { color: #58a6ff; }
+.gofer .controls button:checked { color: #3fb950; }
+.gofer .user { border-left: 3px solid #58a6ff; padding-left: 14px; }
+.gofer .event { border-left: 3px solid #bc8cff; padding-left: 14px; }
+.gofer .thought { border-left: 2px dashed #30363d; padding-left: 14px; color: #7d8590; font-style: italic; }
+.gofer .preview { border-left: 2px solid #30363d; padding-left: 14px; color: #8b949e; }
+.gofer .shell { background: #161b22; }
 """
 
 
@@ -266,11 +282,302 @@ def submission(target, text, previous):
     return {"to": target, "text": text, "id": uuid4().hex}
 
 
+def markdown(text):
+    """Small terminal Markdown subset. Only our own tags reach Pango."""
+    def inline(match):
+        token = match[0]
+        if token.startswith('`'):
+            return f'<span foreground="#a5d6ff" background="#161b22">{token[1:-1]}</span>'
+        if token.startswith('**'):
+            return f'<b>{token[2:-2]}</b>'
+        return f'<i>{token[1:-1]}</i>'
+
+    lines = []
+    code = False
+    for line in text.split('\n'):
+        if line.lstrip().startswith('```'):
+            code = not code
+            continue
+        value = escape(line)
+        if code:
+            value = f'<span foreground="#a5d6ff" background="#161b22">{value}</span>'
+        else:
+            value = re.sub(r'`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*', inline, value)
+            if heading := re.match(r'^(#{1,6})\s+(.*)', value):
+                color = '#58a6ff' if len(heading[1]) == 1 else '#39c5cf'
+                value = f'<span foreground="{color}"><b>{heading[2]}</b></span>'
+            elif value.startswith('&gt; '):
+                value = f'<span foreground="#8b949e"><i>│ {value[5:]}</i></span>'
+            else:
+                value = re.sub(r'^(\s*)[-*+] ', r'\1<span foreground="#58a6ff">• </span>', value)
+        lines.append(value)
+    return '\n'.join(lines)
+
+
+def literal(value):
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def tool_summary(part):
+    name, status = part['name'], part['status']
+    if status in ('stopped', 'interrupted', 'cancelled', 'canceled', 'background'):
+        badge, color = ('↗ background' if status == 'background' else '· stopped'), '#8b949e'
+    elif part.get('error') or status in ('failed', 'error'):
+        badge, color = '✗', '#f85149'
+    elif status in ('completed', 'success', 'done'):
+        badge, color = '✓', '#3fb950'
+    elif status in ('running', 'pending', 'queued'):
+        badge, color = '⟳', '#d29922'
+    else:
+        badge, color = status or '·', '#8b949e'
+    args = part.get('input')
+    raw = literal(args) if args is not None else ''
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            pass
+    if not isinstance(args, dict):
+        args = {}
+    tint, detail = '#d29922', raw
+    if name in ('shell', 'bash'):
+        name, tint, detail = '$', '#39c5cf', args.get('command') or raw
+    elif name.startswith(('kt_', 'knowledgetrees.', 'knowledgetrees_')):
+        tint = '#39c5cf'
+        detail = args.get('address') or args.get('terms') or args.get('question') or raw
+    elif name in ('send_message', 'cointos_send_message'):
+        name, tint, detail = f"message → {args.get('to', '?')}", '#bc8cff', args.get('text', '')
+    elif args.get('path') or args.get('filePath'):
+        detail = f"{args.get('pattern', '')} {args.get('path') or args.get('filePath')}".strip()
+    return (f'<span foreground="{color}">{escape(badge)}</span> '
+            f'<span foreground="{tint}"><b>{escape(name)}</b></span> '
+            + escape(' '.join(str(detail)[:140].splitlines())))
+
+
 def window_type():
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, GLib, Gtk, Pango
+
+    def label(text='', markup=False, **kwargs):
+        widget = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                           selectable=True, **kwargs)
+        (widget.set_markup if markup else widget.set_text)(text.replace('\0', '�'))
+        return widget
+
+    class Transcript(Gtk.Box):
+        """One selected execution. Serialize reads independently of chat sends."""
+        def __init__(self):
+            super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=['gofer'])
+            controls = Gtk.Box(spacing=12, css_classes=['controls'])
+            self.append(controls)
+            self.older = Gtk.Button(label='↑ Older')
+            self.older.connect('clicked', self.history)
+            controls.append(self.older)
+            self.status = Gtk.Label(hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+            controls.append(self.status)
+            self.live = Gtk.ToggleButton(label='● Live')
+            self.live.connect('toggled', self.follow)
+            controls.append(self.live)
+            self.feed = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20,
+                                margin_top=16, margin_bottom=16, margin_start=18, margin_end=18)
+            self.scroll = Gtk.ScrolledWindow(child=self.feed, vexpand=True,
+                                             hscrollbar_policy=Gtk.PolicyType.NEVER)
+            self.append(self.scroll)
+            self.adj = self.scroll.get_vadjustment()
+            self.adj.connect('changed', self.layout)
+            self.adj.connect('value-changed', self.scrolled)
+            self.timer = self.target = self.pending = None
+            self.clear()
+
+        def clear(self):
+            while child := self.feed.get_first_child():
+                self.feed.remove(child)
+            self.rows = {}
+            self.execution = self.anchor = None
+            self.older.set_sensitive(False)
+
+        def select(self, target):
+            if self.timer:
+                GLib.source_remove(self.timer)
+            self.timer = self.pending = self.target = None
+            self.clear()
+            self.status.set_text('Loading…')
+            self.live.set_active(True)
+            self.target = target
+            if target:
+                self.load()
+
+        def layout(self, adj):
+            if self.live.get_active():
+                adj.set_value(adj.get_upper())
+            elif self.anchor is not None:
+                offset, self.anchor = self.anchor, None
+                adj.set_value(adj.get_upper() - offset)
+
+        def scrolled(self, adj):
+            if self.target and self.rows and self.anchor is None:
+                self.live.set_active(adj.get_upper() - adj.get_page_size() - adj.get_value() < 32)
+
+        def follow(self, button):
+            button.set_label('● Live' if button.get_active() else '↓ Resume live')
+            if button.get_active():
+                self.anchor = None
+                self.layout(self.adj)
+                if self.target and not self.pending and not self.timer:
+                    self.load()
+
+        def history(self, *_):
+            self.live.set_active(False)
+            self.load(min(self.rows))
+
+        def load(self, before=None):
+            if self.timer:
+                GLib.source_remove(self.timer)
+                self.timer = None
+            self.older.set_sensitive(False)
+            query = dict(to=self.target)
+            if before is not None:
+                query['before'] = before
+
+            def finish(page, error):
+                if self.pending is not finish:
+                    return  # a different tab or agent owns the view now
+                self.pending = None
+                if error:
+                    self.status.set_text(error)
+                elif before is not None and page['execution'] != self.execution:
+                    self.status.set_text('Execution changed · resume live')
+                elif self.live.get_active() == (before is None):
+                    self.render(page, before)
+                self.older.set_sensitive(bool(self.rows and min(self.rows)))
+                if self.live.get_active():
+                    self.timer = GLib.timeout_add(500, tick)
+
+            def tick():
+                self.timer = None
+                if self.live.get_active():
+                    self.load()
+
+            def worker():
+                try:
+                    page = request('transcript/data?' + urlencode(query))
+                except (HTTPException, OSError, ValueError) as exc:
+                    reason = ('No retained transcript' if getattr(exc, 'code', None) == 404
+                              else f'Transcript unavailable · {exc}')
+                    GLib.idle_add(finish, None, reason)
+                else:
+                    GLib.idle_add(finish, page, None)
+
+            self.pending = finish
+            Thread(target=worker, daemon=True).start()
+
+        def render(self, page, before):
+            if before is not None:
+                if not page['messages'] or page['messages'][-1]['index'] != before - 1:
+                    self.status.set_text('History changed · resume live')
+                    return
+                self.anchor = self.adj.get_upper() - self.adj.get_value()
+            elif (self.execution != page['execution'] or
+                  self.rows and not page['before'] <= max(self.rows) + 1 <= page['total']):
+                self.clear()
+            self.execution = page['execution']
+            self.status.set_text(f"{page['total']} turns")
+            for message in page['messages']:
+                index = message['index']
+                row, old = self.rows.get(index, (None, None))
+                if old == message:
+                    continue
+                if row is None:
+                    row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+                    previous = self.rows[index - 1][0] if index - 1 in self.rows else None
+                    self.feed.insert_child_after(row, previous)
+                role = message['role']
+                row.set_tooltip_text(' · '.join(filter(None, [role, message.get('created')])))
+                header = [] if role == 'assistant' else [dict(type='role', text=role)]
+                row.set_css_classes([] if not header else ['user' if role == 'user' else 'event'])
+                parts = header + message['parts']
+                child = row.get_first_child()
+                for part in parts:
+                    if child is None or child.part != part:
+                        opened = None
+                        if child is not None and child.part['type'] == part['type']:
+                            opened = getattr(child, 'toggle', None)
+                        widget = self.part(part, role, opened)
+                        widget.part = part
+                        if child is None:
+                            row.append(widget)
+                        else:
+                            row.insert_child_after(widget, child)
+                            row.remove(child)
+                        child = widget
+                    child = child.get_next_sibling()
+                while child:
+                    following = child.get_next_sibling()
+                    row.remove(child)
+                    child = following
+                self.rows[index] = row, message
+
+        def part(self, part, role, previous):
+            kind, text = part['type'], part.get('text', '')
+            if kind == 'role':
+                return label('<span foreground="#58a6ff"><b>you</b></span>' if role == 'user'
+                             else f'<span foreground="#bc8cff"><b>{escape(role)}</b></span>', True)
+            if kind == 'file':
+                return label('Attachment · ' + part['filename'])
+            if kind == 'text':
+                return label(markdown(text), True) if role == 'assistant' else label(text)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            thought = kind in ('reasoning', 'thinking')
+            summary = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+            button = box.toggle = Gtk.ToggleButton(child=summary,
+                active=previous.get_active() if previous is not None else thought)
+            box.append(button)
+            if thought:
+                box.add_css_class('thought')
+                summary.set_text('Thought')
+                body = label(markdown(text), True)
+                box.set_visible(bool(text))
+            else:
+                summary.set_markup(tool_summary(part).replace('\0', '�'))
+                body = label(css_classes=['preview'], margin_start=16)
+                shell = part['name'] in ('shell', 'bash')
+                if shell:
+                    body.add_css_class('shell')
+                result = part.get('error') or part.get('output')
+                if isinstance(result, list) and all(isinstance(i, dict) and isinstance(i.get('text'), str)
+                                                    for i in result):
+                    result = '\n'.join(i['text'] for i in result)
+                preview = literal(result)[:4096] if result is not None else ''
+                preview = '\n'.join(preview.splitlines()[:6 if shell else 4])
+                title = ' · '.join(str(part[k]) for k in ('name', 'status', 'title') if part.get(k))
+                button.set_tooltip_text(title)
+            box.append(body)
+
+            def expand(toggle):
+                active = toggle.get_active()
+                if thought:
+                    body.set_visible(active)
+                    return
+                fields = [title]
+                if active:
+                    fields.extend(k + '\n' + literal(part[k]) for k in ('input', 'output', 'error')
+                                  if part.get(k) is not None)
+                body.set_text(('\n'.join(fields) if active else preview).replace('\0', '�'))
+                body.set_lines(-1 if active else (6 if shell else 4))
+                body.set_ellipsize(Pango.EllipsizeMode.NONE if active else Pango.EllipsizeMode.END)
+                body.set_visible(active or bool(preview))
+
+            expand(button)
+            button.connect('toggled', expand)
+            if not thought:
+                button.connect('toggled', self.inspect_tool)
+            return box
+
+        def inspect_tool(self, button):
+            if button.get_active():
+                self.live.set_active(False)
 
     class Hub(Gtk.ApplicationWindow):
         def __init__(self, app):
@@ -303,6 +610,15 @@ def window_type():
             self.split.set_end_child(page)
             self.heading = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["heading"])
             page.append(self.heading)
+            self.pages = Gtk.Stack(vexpand=True)
+            self.tabs = Gtk.StackSwitcher(stack=self.pages, visible=False)
+            page.append(self.tabs)
+            page.append(self.pages)
+            self.chat = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.transcript = Transcript()
+            self.pages.add_titled(self.chat, 'chat', 'Chat')
+            self.pages.add_titled(self.transcript, 'transcript', 'Transcript')
+            self.pages.connect('notify::visible-child', self.switch_page)
             self.content = Gtk.Label(xalign=0, yalign=0, selectable=True, wrap=True,
                                      wrap_mode=Pango.WrapMode.WORD_CHAR)
             self.timeline = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
@@ -311,14 +627,14 @@ def window_type():
             self.bubbles = {}
             self.scroll = Gtk.ScrolledWindow(child=self.timeline, vexpand=True,
                                                hscrollbar_policy=Gtk.PolicyType.NEVER)
-            page.append(self.scroll)
+            self.chat.append(self.scroll)
             self.follow = False
             adj = self.scroll.get_vadjustment()
             adj.connect("changed", lambda *_: self.scroll_to_end() if self.follow else None)
             adj.connect("value-changed", self.scrolled)
             self.more = Gtk.Button(visible=False)
             self.more.connect("clicked", self.scroll_to_end)
-            page.append(self.more)
+            self.chat.append(self.more)
             self.live = Gtk.Label(xalign=0, wrap=True, css_classes=["phase"])
             page.append(self.live)
             self.status = Gtk.Label(xalign=0, wrap=True, css_classes=["status"])
@@ -343,7 +659,13 @@ def window_type():
 
         def close_stream(self, *_):
             self.stream.select(None)
+            self.transcript.select(None)
             self.target = None
+
+        def switch_page(self, *_):
+            viewing = self.pages.get_visible_child() == self.transcript
+            self.transcript.select(self.target if viewing else None)
+            self.send_button.set_label('Send chat' if viewing else 'Send')
 
         def key_pressed(self, controller, key, code, state):
             if key not in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) or state & Gdk.ModifierType.SHIFT_MASK:
@@ -483,6 +805,10 @@ def window_type():
                 self.rows[self.target][0].remove_css_class("selected-chat")
             self.rows[target][0].add_css_class("selected-chat")
             self.target = target
+            self.tabs.set_visible(bool(target))
+            if not target:
+                self.pages.set_visible_child(self.chat)
+            self.switch_page()
             self.stream.select(target)
             self.composer.set_visible(bool(target))
             self.buffer.set_text(self.drafts.get(target, ""))

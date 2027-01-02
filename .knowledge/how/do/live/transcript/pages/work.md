@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2027-01-02T05:55:33+00:00"
+revised_at: "2027-01-02T06:45:26+00:00"
 ---
 
 Open Transcript from the Android pager or from the loopback dashboard’s Working Now or Chat links (`/dashboard/transcript?to=ID`). Both page backwards by 30 messages. Serial tail reads restart after 500 ms unless a chat message wakes Android earlier. Scroll up to pause. Tap the circular down arrow to resume on Android or use Live in the browser.
@@ -11,4 +11,6 @@ Android’s TuiTranscript.kt keeps incoming event content without transport head
 
 Older paired clients still receive label rows. New Android clients accept those rows from older controllers, which cannot supply the live contract.
 
-The desktop transcript is the local browser page in cointos/transcript.html. GTK4 has Chat and Overview but no transcript widget. The browser renders the normalized parts from /dashboard/transcript/data in Gofer timeline style (native-harness 4de89fd2, harness/tui.c, build_timeline_lines). Blue “you” rails distinguish user input from unlabelled assistant Markdown. Toggle italic reasoning at the dashed gutter. Tool summaries show a status badge and up to four wrapped output lines (six for shell); expand for the full fields. Hover a turn for role and timestamp. Live indicates scroll following, not execution state. Run node tests/cointos/transcript_browser.cjs with Node Playwright and Chromium for the isolated browser fixture.
+In GTK4, select an agent or job and choose Transcript beside Chat. The native pane reads /dashboard/transcript/data in 30-turn pages. Live polls 500 ms after each tail response, including partial text and reasoning. Scroll up or open a tool to pause. Older preserves the reading position. Return to the bottom or choose Resume live to follow again. The pane retains unchanged parts and renders basic Markdown with Pango. Send chat uses the same draft and /dashboard/chat/messages as Chat, not terminal input or direct session steering.
+
+The local browser page is cointos/transcript.html. The browser renders the normalized parts from /dashboard/transcript/data in Gofer timeline style (native-harness 4de89fd2, harness/tui.c, build_timeline_lines). Blue “you” rails distinguish user input from unlabelled assistant Markdown. Toggle italic reasoning at the dashed gutter. Tool summaries show a status badge and up to four wrapped output lines (six for shell); expand for the full fields. Hover a turn for role and timestamp. Live indicates scroll following, not execution state. Run node tests/cointos/transcript_browser.cjs with Node Playwright and Chromium for the isolated browser fixture.
