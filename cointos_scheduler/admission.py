@@ -6,6 +6,14 @@ needs a slot it may preempt an idle (or lower-priority) active slot; that slot's
 serialized KV state is written to a ``disk`` tier so the request can be restored
 later instead of re-prefilling its prompt.
 
+A queued request whose wait reaches ``max_wait_seconds`` becomes overdue and is
+promoted ahead of priority ordering (oldest first); if every slot is occupied,
+rebalance rotates out one unprotected active request and spills its snapshot.
+An overdue promotion is protected until it receives a dispatch step so a
+higher-priority requeue cannot immediately evict it again.  Queue wait survives
+suspension while its agent is benched, so repeated benching cannot reset the
+bound.
+
 This module deliberately depends only on plain Python data.  The snapshot store
 is duck-typed and needs ``put(key, data, tier='disk')`` plus ``get(key)`` (a
 ``SnapshotManager`` satisfies this).  Nothing from the ``cointos`` package is
@@ -19,6 +27,10 @@ import heapq
 import itertools
 import math
 from pathlib import Path
+import time
+
+
+DEFAULT_MAX_WAIT_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -40,22 +52,39 @@ class _Request:
     sequence: int
     idle: bool = False
     snapshot: bytes | None = None
+    queued_since: float | None = None
+    protected: bool = False
 
 
 class LocalAdmissionPool:
     """Bound concurrent local requests and queue the overflow by priority."""
 
-    def __init__(self, max_concurrent: int = 4, snapshot_manager=None):
+    def __init__(self, max_concurrent: int = 4, snapshot_manager=None, *,
+                 max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS, clock=None):
         if type(max_concurrent) is not int or max_concurrent < 1:
             raise ValueError('max_concurrent must be a positive integer')
         self.max_concurrent = max_concurrent
         self.snapshot_manager = snapshot_manager
+        self.clock = clock or time.monotonic
+        self.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
+        self.set_max_wait_seconds(max_wait_seconds)
 
         self._active: dict[str, _Request] = {}
         self._queued: dict[str, _Request] = {}
         self._heap: list[tuple[float, int, str]] = []
         self._sequence = itertools.count()
         self._spilled: set[str] = set()
+        self._suspended_wait: dict[str, float] = {}
+
+    def set_max_wait_seconds(self, max_wait_seconds: float) -> None:
+        if (isinstance(max_wait_seconds, bool)
+                or not isinstance(max_wait_seconds, (int, float))
+                or not math.isfinite(max_wait_seconds) or max_wait_seconds <= 0):
+            raise ValueError('max_wait_seconds must be a positive finite number')
+        self.max_wait_seconds = float(max_wait_seconds)
+
+    def _now(self, now=None):
+        return float(self.clock() if now is None else now)
 
     # ------------------------------------------------------------------ API
     def acquire(
@@ -65,11 +94,13 @@ class LocalAdmissionPool:
         priority: float = 1,
         idle: bool = False,
         snapshot: bytes | bytearray | None = None,
+        now: float | None = None,
     ) -> AdmissionResult:
         """Admit ``request_id`` or place it on the priority wait queue."""
         self._validate(request_id, priority)
         new_priority = float(priority)
         data = bytes(snapshot) if snapshot is not None else None
+        now = self._now(now)
 
         if request_id in self._active:
             raise ValueError(f'request is already active: {request_id!r}')
@@ -92,24 +123,27 @@ class LocalAdmissionPool:
 
         evicted: list[str] = []
         if len(self._active) >= self.max_concurrent:
-            victim = self._pick_victim(new_priority)
+            overdue_waiter = any(self._is_overdue(queued, now) for queued in self._queued.values())
+            victim = None if overdue_waiter else self._pick_victim(new_priority)
             if victim is None:
-                self._enqueue(entry)
+                self._enqueue(entry, now=now)
                 return AdmissionResult(request_id, admitted=False, queued=True)
             self._active.pop(victim.request_id, None)
             self._spill(victim)
             evicted.append(victim.request_id)
 
-        return self._admit(entry, evicted=tuple(evicted))
+        return self._admit(entry, evicted=tuple(evicted), now=now)
 
     # Common aliases keep the call sites readable.
     submit = acquire
 
-    def release(self, request_id: str) -> AdmissionResult | None:
+    def release(self, request_id: str, *, now: float | None = None) -> AdmissionResult | None:
         """Free an active slot and promote the best queued request, if any."""
+        now = self._now(now)
+        self._suspended_wait.pop(request_id, None)
         if request_id in self._active:
             self._active.pop(request_id, None)
-            return self._promote_next()
+            return self._promote_next(now=now)
         self._queued.pop(request_id, None)
         return None
 
@@ -119,11 +153,25 @@ class LocalAdmissionPool:
         """Withdraw an active request without promoting another or spilling KV.
 
         Used when its owning agent is benched: the native state stays warm and
-        resumable in the engine instead of being evicted to disk.
+        resumable in the engine instead of being evicted to disk.  A queued
+        request keeps its accrued wait across the benched window.
         """
-        removed = self._active.pop(request_id, None) is not None
-        self._queued.pop(request_id, None)
-        return removed
+        entry = self._active.pop(request_id, None)
+        if entry is not None:
+            self._suspended_wait.pop(request_id, None)
+            return True
+        queued = self._queued.pop(request_id, None)
+        if queued is not None and queued.queued_since is not None:
+            self._suspended_wait[request_id] = queued.queued_since
+        return False
+
+    def mark_served(self, request_id: str) -> bool:
+        """Clear bounded-wait protection once a dispatch step has run."""
+        entry = self._active.get(request_id)
+        if entry is None:
+            return False
+        entry.protected = False
+        return True
 
     def mark_idle(self, request_id: str, idle: bool = True) -> bool:
         """Record whether an active request is safe to preempt."""
@@ -206,12 +254,50 @@ class LocalAdmissionPool:
         if type(max_concurrent) is not int or max_concurrent < 1:
             raise ValueError('max_concurrent must be a positive integer')
         self.max_concurrent = max_concurrent
+        now = self._now()
         promoted: list[AdmissionResult] = []
         while len(self._active) < self.max_concurrent:
-            next_result = self._promote_next()
+            next_result = self._promote_next(now=now)
             if next_result is None:
                 break
             promoted.append(next_result)
+        return promoted
+
+    def rebalance(self, now: float | None = None) -> list[AdmissionResult]:
+        """Promote queued work for free slots, overdue wait and priority.
+
+        At most one rotation per call replaces one unprotected active request;
+        the caller must account for its evicted IDs (release their resident and
+        requeue them) exactly like an eviction from ``acquire``.
+        """
+        now = self._now(now)
+        promoted: list[AdmissionResult] = []
+        while len(self._active) < self.max_concurrent:
+            result = self._promote_next(now=now)
+            if result is None:
+                return promoted
+            promoted.append(result)
+        if not self._queued or not self._active:
+            return promoted
+        overdue = [entry for entry in self._queued.values() if self._is_overdue(entry, now)]
+        if overdue:
+            candidate = min(overdue, key=lambda entry: (entry.queued_since, entry.sequence, entry.request_id))
+            victim = self._rotation_victim()
+            if victim is None:
+                return promoted
+        else:
+            candidate = victim = None
+            for queued in self._ordered_queue():
+                possible = self._pick_victim(queued.priority)
+                if possible is not None:
+                    candidate, victim = queued, possible
+                    break
+            if candidate is None:
+                return promoted
+        self._queued.pop(candidate.request_id, None)
+        self._active.pop(victim.request_id, None)
+        self._spill(victim)
+        promoted.append(self._admit(candidate, evicted=(victim.request_id,), now=now))
         return promoted
 
     def status(self) -> dict:
@@ -239,17 +325,29 @@ class LocalAdmissionPool:
             key=lambda entry: (-entry.priority, entry.sequence),
         )
 
+    def _is_overdue(self, entry: _Request, now: float) -> bool:
+        since = entry.queued_since
+        return (isinstance(since, (int, float)) and not isinstance(since, bool)
+                and math.isfinite(since) and now - since >= self.max_wait_seconds)
+
     def _push(self, entry: _Request) -> None:
         heapq.heappush(
             self._heap,
             (-entry.priority, entry.sequence, entry.request_id),
         )
 
-    def _enqueue(self, entry: _Request) -> None:
+    def _enqueue(self, entry: _Request, *, now: float) -> None:
+        entry.queued_since = self._suspended_wait.pop(entry.request_id, now)
+        entry.protected = False
         self._queued[entry.request_id] = entry
         self._push(entry)
 
-    def _pop_next(self) -> _Request | None:
+    def _pop_next(self, *, now: float) -> _Request | None:
+        overdue = [entry for entry in self._queued.values() if self._is_overdue(entry, now)]
+        if overdue:
+            entry = min(overdue, key=lambda item: (item.queued_since, item.sequence, item.request_id))
+            self._queued.pop(entry.request_id, None)
+            return entry
         while self._heap:
             neg_priority, sequence, request_id = heapq.heappop(self._heap)
             entry = self._queued.get(request_id)
@@ -262,18 +360,22 @@ class LocalAdmissionPool:
                 return entry
         return None
 
-    def _promote_next(self) -> AdmissionResult | None:
+    def _promote_next(self, *, now: float) -> AdmissionResult | None:
         while len(self._active) < self.max_concurrent:
-            entry = self._pop_next()
+            entry = self._pop_next(now=now)
             if entry is None:
                 return None
-            return self._admit(entry, evicted=())
+            return self._admit(entry, evicted=(), now=now)
         return None
 
-    def _admit(self, entry: _Request, *, evicted: tuple[str, ...]) -> AdmissionResult:
+    def _admit(self, entry: _Request, *, evicted: tuple[str, ...], now: float) -> AdmissionResult:
         restored, payload = self._take_snapshot(entry.request_id)
         if payload is not None:
             entry.snapshot = payload
+        was_overdue = self._is_overdue(entry, now)
+        self._suspended_wait.pop(entry.request_id, None)
+        entry.queued_since = None
+        entry.protected = bool(was_overdue)
         self._active[entry.request_id] = entry
         return AdmissionResult(
             entry.request_id,
@@ -288,8 +390,16 @@ class LocalAdmissionPool:
         # preferred so running decode loops are not interrupted needlessly.
         candidates = [
             entry for entry in self._active.values()
-            if entry.priority < priority
+            if entry.priority < priority and not entry.protected
         ]
+        if not candidates:
+            return None
+        idle = [entry for entry in candidates if entry.idle]
+        return min(idle or candidates, key=lambda entry: (
+            entry.priority, entry.sequence))
+
+    def _rotation_victim(self) -> _Request | None:
+        candidates = [entry for entry in self._active.values() if not entry.protected]
         if not candidates:
             return None
         idle = [entry for entry in candidates if entry.idle]
