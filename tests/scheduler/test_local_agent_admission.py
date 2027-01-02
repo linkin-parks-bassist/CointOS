@@ -362,6 +362,96 @@ class DispatchPoolAgentAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(step_order, ['high', 'low'])
         self.assertEqual(svc['admission_pools']['local-gpu'].status()['active'], 0)
 
+    async def test_bounded_wait_reserves_slice_for_low_weight_agent_beside_critical_peer(self):
+        tmp = tempfile.TemporaryDirectory(prefix='local-fairness-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / 'state'
+        work = Path(tmp.name) / 'work'
+        work.mkdir()
+        config = {
+            'poll_seconds': 0.002,
+            'slice_seconds': 0.01,
+            'max_wait_seconds': 0.05,
+            'max_concurrent_local': 4,
+            'max_local_agents': 2,
+            'max_local_exempt_agents': 2,
+            'local_agent_min_active_seconds': 0.0,
+            'local_agent_overload_hold_seconds': 0.0,
+            'backends': {
+                'local': {
+                    'mode': 'step', 'location': 'local',
+                    'adapter': 'cointos_scheduler.control_socket',
+                    'url': 'http://127.0.0.1:1', 'namespace': 'testns',
+                    'pool': 'local-gpu', 'model': 'fixture-local',
+                    'context': 1024, 'output': 128, 'snapshots': False,
+                }
+            },
+        }
+        app = service.application(root, config, 'http://placeholder')
+        runner, url = await start(app)
+        self.addAsyncCleanup(runner.cleanup)
+        svc = app['service']
+        svc['url'] = url
+        http = ClientSession()
+        self.addAsyncCleanup(http.close)
+
+        def create(ident, priority):
+            service.create(svc, {
+                'id': ident, 'backend': 'local', 'priority': priority,
+                'lifetime': 'persistent',
+                'station': {'directory': str(work), 'tools': []},
+            })
+            return {'Authorization': 'Bearer ' + service.instance_token(svc, ident)}
+
+        critical_headers = create('critical', 1_000_000_000)
+        normal_headers = create('normal', 2)
+        critical_started = asyncio.Event()
+        finish_critical = asyncio.Event()
+        step_order = []
+        normal_done_at = None
+
+        async def fake_step(backend, owner, body, state, emit):
+            nonlocal normal_done_at
+            await asyncio.sleep(0)
+            step_order.append(owner)
+            generated = list((state or {}).get('generated') or [])
+            generated.append(2)
+            if owner == 'critical':
+                critical_started.set()
+                if finish_critical.is_set():
+                    return {'state': {'prompt': [1], 'generated': generated},
+                            'done': True, 'chunks': [], 'text': 'done'}
+                return {'state': {'prompt': [1], 'generated': generated},
+                        'done': False, 'chunks': []}
+            normal_done_at = asyncio.get_running_loop().time()
+            return {'state': {'prompt': [1], 'generated': generated},
+                    'done': True, 'chunks': [], 'text': 'done'}
+
+        async def post(headers, text):
+            async with http.post(url + '/v1/chat/completions', headers=headers,
+                                 json={'stream': True, 'messages': [{'role': 'user', 'content': text}]}) as response:
+                return response.status, await response.text()
+
+        with mock.patch.object(service, 'ensure_worker'), \
+             mock.patch.object(service.model, 'step', side_effect=fake_step), \
+             mock.patch.object(service.control_socket, 'release'):
+            critical_task = asyncio.create_task(post(critical_headers, 'critical'))
+            await asyncio.wait_for(critical_started.wait(), timeout=2.0)
+            await asyncio.sleep(0.03)
+            normal_started_at = asyncio.get_running_loop().time()
+            normal_task = asyncio.create_task(post(normal_headers, 'normal'))
+            normal_status, _ = await asyncio.wait_for(normal_task, timeout=2.0)
+            elapsed = normal_done_at - normal_started_at
+            # Without the bounded wait, weight 1e9 wins essentially every
+            # 0.01 s slice and the weight-2 job never reaches the backend.
+            self.assertEqual(normal_status, 200)
+            self.assertLess(elapsed, 1.0)
+            self.assertIn('normal', step_order)
+            finish_critical.set()
+            critical_status, _ = await asyncio.wait_for(critical_task, timeout=2.0)
+        self.assertEqual(critical_status, 200)
+        self.assertGreater(step_order.count('critical'), 1)
+
     async def test_dispatch_records_decode_after_adapter_mutates_state_in_place(self):
         tmp = tempfile.TemporaryDirectory(prefix='local-progress-')
         self.addCleanup(tmp.cleanup)
