@@ -1,6 +1,6 @@
 ---
 status: green
-revised_at: "2026-12-05T12:47:04+00:00"
+revised_at: "2027-01-02T05:57:47+00:00"
 ---
 
 Scheduler input text does not require a context-v1 packet. For a direct native provider (`mode: opencode`), `worker.prepare_native_context` writes `native-context.json` only when an explicit packet is supplied. An omitted or null packet retains the existing prepared identity unchanged; a first plain input does not manufacture an empty identity packet. Explicit packets still use `context.validate`.
@@ -12,5 +12,5 @@ Evidence: `cointos_scheduler/worker.py`, `tests/scheduler/test_prepare_native_co
 Proof:
 
 ```bash
-cd /home/david/Projects/CointOS && .venv/bin/python -m pytest tests/scheduler/test_prepare_native_context.py -q
+cd /home/david/Projects/CointOS && COINTOS_QUICK_LIMIT=1 .venv/bin/python -m pytest tests/scheduler/test_prepare_native_context.py -q
 ```
