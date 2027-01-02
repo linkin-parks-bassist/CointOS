@@ -4797,7 +4797,7 @@ async def _chat(request, service, parts, body, *, paired=False, loopback=False):
     if trusted and request.method == 'GET' and parts[2:] == ['status']:
         from . import hub_settings
         return web.json_response(await hub_settings.status(service, named(request.query['to'])), headers=chat.HEADERS)
-    if paired and parts[2:] in (['settings'], ['scheduler']):
+    if trusted and parts[2:] in (['settings'], ['scheduler']):
         from . import hub_settings
         return await hub_settings.handle(service, request, parts[2], body)
     if trusted and request.method == 'GET' and parts[2:] == ['gauges']:
@@ -4819,10 +4819,10 @@ async def _chat(request, service, parts, body, *, paired=False, loopback=False):
     if trusted and request.method == 'GET' and parts[2:] == ['transcript']:
         return await chat.transcript(service, runtime, named(request.query['to']), request.query.get('before'),
                                      full=request.query.get('full') == '1')
-    if paired and parts[2:] == ['authenticate']:
+    if trusted and parts[2:] == ['authenticate']:
         from . import sudo_auth
         approvals = service.setdefault('sudo_approvals', sudo_auth.Approvals())
-        return sudo_auth.decision(approvals, request, body, 'owner (Android Hub)')
+        return sudo_auth.decision(approvals, request, body, 'owner (Android Hub)' if paired else 'owner (Desktop Hub)')
     if parts[2:3] == ['attachments']:
         if request.method == 'POST' and len(parts) == 3:
             return await chat_media.upload(request, service)
