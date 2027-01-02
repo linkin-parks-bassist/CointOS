@@ -18,7 +18,7 @@ class DirectoryTest {
     private val tree = branches(listOf(leaf, old, child, root, detached))
 
     @Test fun rowReservesTrailingChatActionInsteadOfActivityTime() {
-        val row = File("src/main/java/org/cointos/hub/Directory.kt").readText()
+        val row = File("../shared/src/commonMain/kotlin/org/cointos/hub/Directory.kt").readText()
             .substringAfter("private fun AgentRow(").substringBefore("DropdownMenu(menu")
         for (timer in listOf("lastActive", "clock(", "day(")) assertFalse(timer, row.contains(timer))
         assertTrue(row.contains("onClick = { open(false) }"))

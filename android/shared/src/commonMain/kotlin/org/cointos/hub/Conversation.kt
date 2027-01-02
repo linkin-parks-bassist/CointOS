@@ -1,0 +1,792 @@
+package org.cointos.hub
+
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.LastBaseline
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.roundToInt
+import kotlin.math.tanh
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.abs
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import java.net.URLEncoder
+import org.json.JSONArray
+import org.json.JSONObject
+
+@Composable
+fun fieldColors() = TextFieldDefaults.colors(
+    focusedContainerColor = colors.surface,
+    unfocusedContainerColor = colors.surface,
+    focusedIndicatorColor = colors.primary,
+    unfocusedIndicatorColor = Color.Transparent,
+    disabledIndicatorColor = Color.Transparent
+)
+
+// Terminal-style tail shared by the chat timeline and the TUI transcript: follow the
+// inflow while the reader sits at the edge, pause as soon as they scroll up.
+fun atTail(index: Int, offset: Int, edge: Int) = index == 0 && offset <= edge
+
+@Composable
+private fun LazyListState.observeEdge(edge: Int, motion: ListMotion, away: (Boolean) -> Unit) {
+    LaunchedEffect(this, edge, motion) {
+        snapshotFlow {
+            val near = atTail(firstVisibleItemIndex, firstVisibleItemScrollOffset, edge)
+            when {
+                near -> false
+                isScrollInProgress && !motion.active -> true
+                else -> null
+            }
+        }.collect { if (it != null) away(it) }
+    }
+}
+
+// A new stable key can move the old tail off screen during measure. Wait for
+// that layout before scrolling, without treating our own motion as a drag.
+private class ListMotion(val list: LazyListState, val scope: CoroutineScope, val dragging: State<Boolean>) {
+    private var job by mutableStateOf<Job?>(null)
+    val active get() = job != null && !dragging.value
+
+    fun to(index: Int) {
+        if (dragging.value) return
+        job?.cancel()
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                withFrameNanos { }
+                if (!dragging.value) list.animateScrollToItem(index)
+            } finally {
+                if (job === coroutineContext.job) job = null
+            }
+        }
+        job?.start()
+    }
+}
+
+@Composable
+private fun rememberMotion(list: LazyListState): ListMotion {
+    val scope = rememberCoroutineScope()
+    val dragging = list.interactionSource.collectIsDraggedAsState()
+    return remember(list) { ListMotion(list, scope, dragging) }
+}
+
+@Composable
+fun Conversation(hub: Hub, agent: Agent, timestamps: Boolean) {
+    val doSend = rememberPlatformSend(hub, agent.id)
+    val phase = hub.summary?.phases?.get(agent.id)
+    val replyDrag = remember(agent.id) { ReplyDrag() }
+    val visible = remember(hub.messages, agent.id) { hub.messages.chatWith(agent.id) }
+    Column(Modifier.fillMaxSize()) {
+        val failed = hub.failedDrafts[agent.id]
+        val problem = hub.sendErrors[agent.id]
+        if (failed != null && !hub.connection.offline) {
+            val preview = failed.text.take(80).ifBlank { "Attachment" }
+            Notice("${problem ?: "Previous draft"} · $preview",
+                retry = { doSend(true) }, urgent = problem != null)
+        } else if (problem != null) Notice(problem)
+        agent.warning(phase)?.let { Notice(it) }
+        val error = hub.threadError
+        if (visible.isNotEmpty() && error != null) Notice(error, hub::readThread)
+        // A first sync is history. An event after an empty sync is a live arrival.
+        val synced = remember(agent.id) { mutableStateOf(false) }
+        val loaded = hub.threadTime != null || visible.isNotEmpty()
+        SideEffect { synced.value = loaded }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                visible.isNotEmpty() -> Timeline(hub, visible, timestamps, replyDrag, synced.value)
+                hub.reading || (hub.connection.offline && hub.threadTime == null) -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                error != null -> Placeholder(Glyph.Alert, "Couldn’t load messages", error, "Retry", hub::readThread, hub::diagnose)
+                else -> Placeholder(Glyph.Chat, "No messages")
+            }
+        }
+        key(agent.id) {
+            Composer(hub, agent.id, replyDrag) { doSend(false) }
+        }
+    }
+}
+
+// Chat SSE wakes us for addressed messages. Tool output and edits to the last
+// turn don't change the chat sequence, so also sync after a quiet interval.
+suspend fun followTranscript(
+    sequence: () -> Long?,
+    interval: Long = 500,
+    sync: suspend () -> Unit
+) {
+    while (currentCoroutineContext().isActive) {
+        val seen = sequence()
+        sync()
+        // Start the timer only after the request finishes, even on slow links.
+        withTimeoutOrNull(interval) { snapshotFlow(sequence).first { it != seen } }
+    }
+}
+
+@Composable
+fun Transcript(hub: Hub, address: String, syncId: Int,
+                        fetch: suspend (String) -> JSONObject = { route -> withContext(Dispatchers.IO) { JSONObject(hub.server.request(route)) } }) {
+    var rows by remember { mutableStateOf(emptyList<TurnBlock>()) }
+    var append by remember { mutableStateOf<TailAppend?>(null) }
+    var expanded by remember { mutableStateOf(emptySet<String>()) }
+    val lines by remember { derivedStateOf { visibleLines(rows, expanded) } }
+    var before by remember { mutableIntStateOf(0) }
+    var cursor by remember { mutableStateOf<Int?>(null) }
+    var execution by remember { mutableStateOf("") }
+    var error by remember(address) { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var attempt by remember { mutableIntStateOf(0) }
+    // The transcript pages are memory-only, so don't restore a history offset
+    // without the corresponding rows after activity recreation.
+    val list = remember { LazyListState() }
+    val motion = rememberMotion(list)
+    val edge = with(LocalDensity.current) { 56.dp.roundToPx() }
+    val away by remember(list, edge) {
+        derivedStateOf { !atTail(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, edge) }
+    }
+    var history by remember { mutableStateOf(false) }
+    val browsing = list.isScrollInProgress && !motion.active
+    LaunchedEffect(browsing) { if (browsing) history = false }
+    val following = !history && (motion.active || (!away && !browsing))
+    LaunchedEffect(append, following) {
+        if (following) append?.play() else append = null
+    }
+    suspend fun load(older: Int?) {
+        val startedAtTail = !away
+        loading = rows.isEmpty() || older != null
+        try {
+            val route = "transcript?to=" + URLEncoder.encode(address, "UTF-8") + "&full=1" +
+                (older?.let { "&before=$it" } ?: "")
+            val page = hub.connection.observe { fetch(route) }
+            if (older == null && !motion.active && (away || list.isScrollInProgress)) return
+            if (older != null && page.getString("execution") != execution) {
+                cursor = null
+                error = "Execution changed. Jump to latest to see the current transcript."
+                return
+            }
+            val offset = if (page.has("cursor")) page.getInt("cursor") else page.getInt("before")
+            val batch = transcriptBlocks(page, offset)
+            val sameExecution = execution == page.getString("execution")
+            if (!sameExecution) expanded = emptySet()
+            execution = page.getString("execution")
+            before = offset
+            error = null
+            if (older != null) {
+                // A short page may expose the history button even at the tail.
+                if (startedAtTail && !away && !list.isScrollInProgress && batch.isNotEmpty())
+                    motion.to(lines.size)
+                history = true
+                append = null
+                rows = batch + rows
+                cursor = null
+            } else if (batch != rows) {
+                // Compare against the last complete snapshot, not the animated prefix.
+                // An early SSE wake therefore catches up instead of queuing more work.
+                append = if (sameExecution) tailAppend(rows, batch) else null
+                expanded = expanded.intersect(batch.map { it.key }.toSet())
+                rows = batch
+                motion.to(0)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.featureHint()
+            cursor = null
+        } finally {
+            if (currentCoroutineContext().isActive) loading = false
+        }
+    }
+    val older = cursor
+    ActiveEffect(syncId, attempt, older, following && older == null) {
+        if (older != null) load(older)
+        else if (following) followTranscript({ hub.messages.lastOrNull()?.seq }) { load(null) }
+    }
+    Column(Modifier.fillMaxSize().background(TuiPage)) {
+        ConnectionBanner(error) { Notice(it, if (away) null else ({ attempt++ }), terminal = true) }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (!loading && error == null && lines.isEmpty() && !hub.connection.offline)
+            Text("No transcript yet", Modifier.padding(16.dp),
+                style = type.bodySmall, fontFamily = FontFamily.Monospace, color = TuiTimestamp)
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize().background(TuiPanel), state = list, reverseLayout = true,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)) {
+                items(lines.asReversed(), key = { it.key }) { line ->
+                    TuiLine(line, append?.takeIf { it.line == line }) {
+                        val key = if (line.kind == TuiKind.Thinking) line.key.substringBeforeLast(':') else line.key
+                        expanded = if (key in expanded) expanded - key else expanded + key
+                    }
+                }
+                if (before > 0) item {
+                    TextButton({ cursor = before }, enabled = !loading) {
+                        Text("Load earlier turns", color = TuiAffordance, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+            if ((away || history) && !motion.active) JumpToLatest {
+                history = false
+                cursor = null
+                motion.to(0)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.JumpToLatest(onClick: () -> Unit) {
+    SmallFloatingActionButton(onClick, Modifier.align(Alignment.BottomEnd).padding(12.dp), shape = CircleShape) {
+        Symbol(Glyph.Latest, "Jump to latest")
+    }
+}
+
+@Composable
+fun ToolMark(status: String, failed: Boolean) {
+    val state = status.lowercase()
+    val (mark, ink, description) = when {
+        state in setOf("stopped", "interrupted", "cancelled", "canceled") -> Triple("· stopped", TuiTimestamp, "Stopped")
+        state == "background" -> Triple("↗ background", TuiTimestamp, "Background")
+        failed || state in setOf("failed", "error", "failure") -> Triple("✗", TuiRed, "Failed")
+        state in setOf("running", "pending", "queued", "in_progress", "executing") -> Triple("⟳", TuiAmber, "Running")
+        state in setOf("completed", "ok", "success", "done", "succeeded") -> Triple("✓", TuiGreen, "Completed")
+        else -> Triple(status.ifBlank { "·" }, TuiTimestamp, status.ifBlank { "Unknown status" })
+    }
+    Text(mark, Modifier.semantics { contentDescription = description }, color = ink,
+        fontFamily = FontFamily.Monospace, fontSize = 15.sp, lineHeight = 21.sp)
+}
+
+fun Modifier.terminalRail(ink: Color, dashed: Boolean = false) = drawBehind {
+    val width = if (ink == TuiRule) 2.dp.toPx() else 3.dp.toPx()
+    val dash = if (dashed) PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) else null
+    drawLine(ink, Offset(width / 2, 0f), Offset(width / 2, size.height), width, pathEffect = dash)
+}.padding(start = 18.dp)
+
+@Composable
+private fun TuiLine(line: TurnLine, append: TailAppend?, toggle: () -> Unit) {
+    val text = append?.shown ?: line.text
+    val row = Modifier.fillMaxWidth().padding(top = if (line.first) 21.dp else 0.dp)
+    when (line.kind) {
+        TuiKind.User -> Column(row.terminalRail(TuiPrompt)) {
+            if (line.first) Text("you", color = TuiPrompt, fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace, fontSize = 15.sp, lineHeight = 21.sp)
+            Text(text, color = TuiInk, fontFamily = FontFamily.Monospace, fontSize = 15.sp, lineHeight = 21.sp)
+        }
+        TuiKind.Event, TuiKind.System -> TerminalMarkdown(text, TuiEvent, row.terminalRail(TuiEvent), compact = true)
+        TuiKind.Assistant, TuiKind.Text -> TerminalMarkdown(text, TuiInk, row)
+        TuiKind.Thinking -> Text(remember(text) { terminalSpans(text) },
+            row.clickable(onClickLabel = "Toggle thought", onClick = toggle).terminalRail(TuiRule, dashed = true),
+            color = TuiThinking, fontStyle = FontStyle.Italic, fontFamily = FontFamily.Monospace,
+            fontSize = 15.sp, lineHeight = 21.sp)
+        TuiKind.Tool -> Column(row.clickable(onClick = toggle)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ToolMark(line.status, line.failed)
+                Text(requireNotNull(line.summary), Modifier.weight(1f).padding(start = 8.dp), color = TuiTimestamp,
+                    fontFamily = FontFamily.Monospace, fontSize = 15.sp, lineHeight = 21.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (line.preview.isNotEmpty()) {
+                val surface = if (line.shell) Modifier.background(TuiCodeSurface) else Modifier
+                Text(line.preview, Modifier.fillMaxWidth().padding(start = 18.dp).then(surface).terminalRail(TuiRule),
+                    color = TuiTimestamp, fontFamily = FontFamily.Monospace, fontSize = 15.sp, lineHeight = 21.sp,
+                    maxLines = if (line.shell) 6 else 4, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        else -> {
+            val field = row.padding(start = 18.dp).terminalRail(TuiRule)
+            val ink = when {
+                line.kind == TuiKind.Error -> TuiRed
+                line.code -> TuiCode
+                else -> TuiTimestamp
+            }
+            if (line.kind == TuiKind.Output && !line.section) TerminalMarkdown(text, ink, field)
+            else Text(text, if (line.code) field.background(TuiCodeSurface) else field, color = ink,
+                fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp,
+                fontWeight = if (line.section) FontWeight.Bold else FontWeight.Normal)
+        }
+    }
+}
+
+@Composable
+private fun Timeline(hub: Hub, visible: List<Message>, timestamps: Boolean, replyDrag: ReplyDrag, synced: Boolean) {
+    val state = rememberLazyListState()
+    val gesture = remember(state) { ListMenuGesture(state) }
+    val messages = remember(visible) { visible.asReversed() }
+    val threshold = with(LocalDensity.current) { 56.dp.roundToPx() }
+    var away by rememberSaveable { mutableStateOf(false) }
+    var newestSeen by rememberSaveable { mutableStateOf(messages.first().id) }
+    val first = messages.first().id
+    // Keep the clock outside lazy items so recycling a row can't replay its entrance.
+    val previousHead = remember { mutableStateOf(if (synced) null else first) }
+    val arrivals = remember(first) {
+        messages.takeWhile { it.id != previousHead.value }.map { it.id }.toSet()
+    }
+    SideEffect { previousHead.value = first }
+    val entry = remember(first) { Animatable(if (arrivals.isEmpty()) 1f else 0f) }
+    LaunchedEffect(entry) { if (entry.value < 1f) entry.animateTo(1f, tween(180)) }
+    val motion = rememberMotion(state)
+    fun settleTail() {
+        newestSeen = first
+        motion.to(0)
+    }
+    // Sending always returns to the bottom, even while browsing history.
+    var lastSent by rememberSaveable { mutableStateOf<String?>(null) }
+    val outbound = messages.firstOrNull { it.mine }?.id
+    LaunchedEffect(outbound) {
+        if (away && outbound != null && outbound != lastSent) settleTail()
+        lastSent = outbound
+    }
+
+    // Only scrolling can enter history. Key anchoring during layout isn't a scroll.
+    state.observeEdge(threshold, motion) { away = it }
+    LaunchedEffect(first) {
+        if (!away && first != newestSeen && (!state.isScrollInProgress || motion.active)) settleTail()
+    }
+    val unseen = if (away) messages.indexOfFirst { it.id == newestSeen } else 0
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(gesture.observer.fillMaxSize(), state = state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+            itemsIndexed(messages, key = { _, message -> "event:${message.id}" }) { i, message ->
+                val previous = messages.getOrNull(i + 1)
+                val newDay = previous == null || local(previous.at).toLocalDate() != local(message.at).toLocalDate()
+                val grouped = !newDay && previous.from == message.from && previous.to == message.to && message.at - previous.at in 0L..300000L
+                val motion = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(180), fadeOutSpec = null)
+                Column(if (message.id !in arrivals) motion else motion.graphicsLayer {
+                    val remaining = 1f - entry.value
+                    alpha = entry.value
+                    translationX = remaining * (if (message.mine) 10.dp else (-10).dp).toPx()
+                    // Follow the previous row up, but don't fly in a whole photo.
+                    translationY = remaining * minOf(size.height, 72.dp.toPx())
+                }) {
+                    if (newDay) Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                        Text(day(message.at), Modifier.background(colors.primaryContainer)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = type.labelMedium, color = colors.onSurfaceVariant)
+                    }
+                    Bubble(hub, message, grouped, timestamps, replyDrag, gesture)
+                }
+            }
+        }
+        if (away) {
+            val position = Modifier.align(Alignment.BottomEnd).padding(12.dp)
+            if (unseen != 0) ExtendedFloatingActionButton(
+                text = { Text(if (unseen > 0) "$unseen" else "•") },
+                icon = { Symbol(Glyph.Latest, "Jump to new messages") }, onClick = ::settleTail, modifier = position)
+            else JumpToLatest(::settleTail)
+        }
+    }
+}
+
+@Composable
+private fun Bubble(hub: Hub, m: Message, grouped: Boolean, timestamps: Boolean, replyDrag: ReplyDrag, gesture: ListMenuGesture) {
+    var menu by remember(m.id) { mutableStateOf(false) }
+    var shift by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    fun name(id: String) = hub.participant(id)
+    fun replyHere() {
+        val thread = hub.selected?.id ?: return
+        hub.attachReply(thread, m)
+    }
+    val mine = m.mine || (!m.directWith(hub.selected?.id) && m.from == hub.selected?.id)
+    val fg = if (mine) colors.inverseOnSurface else colors.onSurface
+    val accepted = m.mine && hub.receipts.values.contains(m.id)
+    Box(Modifier.fillMaxWidth().padding(top = if (grouped) 10.dp else 18.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+        Column(Modifier.fillMaxWidth(.91f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
+            .pointerInput(m.id) {
+                // Measure in stationary coordinates; only the bubble below this modifier moves.
+                val claim = 64.dp.toPx()
+                val limit = 96.dp.toPx()
+                var returnJob: Job? = null
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var dragging = false
+                    var delta = Offset.Zero
+                    var start = 0f
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                            if (change.id != down.id || change.isConsumed) break
+                            delta += change.position - change.previousPosition
+                            if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
+                                if (delta.x <= 2 * abs(delta.y)) break
+                                returnJob?.cancel()
+                                start = shift
+                                replyDrag.preview = m.reference()
+                                dragging = true
+                            }
+                            if (dragging) {
+                                // Take up touch slop continuously, then ease into resistance instead of a hard stop.
+                                val travel = (delta.x - viewConfiguration.touchSlop).coerceAtLeast(0f)
+                                shift = start + (limit - start) * tanh(travel / limit)
+                                if (hub.replies[hub.selected?.id] == null) replyDrag.progress = shift / limit
+                                change.consume()
+                                if (!change.pressed && delta.x >= claim) replyHere()
+                            }
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        if (dragging) {
+                            replyDrag.preview = null
+                            returnJob = scope.launch {
+                                animate(shift, 0f, animationSpec = replySpring) { value, _ -> shift = value }
+                            }
+                        }
+                    }
+                }
+            }
+            .graphicsLayer { translationX = shift },
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+            val (media, documents) = m.files.partition { it.inlineImage() || it.inlineVideo() }
+            media.forEach { file ->
+                key(hub.server.origin, m.id, file) { PlatformInlineMedia(hub, m, file, gesture) }
+                Spacer(Modifier.height(4.dp))
+            }
+            BubbleContent(accepted, fg, Modifier
+                .paperCard(outgoing = mine)
+                .semantics { onLongClick("Message actions") { menu = true; true } }
+                .pointerInput(m.id, gesture) {
+                    // Observe before child file links. Media tiles own their own Save + message menu.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val releasedOrMoved = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            do {
+                                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                            } while (change.id == down.id && change.pressed && !change.isConsumed &&
+                                (change.position - down.position).getDistance() <= viewConfiguration.touchSlop)
+                            true
+                        }
+                        if (releasedOrMoved == null && gesture.allowsHold) {
+                            menu = true
+                            do {
+                                val held = awaitPointerEvent(PointerEventPass.Initial)
+                                held.changes.forEach { it.consume() }
+                            } while (held.changes.any { it.pressed })
+                        }
+                    }
+                }
+                .padding(start = 16.dp, end = 16.dp, top = if (mine && m.reply != null) 6.dp else 12.dp, bottom = 12.dp)) {
+                MessageMenu(hub, m, menu, { menu = false })
+                val route = "${name(m.from)} to ${name(m.to)}"
+                // Measure the clock first so wrapping cannot push it below the last line.
+                Row {
+                    Column(Modifier.weight(1f, fill = false).alignBy(LastBaseline)) {
+                        if (!grouped && !m.directWith(hub.selected?.id)) Text("${name(m.from)} → ${name(m.to)}", Modifier.padding(bottom = 4.dp),
+                            style = type.labelMedium, fontWeight = FontWeight.Bold, color = if (mine) fg else colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (mine && m.dictated) Symbol(Glyph.Mic, "Dictated", fg, size = 14)
+                        m.reply?.let { ReplyPreview(hub, it, if (mine) Site.Supporting else fg, mine) }
+                        if (m.text.isNotEmpty()) Text(m.text, style = type.bodyMedium, color = fg)
+                        CompositionLocalProvider(LocalContentColor provides if (mine) Site.Prompt else colors.primary) {
+                            documents.forEach { file -> FileLink(hub, file) }
+                        }
+                    }
+                    Box(Modifier.alignBy(LastBaseline).semantics { contentDescription = route }) {
+                        if (timestamps) Text(clock(m.at), Modifier.padding(start = 8.dp), style = type.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = if (mine) Site.TranscriptShadow else Site.Faint)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BubbleContent(accepted: Boolean, tint: Color, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Box {
+        Column(modifier, content = content)
+        // Only the padded bubble sets the size. The check occupies its trailing inset.
+        if (accepted) Box(Modifier.matchParentSize().padding(end = 2.dp, bottom = 2.dp),
+            contentAlignment = Alignment.BottomEnd) {
+            Symbol(Glyph.Check, "Accepted by CointOS, delivery unconfirmed", tint, 13)
+        }
+    }
+}
+
+val composerKeyboardOptions = KeyboardOptions(
+    keyboardType = KeyboardType.Text,
+    capitalization = KeyboardCapitalization.Sentences,
+    autoCorrectEnabled = true,
+    imeAction = ImeAction.Default,
+)
+
+@Composable
+private fun ReplyPreview(hub: Hub, reply: ReplyReference, tint: Color, compact: Boolean) {
+    Row(Modifier.padding(bottom = if (compact) 2.dp else 4.dp).background(tint.copy(alpha = .08f))
+        .padding(start = if (compact) 6.dp else 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        PlatformReplyImage(hub, reply)
+        Column(Modifier.weight(1f, fill = false).padding(vertical = if (compact) 2.dp else 6.dp)) {
+            Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher), color = tint, style = type.labelMedium,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(reply.snippet, color = tint, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+// A preview never changes the draft. Only release past the claim distance attaches the reply.
+class ReplyDrag {
+    var preview by mutableStateOf<ReplyReference?>(null)
+    var progress by mutableFloatStateOf(0f)
+}
+
+private val replySpring = spring<Float>(dampingRatio = .9f, stiffness = 1050f)
+
+@Composable
+private fun InlineReply(hub: Hub, id: String, drag: ReplyDrag) {
+    val attached = hub.replies[id]
+    val preview = drag.preview
+    var last by remember(id) { mutableStateOf(attached) }
+    val shown = attached ?: preview
+    // Keep the row measured through dismissal; reveal it from the composer edge.
+    if (shown != null) SideEffect { last = shown }
+    LaunchedEffect(attached, preview) {
+        if (preview == null) {
+            val target = if (attached == null) 0f else 1f
+            if (drag.progress != target) animate(drag.progress, target, animationSpec = replySpring) { value, _ ->
+                if (drag.preview == null) drag.progress = value
+            }
+            if (attached == null) last = null
+        }
+    }
+    val reply = shown ?: last ?: return
+    Box(Modifier.clipToBounds().layout { measurable, constraints ->
+        val row = measurable.measure(constraints)
+        val fraction = drag.progress.coerceIn(0f, 1f)
+        layout(row.width, (row.height * fraction).roundToInt()) {
+            row.placeWithLayer(0, 0) { alpha = fraction }
+        }
+    }) {
+        ComposerReply(hub, reply) { hub.cancelReply(id) }
+    }
+}
+
+@Composable
+private fun ComposerReply(hub: Hub, reply: ReplyReference, cancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp)
+        .testTag("Inline reply")
+        .background(colors.primaryContainer),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.size(5.dp, 48.dp).background(Site.Bright))
+        PlatformReplyImage(hub, reply)
+        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+            Text(if (reply.publisher.isEmpty()) "Reply" else hub.participant(reply.publisher),
+                color = colors.primary, style = type.labelLarge, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(reply.snippet, color = colors.onSurface, style = type.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(cancel) { Symbol(Glyph.Close, "Cancel reply", colors.onSurfaceVariant, 19) }
+    }
+}
+
+private val TypingRowCentre = HorizontalAlignmentLine { a, b -> minOf(a, b) }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Composer(hub: Hub, id: String, replyDrag: ReplyDrag = remember { ReplyDrag() },
+                      dictation: Dictation? = null, send: () -> Unit) {
+    val sending = hub.sending[id] == true
+    val retry = !hub.connection.offline && hub.retrying(id)
+    val voice = dictation ?: rememberDictation(hub, id)
+    val draft = hub.drafts[id].orEmpty()
+    // Keep the IME editing only the real draft. Selection in provisional words
+    // maps to its end, so corrections cannot commit a stale ASR hypothesis.
+    val preview = remember(voice.partial) {
+        val words = voice.partial
+        if (words.isBlank()) VisualTransformation.None else VisualTransformation { original ->
+            val shown = appendSpeech(original.text, words)
+            TransformedText(AnnotatedString(shown), object : OffsetMapping {
+                override fun originalToTransformed(offset: Int) = if (offset == original.length) shown.length else offset
+                override fun transformedToOriginal(offset: Int) = offset.coerceAtMost(original.length)
+            })
+        }
+    }
+    val pick = hub.picks[id]
+    // The last IME edit can precede recomposition, so check the live draft on Send.
+    fun canSend() = hub.sending[id] != true && !voice.listening &&
+        (!hub.drafts[id].isNullOrBlank() || hub.picks[id] != null)
+    val launchPicker = rememberPlatformFilePicker { replacement ->
+        hub.picks.put(id, replacement).discardSnapshots()
+    }
+    Column {
+        if (!voice.listening) hub.voiceDrafts[id]?.let { Notice("Voice draft: ${it.take(100)}") }
+        Row(Modifier.fillMaxWidth().paperBar(topRule = true).padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Align Send with the growing input, excluding the animated quote above it.
+            Column(Modifier.weight(1f).alignBy(TypingRowCentre).testTag("Composer surface")
+                .background(colors.surface).border(1.dp, colors.outlineVariant)) {
+                InlineReply(hub, id, replyDrag)
+                Row(Modifier.fillMaxWidth().layout { measurable, constraints ->
+                    val row = measurable.measure(constraints)
+                    layout(row.width, row.height, mapOf(TypingRowCentre to row.height / 2)) {
+                        row.placeRelative(0, 0)
+                    }
+                }, verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(launchPicker, enabled = !sending) { Symbol(Glyph.Attach, "Attach file") }
+                    Column(Modifier.weight(1f)) {
+                        if (pick != null) {
+                            val name = pick.parts().joinToString { it.name ?: "File" }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton({ hub.picks.remove(id).discardSnapshots() }, enabled = !sending) { Symbol(Glyph.Close, "Remove file") }
+                            }
+                        }
+                        // Keep the IME session active and echo every edit, even during a send.
+                        PlatformComposerHost(onSend = { if (canSend()) send() }) {
+                            val interactions = remember { MutableInteractionSource() }
+                            BasicTextField(draft, { hub.drafts[id] = it },
+                                Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
+                                textStyle = type.bodyMedium.copy(color = colors.onSurface),
+                                visualTransformation = preview,
+                                cursorBrush = SolidColor(colors.primary),
+                                interactionSource = interactions,
+                                maxLines = 4,
+                                keyboardOptions = composerKeyboardOptions, singleLine = false,
+                                keyboardActions = KeyboardActions(onSend = { if (canSend()) send() })
+                            ) { editor ->
+                                TextFieldDefaults.DecorationBox(
+                                    value = draft, innerTextField = editor, enabled = true, singleLine = false,
+                                    visualTransformation = preview, interactionSource = interactions,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
+                                    placeholder = { Text("Message", style = type.bodyMedium, color = colors.onSurfaceVariant) },
+                                    shape = RectangleShape, colors = fieldColors().copy(
+                                        focusedIndicatorColor = Color.Transparent,
+                                        errorIndicatorColor = Color.Transparent))
+                            }
+                        }
+                    }
+                    Box(Modifier.size(48.dp).testTag("Composer mic").clip(CircleShape)
+                        .then(if (voice.phase == HoldPhase.Locked) Modifier.clickable { voice.stopLocked() } else Modifier)
+                        .pointerInput(sending, voice) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            if (sending || voice.listening) return@awaitEachGesture
+                            down.consume()
+                            voice.press()
+                            if (!voice.listening) return@awaitEachGesture
+                            val cancel = 70.dp.toPx()
+                            val lock = 90.dp.toPx()
+                            try {
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                    if (change == null || change.isConsumed) {
+                                        voice.cancel()
+                                        break
+                                    }
+                                    change.consume()
+                                    val travel = down.position - change.position
+                                    voice.drag(travel.x, travel.y, cancel, lock)
+                                    if (voice.phase == HoldPhase.Locked) break
+                                    if (!voice.listening) break
+                                    if (!change.pressed) {
+                                        voice.release()
+                                        break
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                voice.cancel()
+                                throw e
+                            }
+                        }
+                    }, contentAlignment = Alignment.Center) {
+                        when {
+                            voice.finishing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            voice.phase == HoldPhase.Locked -> Symbol(Glyph.Mic, "Stop and send", colors.error)
+                            voice.phase == HoldPhase.Recording -> Symbol(Glyph.Mic, "Recording", colors.error)
+                            else -> Symbol(Glyph.Mic, "Voice message")
+                        }
+                    }
+                }
+            }
+            FilledIconButton(send, Modifier.alignBy { it.measuredHeight / 2 }.size(52.dp), shape = RectangleShape, enabled = canSend()) {
+                Crossfade(sending, animationSpec = tween(120)) { busy ->
+                    when {
+                        busy -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        retry -> Symbol(Glyph.Sync, "Retry message")
+                        else -> Symbol(Glyph.Send, "Send message")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = close) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Avatar(agent, 40)
+                Column(Modifier.weight(1f)) {
+                    SelectionContainer { Text(agent.displayName, style = type.titleMedium) }
+                }
+                StatusDot(agent.state, "State", animateRunning = phase?.locality == "hosted")
+                phaseCaption(agent.state)?.let { Text(it, Modifier.widthIn(max = 90.dp), style = type.labelLarge) }
+            }
+            if (phase != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Now: ${phaseName(phase.actual ?: "unknown")}", style = type.bodyMedium)
+                    phase.desired?.takeIf { it != phase.actual }?.let {
+                        Text("Requested: ${phaseName(it)}", style = type.bodyMedium)
+                    }
+                }
+            }
+            agent.warning(phase)?.let { Notice(it) }
+            val parents = agent.ancestors(hub.index)
+            if (parents.isNotEmpty()) {
+                parents.forEach { id ->
+                    val parent = hub.index[id]
+                    Row(Modifier.fillMaxWidth().clickable(enabled = parent != null) { close(); hub.select(parent) }.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Symbol(Glyph.Branch, "Parent chain")
+                        Column(Modifier.weight(1f)) {
+                            Text(parent?.displayName ?: "Previous supervisor", style = type.titleSmall)
+                            AgentModel(hub.summary?.phases?.get(id))
+                        }
+                        if (parent != null) Symbol(Glyph.Chevron, "Open parent")
+                    }
+                }
+            }
+        }
+    }
+}
+

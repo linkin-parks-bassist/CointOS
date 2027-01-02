@@ -7,7 +7,8 @@ import org.junit.Test
 
 class PolishTest {
     @Test fun noSyncRefreshWordingOrTimelineStrip() {
-        val sources = File("src/main").walk().filter { it.extension in listOf("kt", "xml") }.toList()
+        val sources = (File("src/main").walk() + File("../shared/src").walk())
+            .filter { it.extension in listOf("kt", "xml") }.toList()
         assertTrue(sources.any { it.name == "Conversation.kt" })
         sources.forEach {
             val text = it.readText()

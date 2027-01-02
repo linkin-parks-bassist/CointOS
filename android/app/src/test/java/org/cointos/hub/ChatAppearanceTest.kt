@@ -12,8 +12,8 @@ import org.junit.Test
 class ChatAppearanceTest {
     @Test fun sendingDoesNotSwitchTheComposerOutOfEditMode() {
         // A JVM test can guard the field configuration; actual IME visibility needs a device.
-        val composer = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-            .substringAfter("internal fun Composer(")
+        val composer = File("../shared/src/commonMain/kotlin/org/cointos/hub/Conversation.kt").readText()
+            .substringAfter("fun Composer(")
         val field = composer.substringAfter("BasicTextField(draft,").substringBefore(") { editor ->")
         assertTrue(field.contains("hub.drafts[id]"))
         assertTrue(field.contains("keyboardOptions = composerKeyboardOptions"))
@@ -37,8 +37,9 @@ class ChatAppearanceTest {
     }
 
     @Test fun tappingMessageDoesNotOpenDialogOrSelectText() {
-        val bubble = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
-            .substringAfter("private fun Bubble(").substringBefore("internal val composerKeyboardOptions")
+        val convText = File("../shared/src/commonMain/kotlin/org/cointos/hub/Conversation.kt").readText()
+        val bubble = convText
+            .substringAfter("private fun Bubble(").substringBefore("val composerKeyboardOptions")
         assertFalse(bubble.contains("AlertDialog"))
         assertFalse(bubble.contains("Message details"))
         assertFalse(bubble.contains("SelectionContainer"))
@@ -46,10 +47,10 @@ class ChatAppearanceTest {
         // Reply swipe, images and file links remain on the bubble.
         assertTrue(bubble.contains("pointerInput(m.id)"))
         assertTrue(bubble.contains("replyHere()"))
-        assertTrue(bubble.contains("InlineMedia(hub, m, file, gesture)"))
+        assertTrue(bubble.contains("PlatformInlineMedia(hub, m, file, gesture)"))
         assertTrue(bubble.contains("FileLink(hub, file)"))
         assertTrue(bubble.contains("Text(m.text"))
-        val transcript = File("src/main/java/org/cointos/hub/Conversation.kt").readText()
+        val transcript = convText
             .substringAfter("private fun TuiLine(").substringBefore("@Composable\nprivate fun Timeline")
         assertFalse(transcript.contains("SelectionContainer"))
     }

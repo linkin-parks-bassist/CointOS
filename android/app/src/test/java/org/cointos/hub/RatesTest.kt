@@ -45,8 +45,9 @@ class RatesTest {
         val data = parseMetrics("""{"window_seconds":120,"bucket_seconds":1,"samples":[],
             "gauges":{"gpu_temp_c":null,"ram_used_bytes":15,"ram_total_bytes":30,"ram_resident_bytes":null}}""")
         assertNull(data.sample)
-        assertNull(data.gauges!!.temperature)
-        assertEquals(.5f, data.gauges.fraction!!, 0f)
-        assertNull(data.gauges.headroom)
+        val gauges = data.gauges!!
+        assertNull(gauges.temperature)
+        assertEquals(.5f, gauges.fraction!!, 0f)
+        assertNull(gauges.headroom)
     }
 }
