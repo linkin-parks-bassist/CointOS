@@ -667,11 +667,12 @@ class TestActiveLocalInjection(unittest.IsolatedAsyncioTestCase):
         alice_exec = alice['instance']
         alice_headers = {'Authorization': 'Bearer ' + service.tool_token(self.ev_app['service'], alice_exec)}
 
-        # send_message returns delivery: not_confirmed (user-only acknowledgements preserved).
+        # send_message returns ok: True, delivery: queued (user-only acknowledgements preserved).
         msg_receipt = await self.post('/tools/send_message', {
             'to': 'alice', 'text': 'Urgent local injected note',
         }, alice_headers)
-        self.assertEqual(msg_receipt['delivery'], 'not_confirmed')
+        self.assertTrue(msg_receipt['ok'])
+        self.assertEqual(msg_receipt['delivery'], 'queued')
 
         await self.post('/tick', {})
 

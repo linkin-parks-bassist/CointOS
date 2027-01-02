@@ -2466,7 +2466,7 @@ async def _tool(service, actor, name, body):
                 },
                 'id': body.get('id'), 'causation': body.get('reply_to')}, sender)
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher', 'causation') if k in event},
-                    'accepted': True, 'to': resolved_to, 'delivery': 'not_confirmed'}
+                    'ok': True, 'accepted': True, 'to': resolved_to, 'delivery': 'queued'}
         if name == 'emit_event':
             event = publish(service, body, sender)
             return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher') if k in event}, 'accepted': True}
@@ -2841,7 +2841,7 @@ async def _tool(service, actor, name, body):
             'handled': marked['handled'],
             'already_handled': marked['already_handled'],
             'sent': sent_event['id'] if sent_event else None,
-            **({'id': sent_event['id'], 'seq': sent_event['seq'], 'to': 'user', 'delivery': 'not_confirmed'} if sent_event else {}),
+            **({'id': sent_event['id'], 'seq': sent_event['seq'], 'to': 'user', 'delivery': 'queued'} if sent_event else {}),
         }
     if name == 'read_attachment' or (name == 'send_message' and body.get('attachments')):
         # The raw store is not a station import path, even under an enclosing filesystem grant.
@@ -2894,12 +2894,12 @@ async def _tool(service, actor, name, body):
                         db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
                     )
             return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
-                    'accepted': True, 'to': body['to'], 'delivery': 'delivered'}
+                    'ok': True, 'accepted': True, 'to': body['to'], 'delivery': 'delivered'}
         with contextlib.closing(dbs.reader(service['root'])) as db:
             prior = _replayed_message(db, sender, body)
             if prior is not None:
                 return {**{key:prior[key] for key in ('id','seq','stream','type','publisher','causation') if key in prior},
-                        'accepted':True,'to':prior['payload']['to'],'delivery':'not_confirmed'}
+                        'ok':True,'accepted':True,'to':prior['payload']['to'],'delivery':'queued'}
             resolved_to = body['to']
             target = dbs.get(db, 'identities', resolved_to)
             ephemeral = dbs.get(db, 'ephemera', resolved_to)
@@ -2962,7 +2962,7 @@ async def _tool(service, actor, name, body):
                     db, identity['id'], [body['reply_to'].strip()], reply_event_id=event['id'],
                 )
         return {**{key:event[key] for key in ('id','seq','stream','type','publisher','causation') if key in event},
-                'accepted':True,'to':resolved_to,'delivery':'not_confirmed'}
+                'ok':True,'accepted':True,'to':resolved_to,'delivery':'queued'}
     if name == 'inbox':
         raw_after = body.get('after', 0)
         if raw_after is None:

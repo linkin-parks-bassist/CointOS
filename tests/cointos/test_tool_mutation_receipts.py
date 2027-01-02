@@ -30,7 +30,7 @@ class MutationReceipts(unittest.IsolatedAsyncioTestCase):
                 inbox=await service.tool(state,actor,'inbox',{})
             for receipt in (message,emitted,scheduled,cancelled,finished):
                 self.assertLess(len(json.dumps(receipt)),512);self.assertNotIn('GENERATED_CONTENT',json.dumps(receipt))
-            self.assertTrue(message['accepted']);self.assertEqual(message['delivery'],'not_confirmed')
+            self.assertTrue(message['ok']);self.assertTrue(message['accepted']);self.assertEqual(message['delivery'],'queued')
             self.assertEqual(inbox[0]['payload']['text'],text)
             with contextlib.closing(storage.connect(state['root'])) as db:
                 self.assertEqual(storage.events(db,'files')[0]['payload']['context'],text)

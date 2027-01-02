@@ -352,8 +352,9 @@ class HubOnlyReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(direct_retry['delivery'], 'delivered')
         self.assertEqual(direct_retry['id'], direct['id'])
         self.assertEqual(hub_reply['delivery'], 'delivered')
-        self.assertEqual(user_reply['delivery'], 'not_confirmed')
-        self.assertEqual(peer_send['delivery'], 'not_confirmed')
+        self.assertEqual(user_reply['delivery'], 'queued')
+        self.assertEqual(peer_send['delivery'], 'queued')
+        self.assertTrue(peer_send['ok'])
 
         tools_by_name = {t['name']: t for t in mcp.TOOLS}
         self.assertEqual(
