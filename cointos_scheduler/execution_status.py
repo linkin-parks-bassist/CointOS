@@ -2,10 +2,51 @@
 import contextlib
 from collections import Counter
 import json
+import math
 
 from . import store
 
 TERMINAL_INSTANCE_STATES = ('stopped', 'deleted', 'failed', 'complete')
+ACTIVITY_EVENT_KINDS = (
+    'output',
+    'chunk',
+    'native.turn.complete',
+    'native.error',
+    'request.running',
+    'request.complete',
+    'request.failed',
+    'request.interrupted',
+    'request.exhausted',
+    'instance.complete',
+    'instance.exhausted',
+    'context.injected',
+    'cache.snapshot.ready',
+    'cache.snapshot.interrupted',
+)
+
+
+def _timestamp(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+        return float(value)
+    return None
+
+
+def _max_timestamp(*values):
+    stamps = [ts for ts in (_timestamp(v) for v in values) if ts is not None]
+    return max(stamps) if stamps else None
+
+
+def _latest_activity_event_at(db, ident):
+    latest = None
+    for kind in ACTIVITY_EVENT_KINDS:
+        row = db.execute(
+            'SELECT at FROM events WHERE owner=? AND kind=? ORDER BY seq DESC LIMIT 1',
+            (ident, kind),
+        ).fetchone()
+        ts = _timestamp(row[0]) if row else None
+        if ts is not None and (latest is None or ts > latest):
+            latest = ts
+    return latest
 
 
 @contextlib.contextmanager
@@ -60,14 +101,52 @@ def snapshot(db, ident, authority=None):
         ).fetchone()
         revision = int(row[0]) if row else 0
         watermark=store.get(db,'control_versions',store.digest([ident,authority])) if authority else None
+        native_progress = store.get(db, 'native_progress', ident)
+        latest_event_at = _latest_activity_event_at(db, ident)
+    request_stamps = [
+        req.get(key)
+        for req in requests if isinstance(req, dict)
+        for key in ('completed_at', 'admitted_at', 'started_at', 'updated_at')
+    ]
+    last_activity_at = _max_timestamp(
+        latest_event_at,
+        native_progress.get('at') if isinstance(native_progress, dict) else None,
+        instance.get('completed_at'),
+        *request_stamps,
+    )
     result={
         'instance': {key:value for key,value in instance.items() if key != 'history'},
         'requests': requests,
         'revision': revision,
         'phase': derive_phase(instance, requests),
+        'last_activity_at': last_activity_at,
     }
     if authority is not None:result['control_sequence']=(watermark or {}).get('sequence',0)
     return result
+
+
+def live_last_activity_at(service, ident, status):
+    """Combine durable snapshot activity with live in-memory tracker and inference progress."""
+    candidates = [status.get('last_activity_at')]
+    session = (status.get('instance') or {}).get('session')
+    tracker = service.get('activity')
+    if tracker is not None and hasattr(tracker, 'last_activity'):
+        candidates.append(tracker.last_activity(ident, session))
+    act = status.get('activity')
+    if isinstance(act, dict):
+        candidates.extend((act.get('since'), act.get('turn_since')))
+    for metric in (service.get('request_metrics') or {}).values():
+        if isinstance(metric, dict) and metric.get('instance') == ident:
+            live = metric.get('live')
+            if isinstance(live, dict):
+                candidates.append(live.get('updated_at'))
+    perf = (service.get('instance_performance') or {}).get(ident)
+    if isinstance(perf, dict):
+        candidates.append(perf.get('updated_at'))
+    usage = (service.get('instance_usage') or {}).get(ident)
+    if isinstance(usage, dict):
+        candidates.append(usage.get('at'))
+    return _max_timestamp(*candidates)
 
 
 def summaries(db, ids, tracker=None, *, live=None):

@@ -158,6 +158,35 @@ class StatusTests(unittest.IsolatedAsyncioTestCase):
                 status = await (await client.get('/instances/inst-a/status', headers=auth)).json()
                 self.assertIsNone(status['activity'])
 
+    async def test_instance_status_reports_live_last_activity_at_from_tracker_and_metrics(self):
+        with tempfile.TemporaryDirectory() as root:
+            app = service.application(root, {'backends': {}}, 'http://127.0.0.1')
+            with store.transaction(app['service']['root']) as db:
+                store.put(db, 'instances', 'inst-a', {'id': 'inst-a', 'state': 'idle', 'session': 'ses-1', 'lifetime': 'job', 'backend': 'none', 'created_at': 100.0})
+            async with TestClient(TestServer(app)) as client:
+                auth = {'Authorization': 'Bearer ' + app['service']['token']}
+                # Brand-new unstarted job has no activity yet.
+                status0 = await (await client.get('/instances/inst-a/status', headers=auth)).json()
+                self.assertIsNone(status0['last_activity_at'])
+
+                # Streamed delta updates last_activity_at without mutating activity state or waking SSE.
+                tracker = app['service']['activity']
+                clock = iter([200.0, 205.5]).__next__
+                tracker.clock = clock
+                self.assertTrue(tracker.apply('inst-a', 'ses-1', ev('session.text.started')))
+                tracker.changed.clear()
+                self.assertFalse(tracker.apply('inst-a', 'ses-1', ev('session.text.delta', delta='hello')))
+                self.assertFalse(tracker.changed.is_set())
+                status1 = await (await client.get('/instances/inst-a/status', headers=auth)).json()
+                self.assertEqual(status1['last_activity_at'], 205.5)
+
+                # Live request_metrics token progress advances last_activity_at further.
+                app['service'].setdefault('request_metrics', {})['req-1'] = {
+                    'instance': 'inst-a', 'live': {'updated_at': 212.25},
+                }
+                status2 = await (await client.get('/instances/inst-a/status', headers=auth)).json()
+                self.assertEqual(status2['last_activity_at'], 212.25)
+
 
 if __name__ == '__main__':
     unittest.main()

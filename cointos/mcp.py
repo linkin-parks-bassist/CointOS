@@ -72,7 +72,7 @@ TOOLS = [
     tool('list_ephemera', 'List your ephemera with their id, generated name, title, state, backend, priority, and created_at. Defaults to active ephemera. Use state="all" for retained history and optional offset/limit for a slice.',
          {'state': {'type': 'string', 'enum': ['active', 'all', 'completed', 'failed', 'stopped', 'paused']},
           'limit': {'type': 'integer', 'minimum': 1}, 'offset': {'type':'integer','minimum':0}}, ()),
-    tool('ephemeral_status', 'Inspect your child job by id or generated name. Set include_result=true to read its recorded completion result.',
+    tool('ephemeral_status', 'Inspect your child job by id or generated name, including last_activity_at and idle_seconds when activity has been observed. Set include_result=true to read its recorded completion result.',
          {'id': {'type': 'string'}, 'include_result': {'type': 'boolean'}}, ('id',)),
     tool('read_transcript', 'Read a deliberately selected turn or span from a job transcript. Supply index (-1 is latest) or span {start,end}, end exclusive. Full transcript reads are forbidden in every format.',
          {'id': {'type': 'string'}, 'format': {'type': 'string', 'enum': ['text', 'markdown', 'json', 'log']},

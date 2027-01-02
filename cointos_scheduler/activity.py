@@ -22,6 +22,7 @@ RETRY_MIN_SECONDS = 0.5
 RETRY_MAX_SECONDS = 30.0
 _TOOL_NAME = re.compile(r'^[A-Za-z0-9_.:-]{1,64}$')
 _NOT_FOLLOWED = ('stopped', 'deleted', 'complete', 'exhausted')
+_DELTA_EVENTS = frozenset({'session.text.delta', 'session.reasoning.delta', 'session.tool.input.delta'})
 _TURN_END = ('session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.idle')
 _DOING = {
     'session.step.started': 'model',
@@ -121,6 +122,7 @@ class Tracker:
         self.root = root
         self.clock = clock
         self.state = {}
+        self.last_event_at = {}
         self.tasks = {}
         # Set whenever any instance's activity changes or becomes unknown.
         self.changed = asyncio.Event()
@@ -148,22 +150,42 @@ class Tracker:
             return None
         return {key: current[key] for key in idle()}
 
+    def last_activity(self, ident, session):
+        """Timestamp of the latest observed session activity, including streamed deltas, or None."""
+        stamps = []
+        current = self.state.get(ident)
+        if current and current.get('session') == session:
+            for key in ('since', 'turn_since'):
+                value = current.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    stamps.append(float(value))
+        recorded = self.last_event_at.get(ident)
+        if recorded and recorded[0] == session and isinstance(recorded[1], (int, float)) and not isinstance(recorded[1], bool):
+            stamps.append(float(recorded[1]))
+        return max(stamps) if stamps else None
+
     def apply(self, ident, session, event):
         data = event.get('data') or event.get('properties') or {}
         if not isinstance(data, dict) or data.get('sessionID') != session:
             return False
+        now = self.clock()
+        if event.get('type') in _DELTA_EVENTS:
+            self.last_event_at[ident] = (session, now)
+            return False
         previous = self.state.get(ident)
         if previous and previous.get('session') != session:
             previous = None
-        new = step(previous, event, self.clock())
+        new = step(previous, event, now)
         if new is None:
             return False
         new['session'] = session
         self.state[ident] = new
+        self.last_event_at[ident] = (session, now)
         self._notify()
         return True
 
     def forget(self, ident):
+        self.last_event_at.pop(ident, None)
         if self.state.pop(ident, None) is not None:
             self._notify()
 

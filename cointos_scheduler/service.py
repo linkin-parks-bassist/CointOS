@@ -2940,6 +2940,7 @@ async def handle(request):
                         raise web.HTTPNotFound(text='instance not found') from error
                 tracker = service.get('activity')
                 status['activity'] = tracker.get(ident, status['instance'].get('session')) if tracker else None
+                status['last_activity_at'] = execution_status.live_last_activity_at(service, ident, status)
                 return web.json_response(status)
             if parts[2] == 'control' and request.method == 'POST':
                 if not isinstance(body.get('id'),str) or not body['id']:raise ValueError('control command requires a stable id')

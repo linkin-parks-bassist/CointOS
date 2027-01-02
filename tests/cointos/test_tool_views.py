@@ -27,3 +27,46 @@ class ToolViews(unittest.TestCase):
                       {'id':'new','sequence':2,'action':'complete','state':'pending','error':'Actual control error','payload':'PRIVATE'}])
         self.assertEqual(view['result'],result);self.assertEqual(view['control']['error'],'Actual control error')
         self.assertNotIn('PRIVATE',json.dumps(view));self.assertNotIn('runtime_status',view)
+
+    def test_activity_fields_reflect_active_long_idle_and_unstarted_jobs(self):
+        # Brand-new unstarted job with only created_at reports null truthfully.
+        unstarted = tool_views.job(
+            {'id': 'job_new', 'origin': 'job_new', 'created_at': 1000.0, 'state': 'queued'},
+            {'phase': 'queued', 'revision': 1, 'instance': {'id': 'job_new', 'created_at': 1000.0},
+             'requests': [{'id': 'r1', 'state': 'queued', 'created_at': 1001.0}], 'last_activity_at': None},
+            now=2000.0,
+        )
+        self.assertIsNone(unstarted['last_activity_at'])
+        self.assertIsNone(unstarted['idle_seconds'])
+
+        # Active running child with recent token/tool activity.
+        active = tool_views.job(
+            {'id': 'job_active', 'origin': 'job_active', 'created_at': 1000.0},
+            {'phase': 'running', 'revision': 5, 'instance': {'id': 'job_active'},
+             'requests': [{'id': 'r1', 'state': 'running', 'admitted_at': 1500.0}],
+             'activity': {'busy': True, 'doing': 'writing', 'since': 1997.5, 'turn_since': 1500.0},
+             'last_activity_at': 1998.0},
+            now=2000.0,
+        )
+        self.assertEqual(active['last_activity_at'], 1998.0)
+        self.assertEqual(active['idle_seconds'], 2.0)
+
+        # Running child silent for an hour.
+        stalled = tool_views.job(
+            {'id': 'job_idle', 'origin': 'job_idle', 'created_at': 1000.0},
+            {'phase': 'running', 'revision': 4, 'instance': {'id': 'job_idle'},
+             'requests': [{'id': 'r1', 'state': 'running', 'admitted_at': 1200.0}],
+             'last_activity_at': 1400.0},
+            now=5000.0,
+        )
+        self.assertEqual(stalled['last_activity_at'], 1400.0)
+        self.assertEqual(stalled['idle_seconds'], 3600.0)
+
+        # Future clock skew clamps idle_seconds to 0.0.
+        skewed = tool_views.job(
+            {'id': 'job_skew', 'origin': 'job_skew'},
+            {'phase': 'running', 'revision': 2, 'instance': {'id': 'job_skew'},
+             'requests': [], 'last_activity_at': 5005.0},
+            now=5000.0,
+        )
+        self.assertEqual(skewed['idle_seconds'], 0.0)

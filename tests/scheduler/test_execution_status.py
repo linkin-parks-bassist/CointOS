@@ -69,7 +69,8 @@ class ExecutionStatusSnapshotTests(unittest.TestCase):
 
         with contextlib.closing(store.connect(self.root)) as db:
             snap0 = execution_status.snapshot(db, 'run_a')
-            self.assertEqual(set(snap0.keys()), {'instance', 'requests', 'revision', 'phase'})
+            self.assertEqual(set(snap0.keys()), {'instance', 'requests', 'revision', 'phase', 'last_activity_at'})
+            self.assertIsNone(snap0['last_activity_at'])
             self.assertEqual(snap0['instance']['session'], 'ses_run_a')
             self.assertEqual(snap0['instance']['server_url'], 'http://127.0.0.1:41001')
             self.assertEqual(snap0['instance']['server_pid'], 424242)
@@ -266,6 +267,34 @@ class ExecutionStatusSnapshotTests(unittest.TestCase):
             after_events = db.execute('SELECT seq, owner, kind, body FROM events ORDER BY seq').fetchall()
             self.assertEqual([tuple(r) for r in before_records], [tuple(r) for r in after_records])
             self.assertEqual([tuple(r) for r in before_events], [tuple(r) for r in after_events])
+
+    def test_last_activity_at_tracks_real_activity_and_ignores_non_activity_events(self):
+        with store.transaction(self.root) as db:
+            store.put(db, 'instances', 'job_act', _make_instance('job_act', state='idle', created_at=1000.0))
+            store.put(db, 'requests', 'req_1', _make_request('req_1', 'job_act', state='queued', created_at=1001.0))
+            store.emit(db, 'job_act', 'instance.created', {'id': 'job_act'})
+            store.emit(db, 'job_act', 'request.accepted', {'id': 'req_1'})
+            store.emit(db, 'job_act', 'inference.stalled', {'reason': 'no_native_progress'})
+            store.emit(db, 'job_act', 'instance.pause', {'id': 'job_act'})
+
+        with contextlib.closing(store.connect(self.root)) as db:
+            self.assertIsNone(execution_status.snapshot(db, 'job_act')['last_activity_at'])
+
+        with store.transaction(self.root) as db:
+            store.put(db, 'requests', 'req_1', _make_request('req_1', 'job_act', state='running', created_at=1001.0, admitted_at=1010.0))
+        with contextlib.closing(store.connect(self.root)) as db:
+            self.assertEqual(execution_status.snapshot(db, 'job_act')['last_activity_at'], 1010.0)
+
+        with store.transaction(self.root) as db:
+            store.put(db, 'native_progress', 'job_act', {'at': 1050.5, 'session': 'ses_job_act', 'request': 'req_1'})
+        with contextlib.closing(store.connect(self.root)) as db:
+            self.assertEqual(execution_status.snapshot(db, 'job_act')['last_activity_at'], 1050.5)
+
+        with store.transaction(self.root) as db:
+            db.execute("INSERT INTO events(owner, kind, body, at) VALUES(?, ?, ?, ?)", ('job_act', 'output', '{}', 1100.25))
+            db.execute("INSERT INTO events(owner, kind, body, at) VALUES(?, ?, ?, ?)", ('job_act', 'inference.stalled', '{}', 4700.0))
+        with contextlib.closing(store.connect(self.root)) as db:
+            self.assertEqual(execution_status.snapshot(db, 'job_act')['last_activity_at'], 1100.25)
 
 class StatusContentSeparationTests(unittest.TestCase):
     def test_status_does_not_echo_retained_context_and_read_stays_unchanged(self):
