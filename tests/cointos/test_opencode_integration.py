@@ -7,7 +7,7 @@ from datetime import datetime
 import unittest
 import pytest
 
-from cointos import external_sessions, opencode_mcp, service, storage as dbs
+from cointos import chat, external_sessions, opencode_mcp, service, storage as dbs
 
 
 class OpenCodeIntegrationTests(unittest.TestCase):
@@ -64,6 +64,63 @@ class OpenCodeIntegrationTests(unittest.TestCase):
                     await service.tool(svc, actor, 'send_message', {'to': 'extbot', 'text': 'hello'})
 
             asyncio.run(run_tools())
+
+    def test_external_session_reply_tool_sends_and_marks_handled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = dbs.initialize(Path(tmp))
+            svc = {'root': root, 'url': 'http://127.0.0.1:4222', 'token': 'admin-tok', 'config': {}}
+            reg = external_sessions.register(svc, {'id': 'ses_reply', 'directory': tmp, 'locality': 'hosted'},
+                                            lambda s, i: 'tok')
+            with dbs.transaction(root) as db:
+                for sid in ('agent.messages', 'user.messages'):
+                    dbs.put(db, 'streams', sid, {'id': sid})
+                dbs.put(db, 'identities', 'other_agent', {'id': 'other_agent', 'state': 'active', 'definition': {}})
+                chat.ensure_mailbox(db)
+            with dbs.connect(root) as db:
+                actor = dbs.require(db, 'actors', reg['id'])
+
+            async def run():
+                catalog = await service.tool(svc, actor, 'catalog', {})
+                self.assertIn('reply', [t['name'] for t in catalog])
+                inbound = service.publish(svc, {
+                    'stream': 'agent.messages', 'type': 'message.sent',
+                    'payload': {'to': reg['id'], 'text': 'Hello session', 'reply_via': chat.ADDRESS},
+                }, chat.ADDRESS)
+                result = await service.tool(svc, actor, 'reply', {
+                    'message_ids': [inbound['id']], 'text': 'Hello back',
+                })
+                self.assertTrue(result['ok'])
+                self.assertEqual(result['to'], chat.ADDRESS)
+                self.assertEqual(result['handled'], [inbound['id']])
+                history = chat.history(root, reg['id'], 0)
+                self.assertEqual([m['text'] for m in history], ['Hello session', 'Hello back'])
+                self.assertTrue(history[0]['handled'])
+                self.assertEqual(history[1]['reply_to'], inbound['id'])
+
+                # Direct send_message with reply_to also marks the user message handled.
+                second = service.publish(svc, {
+                    'stream': 'agent.messages', 'type': 'message.sent',
+                    'payload': {'to': reg['id'], 'text': 'Another question', 'reply_via': chat.ADDRESS},
+                }, chat.ADDRESS)
+                await service.tool(svc, actor, 'send_message', {
+                    'to': chat.ADDRESS, 'text': 'Direct reply', 'reply_to': second['id'],
+                })
+                history = chat.history(root, reg['id'], 0)
+                self.assertTrue(history[2]['handled'])
+                self.assertEqual(history[3]['reply_to'], second['id'])
+
+                # Reply to an agent message routes to that agent, not user chat.
+                from_agent = service.publish(svc, {
+                    'stream': 'agent.messages', 'type': 'message.sent',
+                    'payload': {'to': reg['id'], 'text': 'Ping from agent'},
+                }, 'other_agent')
+                routed = await service.tool(svc, actor, 'reply', {
+                    'message_ids': [from_agent['id']], 'text': 'Pong',
+                })
+                self.assertEqual(routed['to'], 'other_agent')
+                self.assertEqual(routed['handled'], [from_agent['id']])
+
+            asyncio.run(run())
 
     def test_external_resource_workflow_uses_session_owner_and_native_filesystem(self):
         for client in ('opencode', 'codex'):

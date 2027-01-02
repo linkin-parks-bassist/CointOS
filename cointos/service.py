@@ -2292,6 +2292,67 @@ async def _complete_job(service, actor, body):
     return {'id': actor['execution'], 'state': status['phase']}
 
 
+async def _reply_tool(service, actor, body, sender):
+    """Reply to received user or agent messages and mark user messages handled."""
+    message_ids = reply_tracking.normalize_message_ids(body.get('message_ids'))
+    with contextlib.closing(dbs.reader(service['root'])) as db:
+        reply_tracking.validate_event_ids(db, sender, message_ids)
+    text = body.get('text')
+    if text is not None and not isinstance(text, str):
+        raise ValueError('reply text must be a string')
+    attachments = body.get('attachments')
+    if attachments is not None and not isinstance(attachments, list):
+        raise ValueError('attachments must be a list')
+    has_attachments = bool(attachments)
+    sent_event = None
+    if (text is not None and text != '') or has_attachments:
+        with contextlib.closing(dbs.reader(service['root'])) as db:
+            resolved_eids = reply_tracking.resolve_event_ids(db, sender, message_ids)
+            # An addressed event identifies its conversation. Never turn a
+            # worker reply into a user broadcast or bypass send_message grants.
+            routes = {}
+            for eid in resolved_eids:
+                row = db.execute("""SELECT publisher FROM events WHERE id=? AND stream='agent.messages'
+                    AND type='message.sent' AND json_extract(payload,'$.to')=?""", (eid, sender)).fetchone()
+                if row:
+                    routes[eid] = row['publisher']
+        if routes:
+            if len(set(routes.values())) != 1 or routes.keys() != set(message_ids):
+                raise ValueError('reply to each conversation separately')
+            reply_to, recipient = next(iter(routes.items()))
+            sent = await _tool(service, actor, 'send_message', {
+                **({'id': body['id']} if body.get('id') else {}),
+                'to': recipient, 'text': text or '', 'reply_to': reply_to, '_skip_reply_mark': True,
+                **({'attachments': attachments} if has_attachments else {}),
+            })
+            with dbs.transaction(service['root']) as db:
+                marked = reply_tracking.mark_handled(
+                    db, sender, message_ids, reply_event_id=sent['id'],
+                )
+            return {**sent, 'ok': True, 'sent': sent['id'], 'handled': marked['handled'], 'already_handled': marked['already_handled']}
+        if has_attachments:
+            raise ValueError('Attachments require mailbox:dashboard-chat')
+        reply_to = resolved_eids[0] if resolved_eids else None
+        sent_event = publish(service, {
+            'stream': 'user.messages', 'type': 'message.sent',
+            'payload': {'to': 'user', 'text': text, 'reply_to': reply_to},
+            'id': body.get('id'), 'causation': reply_to,
+        }, sender)
+    with dbs.transaction(service['root']) as db:
+        marked = reply_tracking.mark_handled(
+            db, sender, message_ids,
+            reply_event_id=sent_event['id'] if sent_event else None,
+        )
+    return {
+        'ok': True,
+        'accepted': True,
+        'handled': marked['handled'],
+        'already_handled': marked['already_handled'],
+        'sent': sent_event['id'] if sent_event else None,
+        **({'id': sent_event['id'], 'seq': sent_event['seq'], 'to': 'user', 'delivery': 'queued'} if sent_event else {}),
+    }
+
+
 async def _tool(service, actor, name, body):
     catalog_request=name in ('catalog','provider_tools','version')
     if actor.get('external'):
@@ -2318,7 +2379,7 @@ async def _tool(service, actor, name, body):
             allowed = {
                 'session_info', 'list_identities', 'list_backends', 'get_provider_usage', 'list_metrics', 'list_streams',
                 'create_stream', 'configure_source', 'remove_source', 'list_sources',
-                'send_message', 'inbox', 'emit_event', 'ack_event', 'read_event',
+                'send_message', 'reply', 'inbox', 'emit_event', 'ack_event', 'read_event',
                 'subscribe_events', 'unsubscribe_events', 'list_subscriptions',
                 'spawn_ephemeral', 'list_ephemera', 'ephemeral_status', 'control_ephemeral', 'read_transcript',
             }
@@ -2519,6 +2580,8 @@ async def _tool(service, actor, name, body):
                 service, job, body['action'], body.get('operation'), '__interactive__',
                 hereditary=bool(body.get('hereditary')),
             )
+        if name == 'reply':
+            return await _reply_tool(service, actor, body, sender)
         if name == 'send_message':
             if body.get('attachments'):
                 raise ValueError('Attachments require a managed dashboard chat sender')
@@ -2528,6 +2591,12 @@ async def _tool(service, actor, name, body):
                 raise ValueError('message text must be a string')
             if body['to'] == chat.ADDRESS:
                 event = await _hub_send(service, sender, body, binding, ephemeral.get('name'))
+                if (not body.get('_skip_reply_mark')
+                        and isinstance(body.get('reply_to'), str) and body['reply_to'].strip()):
+                    with dbs.transaction(service['root']) as db:
+                        reply_tracking.mark_handled(
+                            db, sender, [body['reply_to'].strip()], reply_event_id=event['id'],
+                        )
                 return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
                         'ok': True, 'accepted': True, 'to': chat.ADDRESS, 'delivery': 'delivered'}
             with contextlib.closing(dbs.reader(service['root'])) as db:
@@ -2885,63 +2954,7 @@ async def _tool(service, actor, name, body):
     if name == 'reply':
         if actor['ephemeral']:
             raise ValueError('reply requires a persistent identity')
-        message_ids = reply_tracking.normalize_message_ids(body.get('message_ids'))
-        with contextlib.closing(dbs.reader(service['root'])) as db:
-            reply_tracking.validate_event_ids(db, identity['id'], message_ids)
-        text = body.get('text')
-        if text is not None and not isinstance(text, str):
-            raise ValueError('reply text must be a string')
-        attachments = body.get('attachments')
-        if attachments is not None and not isinstance(attachments, list):
-            raise ValueError('attachments must be a list')
-        has_attachments = bool(attachments)
-        sent_event = None
-        if (text is not None and text != '') or has_attachments:
-            with contextlib.closing(dbs.reader(service['root'])) as db:
-                resolved_eids = reply_tracking.resolve_event_ids(db, identity['id'], message_ids)
-                # An addressed event identifies its conversation. Never turn a
-                # worker reply into a user broadcast or bypass send_message grants.
-                routes = {}
-                for eid in resolved_eids:
-                    row = db.execute("""SELECT publisher FROM events WHERE id=? AND stream='agent.messages'
-                        AND type='message.sent' AND json_extract(payload,'$.to')=?""", (eid, sender)).fetchone()
-                    if row:
-                        routes[eid] = row['publisher']
-            if routes:
-                if len(set(routes.values())) != 1 or routes.keys() != set(message_ids):
-                    raise ValueError('reply to each conversation separately')
-                reply_to, recipient = next(iter(routes.items()))
-                sent = await _tool(service, actor, 'send_message', {
-                    **({'id': body['id']} if body.get('id') else {}),
-                    'to': recipient, 'text': text or '', 'reply_to': reply_to, '_skip_reply_mark': True,
-                    **({'attachments': attachments} if has_attachments else {}),
-                })
-                with dbs.transaction(service['root']) as db:
-                    marked = reply_tracking.mark_handled(
-                        db, identity['id'], message_ids, reply_event_id=sent['id'],
-                    )
-                return {**sent, 'ok': True, 'sent': sent['id'], 'handled': marked['handled'], 'already_handled': marked['already_handled']}
-            if has_attachments:
-                raise ValueError('Attachments require mailbox:dashboard-chat')
-            reply_to = resolved_eids[0] if resolved_eids else None
-            sent_event = publish(service, {
-                'stream': 'user.messages', 'type': 'message.sent',
-                'payload': {'to': 'user', 'text': text, 'reply_to': reply_to},
-                'id': body.get('id'), 'causation': reply_to,
-            }, sender)
-        with dbs.transaction(service['root']) as db:
-            marked = reply_tracking.mark_handled(
-                db, identity['id'], message_ids,
-                reply_event_id=sent_event['id'] if sent_event else None,
-            )
-        return {
-            'ok': True,
-            'accepted': True,
-            'handled': marked['handled'],
-            'already_handled': marked['already_handled'],
-            'sent': sent_event['id'] if sent_event else None,
-            **({'id': sent_event['id'], 'seq': sent_event['seq'], 'to': 'user', 'delivery': 'queued'} if sent_event else {}),
-        }
+        return await _reply_tool(service, actor, body, sender)
     if name == 'raise_alarm':
         if actor['ephemeral']:
             parent_ref = (ephemeral.get('parent_job') if isinstance(ephemeral, dict) else None) or (identity['id'] if identity else 'your parent')

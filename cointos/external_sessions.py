@@ -64,7 +64,7 @@ def _init_temp_knowledge(folder, ident, directory, locality, client='opencode'):
             f'(working directory: `{directory}`, inference locality: `{locality}`).\n\n'
             f'This private knowledge tree (`{kt_dir}`) is temporary scratch memory for this session only. '
             'Promote durable facts to the project or global knowledge tree rather than leaving them here.\n\n'
-            'Use the `cointos` MCP tools (`session_info`, `list_identities`, `send_message`, `inbox`, `list_backends`, '
+            'Use the `cointos` MCP tools (`session_info`, `list_identities`, `send_message`, `reply`, `inbox`, `list_backends`, '
             '`list_streams`, `emit_event`) to discover and communicate with other non-sandboxed CointOS agents.\n\n'
             + resource_guidance() + '\n'
         )
