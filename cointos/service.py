@@ -2044,7 +2044,6 @@ def _alert_prefill_hell(service, record):
             return None
     data = record.get('data') or {}
     seq = record.get('seq') or int(time.time())
-    duration = data.get('duration_seconds', 0)
     active_ids = data.get('active_ids') or []
     benched_ids = data.get('benched_ids') or []
     detail = data.get('detail') or {}
@@ -2057,12 +2056,14 @@ def _alert_prefill_hell(service, record):
             'scheduler_seq': seq,
             'active_ids': active_ids,
             'benched_ids': benched_ids,
-            'duration_seconds': duration,
+            'detail': detail,
             'text': (
-                f'PREFILL HELL DETECTED: Local prefill overload has persisted for {duration}s '
-                f'(prefill_ratio={detail.get("prefill_ratio")}, active={active_ids}, benched={benched_ids}, '
-                f'general_cap={data.get("general_cap")}, exempt_cap={data.get("exempt_cap")}). '
-                f'Investigate Halogen KV pressure and local admission immediately.'
+                f'PREFILL HELL ALARM LATCHED (10-min 90%-response EMA, tau={detail.get("tau_seconds")}s): '
+                f'prefill_ratio={detail.get("prefill_ratio")} (decode:prefill={detail.get("decode_to_prefill")}, '
+                f'work={detail.get("work_s")}s, prefill={detail.get("prefill_s")}s, decode={detail.get("decode_s")}s), '
+                f'active={active_ids}, benched={benched_ids}. '
+                f'Investigate Halogen KV pressure and local admission, verify recovery, then reset the latch via '
+                f'POST /local-agents/prefill-alarm/reset on the scheduler.'
             ),
         },
         'id': f'prefill-hell:{seq}',

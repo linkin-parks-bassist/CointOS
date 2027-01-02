@@ -584,6 +584,35 @@ class DispatchPoolAgentAdmissionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(ok_over, ok_detail)
 
+    def test_slow_prefill_ema_ignores_blips_latches_on_sustained_disaster_and_requires_explicit_reset(self):
+        state = {}
+        # A single 40s cold-start prefill blip must not trigger (below min_work_seconds=90s).
+        tripped, snap = local_agents.update_slow_prefill_ema(state, now=100.0, prefill_seconds=40.0, decode_seconds=0.0)
+        self.assertFalse(tripped)
+        self.assertFalse(snap['latched'])
+        # Sustained prefill hell (>= 60% prefill over real GPU work) triggers immediately and latches.
+        tripped_any = False
+        for step in range(1, 16):
+            tripped, snap = local_agents.update_slow_prefill_ema(
+                state, now=100.0 + step * 10.0, prefill_seconds=8.0, decode_seconds=2.0,
+            )
+            if tripped:
+                tripped_any = True
+        self.assertTrue(tripped_any)
+        self.assertTrue(snap['latched'])
+        self.assertGreaterEqual(snap['prefill_ratio'], 0.60)
+        # Stays latched even after decode resumes until explicitly reset by the maintainer.
+        tripped_again, snap2 = local_agents.update_slow_prefill_ema(
+            state, now=400.0, prefill_seconds=0.0, decode_seconds=120.0,
+        )
+        self.assertFalse(tripped_again)
+        self.assertTrue(snap2['latched'])
+        # Explicit reset clears the latch and zeroes accumulators.
+        cleared = local_agents.reset_slow_prefill_ema(state, now=401.0)
+        self.assertFalse(cleared['latched'])
+        self.assertEqual(cleared['prefill_s'], 0.0)
+        self.assertEqual(cleared['decode_s'], 0.0)
+
     def test_reconcile_uses_partial_indexes_and_skips_noop_write_transaction(self):
         tmp = tempfile.TemporaryDirectory(prefix='local-agents-idx-')
         self.addCleanup(tmp.cleanup)

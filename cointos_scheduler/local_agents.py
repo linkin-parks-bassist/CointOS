@@ -40,6 +40,12 @@ DEFAULT_OVERLOAD_WINDOW_SECONDS = 45.0
 DEFAULT_OVERLOAD_PREFILL_RATIO = 0.6
 DEFAULT_OVERLOAD_HOLD_SECONDS = 60.0
 DEFAULT_MIN_HEADROOM_BYTES = 1024 ** 3
+# Slow 1-pole continuous-time EMA for sustained prefill-hell escalation:
+# tau = 260s reaches 90% step response in ~10 minutes (1 - exp(-600/260) = 0.90).
+DEFAULT_SLOW_PREFILL_TAU_SECONDS = 260.0
+DEFAULT_SLOW_PREFILL_MIN_WORK_SECONDS = 90.0
+DEFAULT_SLOW_PREFILL_TRIGGER_RATIO = 0.60
+DEFAULT_SLOW_PREFILL_RESET_RATIO = 0.40
 
 EVENT_LEVELS = ('normal', 'high', 'critical')
 EVENT_RANK = {'normal': 0, 'high': 1, 'critical': 2}
@@ -294,3 +300,59 @@ def prefill_grind(samples, *, now, window_seconds, prefill_ratio, minimum_second
         'prefill_events': prefill_events,
         'owners': sorted(str(owner) for owner in owners if owner),
     }
+
+
+def update_slow_prefill_ema(
+    state,
+    *,
+    now,
+    prefill_seconds=0.0,
+    decode_seconds=0.0,
+    tau_seconds=DEFAULT_SLOW_PREFILL_TAU_SECONDS,
+    min_work_seconds=DEFAULT_SLOW_PREFILL_MIN_WORK_SECONDS,
+    trigger_ratio=DEFAULT_SLOW_PREFILL_TRIGGER_RATIO,
+):
+    """Slow 1-pole wall-clock EMA of GPU prefill vs decode time.
+
+    ``tau_seconds = 260`` reaches 90% step response in ~10 minutes.  Triggers
+    immediately when ``work_s >= min_work_seconds`` and ``prefill_s / work_s >= trigger_ratio``,
+    and remains latched until explicitly reset by the handling maintainer.
+    """
+    now = float(now)
+    tau = max(1.0, float(tau_seconds))
+    last_at = state.get('at')
+    decay = math.exp(-max(0.0, now - float(last_at)) / tau) if isinstance(last_at, (int, float)) else 1.0
+    pf_ema = float(state.get('prefill_s') or 0.0) * decay + max(0.0, float(prefill_seconds or 0.0))
+    dec_ema = float(state.get('decode_s') or 0.0) * decay + max(0.0, float(decode_seconds or 0.0))
+    work_s = pf_ema + dec_ema
+    ratio = (pf_ema / work_s) if work_s > 0 else 0.0
+    decode_to_prefill = (dec_ema / pf_ema) if pf_ema > 1e-6 else (99.0 if dec_ema > 0 else 0.0)
+    latched = bool(state.get('latched'))
+    newly_triggered = False
+    if not latched and work_s >= float(min_work_seconds) and ratio >= float(trigger_ratio):
+        latched = True
+        state['triggered_at'] = now
+        newly_triggered = True
+    state['at'] = now
+    state['prefill_s'] = pf_ema
+    state['decode_s'] = dec_ema
+    state['latched'] = latched
+    snapshot = {
+        'tau_seconds': tau,
+        'prefill_s': round(pf_ema, 2),
+        'decode_s': round(dec_ema, 2),
+        'work_s': round(work_s, 2),
+        'prefill_ratio': round(ratio, 3),
+        'decode_to_prefill': round(decode_to_prefill, 2),
+        'latched': latched,
+        'triggered_at': state.get('triggered_at'),
+    }
+    return newly_triggered, snapshot
+
+
+def reset_slow_prefill_ema(state, *, now=None):
+    """Explicitly clear the latched prefill-hell alarm and zero accumulators."""
+    now = time.time() if now is None else float(now)
+    state.clear()
+    state.update({'at': now, 'prefill_s': 0.0, 'decode_s': 0.0, 'latched': False, 'triggered_at': None})
+    return dict(state)

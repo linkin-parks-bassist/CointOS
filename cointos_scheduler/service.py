@@ -1546,28 +1546,6 @@ def reconcile_local_agents(service, *, now=None, read_db=None):
         if backend_name:
             released_benched.add(ident)
             _schedule_release_benched_owner(service, ident, backend_name)
-    # Emit a durable escalation event if prefill overload persists past the
-    # alert threshold so cointos-maintainer is woken automatically.
-    overload_state = service.setdefault('local_agents_overload', {})
-    alert_after = float(config.get('local_agent_prefill_alert_seconds', 90.0))
-    alert_cooldown = float(config.get('local_agent_prefill_alert_cooldown_seconds', 900.0))
-    duration = float(overload_detail.get('duration_seconds') or 0.0)
-    last_alert = float(overload_state.get('last_alert_at') or 0.0)
-    if overloaded and overload_reason == 'prefill' and alert_after > 0 and duration >= alert_after and (now - last_alert) >= alert_cooldown:
-        overload_state['last_alert_at'] = now
-        try:
-            with store.transaction(service['root']) as db:
-                store.emit(db, active_ids[0] if active_ids else 'scheduler', 'local_agent.prefill_hell', {
-                    'reason': overload_reason,
-                    'duration_seconds': round(duration, 1),
-                    'active_ids': active_ids,
-                    'benched_ids': benched_ids,
-                    'general_cap': general_cap,
-                    'exempt_cap': exempt_cap,
-                    'detail': overload_detail,
-                })
-        except Exception:
-            pass
     if changed_pools or became_active or active_exempt != service.get('_local_active_exempt_previous'):
         service['_local_active_exempt_previous'] = active_exempt
         _notify_all_pools(service)
@@ -1614,6 +1592,38 @@ def _dequeue_job(service, pool, ident):
             if promoted_job is not None:
                 _apply_restored_snapshot(promoted_job, promoted)
     _notify_local_agents(service)
+
+
+def _record_slow_prefill_step(service, now, prefill_seconds, decode_seconds):
+    """Update the slow 10-min 90%-response EMA and emit a latched prefill-hell alert."""
+    config = service.get('config') or {}
+    state = service.setdefault('slow_prefill_ema', {})
+    newly_triggered, snapshot = local_agents.update_slow_prefill_ema(
+        state,
+        now=now,
+        prefill_seconds=prefill_seconds,
+        decode_seconds=decode_seconds,
+        tau_seconds=float(config.get('slow_prefill_tau_seconds', local_agents.DEFAULT_SLOW_PREFILL_TAU_SECONDS)),
+        min_work_seconds=float(config.get('slow_prefill_min_work_seconds', local_agents.DEFAULT_SLOW_PREFILL_MIN_WORK_SECONDS)),
+        trigger_ratio=float(config.get('slow_prefill_trigger_ratio', local_agents.DEFAULT_SLOW_PREFILL_TRIGGER_RATIO)),
+    )
+    if newly_triggered and 'root' in service:
+        adm = service.get('local_agents_status') or {}
+        active_ids = adm.get('active_ids') or []
+        benched_ids = adm.get('benched_ids') or []
+        try:
+            with store.transaction(service['root']) as db:
+                store.emit(db, active_ids[0] if active_ids else 'scheduler', 'local_agent.prefill_hell', {
+                    'reason': 'slow_prefill_ema',
+                    'active_ids': active_ids,
+                    'benched_ids': benched_ids,
+                    'general_cap': adm.get('general_cap'),
+                    'exempt_cap': adm.get('exempt_cap'),
+                    'detail': snapshot,
+                })
+        except Exception:
+            pass
+    return newly_triggered, snapshot
 
 
 def _schedule_release_benched_owner(service, owner, backend_name):
@@ -1961,13 +1971,19 @@ async def dispatch_pool(service, name):
                             'local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS))
                         samples = service.setdefault('local_agents_samples', [])
                         step_now = time.time()
+                        step_elapsed = time.monotonic() - step_started
                         local_agents.record_step(
                             samples,
                             now=step_now, owner=job.get('owner'),
-                            seconds=time.monotonic() - step_started,
+                            seconds=step_elapsed,
                             prefill=prefill_delta, generated=generated_delta,
                             cache_reset=bool(result.get('cache_reset')),
                             window_seconds=window_seconds,
+                        )
+                        _record_slow_prefill_step(
+                            service, step_now,
+                            prefill_seconds=step_elapsed if (not generated_delta and (prefill_delta > 0 or result.get('cache_reset'))) else 0.0,
+                            decode_seconds=step_elapsed if generated_delta > 0 else 0.0,
                         )
                         if (prefill_delta > 0 or result.get('cache_reset')) and not (service.get('local_agents_status') or {}).get('overloaded'):
                             ratio = float(service['config'].get(
@@ -2699,6 +2715,11 @@ async def inference(request, service):
                             cache_reset=cache_reset, window_seconds=window_s,
                             prefill_seconds=pf_s, decode_seconds=dec_s,
                         )
+                        _record_slow_prefill_step(
+                            service, sample_now,
+                            prefill_seconds=float(pf_s or 0.0) if (uncached_pf > 0 or cache_reset or (pf_s and float(pf_s) >= 1.0)) else 0.0,
+                            decode_seconds=float(dec_s or 0.0),
+                        )
                         if (uncached_pf > 0 or cache_reset or (pf_s and float(pf_s) >= 1.0)) and not (service.get('local_agents_status') or {}).get('overloaded'):
                             ratio = float(service['config'].get(
                                 'local_agent_overload_prefill_ratio', local_agents.DEFAULT_OVERLOAD_PREFILL_RATIO))
@@ -2859,6 +2880,11 @@ async def handle(request):
                 for key in ('children','retire_backoff','control_locks'):
                     service.get(key,{}).pop(ident,None)
             return web.json_response({'done':len(ready)==len(ids),'pending':sorted(set(ids)-set(ready))})
+        if parts == ['local-agents', 'prefill-alarm'] and request.method == 'GET':
+            return web.json_response(dict(service.get('slow_prefill_ema') or {'latched': False}))
+        if parts == ['local-agents', 'prefill-alarm', 'reset'] and request.method == 'POST':
+            state = service.setdefault('slow_prefill_ema', {})
+            return web.json_response({'ok': True, 'slow_prefill_ema': local_agents.reset_slow_prefill_ema(state)})
         if parts == ['execution-summaries'] and request.method == 'POST':
             from . import execution_status
             ids = body.get('ids')
