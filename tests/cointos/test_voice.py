@@ -37,6 +37,26 @@ class VoiceRoute(unittest.IsolatedAsyncioTestCase):
             clients.return_value.stdout = ''
             self.assertEqual(list(voice_focus.display_rows(rows)), rows)
 
+    async def test_external_session_replies_in_own_dashboard_thread(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = storage.initialize(Path(directory) / 'state')
+            svc = dict(root=root, config={})
+            with storage.transaction(root) as db:
+                storage.put(db, 'streams', 'agent.messages', dict(id='agent.messages', recipient_field='payload.to'))
+                for ident in ('codex_first', 'codex_second'):
+                    storage.put(db, 'ephemera', ident, dict(id=ident, driver='external', state='active'))
+            actor = dict(external=True, execution='codex_first')
+            event = service.publish(svc, dict(stream='agent.messages', type='message.sent',
+                                    payload=dict(to='codex_first', text='corner')), chat.ADDRESS)
+            reply = dict(to=chat.ADDRESS, text='Understood', reply_to=event['id'])
+            with self.assertRaisesRegex(ValueError, 'not in this conversation'):
+                await service.tool(svc, dict(actor, execution='codex_second'), 'send_message', reply)
+            sent = await service.tool(svc, actor, 'send_message', reply)
+            message = chat.history(root, 'codex_first', 0, user_only=True)[-1]
+            self.assertEqual(message['id'], sent['id'])
+            self.assertEqual(message['publisher'], 'codex_first')
+            self.assertEqual(message['reply_preview']['snippet'], 'corner')
+
     async def test_pinned_session_and_dedicated_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = storage.initialize(Path(directory) / 'state')

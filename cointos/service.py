@@ -2526,6 +2526,10 @@ async def _tool(service, actor, name, body):
                 raise ValueError('recipient is required')
             if not isinstance(body.get('text'), str):
                 raise ValueError('message text must be a string')
+            if body['to'] == chat.ADDRESS:
+                event = await _hub_send(service, sender, body, binding, ephemeral.get('name'))
+                return {**{k: event[k] for k in ('id', 'seq', 'stream', 'type', 'publisher', 'causation')},
+                        'ok': True, 'accepted': True, 'to': chat.ADDRESS, 'delivery': 'delivered'}
             with contextlib.closing(dbs.reader(service['root'])) as db:
                 resolved_to = body['to']
                 target = dbs.get(db, 'identities', resolved_to)
