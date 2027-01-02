@@ -56,6 +56,12 @@ class Meter:
                     return owner, phase
         return None, None
 
+    def prefill_progress(self, owner):
+        """Return ``{'position': int, 'total': int}`` for ``owner`` if prefilling, else ``None``."""
+        with self._lock:
+            prog = self._prefill_progress.get(owner)
+            return dict(prog) if prog else None
+
     def set_phase(self, owner, phase):
         """Explicitly mark the single active GPU phase ('prefill', 'decode', or idle None)."""
         if not isinstance(owner, str) or not owner:

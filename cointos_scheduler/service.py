@@ -2683,8 +2683,15 @@ async def handle(request):
 
                     def live(instance):
                         local = _local_backend_location(service, instance) == 'local'
-                        return {'benched': local and instance.get('local_admission') == 'benched',
-                                'engine_phase': phase if local and owner == instance['id'] else None}
+                        eng = phase if local and owner == instance['id'] else None
+                        out = {'benched': local and instance.get('local_admission') == 'benched',
+                               'engine_phase': eng}
+                        if eng == 'prefill' and meter is not None:
+                            prog = meter.prefill_progress(owner)
+                            if prog:
+                                out['prefill_position'] = prog['position']
+                                out['prefill_total'] = prog['total']
+                        return out
 
                 return web.json_response(execution_status.summaries(db, ids, service.get('activity'), live=live))
         if parts == ['instances']:

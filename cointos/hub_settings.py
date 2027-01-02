@@ -174,7 +174,11 @@ async def status(state, ident):
         phase = 'prefilling'
     elif phase == 'running' and engine == 'decode':
         phase = 'decoding'
-    return {'phase': phase, 'on_engine': engine in ('prefill', 'decode'), 'engine_phase': engine}
+    out = {'phase': phase, 'on_engine': engine in ('prefill', 'decode'), 'engine_phase': engine}
+    if phase == 'prefilling' and isinstance(sample.get('prefill_position'), int) and isinstance(sample.get('prefill_total'), int):
+        out['prefill_position'] = sample['prefill_position']
+        out['prefill_total'] = sample['prefill_total']
+    return out
 
 
 async def apply(state, ident, body):

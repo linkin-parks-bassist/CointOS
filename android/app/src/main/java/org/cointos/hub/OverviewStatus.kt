@@ -8,8 +8,13 @@ import java.net.URLEncoder
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-internal data class OverviewStatus(val phase: String, val onEngine: Boolean) {
-    fun animate(locality: String?) = phase == "running" && (locality == "hosted" || onEngine)
+internal data class OverviewStatus(
+    val phase: String,
+    val onEngine: Boolean,
+    val prefillPosition: Int? = null,
+    val prefillTotal: Int? = null,
+) {
+    fun animate(locality: String?) = phase in setOf("running", "prefilling", "decoding") && (locality == "hosted" || onEngine)
 }
 
 @Composable
@@ -27,7 +32,9 @@ internal fun overviewStatus(hub: Hub, id: String): OverviewStatus {
                     val expire = launch { delay(500); status = unknown }
                     status = try {
                         val data = withContext(Dispatchers.IO) { JSONObject(hub.paired(server, route, null)) }
-                        OverviewStatus(data.getString("phase"), data.optBoolean("on_engine"))
+                        val pos = data.optInt("prefill_position", -1).takeIf { it >= 0 }
+                        val tot = data.optInt("prefill_total", -1).takeIf { it > 0 }
+                        OverviewStatus(data.getString("phase"), data.optBoolean("on_engine"), pos, tot)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

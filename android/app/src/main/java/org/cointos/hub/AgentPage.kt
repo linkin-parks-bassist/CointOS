@@ -2,6 +2,8 @@ package org.cointos.hub
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlin.math.ceil
@@ -181,15 +183,29 @@ private fun RowScope.HeaderIdentity(name: String, indicator: AgentStatus) {
 }
 
 @Composable
-private fun ContextMeter(usage: ContextUsage) {
-    val ratio = usage.used.toFloat() / usage.limit
+private fun ContextMeter(usage: ContextUsage, live: OverviewStatus? = null) {
+    val prefillPos = live?.takeIf { it.phase == "prefilling" }?.prefillPosition
+    val prefillTot = live?.takeIf { it.phase == "prefilling" }?.prefillTotal?.takeIf { it > 0 }
+    val prefilling = prefillPos != null && prefillTot != null
+    val effectiveUsed = if (prefilling) maxOf(usage.used, prefillTot!!.toLong()) else usage.used
+    val ratio = (effectiveUsed.toFloat() / usage.limit).coerceIn(0f, 1f)
+    val prefillBarTarget = if (prefilling) (prefillPos!!.toFloat() / usage.limit).coerceIn(0f, ratio) else 0f
+    val prefillBarRatio by animateFloatAsState(prefillBarTarget, tween(250), label = "Prefill sweep")
     val numbers = NumberFormat.getIntegerInstance()
     val scheme = colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Context ${(ratio * 100).roundToInt()}%", Modifier.weight(1f),
-                style = type.titleMedium, color = scheme.primary)
-            Text("${numbers.format(usage.used)} / ${numbers.format(usage.limit)} tokens",
+            val heading = if (prefilling) {
+                val pct = ((prefillPos!!.toFloat() / prefillTot!!) * 100f).coerceIn(0f, 100f).roundToInt()
+                "Context ${(ratio * 100).roundToInt()}% · Prefilling $pct%"
+            } else {
+                "Context ${(ratio * 100).roundToInt()}%"
+            }
+            Text(heading, Modifier.weight(1f),
+                style = type.titleMedium, color = if (prefilling) Site.Prefill else scheme.primary)
+            Text(
+                if (prefilling) "${numbers.format(prefillPos)} / ${numbers.format(prefillTot)}"
+                else "${numbers.format(usage.used)} / ${numbers.format(usage.limit)} tokens",
                 style = type.bodyMedium, color = scheme.onSurfaceVariant)
         }
         Canvas(Modifier.fillMaxWidth().height(20.dp).semantics {
@@ -198,7 +214,15 @@ private fun ContextMeter(usage: ContextUsage) {
             val top = Offset(0f, 5.dp.toPx())
             val track = Size(size.width, 10.dp.toPx())
             drawRect(scheme.onSurface.copy(alpha = .18f), top, track)
-            drawRect(scheme.primary, top, track.copy(width = size.width * ratio.coerceIn(0f, 1f)))
+            if (prefilling) {
+                // Pending prompt extent in muted primary; completed prefill sweeps across in steel-blue.
+                drawRect(scheme.primary.copy(alpha = .35f), top, track.copy(width = size.width * ratio))
+                val sweepWidth = size.width * prefillBarRatio
+                drawRect(Site.Prefill, top, track.copy(width = sweepWidth))
+                drawLine(scheme.surface, Offset(sweepWidth, top.y), Offset(sweepWidth, top.y + track.height), 2.dp.toPx())
+            } else {
+                drawRect(scheme.primary, top, track.copy(width = size.width * ratio))
+            }
             usage.threshold?.let {
                 val x = size.width * it
                 // The contrasting keyline separates the tick from either side of the fill.
@@ -219,7 +243,7 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, live: OverviewSt
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        phase?.context?.let { item { ContextMeter(it) } }
+        phase?.context?.let { item { ContextMeter(it, live) } }
         item {
             Column(Modifier.fillMaxWidth().paperCard()
                 .padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
