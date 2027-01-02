@@ -61,14 +61,20 @@ def scan(root, cutoff):
         return candidates(db, cutoff)
 
 
-def erase(db, groups):
-    ids = set(groups).union(*groups.values())
+def erase(db, groups, *, wipe_ids=None):
+    ids = set(groups).union(wipe_ids or (), *groups.values())
     db.execute('CREATE TEMP TABLE expired(id TEXT PRIMARY KEY)')
     db.executemany('INSERT INTO expired VALUES(?)', ((i,) for i in ids))
     db.execute("""DELETE FROM objects WHERE kind='completed_inputs' AND id IN
         (SELECT json_extract(body,'$.request') FROM objects WHERE kind='ephemera' AND id IN expired)""")
     streams = {'agent.lifecycle.' + i for i in ids}
     sources = set()
+    if wipe_ids is not None:
+        for schedule in dbs.objects(db, 'scheduled_jobs'):
+            if schedule.get('notify_identity') in ids:
+                sources.add(schedule['source'])
+                streams.add(schedule['stream'])
+                db.execute("DELETE FROM objects WHERE kind='scheduled_jobs' AND id=?", (schedule['id'],))
     for kind, ident in db.execute("""SELECT kind,id FROM objects WHERE kind IN ('streams','sources')
                                    AND json_extract(body,'$.owner') IN expired"""):
         (streams if kind == 'streams' else sources).add(ident)
@@ -85,6 +91,21 @@ def erase(db, groups):
         OR (stream='agent.messages' AND json_extract(payload,'$.to') IN expired)
         OR (stream IN ('agent.jobs','agent.lifecycle') AND
             (json_extract(payload,'$.execution') IN expired OR json_extract(payload,'$.job') IN expired))""")
+    if wipe_ids is not None:
+        db.execute("""INSERT INTO dead_events SELECT id FROM events WHERE id NOT IN dead_events AND (
+            json_extract(payload,'$.to') IN expired OR json_extract(payload,'$.identity') IN expired
+            OR json_extract(payload,'$.instance') IN expired OR json_extract(payload,'$.execution') IN expired
+            OR id IN (SELECT json_extract(body,'$.event_id') FROM objects
+                WHERE kind='telegram_reply_state' AND json_extract(body,'$.identity') IN expired
+                AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event=json_extract(body,'$.event_id')
+                    AND d.target NOT IN expired)))""")
+        db.execute("""DELETE FROM objects WHERE
+            (kind='completed_inputs' AND id IN (SELECT json_extract(payload,'$.id') FROM events
+                WHERE id IN dead_events AND type='execution.request.complete'))
+            OR (kind='publication_conflicts' AND json_extract(body,'$.publisher') IN expired)
+            OR (kind IN ('context_controls','context_resets','backend_changes','respawns')
+                AND (json_extract(body,'$.instance') IN expired OR json_extract(body,'$.identity') IN expired))
+            OR (kind='telegram_reply_state' AND json_extract(body,'$.identity') IN expired)""")
     db.execute("""INSERT INTO dead_events SELECT id FROM events
         WHERE publisher LIKE 'sink:%' AND causation IN dead_events""")
     db.execute("""CREATE TEMP TABLE dead_deliveries AS SELECT id,
@@ -119,7 +140,13 @@ def erase(db, groups):
             OR id IN (SELECT 'complete_nudge_' || id FROM expired)))""")
     db.execute('DELETE FROM delivery_acks WHERE delivery IN (SELECT id FROM dead_deliveries) OR ack_execution IN expired')
     db.execute('DELETE FROM deliveries WHERE id IN (SELECT id FROM dead_deliveries)')
-    db.execute("DELETE FROM objects WHERE kind='chat_request' AND id IN dead_events")
+    db.execute("""DELETE FROM objects WHERE (kind='chat_request' AND id IN dead_events)
+        OR (kind='telegram_reply_state' AND json_extract(body,'$.event_id') IN dead_events)
+        OR (kind IN ('context_controls','context_resets') AND id IN
+            (SELECT 'execution:' || id FROM expired))
+        OR (kind='service_status' AND (id IN (SELECT 'viewer.' || id FROM expired)
+            OR id IN (SELECT 'context_pressure.' || id FROM expired)
+            OR id IN (SELECT 'identity_create_error:' || id FROM expired)))""")
     db.execute('DELETE FROM events WHERE id IN dead_events')
     return [r[0] for r in db.execute('SELECT id FROM dead_events')]
 

@@ -412,7 +412,7 @@ def recent(root, ids, cutoff):
         return result
 
 
-def purge(root, ids, *, retired_before=None):
+def purge(root, ids, *, retired_before=None, wipe=False):
     """Forget retired executions. A busy worker or pending KV retirement retries later."""
     from . import store
     ready = []
@@ -422,10 +422,17 @@ def purge(root, ids, *, retired_before=None):
                     json_extract(body,'$.state') FROM records WHERE kind='instances' AND id=?""",
                              (ident,)).fetchone()
             folder = root / 'instances' / ident
-            if retired_before is not None:
+            if not ident or Path(ident).name != ident or ident in ('.', '..'):
+                raise ValueError('invalid execution id')
+            if wipe and row:
                 from . import processes
-                if not ident or Path(ident).name != ident or ident in ('.', '..'):
-                    raise ValueError('invalid execution id')
+                instance = store.require(db, 'instances', ident)
+                if (row[1] or row[2] != 'deleted'
+                        or processes.alive(instance.get('pid'), instance.get('process_started'))
+                        or processes.alive(instance.get('server_pid'))):
+                    continue
+            elif retired_before is not None:
+                from . import processes
                 # A newly reserved successor can lack a scheduler record.
                 if not row:
                     continue

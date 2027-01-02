@@ -18,7 +18,7 @@ from .chat import HEADERS
 BLOCK = 65536
 KEY = 'hub-device.key'
 ROUTES = {'agents', 'messages', 'inbox', 'overview', 'metrics', 'rates', 'gauges', 'authenticate', 'transcript', 'stream',
-          'attachments', 'dictate', 'app/version', 'app/download', 'settings', 'scheduler'}
+          'attachments', 'dictate', 'app/version', 'app/download', 'settings', 'scheduler', 'status'}
 
 
 def seal(cipher, aad, index, data):

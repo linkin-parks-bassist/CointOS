@@ -149,10 +149,37 @@ async def settings(state, ident):
     return info
 
 
+async def status(state, ident):
+    from . import service
+    with closing(storage.reader(state['root'])) as db:
+        agent = chat.target(db, ident)
+        owner = agent.get('instance') or agent['id']
+        held = context_control.holds(storage.get(db, 'context_controls',
+                                                 context_control.key(agent, owner)), owner)
+    sample = {}
+    if agent.get('driver') != 'external':
+        try:
+            sample = await asyncio.wait_for(service.runtime(
+                state, 'execution-summaries', {'ids': [owner], 'live': True}), 2)
+            sample = sample.get(owner, {})
+        except (OSError, ValueError, TimeoutError):
+            sample = {}
+    engine = sample.get('engine_phase')
+    phase = sample.get('phase', 'unknown')
+    if held:
+        phase = 'refreshing_context'
+    elif sample.get('benched') and phase in ('idle', 'running', 'queued', 'waiting'):
+        phase = 'benched'
+    return {'phase': phase, 'on_engine': engine in ('prefill', 'decode'), 'engine_phase': engine}
+
+
 async def apply(state, ident, body):
     from . import service
     action = body['action']
     operation = service.named(body['id'])
+    if action == 'wipe':
+        from . import wipe
+        return await wipe.agent(state, ident, operation)
     with closing(storage.reader(state['root'])) as db:
         identity = storage.get(db, 'identities', ident)
         agent = chat.target(db, ident)

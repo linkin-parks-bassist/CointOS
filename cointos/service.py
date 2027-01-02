@@ -4090,8 +4090,8 @@ def _cleanup_deleted_identity(service, db, identity):
         removed[kind].sort()
 
     cur = db.execute(
-        "DELETE FROM objects WHERE kind=? AND id LIKE ?",
-        (reply_tracking.KIND, ident + ':%'),
+        "DELETE FROM objects WHERE kind=? AND instr(id,?)=1",
+        (reply_tracking.KIND, ident + ':'),
     )
     removed['telegram_reply_state'] = cur.rowcount
 
@@ -4112,14 +4112,16 @@ def _cleanup_deleted_identity(service, db, identity):
     # 6. Remove the managed identity directory under root/identities/<id> (never an external path)
     #    unless a live identity still resolves to that same folder through its own binding.
     identities_root = (service['root'] / 'identities').resolve()
-    managed_dir = (identities_root / ident).resolve()
+    managed_dir = identities_root / ident
     shared = any(
         row.get('id') != ident
         and row.get('state') != 'deleted'
-        and event_context.identity_directory(service['root'], row) == managed_dir
+        and event_context.identity_directory(service['root'], row).resolve().is_relative_to(managed_dir)
         for row in dbs.objects(db, 'identities')
     )
-    if not shared and managed_dir.parent == identities_root and managed_dir.exists():
+    if managed_dir.is_symlink():
+        managed_dir.unlink()
+    elif not shared and managed_dir.parent == identities_root and managed_dir.exists():
         shutil.rmtree(managed_dir)
         removed['directory_removed'] = str(managed_dir)
 
@@ -4742,6 +4744,9 @@ async def _chat(request, service, parts, body, *, paired=False):
         page = await asyncio.to_thread(chat.inbox, service['root'], int(request.query['after']),
                                        int(request.query.get('since', 0)) / 1000)
         return web.json_response(page, headers=chat.HEADERS)
+    if paired and request.method == 'GET' and parts[2:] == ['status']:
+        from . import hub_settings
+        return web.json_response(await hub_settings.status(service, named(request.query['to'])), headers=chat.HEADERS)
     if paired and parts[2:] in (['settings'], ['scheduler']):
         from . import hub_settings
         return await hub_settings.handle(service, request, parts[2], body)
@@ -5353,6 +5358,10 @@ async def handle(request):
         if len(parts) == 3 and parts[0] == 'identities' and parts[2] in ('backend','binding') and request.method=='POST':
             async with service['delivery_lock']:
                 return web.json_response(await change_backend(service,parts[1],body))
+        if (len(parts) == 3 and parts[0] in ('identities', 'ephemera')
+                and parts[2] == 'wipe' and request.method == 'POST'):
+            from . import wipe
+            return web.json_response(await wipe.agent(service, named(parts[1]), named(body['id']), parts[0]))
         if len(parts) == 3 and parts[0] == 'identities' and request.method == 'POST':
             return web.json_response(await control_identity(service,parts[1],parts[2],body.get('id'),hereditary=bool(body.get('hereditary'))))
         if len(parts) == 3 and parts[0] == 'ephemera' and parts[2] in ('pause','resume','stop','delete') and request.method == 'POST':

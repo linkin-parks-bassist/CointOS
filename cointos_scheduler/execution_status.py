@@ -70,7 +70,7 @@ def snapshot(db, ident, authority=None):
     return result
 
 
-def summaries(db, ids, tracker=None):
+def summaries(db, ids, tracker=None, *, live=None):
     """One consistent dashboard read, without prompts, seeds or per-input HTTP calls."""
     result = {}
     with _read_transaction(db):
@@ -114,5 +114,6 @@ def summaries(db, ids, tracker=None):
                     'counts': dict(counts),
                     'running': [item['id'] for item in inputs if item['state'] == 'running'],
                     'activity': tracker.get(ident, instance.get('session')) if tracker else None,
+                    **(live(instance) if live else {}),
                 }
     return result

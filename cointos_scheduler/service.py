@@ -2596,6 +2596,30 @@ async def handle(request):
             mem = memory_guard.read_meminfo()
             plan = memory_guard.evaluate_pressure(mem['mem_available_bytes'], reserve)
             return web.json_response({**mem, **plan})
+        if parts == ['expiry', 'wipe'] and request.method == 'POST':
+            ids = body['ids']
+            if not isinstance(ids, list) or any(not isinstance(i, str) or not i or
+                    Path(i).name != i or i in ('.', '..') for i in ids):
+                raise ValueError('invalid execution ids')
+            ids = sorted(set(ids))
+            async with contextlib.AsyncExitStack() as locks:
+                for ident in ids:
+                    await locks.enter_async_context(service.setdefault('control_locks', {}).setdefault(
+                        ident, asyncio.Lock()))
+                    with contextlib.closing(store.reader(service['root'])) as db:
+                        exists = store.get(db, 'instances', ident) is not None
+                    if exists:
+                        await _control(service, ident, 'delete', silent=True)
+                ready = await asyncio.to_thread(retention.purge, service['root'], ids, wipe=True)
+                for ident in ready:
+                    service.get('paused_owners', set()).discard(ident)
+                    if service.get('activity'):
+                        service['activity'].forget(ident)
+                    if service.get('throughput'):
+                        service['throughput'].set_phase(ident, None)
+                    for key in ('children', 'retire_backoff'):
+                        service.get(key, {}).pop(ident, None)
+            return web.json_response({'done': len(ready) == len(ids), 'pending': sorted(set(ids)-set(ready))})
         if parts == ['expiry','retired'] and request.method == 'POST':
             ids = sorted(set(body['ids']))
             async with contextlib.AsyncExitStack() as locks:
@@ -2634,7 +2658,17 @@ async def handle(request):
             if not isinstance(ids, list) or not all(isinstance(key, str) for key in ids):
                 raise ValueError('expected a list of execution IDs')
             with contextlib.closing(store.reader(service['root'])) as db:
-                return web.json_response(execution_status.summaries(db, ids, service.get('activity')))
+                live = None
+                if body.get('live'):
+                    meter = service.get('throughput')
+                    owner, phase = meter.active_phase() if meter else (None, None)
+
+                    def live(instance):
+                        local = _local_backend_location(service, instance) == 'local'
+                        return {'benched': local and instance.get('local_admission') == 'benched',
+                                'engine_phase': phase if local and owner == instance['id'] else None}
+
+                return web.json_response(execution_status.summaries(db, ids, service.get('activity'), live=live))
         if parts == ['instances']:
             if request.method == 'POST':
                 result = create(service, body)
