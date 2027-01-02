@@ -1,15 +1,15 @@
 ---
 status: green
-revised_at: "2027-01-02T06:45:26+00:00"
+revised_at: "2027-01-02T13:19:44+00:00"
 ---
 
 The clients share [[what/is/the/plan/for/a/native/chat/app/to/replace/telegram.md]] for operator conversations. Their other capabilities depend on the route and its authority.
 
 ## Desktop and browser
 
-- **GTK4** (cointos/hub.py) reads /dashboard/data?fresh=1 for a manually refreshed Overview. It loads the agent tree from /dashboard/chat/agents and streams the selected text conversation. Its native Transcript tab follows [[how/do/live/transcript/pages/work.md]] while sharing the Chat composer. Overview can remain available when chat access fails. See [[how/to/install/the/desktop/hub.md]].
+- **GTK4** (cointos/hub.py) reads /dashboard/data?fresh=1 for the structured Home view, agent Overview pages, Calendar schedules and live GPU/RAM/decode tiles; it loads /dashboard/chat/agents for the searchable persistent-agent directory and streams the selected text conversation. Home and the sidebar show only non-temporary, non-archived agents. Each selected agent has Chat, Transcript, Overview and Calendar tabs; Overview can send Resume/Pause/Stop and confirmed Delete through /dashboard/identities/ID/ACTION. Its native Transcript tab follows [[how/do/live/transcript/pages/work.md]] while sharing the Chat composer. Snapshot sections remain available when chat access fails. See [[how/to/install/the/desktop/hub.md]].
 - **Browser chat** (cointos/chat.html) supports attachments, history paging and live conversations. The owner HTTPS preview exposes a limited overview with identity phases and upcoming schedule fields. It does not expose the local dashboard’s controls or the paired settings interface directly.
-- **Local web dashboard** (cointos/dashboard.py) uses /dashboard/data and /dashboard/stream for operational views. It exposes agent controls under /dashboard/control and scheduler changes under /dashboard/scheduler subject to local authorization. [[what/does/the/cointos/dashboard/show.md]] covers telemetry. Working Now and local Chat link to [[how/do/live/transcript/pages/work.md]].
+- **Local web dashboard** (cointos/dashboard.py) uses /dashboard/data and /dashboard/stream for operational views. It exposes agent controls under dashboard identity routes and scheduler changes under /dashboard/scheduler subject to local authorization. [[what/does/the/cointos/dashboard/show.md]] covers telemetry. Working Now and local Chat link to [[how/do/live/transcript/pages/work.md]].
 
 ## Android paired routes
 
