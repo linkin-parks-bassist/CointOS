@@ -1,6 +1,7 @@
 """Tests for cointos.dictation_aec digital-silence wedge detection and recovery."""
 import os
 import struct
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
@@ -29,20 +30,15 @@ def _pipe_proc(payload: bytes):
 
 class DictationAecTests(unittest.TestCase):
     def _run_forward(self, raw_bytes, ref_bytes, proc_bytes, *, detect_wedge=True):
-        out_r, out_w = os.pipe()
         p_raw = _pipe_proc(raw_bytes)
         p_ref = _pipe_proc(ref_bytes)
         p_proc = _pipe_proc(proc_bytes)
         try:
-            try:
-                aec.forward(p_raw, p_ref, p_proc, lambda: True, detect_wedge=detect_wedge, output_fd=out_w)
-            finally:
-                os.close(out_w)
-                captured = b''
-                while chunk := os.read(out_r, 65536):
-                    captured += chunk
-                os.close(out_r)
-            return captured
+            # A 400 ms fixture exceeds Linux's 8 KiB pipe capacity under load.
+            with tempfile.TemporaryFile() as out:
+                aec.forward(p_raw, p_ref, p_proc, lambda: True, detect_wedge=detect_wedge, output_fd=out.fileno())
+                out.seek(0)
+                return out.read()
         finally:
             for proc in (p_raw, p_ref, p_proc):
                 proc.stdout.close()
@@ -70,18 +66,15 @@ class DictationAecTests(unittest.TestCase):
         live_raw = struct.pack('<h', 1200) * 160
         ref_nz = struct.pack('<f', 0.25) * 960
         n = aec.ZERO_WEDGE_BLOCKS + 2
-        out_r, out_w = os.pipe()
         p_raw = _pipe_proc(live_raw * n)
         p_ref = _pipe_proc(ref_nz * n)
         p_proc = _pipe_proc(aec.ZERO_BLOCK * n)
         try:
-            with self.assertRaises(RuntimeError):
-                aec.forward(p_raw, p_ref, p_proc, lambda: True, detect_wedge=True, output_fd=out_w)
-            os.close(out_w)
-            captured = b''
-            while chunk := os.read(out_r, 65536):
-                captured += chunk
-            os.close(out_r)
+            with tempfile.TemporaryFile() as out:
+                with self.assertRaises(RuntimeError):
+                    aec.forward(p_raw, p_ref, p_proc, lambda: True, detect_wedge=True, output_fd=out.fileno())
+                out.seek(0)
+                captured = out.read()
         finally:
             for proc in (p_raw, p_ref, p_proc):
                 proc.stdout.close()

@@ -48,6 +48,8 @@ class DirectContextTest(unittest.TestCase):
             owner_marker='Generated persistent owner inline.'
             knowledge.run(owner,'init','Generated owner orientation.\n\n![[how/to/check.md]]',global_tree=global_tree)
             knowledge.run(owner,'add','--local','--','how to check',owner_marker,global_tree=global_tree)
+            # The released owner registry must recognize the same actor as the child binding.
+            knowledge.environment(owner, global_tree, actor='fixture-parent')
             knowledge.run(project,'init','![[how/to/review.md]]',global_tree=global_tree)
             knowledge.run(project,'add','--local','--','how to review',marker,global_tree=global_tree)
             binding=service.station_binding({'config':{'global_tree':str(global_tree)},'url':'http://fixture','token':'generated'},
