@@ -2843,6 +2843,34 @@ async def _tool(service, actor, name, body):
             'sent': sent_event['id'] if sent_event else None,
             **({'id': sent_event['id'], 'seq': sent_event['seq'], 'to': 'user', 'delivery': 'queued'} if sent_event else {}),
         }
+    if name == 'raise_alarm':
+        if actor['ephemeral']:
+            parent_ref = (ephemeral.get('parent_job') if isinstance(ephemeral, dict) else None) or (identity['id'] if identity else 'your parent')
+            raise ValueError(f'ephemeral jobs cannot raise_alarm directly; escalate to your parent ({parent_ref}) via send_message')
+        message = body.get('message')
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError('raise_alarm requires a non-empty message string')
+        title = body.get('title')
+        if title is not None and not isinstance(title, str):
+            raise ValueError('raise_alarm title must be a string')
+        clean_title = (title or '').strip() or 'Emergency Alarm'
+        clean_message = message.strip()
+        with dbs.transaction(service['root']) as db:
+            chat.ensure_mailbox(db)
+        event = publish(service, {
+            'stream': chat.STREAM,
+            'type': 'message.sent',
+            'payload': {
+                'to': chat.ADDRESS,
+                'text': f'🚨 {clean_title}: {clean_message}',
+                'alarm': True,
+                'alarm_title': clean_title,
+                'alarm_message': clean_message,
+            },
+            'id': body.get('id'),
+        }, sender)
+        return {**{key: event[key] for key in ('id', 'seq', 'stream', 'type', 'publisher') if key in event},
+                'ok': True, 'accepted': True, 'alarm': True, 'to': chat.ADDRESS, 'delivery': 'delivered'}
     if name == 'read_attachment' or (name == 'send_message' and body.get('attachments')):
         # The raw store is not a station import path, even under an enclosing filesystem grant.
         binding['forbidden_roots'] = [*binding.get('forbidden_roots', []), str(service['root'] / 'chat-attachments')]

@@ -7,6 +7,11 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application android:allowBackup="false" android:usesCleartextTraffic="false"
         android:icon="@mipmap/hub" android:label="CointOS" android:theme="@style/HubTheme">
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"
@@ -21,8 +26,13 @@
             </intent-filter>
         </receiver>
         <service android:name=".MessageJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <service android:name=".EmergencyAlarmService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <receiver android:name=".DismissAlarmReceiver" android:exported="false" />
         <receiver android:name=".InboxAlarm" android:exported="false" />
         <receiver android:name=".InstallResult" android:exported="false" />
+        <activity android:name=".EmergencyAlarmActivity" android:exported="false"
+            android:excludeFromRecents="true" android:launchMode="singleTop"
+            android:showWhenLocked="true" android:turnScreenOn="true" />
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

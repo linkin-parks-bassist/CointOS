@@ -147,7 +147,8 @@ internal fun Context.markSeen(origin: String, agent: String, seq: Long) {
     }
 }
 
-internal data class Alert(val seq: Long, val agent: String, val name: String, val text: String, val time: Long)
+internal data class Alert(val seq: Long, val agent: String, val name: String, val text: String, val time: Long,
+                          val alarm: Boolean = false, val alarmTitle: String? = null)
 internal data class Inbox(val cursor: Long, val chats: Map<String, List<Alert>>)
 
 // chat.inbox returns at most 100 rows with no hasMore flag. Bound each job even
@@ -182,8 +183,11 @@ internal fun parseInbox(page: JSONObject, after: Long, seen: (String) -> Long): 
     val rows = page.getJSONArray("messages")
     val items = List(rows.length()) {
         val row = rows.getJSONObject(it)
+        val isAlarm = row.optInt("alarm", 0) != 0 || row.optBoolean("alarm", false)
+        val title = if (row.isNull("alarm_title")) null else row.optString("alarm_title").ifBlank { null }
         Alert(row.getLong("seq"), row.getString("agent"), row.getString("name").displayName(),
-            row.getString("text").take(400), (row.getDouble("at") * 1000).toLong())
+            row.getString("text").take(400), (row.getDouble("at") * 1000).toLong(),
+            alarm = isAlarm, alarmTitle = title)
     }
     return Inbox(maxOf(cursor, after), items.filter { it.seq > maxOf(after, seen(it.agent)) && it.seq <= cursor }
         .distinctBy { it.seq }.sortedBy { it.seq }.groupBy { it.agent })
@@ -236,6 +240,9 @@ private fun Context.postAlerts(origin: String, inbox: Inbox) {
         rows.takeLast(5).forEach { style.addMessage(it.text, it.time, sender) }
         manager.notify(agent, MESSAGE, notification(item).setContentTitle(sender.name).setContentText(item.text)
             .setLargeIcon(icon.toIcon(this)).setStyle(style).build())
+        rows.lastOrNull { it.alarm }?.let { alarmItem ->
+            startEmergencyAlarm(this, origin, alarmItem)
+        }
     }
 }
 

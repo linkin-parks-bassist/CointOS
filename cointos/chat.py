@@ -443,7 +443,9 @@ def inbox(root, after, since):
         head = db.execute('SELECT coalesce(max(seq),0) FROM events').fetchone()[0]
         rows = db.execute("""SELECT e.seq, e.at, substr(json_extract(e.payload,'$.text'),1,400) AS text,
                 coalesce(json_extract(o.body,'$.origin'),o.id) AS agent,
-                coalesce(json_extract(o.body,'$.name'),o.id) AS name
+                coalesce(json_extract(o.body,'$.name'),o.id) AS name,
+                coalesce(json_extract(e.payload,'$.alarm'),0) AS alarm,
+                json_extract(e.payload,'$.alarm_title') AS alarm_title
             FROM events e JOIN objects o ON o.id=e.publisher AND o.kind IN ('identities','ephemera')
             WHERE e.seq>? AND e.at>=? AND e.type='message.sent'
               AND e.stream IN ('user.messages', ?) AND json_extract(e.payload,'$.to') IN ('user',?)

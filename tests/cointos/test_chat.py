@@ -1052,6 +1052,26 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(att_send['delivery'], 'delivered')
         self.assertEqual(att_send['stream'], chat.STREAM)
 
+    async def test_raise_alarm_publishes_to_inbox_and_blocks_ephemera(self):
+        self.app['service']['config']['dashboard_local_controls'] = True
+        headers = self.actor_headers('planner')
+        # Empty message rejected
+        await self.post('/tools/raise_alarm', {'message': '   '}, headers, status=400)
+        # Ephemeral child rejected
+        child = await self.spawn(None, 'Worker')
+        await self.post('/tools/raise_alarm', {'message': 'Fire!'}, self.child_headers(child), status=400)
+        # Persistent identity succeeds and surfaces alarm=1 in chat.inbox()
+        res = await self.post('/tools/raise_alarm', {'title': 'Server Down', 'message': 'Disk full on halomit'}, headers)
+        self.assertTrue(res['ok'])
+        self.assertTrue(res['alarm'])
+        self.assertEqual(res['delivery'], 'delivered')
+        self.assertEqual(res['stream'], chat.STREAM)
+        inbox = chat.inbox(self.app['service']['root'], 0, 0)
+        alarm_rows = [m for m in inbox['messages'] if m.get('alarm')]
+        self.assertEqual(len(alarm_rows), 1)
+        self.assertEqual(alarm_rows[0]['alarm_title'], 'Server Down')
+        self.assertIn('Disk full on halomit', alarm_rows[0]['text'])
+
 
 async def expire_job(state):
     # Advance the retention clock without publishing another event to wake SSE.

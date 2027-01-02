@@ -101,6 +101,10 @@ TOOLS = [
           'attachments': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
               'properties': {'path': {'type': 'string'}, 'id': {'type': 'string'}},
               'oneOf': [{'required': ['path']}, {'required': ['id']}]}}}, ('message_ids',)),
+    tool('raise_alarm', 'Trigger an emergency alarm on the user\'s phone via the Android Hub (loud looping alarm-stream siren + full-screen lockscreen alert persisting until dismissed). Use ONLY for genuine emergencies requiring immediate physical attention. Persistent identities only; also posts the alert message into dashboard chat. Reuse id only for an unchanged retry.',
+         {'message': {'type': 'string', 'description': 'Urgent emergency message shown on the full-screen phone alarm.'},
+          'title': {'type': 'string', 'description': 'Optional short headline (default "Emergency Alarm").'},
+          'id': {'type': 'string', 'description': 'Optional idempotency key for unchanged retries.'}}, ('message',)),
     tool('inbox', 'Read this identity’s addressed message events after a returned sequence cursor. Reading does not prove action.',
          {'after': {'type': 'integer', 'minimum': 0}}),
     tool('ack_event', 'Acknowledge delivery of an event addressed to you by the delivery_id included in its payload. Acknowledgement is per subscription, so acknowledging one subscription never clears another subscriber\'s delivery. Pass one delivery_id or a list.',
@@ -220,7 +224,7 @@ def respond(request, token=None):
             arguments = dict(raw_args)
         else:
             return {'isError': True, 'content': [{'type': 'text', 'text': 'tool arguments must be an object'}]}
-        if parameters['name'] in ('send_message', 'reply'):
+        if parameters['name'] in ('send_message', 'reply', 'raise_alarm'):
             arguments.setdefault('id',uuid.uuid4().hex)
         try:
             call_timeout = float(os.environ.get('COINTOS_TIMEOUT', '120'))

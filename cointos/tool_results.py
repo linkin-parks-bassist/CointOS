@@ -1,10 +1,10 @@
 """Purpose-specific agent receipts without echoed instructions or snapshots."""
-MUTATIONS = frozenset({'complete_job','refresh_context','reset_context','finish_obligation','emit_event','ack_event','send_message','reply','set_priority',
+MUTATIONS = frozenset({'complete_job','refresh_context','reset_context','finish_obligation','emit_event','ack_event','send_message','reply','raise_alarm','set_priority',
     'subscribe_events','unsubscribe_events','schedule_event','pause_schedule','resume_schedule',
     'cancel_schedule','report_result','report_evaluation','create_stream','configure_source',
     'remove_source','attachment_route','attachment_route_stop','attachment_retry'})
 RECEIPT_FIELDS = ('id','seq','state','status','accepted','ok','queued','delivery','to','stream',
-                  'type','publisher','causation','enabled','paused','outcome','error','operation','request','count','cron','daily','at','every_seconds','timezone','kind','duplicate','recorded_at','retried','delivered','spawn','missed','succeeded','failed','skipped','location','milestone','sent','priority')
+                  'type','publisher','causation','enabled','paused','outcome','error','operation','request','count','cron','daily','at','every_seconds','timezone','kind','duplicate','recorded_at','retried','delivered','spawn','missed','succeeded','failed','skipped','location','milestone','sent','priority','alarm')
 
 
 def present(service,actor,name,value, *, include_result=False):
