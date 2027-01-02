@@ -44,7 +44,12 @@ class HubLatencyTest {
     private val scope = MainScope()
     private val server = Server.restore("https://fixture.invalid", false)
     private val hub = Hub(server, scope, rosterSource = { listOf(agent) },
-        summarySource = { Overview(emptyMap(), emptyList()) }, liveSource = { _, _ -> flow { awaitCancellation() } })
+        summarySource = { Overview(emptyMap(), emptyList()) },
+        // Only count navigation traffic; the visible Overview also polls scheduler state.
+        paired = { endpoint, route, body ->
+            if (route == "status?to=planner" && body == null) """{"phase":"idle","on_engine":false}"""
+            else endpoint.request(route, body)
+        }, liveSource = { _, _ -> flow { awaitCancellation() } })
     private val calls = AtomicInteger()
     private lateinit var view: View
     private val canvas by lazy { Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)) }

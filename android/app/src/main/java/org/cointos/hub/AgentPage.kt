@@ -31,6 +31,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
+import org.json.JSONObject
 
 internal enum class Section { Chat, Transcript, Overview, Calendar }
 
@@ -73,6 +74,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
     var controls by remember { mutableStateOf(false) }
     if (controls) ControlSheet(hub, agent) { controls = false }
     val phase = hub.summary?.phases?.get(agent.id)
+    val live = if (section == Section.Overview) overviewStatus(hub, agent.id) else null
     LaunchedEffect(owner, server, agent.id, hub.chatSync) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { hub.follow(agent.id, server) }
     }
@@ -100,7 +102,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
-            HeaderIdentity(agent.displayName, agent.status(phase))
+            HeaderIdentity(agent.displayName, agent.status(phase, live))
             Box {
                 Action(Glyph.More, "Agent options") { options = true }
                 DropdownMenu(options, { options = false }) {
@@ -150,7 +152,7 @@ internal fun AgentPage(hub: Hub, agent: Agent) {
                         Section.Chat -> Conversation(hub, agent, times)
                         Section.Transcript -> Transcript(hub, agent.id, sync)
                         Section.Calendar -> Calendar(hub, agent)
-                        Section.Overview -> OverviewPage(hub, agent, phase) { controls = true }
+                        Section.Overview -> OverviewPage(hub, agent, phase, live) { controls = true }
                     }
                 }
             }
@@ -164,7 +166,7 @@ private fun RowScope.HeaderIdentity(name: String, indicator: AgentStatus) {
     Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(name, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StatusDot(indicator.state)
+            StatusDot(indicator.state, animateRunning = indicator.animateRunning)
             Text(indicator.label, style = type.labelMedium, color = colors.onSurfaceVariant)
         }
     }
@@ -200,9 +202,8 @@ private fun ContextMeter(usage: ContextUsage) {
 }
 
 @Composable
-private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Unit) {
+private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, live: OverviewStatus?, manage: () -> Unit) {
     val state = remember(hub, agent.id) { ChangeState() }
-    ConfirmChange(hub, agent, state)
     val parent = hub.index[agent.parent]
     val phases = hub.summary?.phases.orEmpty()
     val ephemera = remember(hub.index, agent.id, phases) {
@@ -214,6 +215,12 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         item {
             Column(Modifier.fillMaxWidth().paperCard()
                 .padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val observed = live ?: OverviewStatus("unknown", false)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusDot(observed.phase, "Live status", observed.animate(phase?.locality))
+                    Text("State: ${phaseName(observed.phase)}", style = type.titleMedium)
+                }
+                AgentModel(phase)
                 Text(when {
                     agent.archived -> "Finished agent"
                     parent != null -> "Parent: ${parent.displayName}"
@@ -232,18 +239,19 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
         }
         item { ConnectionBanner(hub.summaryError) { Notice(it, hub::loadSummary) } }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Destination(Glyph.Settings, "Configure", modifier = Modifier.weight(1f), action = manage)
-                if (!agent.archived) {
-                    val work = agent.workChange()
-                    FilledTonalIconButton({ state.pending = work }, enabled = !state.busy) {
-                        if (state.busy) CircularProgressIndicator(Modifier.size(20.dp))
-                        else Symbol(if (work.body.getString("action") == "resume") Glyph.Play else Glyph.Pause, work.label)
-                    }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+                @Composable fun transport(icon: Glyph, label: String, action: String) {
+                    FilledTonalIconButton({
+                        state.submit(hub, agent, Change(label, "", JSONObject().put("action", action)))
+                    }, Modifier.size(48.dp), enabled = !state.busy) { Symbol(icon, label) }
                 }
+                transport(Glyph.Play, "Resume", "resume")
+                transport(Glyph.Pause, "Pause", "pause")
+                transport(Glyph.Stop, "Stop", "stop")
             }
             state.notice?.let { Text(it, style = type.bodyMedium) }
         }
+        item { Destination(Glyph.Settings, "Configure", action = manage) }
         if (parent != null || !ephemera.isNullOrEmpty()) item {
             Text("Ephemera", style = type.titleMedium, color = colors.primary)
         }
@@ -265,14 +273,8 @@ private fun OverviewPage(hub: Hub, agent: Agent, phase: Phase?, manage: () -> Un
     }
 }
 
-internal fun Phase.modelDescription(): String? = when (locality) {
-    "local" -> when {
-        modelLabel == null -> "Local model"
-        modelLabel.endsWith("-Halogen") -> "${modelLabel.removeSuffix("-Halogen")} · Halogen (local)"
-        else -> "$modelLabel (local)"
-    }
-    "hosted" -> modelLabel?.let { "Hosted model: $it" } ?: "Hosted model"
-    else -> modelLabel
+internal fun Phase.modelDescription(): String? = modelLabel?.let {
+    if (it.endsWith("-Halogen")) "${it.removeSuffix("-Halogen")} · Halogen" else it
 }
 
 @Composable

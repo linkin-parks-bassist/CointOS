@@ -44,12 +44,13 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
     val state = remember { ChangeState() }
     val orientation = remember { mutableStateOf<Pair<String, String>?>(null) }
     val busy = state.busy
+    val retryWipe = agent != null && agent.id in hub.pendingWipes
     var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(server, revision, busy) {
-        if (busy) return@LaunchedEffect
+    LaunchedEffect(server, revision, busy, retryWipe) {
+        if (busy || retryWipe) return@LaunchedEffect
         syncing = agent != null && config != null
         try {
-            val fresh = hub.request { JSONObject(server.request(route)) }
+            val fresh = hub.request { JSONObject(hub.paired(server, route, null)) }
             if (agent != null) hub.agentSettings[agent.id] = fresh
             config = fresh
             syncing = false
@@ -77,16 +78,23 @@ private fun SettingsSheet(hub: Hub, agent: Agent?, dismiss: () -> Unit) {
             state.notice?.let { Text(it, style = type.bodyMedium, color = colors.secondary) }
             if (syncing && !busy) Text("Syncing settings…", style = type.bodyMedium)
             val data = config
-            if (busy || (data == null && state.notice == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!busy && retryWipe) {
+                Text("Deletion has not been confirmed. Retry the same request to finish cleanup.")
+                Button({ state.submit(hub, agent, deleteChange(checkNotNull(agent))) { if (it) dismiss() } }) {
+                    Text("Retry deletion")
+                }
+            } else if (busy || (data == null && state.notice == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
             else if (data == null) TextButton({ state.notice = null; revision++ }) { Text("Try again") }
             else if (agent == null) key(data) { SchedulerEditor(data) { state.pending = it } }
             // Keep open sections and drafts mounted when the background sync completes.
             else AgentEditor(agent, data, orientation) { state.pending = it }
         }
     }
-    ConfirmChange(hub, agent, state) {
-        config = null
-        revision++
+    ConfirmChange(hub, agent, state) { wiped ->
+        if (wiped) dismiss() else {
+            config = null
+            revision++
+        }
     }
 }
 
@@ -94,16 +102,59 @@ internal class ChangeState {
     var notice by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
     var pending by mutableStateOf<Change?>(null)
+
+    fun submit(hub: Hub, agent: Agent?, change: Change, settled: (Boolean) -> Unit = {}) {
+        if (busy) return
+        pending = null
+        busy = true
+        notice = null
+        val server = hub.server
+        val route = settingsRoute(agent)
+        val body = change.body
+        if (agent != null) {
+            hub.agentSettings.remove(agent.id)
+            val id = if (body.optString("action") == "wipe") {
+                hub.pendingWipes.getOrPut(agent.id) { UUID.randomUUID().toString() }
+            } else UUID.randomUUID().toString()
+            body.put("id", id)
+        }
+        hub.controlScope.launch {
+            var wiped = false
+            try {
+                val response = try {
+                    hub.request { hub.paired(server, route, body) }
+                } catch (e: HttpFailure) {
+                    if (e.status != 503 || agent == null) throw e
+                    delay(500)
+                    hub.request { hub.paired(server, route, body) }
+                }
+                if (agent != null) check(JSONObject(response).getBoolean("accepted"))
+                wiped = agent != null && body.optString("action") == "wipe"
+                if (wiped) hub.wiped(checkNotNull(agent)) else {
+                    notice = if (agent == null) "Scheduler updated." else "${change.label} request accepted."
+                    hub.loadRoster()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is HttpFailure && e.status == 400 && body.optString("action") == "wipe")
+                    agent?.let { hub.pendingWipes.remove(it.id) }
+                notice = if (e is HttpFailure && e.status == 400)
+                    "The controller declined this change. Check the current settings and agent status."
+                else "The result is unknown. Check the current state before retrying."
+            } finally {
+                busy = false
+                settled(wiped)
+            }
+        }
+    }
 }
 
 private fun settingsRoute(agent: Agent?) =
     if (agent == null) "scheduler" else "settings?to=" + URLEncoder.encode(agent.id, "UTF-8")
 
 @Composable
-internal fun ConfirmChange(hub: Hub, agent: Agent?, state: ChangeState, onSettled: () -> Unit = {}) {
-    val scope = rememberCoroutineScope()
-    val server = hub.server
-    val route = settingsRoute(agent)
+internal fun ConfirmChange(hub: Hub, agent: Agent?, state: ChangeState, onSettled: (Boolean) -> Unit = {}) {
     val title = agent?.displayName ?: "System settings"
     state.pending?.let { change ->
         AlertDialog(onDismissRequest = { state.pending = null },
@@ -111,28 +162,7 @@ internal fun ConfirmChange(hub: Hub, agent: Agent?, state: ChangeState, onSettle
             text = { Text(change.explanation, Modifier.verticalScroll(rememberScrollState())) },
             dismissButton = { TextButton({ state.pending = null }) { Text("Cancel") } },
             confirmButton = { Button({
-                state.pending = null
-                state.busy = true
-                if (agent != null) hub.agentSettings.remove(agent.id)
-                state.notice = null
-                scope.launch {
-                    try {
-                        val body = change.body
-                        if (agent != null) body.put("id", UUID.randomUUID().toString())
-                        hub.request { server.request(route, body) }
-                        state.notice = if (agent == null) "Scheduler updated." else "${change.label} request accepted."
-                        hub.loadRoster()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        state.notice = if (e.isOutage()) null else if (e is HttpFailure && e.status == 400)
-                            "The controller declined this change. Check the current settings and agent status."
-                        else "The result is unknown. Check the current state before retrying."
-                    } finally {
-                        state.busy = false
-                        onSettled()
-                    }
-                }
+                state.submit(hub, agent, change, onSettled)
             }) { Text(change.label) } })
     }
 }
@@ -156,6 +186,11 @@ internal fun Disclosure(title: String, content: @Composable ColumnScope.() -> Un
 internal fun Agent.workChange() = if (state in setOf("paused", "stopped"))
     Change("Resume", "Allow this agent to continue working.", JSONObject().put("action", "resume"))
 else Change("Pause", "Pause only this agent. Its ephemeral agents can keep working.", JSONObject().put("action", "pause"))
+
+private fun deleteChange(agent: Agent) = Change("Delete permanently",
+    "Permanently delete ${agent.displayName} and all dependent jobs? " +
+        "Their managed sessions, transcripts and records will be erased. This cannot be undone.",
+    JSONObject().put("action", "wipe"))
 
 internal fun orientationChange(source: String, revision: String) = Change(
     "Save orientation", "Replace where/am/i.md for the next startup?\n\n$source",
@@ -199,12 +234,12 @@ internal fun AgentEditor(agent: Agent, data: JSONObject,
                 minLines = 3, maxLines = 8)
             val choices = data.optJSONArray("delegation")
             if (choices != null && choices.length() > 0) {
-                Text("Model: " + model.takeIf { it.isNotEmpty() }?.let(::modelLabel).orEmpty().ifBlank { "Automatic · local" })
+                Text("Model: " + model.takeIf { it.isNotEmpty() }?.let(::modelLabel).orEmpty().ifBlank { "Automatic" })
                 Disclosure("Choose a model for this task") {
                     var query by remember { mutableStateOf("") }
                     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text("Find a model or provider") })
-                    TextButton({ model = "" }) { Text("Automatic · local") }
+                    TextButton({ model = "" }) { Text("Automatic") }
                     val matches = remember(choices, query) {
                         if (query.isEmpty()) null else (0 until choices.length()).filter { i ->
                             val id = choices.getString(i)
@@ -216,13 +251,13 @@ internal fun AgentEditor(agent: Agent, data: JSONObject,
                         items(matches?.size ?: choices.length(), key = ::choice) { i ->
                             val id = choice(i)
                             TextButton({ model = id }, enabled = model != id) {
-                                Text(modelLabel(id) + " · " + if ('/' in id) id.substringBefore('/').displayName() else "On your computer")
+                                Text(modelLabel(id) + if ('/' in id) " · " + id.substringBefore('/').displayName() else "")
                             }
                         }
                     }
                 }
             }
-            Button({ change(Change("Start agent", (if (model.isEmpty()) "Automatic · local" else modelLabel(model)) + "\n\n" + task,
+            Button({ change(Change("Start agent", (if (model.isEmpty()) "Automatic" else modelLabel(model)) + "\n\n" + task,
                 request("delegate").put("task", task).apply { if (model.isNotEmpty()) put("model", model) })) },
                 enabled = task.isNotBlank()) { Text("Start an ephemeral agent") }
         }
@@ -300,6 +335,8 @@ internal fun AgentEditor(agent: Agent, data: JSONObject,
     if (agent.state != "stopped") OutlinedButton({
         change(Change("Stop", "Stop this agent until you resume it. It won’t wake for messages.", request("stop")))
     }) { Text("Stop agent", color = colors.error) }
+    Button({ change(deleteChange(agent)) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(
+        containerColor = colors.error, contentColor = colors.onError)) { Text("Delete") }
 }
 
 @Composable

@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
+import org.json.JSONObject
 
 class HubModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
@@ -40,6 +41,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     private val rosterSource: (Server) -> List<Agent> = Server::roster,
     private val summarySource: (Server) -> Overview = Server::overview,
     voiceContext: Context? = null,
+    internal val paired: (Server, String, JSONObject?) -> String = Server::request,
     private val liveSource: (Server, String) -> Flow<ChatFrame> = { endpoint, target -> endpoint.liveChat(target) }) {
     var server by mutableStateOf(initial)
         private set
@@ -77,7 +79,8 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     val rateFrame = mutableDoubleStateOf(0.0)
     var connectedRates by mutableStateOf(false)
     // Like drafts, settings live only for this server session.
-    internal val agentSettings = mutableMapOf<String, org.json.JSONObject>()
+    internal val agentSettings = mutableMapOf<String, JSONObject>()
+    internal val pendingWipes = mutableStateMapOf<String, String>()
     val drafts = mutableStateMapOf<String, String>()
     val receipts = mutableStateMapOf<String, String>()
     val sending = mutableStateMapOf<String, Boolean>()
@@ -159,11 +162,37 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
         }
     }
 
+    private var rosterJob: Job? = null
+
+    internal fun wiped(agent: Agent) {
+        // A roster read started before acceptance must not restore the deleted subtree.
+        rosterJob?.cancel()
+        loading = false
+        val removed = mutableSetOf(agent.id)
+        while (removed.addAll(index.values.filter { it.parent in removed && it.temporary }.map { it.id })) Unit
+        for (id in removed) {
+            agentSettings.remove(id)
+            pendingWipes.remove(id)
+            drafts.remove(id)
+            picks.remove(id).discardSnapshots()
+            failedDrafts.remove(id)?.pick.discardSnapshots()
+            voiceQueue.forget(id)
+            replies.remove(id)
+            pending.remove(id)
+            receipts.remove(id)
+            sendErrors.remove(id)
+        }
+        index = index - removed
+        agents = branches(index.values.toList())
+        cache?.storeRoster(index.values.toList())
+        if (selected?.id in removed) select(null) else loadRoster()
+    }
+
     fun loadRoster() {
         if (loading) return
         rosterRequest++
         loadSummary()
-        scope.launch {
+        rosterJob = scope.launch {
             loading = true
             try {
                 val roster = snapshot { rosterSource(server) }
@@ -179,7 +208,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
             } catch (e: Exception) {
                 rosterError = e.featureHint()
             } finally {
-                loading = false
+                if (isActive) loading = false
             }
         }
     }
@@ -231,6 +260,7 @@ class Hub internal constructor(initial: Server, parent: CoroutineScope,
     }
 
     val replies = mutableStateMapOf<String, ReplyReference>()
+    internal val controlScope get() = scope
     internal val voiceScope get() = scope
     private val voiceQueue = VoiceDrafts(scope, initial.origin, voiceContext, { body -> request { server.publish(body) } }, { part ->
         val app = checkNotNull(voiceContext)

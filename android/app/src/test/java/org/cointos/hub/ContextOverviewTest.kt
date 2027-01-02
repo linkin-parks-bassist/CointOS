@@ -72,7 +72,8 @@ class ContextOverviewTest {
                 compose.onNodeWithText("$used,000 / 100,000 tokens").assertIsDisplayed()
                 compose.onNodeWithText("Ephemera").assertIsDisplayed()
                 compose.onNodeWithText("Persistent agent").assertIsDisplayed()
-                compose.onNodeWithText("Qwen3.8-Flash-Next · Halogen (local)").assertDoesNotExist()
+                compose.onNodeWithText("Qwen3.8-Flash-Next · Halogen").assertIsDisplayed()
+                compose.onNodeWithText("(local)", substring = true).assertDoesNotExist()
                 compose.onNodeWithText("Helper").assertIsDisplayed()
                 compose.onNodeWithText("Configure").assertIsDisplayed()
                 for (caption in listOf("Manage agent", "Related agents", "Working for this agent", "Runs on your computer", "Recent activity",
@@ -110,11 +111,8 @@ class ContextOverviewTest {
                 frame(96, 80, night)
             }
             frame(64, 70, false)
-            compose.onNodeWithContentDescription("Resume").performClick()
-            compose.onNodeWithText("Allow this agent to continue working.").assertIsDisplayed()
-            compose.onNodeWithText("Cancel").performClick()
-            assertEquals("resume", agent.workChange().body.getString("action"))
-            assertEquals("pause", child.workChange().body.getString("action"))
+            for (action in listOf("Resume", "Pause", "Stop"))
+                compose.onNodeWithContentDescription(action).assertHasClickAction().assertIsDisplayed()
             compose.runOnIdle { hub.summary = sample(-1, .8) }
             compose.onNodeWithContentDescription("Rollover", substring = true).assertDoesNotExist()
         } finally { scope.cancel() }

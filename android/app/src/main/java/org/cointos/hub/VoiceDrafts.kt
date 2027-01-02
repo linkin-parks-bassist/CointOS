@@ -17,6 +17,8 @@ internal class VoiceDrafts(private val scope: CoroutineScope, private val origin
     private val queues = mutableMapOf<String, ArrayDeque<VoiceDraft>>()
     val waiting = mutableStateMapOf<String, String>()
 
+    private val drains = mutableMapOf<String, Job>()
+
     init {
         val saved = JSONArray(prefs?.getString(origin, null) ?: "[]")
         repeat(saved.length()) {
@@ -40,7 +42,20 @@ internal class VoiceDrafts(private val scope: CoroutineScope, private val origin
         if (queue.size == 1) drain(body.to)
     }
 
-    private fun drain(to: String) = scope.launch {
+    fun forget(to: String) {
+        drains.remove(to)?.cancel()
+        waiting.remove(to)
+        queues.remove(to)?.let { queue ->
+            queue.forEach { it.parts.bundle().discardSnapshots() }
+            save()
+        }
+    }
+
+    private fun drain(to: String) {
+        drains[to] = scope.launch { drainQueue(to) }
+    }
+
+    private suspend fun drainQueue(to: String) {
         val queue = queues.getValue(to)
         while (queue.isNotEmpty()) {
             val draft = queue.first()

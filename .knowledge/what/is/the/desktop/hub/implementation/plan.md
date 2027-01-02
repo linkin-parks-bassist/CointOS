@@ -1,13 +1,13 @@
 ---
 status: green
-revised_at: "2027-01-02T08:39:15+00:00"
+revised_at: "2027-01-02T08:57:56+00:00"
 ---
 
 Android Hub ships over the owner HTTPS OTA channel. The standalone GTK4 client installs separately via [[how/to/install/the/desktop/hub.md]]. The browser client runs at /dashboard/chat without a desktop installation.
 
 ## Android build and publication
 
-The published hub-app/version.json and android/app/build.gradle.kts identify 0.59 (versionCode 62). The manifest describes the downloadable APK, not the version installed on a particular phone. For device verification, compare the build shown in Hub Settings with the published version. Without that device reading, installation on that phone is unverified.
+Read the current OTA version from /dashboard/chat/app/version and compare it with android/app/build.gradle.kts. [[what/is/the/android/hub/version/ledger.md]] maps build numbers to shipped features. The manifest describes the downloadable APK, not the version installed on a particular phone. For device verification, compare the build shown in Hub Settings with the published version. Without that device reading, installation on that phone is unverified.
 
 The Kotlin/Compose app targets devices running Android 8 or later. From android/ on halomit, use JDK 21 and SDK 36 to verify the build:
 

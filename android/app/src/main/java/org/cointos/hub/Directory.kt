@@ -107,7 +107,7 @@ private fun AgentRow(hub: Hub, agent: Agent, draft: Boolean, gesture: ListMenuGe
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(agent.displayName, style = type.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    StatusDot(indicator.state)
+                    StatusDot(indicator.state, animateRunning = indicator.animateRunning)
                     val status = buildList {
                         add(indicator.label)
                         if (hub.sending[agent.id] == true) add("Sending")

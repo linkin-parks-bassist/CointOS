@@ -98,7 +98,7 @@ class AgentMenuTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun rowAndOverviewShareStatusWithoutModelLabels() {
+    @Test fun directoryAndHeaderShareStatusWhileOverviewBodyShowsModel() {
         val scope = MainScope()
         fun sample(fields: String) = parseOverview(JSONObject("""{"identities":[{"id":"planner",$fields}],"schedules":[]}"""))
         val first = parseOverview(JSONObject("""{"identities":[
@@ -132,11 +132,13 @@ class AgentMenuTest {
                 } }
             }
             both("Running")
-            compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
+            compose.onNode(hasText("openai/gpt-6.3-astra") and hasAnyAncestor(hasTestTag("home"))).assertDoesNotExist()
+            compose.onNode(hasText("openai/gpt-6.3-astra") and hasAnyAncestor(hasTestTag("overview"))).assertIsDisplayed()
             compose.runOnIdle {
                 hub.summary = sample(""""actual_phase":"running","locality":"local","backend":"local-ollama","local_model":"Qwen4-35B"""")
             }
-            compose.onNodeWithText("Qwen4-35B (local)").assertDoesNotExist()
+            compose.onNodeWithText("Qwen4-35B").assertIsDisplayed()
+            compose.onNodeWithText("(local)", substring = true).assertDoesNotExist()
             compose.onNodeWithText("local-ollama").assertDoesNotExist()
             compose.onNodeWithText("openai/gpt-6.3-astra").assertDoesNotExist()
             compose.onNodeWithText("Idle").assertDoesNotExist()
@@ -243,7 +245,7 @@ class AgentMenuTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun controlsGroupScheduleEditsAndPutStopLast() {
+    @Test fun controlsGroupScheduleEditsAndPutDeleteLast() {
         val data = JSONObject("""{"persistent":true,"schedules":[{"id":"daily","paused":false,
             "purpose":"Review","timing":"Daily"}],"station":"office","model":"local",
             "models":[{"id":"gufo_custom","local":true},{"id":"local","local":true}],"local_exempt":false}""")
@@ -271,7 +273,7 @@ class AgentMenuTest {
         compose.onNodeWithText("Gufo", substring = true).assertDoesNotExist()
         val order = listOf("Work", "Pause", "Delegate a task", "Schedule", "Manage schedules", "Automatic check-ins",
             "Resources", "Local scheduling", "Usage and access", "Workspace and permissions",
-            "Pause or stop work", "Pause with supervised agents", "Stop agent")
+            "Pause or stop work", "Pause with supervised agents", "Stop agent", "Delete")
         val positions = order.map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
         assertTrue(positions.zipWithNext().all { (a, b) -> a < b })
         fun tap(label: String) { compose.onNodeWithText(label).performScrollTo().performClick() }

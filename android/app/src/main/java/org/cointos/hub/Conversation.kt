@@ -896,7 +896,7 @@ internal fun AgentDetails(hub: Hub, agent: Agent, phase: Phase?, close: () -> Un
                 Column(Modifier.weight(1f)) {
                     SelectionContainer { Text(agent.displayName, style = type.titleMedium) }
                 }
-                StatusDot(agent.state, "State")
+                StatusDot(agent.state, "State", animateRunning = phase?.locality == "hosted")
                 phaseCaption(agent.state)?.let { Text(it, Modifier.widthIn(max = 90.dp), style = type.labelLarge) }
             }
             if (phase != null) {

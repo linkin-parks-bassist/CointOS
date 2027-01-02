@@ -120,6 +120,7 @@ val HubType = Typography(
 
 enum class Glyph(val path: String) {
     Play("M6 4L20 12L6 20Z"),
+    Stop("M5 5H19V19H5Z"),
     Pause("M8 5V19M16 5V19"),
     Settings("M3 7h4m5 0h9M3 17h9m5 0h4M7 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M12 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"),
     More("M5 12h.7 M11.65 12h.7 M18.3 12h.7"),
@@ -176,12 +177,12 @@ fun Action(icon: Glyph, label: String, busy: Boolean = false, state: String? = n
 fun Sync(busy: Boolean, label: String, action: () -> Unit) = Action(Glyph.Sync, label, busy, action = action)
 
 @Composable
-fun StatusDot(state: String, role: String = "Status") {
+fun StatusDot(state: String, role: String = "Status", animateRunning: Boolean = true) {
     val description = phaseName(state)
     Hint("$role: $description") {
         val handoff = state.equals("refreshing_context", ignoreCase = true)
         val ink = if (handoff) Site.Handoff else tone(state).ink()
-        val pulse = if (handoff || state.equals("running", ignoreCase = true)) {
+        val pulse = if (handoff || (animateRunning && state.equals("running", ignoreCase = true))) {
             rememberInfiniteTransition(label = "Status dot").animateFloat(
                 initialValue = 1f, targetValue = .55f,
                 animationSpec = infiniteRepeatable(tween(1200, easing = EaseInOutSine), RepeatMode.Reverse),

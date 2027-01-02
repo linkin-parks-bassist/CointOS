@@ -25,9 +25,9 @@ data class Phase(val actual: String?, val desired: String?, val lastActive: Long
                  val modelLabel: String? = null, val context: ContextUsage? = null)
 data class ContextUsage(val used: Long, val limit: Long, val threshold: Float?)
 
-internal data class AgentStatus(val state: String, val label: String)
+internal data class AgentStatus(val state: String, val label: String, val animateRunning: Boolean)
 
-internal fun Agent.status(phase: Phase?): AgentStatus {
+internal fun Agent.status(phase: Phase?, live: OverviewStatus? = null): AgentStatus {
     val own = phase?.actual ?: state
     val jobs = phase?.activeChildren ?: 0
     val shown = when {
@@ -35,7 +35,7 @@ internal fun Agent.status(phase: Phase?): AgentStatus {
         jobs > 0 && own in setOf("idle", "waiting", "queued", "active", "ready", "unknown") -> "running"
         else -> own
     }
-    return AgentStatus(shown, phaseName(shown))
+    return AgentStatus(shown, phaseName(shown), live?.animate(phase?.locality) ?: (phase?.locality == "hosted"))
 }
 
 data class Overview(val phases: Map<String, Phase>, val timers: List<Timer>)
