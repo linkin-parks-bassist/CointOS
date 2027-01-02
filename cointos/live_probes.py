@@ -58,8 +58,8 @@ def load_profile_endpoints(profile: str = 'cointel', config_path: Path | None = 
     }
 
 
-def _http_sse_first_throughput(url: str, *, token: str | None = None, timeout: float = 5.0) -> dict:
-    """Read the first throughput `data:` frame from `/dashboard/stream` and close immediately."""
+def _http_sse_first_json(url: str, *, token: str | None = None, timeout: float = 5.0, required_keys: tuple[str, ...] = ()) -> dict:
+    """Read the first JSON `data:` frame containing `required_keys` from an SSE endpoint and close immediately."""
     headers = {'Accept': 'text/event-stream'}
     if token:
         headers['Authorization'] = f'Bearer {token}'
@@ -83,9 +83,13 @@ def _http_sse_first_throughput(url: str, *, token: str | None = None, timeout: f
                 event_name = line[6:].strip()
             elif line.startswith('data: ') and event_name == 'message':
                 frame = json.loads(line[6:])
-                if isinstance(frame, dict) and 'tau_seconds' in frame:
+                if isinstance(frame, dict) and all(k in frame for k in required_keys):
                     return frame
-    raise RuntimeError('no throughput SSE frame received before timeout')
+    raise RuntimeError(f'no SSE frame with keys {required_keys} received before timeout')
+
+
+def _http_sse_first_throughput(url: str, *, token: str | None = None, timeout: float = 5.0) -> dict:
+    return _http_sse_first_json(url, token=token, timeout=timeout, required_keys=('tau_seconds',))
 
 
 def _is_model_facing(sub: dict) -> bool:
@@ -420,6 +424,37 @@ def run_probes(
     except Exception as exc:
         results.append(ProbeResult('dashboard.stream_live', False, str(exc)))
 
+    # 2c. Desktop/Android Hub loopback interaction_station & live rates SSE endpoints
+    try:
+        st_status, st_body = _http_json(f'{ctrl_url}/dashboard/chat/station', token=ctrl_tok, timeout=timeout)
+        station_val = st_body.get('station') if isinstance(st_body, dict) else None
+        st_ok = st_status == 200 and isinstance(st_body, dict) and (station_val is None or (isinstance(station_val, str) and bool(station_val)))
+        results.append(ProbeResult(
+            'hub.interaction_station',
+            st_ok,
+            f'HTTP {st_status} station={station_val!r}',
+        ))
+    except Exception as exc:
+        results.append(ProbeResult('hub.interaction_station', False, str(exc)))
+
+    try:
+        r_frame = _http_sse_first_json(
+            f'{ctrl_url}/dashboard/chat/rates', token=ctrl_tok, timeout=timeout,
+            required_keys=('at', 'decode_tps', 'prefill_tps'),
+        )
+        r_ok = (
+            isinstance(r_frame.get('at'), (int, float))
+            and isinstance(r_frame.get('decode_tps'), (int, float))
+            and isinstance(r_frame.get('prefill_tps'), (int, float))
+        )
+        results.append(ProbeResult(
+            'hub.loopback_rates_stream',
+            r_ok,
+            f'decode_tps={r_frame.get("decode_tps")} prefill_tps={r_frame.get("prefill_tps")}',
+        ))
+    except Exception as exc:
+        results.append(ProbeResult('hub.loopback_rates_stream', False, str(exc)))
+
     # 3. Scheduler /health, /capabilities, and /telemetry
     try:
         status, body = _http_json(f'{sched_url}/health', token=sched_tok, timeout=timeout)
@@ -436,6 +471,19 @@ def run_probes(
         results.append(ProbeResult('scheduler.capabilities', ok, f'protocol={proto} modes={sorted(modes)}'))
     except Exception as exc:
         results.append(ProbeResult('scheduler.capabilities', False, str(exc)))
+
+    try:
+        status, alarm = _http_json(f'{sched_url}/local-agents/prefill-alarm', token=sched_tok, timeout=timeout)
+        latched = bool(alarm.get('latched')) if isinstance(alarm, dict) else True
+        ok = status == 200 and isinstance(alarm, dict) and not latched
+        results.append(ProbeResult(
+            'scheduler.prefill_alarm',
+            ok,
+            f'HTTP {status} latched={latched} ratio={alarm.get("prefill_ratio")} work_s={alarm.get("work_s")}'
+            if isinstance(alarm, dict) else f'HTTP {status}',
+        ))
+    except Exception as exc:
+        results.append(ProbeResult('scheduler.prefill_alarm', False, str(exc)))
 
     try:
         status, telem = _http_json(f'{sched_url}/telemetry', token=sched_tok, timeout=timeout)

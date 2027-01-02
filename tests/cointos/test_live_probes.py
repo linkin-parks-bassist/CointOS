@@ -98,6 +98,7 @@ class LiveProbesTests(unittest.TestCase):
         sched = _StubHTTP({
             '/health': (200, {'ok': True}),
             '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/local-agents/prefill-alarm': (200, {'latched': False, 'prefill_ratio': 0.12, 'work_s': 45.0}),
             '/telemetry': (200, {
                 'scheduler': {'chunk_tokens': 32},
                 'instances': {
@@ -116,10 +117,15 @@ class LiveProbesTests(unittest.TestCase):
                 'decode_tps': 0.0, 'prefill_tps': 0.0, 'instances': {},
             }).encode('utf-8') + b'\n\n'
         )
+        rates_frame = (
+            b'data: ' + json.dumps({'at': int(now), 'decode_tps': 0.0, 'prefill_tps': 0.0}).encode('utf-8') + b'\n\n'
+        )
         ctrl = _StubHTTP({
             '/health': (200, {'ok': True}),
             '/dashboard/metrics': (200, {'decode_tps': 0.0, 'prefill_tps': 0.0, 'host': {'gpu_busy_percent': 10.0}}),
             '/dashboard/stream': (200, sse_frame),
+            '/dashboard/chat/station': (200, {'station': 'desktop'}),
+            '/dashboard/chat/rates': (200, rates_frame),
             '/dashboard/data': (200, {
                 'now': now,
                 'identities': [
@@ -199,6 +205,7 @@ class LiveProbesTests(unittest.TestCase):
         sched = _StubHTTP({
             '/health': (200, {'ok': True}),
             '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/local-agents/prefill-alarm': (200, {'latched': False, 'prefill_ratio': 0.12, 'work_s': 45.0}),
             '/telemetry': (200, {'scheduler': {}}),
             '/backends': (200, {'hosted': {'location': 'hosted'}}),
         })
@@ -258,6 +265,7 @@ class LiveProbesTests(unittest.TestCase):
         sched = _StubHTTP({
             '/health': (200, {'ok': True}),
             '/capabilities': (200, {'execution_protocol': 2, 'input_modes': ['inject', 'queue']}),
+            '/local-agents/prefill-alarm': (200, {'latched': False, 'prefill_ratio': 0.12, 'work_s': 45.0}),
             '/telemetry': (200, {
                 'admission': {'local_agents': {'general_cap': 4, 'exempt_cap': 3, 'active': 1, 'benched': 0, 'overloaded': False}},
                 'memory': {'available': True, 'headroom_bytes': 8 * 1024 ** 3},
