@@ -55,7 +55,7 @@ function node(tag, text, cls) {
   if (cls) n.className = cls;
   return n;
 }
-// Transcript inline grammar, with transcript data always inserted as text.
+// Gofer's inline grammar, with transcript data always inserted as text.
 function inline(parent, text) {
   const tokens = /`([^`]+)`|\*\*(.+?)\*\*|\*([^ *][^*]*?)\*|(?<![^\s(["'])([.~]\/[\w./~:-]*|\/[a-zA-Z0-9][\w./~:-]*)(?<![.:])/g;
   let start = 0;

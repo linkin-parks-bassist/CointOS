@@ -57,6 +57,9 @@ def candidates(sessions, identities, root=ROOT, *, jobs=(), switching=False):
             if not pid or not Path(f'/proc/{pid}').exists():
                 continue
             pid = job.get('ppid')
+        elif client == 'cointos-harness':
+            if not pid or not Path(f'/proc/{pid}').exists():
+                continue
         else:
             continue
         if pid:
@@ -80,7 +83,7 @@ def focused(api, *, switching=False):
     if process.returncode:
         raise ValueError((error.strip() or 'No focused agent terminal').splitlines()[-1])
     target, external = json.loads(output)
-    if switching and external and not target.startswith(('opencode_ses_', 'job:')):
+    if switching and external and not target.startswith(('opencode_ses_', 'cointos-harness_', 'job:')):
         raise ValueError('Not a switchable session')
     if external and target.startswith('codex:'):
         _, pid, prefix = target.split(':')

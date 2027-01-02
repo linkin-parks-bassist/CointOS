@@ -133,8 +133,8 @@ from concurrent.futures import Future
 with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.voice_indicator.meter'):
     for source, binding, target, follows in (
         ('voice-hold', 'focused', 'opencode_ses_one', False),
-        ('voice-hold', 'focused', 'opencode_ses_two', False),
-        ('voice-toggle', 'focused', 'opencode_ses_two', True),
+        ('voice-hold', 'focused', 'cointos-harness_gofer', False),
+        ('voice-toggle', 'focused', 'cointos-harness_gofer', True),
         ('voice-toggle', 'focused', 'codex_one', False),
         ('voice-toggle', 'cointelamateur', 'cointelamateur', False),
         ('voice-toggle', 'focused', 'job:event_123', True),
@@ -144,7 +144,7 @@ with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.
         session = Session(engine, kb, False, source)
         assert kb.follow_clicks.called == follows
     with patch.object(Voice, 'api'), patch('cointos.voice._events_endpoint'), \
-            patch('cointos.voice.focused', side_effect=[('opencode_ses_one', True), ('opencode_ses_two', True)]):
+            patch('cointos.voice.focused', side_effect=[('opencode_ses_one', True), ('cointos-harness_gofer', True)]):
         first, second = Voice('focused'), Voice('focused')
     first.api, second.api = Mock(), Mock()
     first.binding = second.binding = 'focused'
@@ -165,7 +165,7 @@ with patch('subprocess.Popen'), patch('threading.Thread.start'), patch('cointos.
     assert first.api.call_args.args[1]['payload']['text'] == 'before click'
     assert second.api.call_args.args[1]['payload']['text'] == 'after click'
     assert first.stream != second.stream
-print('Focused OpenCode toggles follow clicks; audio stays with its recipient')
+print('Focused OpenCode and Gofer toggles follow clicks; audio stays with its recipient')
 
 # Simulate a long physical hold and a split PCM sample without opening the mic.
 with patch('subprocess.Popen') as recorder, patch('threading.Thread.start'), \

@@ -119,20 +119,20 @@ textview, textview text { background: @paper; color: @ink; caret-color: @accent;
 textview { padding: 10px 14px; }
 .composer button { background: @accent; color: @paper; min-height: 46px; padding: 0 18px; }
 .composer button:hover { background: @bright; }
-.transcript {
+.gofer {
     background: #0d1117; color: #e2e8f0;
     font: 16px monospace;
 }
-.transcript button { font-weight: normal; background: transparent; color: #8b949e; padding: 2px; }
-.transcript button:hover, .transcript .controls { background: #1c2128; }
-.transcript .controls { padding: 6px 14px; color: #8b949e; }
-.transcript .controls button { color: #58a6ff; }
-.transcript .controls button:checked { color: #3fb950; }
-.transcript .user { border-left: 3px solid #58a6ff; padding-left: 14px; }
-.transcript .event { border-left: 3px solid #bc8cff; padding-left: 14px; }
-.transcript .thought { border-left: 2px dashed #30363d; padding-left: 14px; color: #7d8590; font-style: italic; }
-.transcript .preview { border-left: 2px solid #30363d; padding-left: 14px; color: #8b949e; }
-.transcript .shell { background: #161b22; }
+.gofer button { font-weight: normal; background: transparent; color: #8b949e; padding: 2px; }
+.gofer button:hover, .gofer .controls { background: #1c2128; }
+.gofer .controls { padding: 6px 14px; color: #8b949e; }
+.gofer .controls button { color: #58a6ff; }
+.gofer .controls button:checked { color: #3fb950; }
+.gofer .user { border-left: 3px solid #58a6ff; padding-left: 14px; }
+.gofer .event { border-left: 3px solid #bc8cff; padding-left: 14px; }
+.gofer .thought { border-left: 2px dashed #30363d; padding-left: 14px; color: #7d8590; font-style: italic; }
+.gofer .preview { border-left: 2px solid #30363d; padding-left: 14px; color: #8b949e; }
+.gofer .shell { background: #161b22; }
 """
 
 
@@ -369,7 +369,7 @@ def window_type():
     class Transcript(Gtk.Box):
         """One selected execution. Serialize reads independently of chat sends."""
         def __init__(self):
-            super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=['transcript'])
+            super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=['gofer'])
             controls = Gtk.Box(spacing=12, css_classes=['controls'])
             self.append(controls)
             self.older = Gtk.Button(label='↑ Older')

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 import time
 
@@ -62,6 +63,33 @@ def terminal_rows(rows, initial_title):
                 continue
 
 
+def display_rows(rows):
+    """Probe the outer terminal for a Gofer pane displayed by a tmux client."""
+    clients = None
+    for pid, target, external in rows:
+        if external and target.startswith('cointos-harness_'):
+            try:
+                tty = foreground_tty(pid)
+                if not tty:
+                    continue
+                if clients is None:
+                    clients = {}
+                    result = subprocess.run(
+                        ['tmux', 'list-clients', '-F', '#{pane_tty} #{client_pid}'],
+                        capture_output=True, text=True, timeout=.25)
+                    for line in result.stdout.splitlines():
+                        fields = line.split()
+                        if len(fields) == 2 and fields[1].isdigit():
+                            clients.setdefault(fields[0], []).append(int(fields[1]))
+                if tty in clients:
+                    for client in clients[tty]:
+                        yield client, target, external
+                    continue
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        yield pid, target, external
+
+
 def frame_title(window):
     # AT-SPI can cache the pre-marker name throughout the synchronous probe.
     window.clear_cache()
@@ -75,7 +103,7 @@ def resolve(rows, window, initial_title=None, *, switching=False):
     handles = []
     try:
         candidates = rows if switching else terminal_rows(rows, initial_title or '')
-        for pid, target, external in candidates:
+        for pid, target, external in display_rows(candidates):
             try:
                 tty = foreground_tty(pid)
                 if not tty:
