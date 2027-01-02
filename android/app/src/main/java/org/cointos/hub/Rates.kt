@@ -12,6 +12,7 @@ const val WINDOW = 120.0
 const val LIVE = .05
 private const val STEP = 1.0 / 30
 private const val SMOOTH = 1.2
+private const val DISPLAY_SMOOTH = 0.35
 
 fun rate(value: Double, compact: Boolean): String {
     val factor = if (compact && value >= 100) 1 else 10
@@ -68,6 +69,9 @@ class Channel(private val floor: Double) {
 
     fun input(now: Double, next: Double?) {
         advance(now)
+        if (next != reading && points.lastOrNull()?.at == now) {
+            points.addLast(points.removeLast().copy(transition = true))
+        }
         if (next != null && reading == null) {
             if (points.isEmpty()) {
                 points.add(Point(now - WINDOW, 0.0, true))
@@ -77,22 +81,27 @@ class Channel(private val floor: Double) {
             }
         }
         reading = next
-        if (next != null) {
-            value = next
-            if (value >= LIVE) lastLive = now
-            points.add(Point(now, value, transition = true))
-        }
     }
 
-    // Plot the scheduler's single authoritative EMA rate directly without a
-    // second client-side smoothing pass.
+    // Light 60fps display follower over the scheduler's single authoritative EMA
+    // so incoming 10Hz samples and Y-axis scaling glide smoothly without snapping.
     private fun advance(now: Double) {
         val start = cursor ?: now
         if (now < start) return
         cursor = now
         val left = now - WINDOW
         if (now > start) {
-            value = reading ?: 0.0
+            val x = reading ?: 0.0
+            val initial = value
+            fun sample(t: Double) = x + (initial - x) * exp(-(t - start) / DISPLAY_SMOOTH)
+            if (reading != null) {
+                var t = maxOf(left, start + STEP)
+                while (t < now - .000001) {
+                    points.add(Point(t, sample(t)))
+                    t += STEP
+                }
+            }
+            value = sample(now)
             if (value >= LIVE) lastLive = now
             if (reading != null) points.add(Point(now, value))
         }

@@ -1398,7 +1398,12 @@ dialog::backdrop{background:rgba(20,20,25,.38);}
       ch.history.push([left, 0], [now, 0]);
     }
     if (now <= ch.cursor) return;
-    ch.ema = isNum(ch.reading) && ch.reading >= 0 ? ch.reading : 0;
+    const x = isNum(ch.reading) && ch.reading >= 0 ? ch.reading : 0;
+    const value = ch.ema, start = ch.cursor;
+    const sample = t => x + (value - x) * Math.exp(-(t - start) / 0.35);
+    for (let t = Math.max(left, start + 1/30); t < now - 0.000001; t += 1/30)
+      ch.history.push([t, sample(t)]);
+    ch.ema = sample(now);
     ch.cursor = now;
     if (ch.ema >= 0.05) ch.lastNonzero = now;
     ch.history.push([now, ch.ema]);
