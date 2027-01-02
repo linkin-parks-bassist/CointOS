@@ -49,7 +49,7 @@ class ChatAppearanceTest {
         assertTrue(bubble.contains("replyHere()"))
         assertTrue(bubble.contains("PlatformInlineMedia(hub, m, file, gesture)"))
         assertTrue(bubble.contains("FileLink(hub, file)"))
-        assertTrue(bubble.contains("Text(m.text"))
+        assertTrue(bubble.contains("ChatMarkdown(m.text"))
         val transcript = convText
             .substringAfter("private fun TuiLine(").substringBefore("@Composable\nprivate fun Timeline")
         assertFalse(transcript.contains("SelectionContainer"))

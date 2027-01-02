@@ -185,8 +185,8 @@ class SectionMotionTest {
             compose.mainClock.advanceTimeBy(208)
             assertEquals(Section.Chat, hub.section)
             compose.onNodeWithContentDescription("Message").assertIsDisplayed()
-            compose.onNodeWithText("Overview").assertDoesNotExist()
-            compose.onNodeWithText("Transcript").assertDoesNotExist()
+            compose.onNodeWithText("Overview").assertIsDisplayed()
+            compose.onNodeWithText("Transcript").assertIsDisplayed()
             compose.mainClock.autoAdvance = true
             // follow() has already returned without an active selection, so this stays offline.
             compose.runOnIdle { hub.selected = agent; hub.index = mapOf(agent.id to agent) }
@@ -276,7 +276,58 @@ class SectionMotionTest {
             assertEquals(Section.Chat, hub.section)
             compose.onNode(hasText("Sample") and hasClickAction()).performClick()
             compose.waitForIdle()
+            assertEquals(Section.Overview, hub.section)
             compose.onNodeWithText("Overview").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun clickableTabsSwitchSectionsFromChatAndBack() {
+        val scope = MainScope()
+        val agent = Agent("sample", null, "Sample", "active", false, "Plan the next workshop")
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
+            summarySource = { Overview(emptyMap(), emptyList()) })
+        try {
+            hub.section = Section.Chat
+            compose.setContent { HubTheme { AgentPage(hub, agent) } }
+            compose.waitForIdle()
+            for (target in listOf(Section.Overview, Section.Transcript, Section.Calendar, Section.Chat)) {
+                compose.onNodeWithText(target.name).assertIsDisplayed().performClick()
+                compose.waitForIdle()
+                assertEquals(target, hub.section)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Config(sdk = [35], qualifiers = "w1000dp-h800dp-xhdpi")
+    @Test fun wideSplitPaneHeadersAlignExactlyAcrossVerticalDivider() {
+        val scope = MainScope()
+        val agent = Agent("sample", null, "Sample", "active", false, "Plan the next workshop")
+        val hub = Hub(Server.restore("https://fixture.invalid", false), scope, rosterSource = { listOf(agent) },
+            summarySource = { Overview(emptyMap(), emptyList()) })
+        try {
+            hub.agents = branches(listOf(agent))
+            hub.index = mapOf(agent.id to agent)
+            hub.selected = agent
+            hub.section = Section.Chat
+            compose.setContent {
+                HubTheme {
+                    Screen(hub, {}, reviews = { ApprovalLine(hub, pollRequest = { throw HttpFailure(404) }, pollIntervalMs = 500) })
+                }
+            }
+            compose.waitForIdle()
+            val left = compose.onNodeWithTag("directory-header", useUnmergedTree = true).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val right = compose.onNodeWithTag("agent-header", useUnmergedTree = true).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val expectedHeight = with(compose.density) { HubHeaderHeight.toPx() }
+            assertEquals(expectedHeight, left.height, 1f)
+            assertEquals(expectedHeight, right.height, 1f)
+            assertEquals(left.top, right.top, 1f)
+            assertEquals(left.bottom, right.bottom, 1f)
         } finally {
             scope.cancel()
         }

@@ -94,6 +94,8 @@ fun Modifier.paperCard(outgoing: Boolean = false) = drawBehind {
     drawRect(if (outgoing) Site.TranscriptShadow else Site.Shadow, Offset(offset, offset), size)
 }.background(if (outgoing) Site.Dark else Site.Paper).border(1.dp, if (outgoing) Site.Dark else Site.Line)
 
+val HubHeaderHeight = 64.dp
+
 fun Modifier.paperBar(topRule: Boolean = false) = background(Site.Paper).drawBehind {
     val width = 2.dp.toPx()
     val y = if (topRule) width / 2 else size.height - width / 2

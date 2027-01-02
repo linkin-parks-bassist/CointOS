@@ -4,6 +4,7 @@ import android.content.ComponentName
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import java.util.Collections
@@ -106,6 +107,56 @@ class ApprovalTest {
             assertEquals("authenticate", decisions.single().first)
             assertEquals("a", decisions.single().second.getString("id"))
             assertTrue(decisions.single().second.getBoolean("approve"))
+        } finally {
+            hub.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun unsupported404HidesNoticeAndStopsPolling() {
+        val scope = MainScope()
+        val hub = hub(scope)
+        val calls = AtomicInteger()
+        try {
+            compose.setContent {
+                ApprovalLine(hub, pollRequest = {
+                    calls.incrementAndGet()
+                    throw HttpFailure(404)
+                }, pollIntervalMs = 25)
+            }
+            compose.waitUntil(5_000) { calls.get() >= 1 }
+            compose.mainClock.advanceTimeBy(150)
+            compose.waitForIdle()
+            assertEquals(1, calls.get())
+            assertTrue(
+                compose.onAllNodesWithText("sudo reviews", substring = true, ignoreCase = true)
+                    .fetchSemanticsNodes().isEmpty()
+            )
+        } finally {
+            hub.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun non404ErrorNoticeCanBeDismissed() {
+        val scope = MainScope()
+        val hub = hub(scope)
+        try {
+            compose.setContent {
+                ApprovalLine(hub, pollRequest = {
+                    throw HttpFailure(403)
+                }, pollIntervalMs = 500)
+            }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("sudo reviews", substring = true, ignoreCase = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Dismiss notice").performClick()
+            compose.waitForIdle()
+            assertTrue(
+                compose.onAllNodesWithText("sudo reviews", substring = true, ignoreCase = true)
+                    .fetchSemanticsNodes().isEmpty()
+            )
         } finally {
             hub.close()
             scope.cancel()

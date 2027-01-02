@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -35,8 +36,8 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             delay(3000)
         }
     }
-    Row(Modifier.fillMaxWidth().paperBar()
-        .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+    Row(Modifier.testTag("directory-header").fillMaxWidth().height(HubHeaderHeight).background(Site.Paper)
+        .padding(start = 20.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (searching) {
             val request = remember { FocusRequester() }
@@ -58,6 +59,7 @@ fun ColumnScope.Directory(hub: Hub, state: LazyListState, settings: () -> Unit) 
             }
         }
     }
+    HorizontalDivider(thickness = 1.dp)
     ConnectionBanner(hub.rosterError) { Notice(it, hub::loadRoster, hub::diagnose) }
     val gesture = remember(state) { ListMenuGesture(state) }
     LazyColumn(gesture.observer.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(bottom = 32.dp)) {

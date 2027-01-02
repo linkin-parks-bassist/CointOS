@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -45,6 +46,7 @@ fun ApprovalLine(
     var selected by remember { mutableStateOf<Review?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember(server) { mutableStateOf<String?>(null) }
+    var dismissedFailure by remember(server) { mutableStateOf<String?>(null) }
     ActiveEffect(server, pollIntervalMs) {
         while (isActive) {
             val previous = pending
@@ -52,15 +54,39 @@ fun ApprovalLine(
                 hub.request { pollReviews(pollRequest) }
             }
             ensureActive()
+            val error = result.exceptionOrNull()
+            if (error is HttpFailure && error.status == 404) {
+                failure = null
+                pending = emptyList()
+                selected = null
+                break
+            }
             if (!busy && previous == pending) {
-                failure = result.exceptionOrNull()?.takeUnless { it.isOutage() }?.reviewHint()
+                val hint = error?.takeUnless { it.isOutage() }?.reviewHint()
+                failure = hint
+                if (hint == null) dismissedFailure = null
                 pending = result.getOrNull().orEmpty()
                 if (selected != null && selected !in pending) selected = null
             }
             delay(pollIntervalMs)
         }
     }
-    failure?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = type.labelMedium) }
+    val visibleFailure = failure?.takeIf { it != dismissedFailure }
+    if (visibleFailure != null) {
+        Surface(color = colors.surfaceContainer, contentColor = colors.onSurfaceVariant) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Symbol(Glyph.Alert, tint = colors.onSurfaceVariant, size = 16)
+                Text(visibleFailure, Modifier.weight(1f), style = type.bodySmall, color = colors.onSurfaceVariant)
+                IconButton({ dismissedFailure = visibleFailure }, Modifier.size(32.dp)) {
+                    Symbol(Glyph.Close, "Dismiss notice", tint = colors.onSurfaceVariant, size = 16)
+                }
+            }
+        }
+    }
     if (pending.isNotEmpty()) {
         FilledTonalButton({ selected = pending.first() }, Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             Text("Review root access (${pending.size})")

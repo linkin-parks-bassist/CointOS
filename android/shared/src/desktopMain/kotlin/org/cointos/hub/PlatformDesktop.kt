@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -403,5 +404,10 @@ actual fun rememberOnChatMessageSeen(): (Server, Agent, Message) -> Unit = remem
 
 @Composable
 actual fun isImeVisibleNow(): Boolean = false
+
+@Composable
+actual fun PlatformSelectableText(content: @Composable () -> Unit) {
+    SelectionContainer(content = content)
+}
 
 actual fun platformDeviceLabel(): String = "On this computer"

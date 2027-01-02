@@ -91,7 +91,8 @@ fun AgentPage(hub: Hub, agent: Agent) {
         val header = if (section == Section.Chat)
             swipe.clickable(onClickLabel = "Open agent overview", onClick = { selectTab(Section.Overview) })
         else swipe
-        Row(header.testTag("agent-header").fillMaxWidth().paperBar().padding(vertical = 8.dp, horizontal = 4.dp),
+        Row(header.testTag("agent-header").fillMaxWidth().height(HubHeaderHeight).background(Site.Paper)
+            .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Action(Glyph.Back, "Back", action = ::back)
             Avatar(agent, 38)
@@ -122,7 +123,31 @@ fun AgentPage(hub: Hub, agent: Agent) {
                 }
             }
         }
-        // Move each strip with its own page so Chat can use the full height without a layout jump.
+        HorizontalDivider(thickness = 1.dp)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            PrimaryTabRow(
+                selectedTabIndex = tabs.indexOf(section),
+                containerColor = colors.surface,
+                divider = { HorizontalDivider(thickness = 1.dp) },
+            ) {
+                tabs.forEach { tab ->
+                    Tab(
+                        selected = section == tab,
+                        onClick = { selectTab(tab) },
+                        modifier = Modifier.height(40.dp),
+                        selectedContentColor = colors.primary,
+                        unselectedContentColor = colors.onSurfaceVariant,
+                    ) {
+                        Text(
+                            tab.name,
+                            style = type.labelMedium,
+                            maxLines = 1,
+                            autoSize = remember { TextAutoSize.StepBased(9.sp, 12.sp) },
+                        )
+                    }
+                }
+            }
+        }
         val visible = motion.position.toInt()..ceil(motion.position).toInt()
         Box(contentSwipe.weight(1f).fillMaxWidth().clipToBounds()) {
             for (index in visible) key(tabs[index]) {
@@ -130,17 +155,6 @@ fun AgentPage(hub: Hub, agent: Agent) {
                 Column(Modifier.fillMaxSize().graphicsLayer {
                     translationX = (index - motion.position) * size.width
                 }) {
-                    if (page != Section.Chat) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        PrimaryTabRow(index, containerColor = colors.surface, divider = {}) {
-                            tabs.forEach { tab ->
-                                Tab(page == tab, { selectTab(tab) }, modifier = Modifier.heightIn(min = 48.dp),
-                                    selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant) {
-                                    Text(tab.name, style = type.labelMedium, maxLines = 1,
-                                        autoSize = remember { TextAutoSize.StepBased(9.sp, 12.sp) })
-                                }
-                            }
-                        }
-                    }
                     when (page) {
                         Section.Chat -> Conversation(hub, agent, times)
                         Section.Transcript -> Transcript(hub, agent.id, sync)

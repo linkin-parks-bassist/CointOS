@@ -75,4 +75,7 @@ expect fun rememberOnChatMessageSeen(): (Server, Agent, Message) -> Unit
 @Composable
 expect fun isImeVisibleNow(): Boolean
 
+@Composable
+expect fun PlatformSelectableText(content: @Composable () -> Unit)
+
 expect fun platformDeviceLabel(): String

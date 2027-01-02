@@ -397,4 +397,10 @@ actual fun rememberOnChatMessageSeen(): (Server, Agent, Message) -> Unit {
 @Composable
 actual fun isImeVisibleNow(): Boolean = WindowInsets.isImeVisible
 
+@Composable
+actual fun PlatformSelectableText(content: @Composable () -> Unit) {
+    // Android chat bubbles keep touch long-press free for MessageMenu.
+    content()
+}
+
 actual fun platformDeviceLabel(): String = "On this phone"
