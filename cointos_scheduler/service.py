@@ -2466,6 +2466,37 @@ async def inference(request, service):
                         'state':summary.get('state'),
                         'at':summary.get('recorded_at') or time.time(),
                     }
+                    # Feed HTTP /v1/chat/completions local request timings into
+                    # local_agents overload detection so prefill thrashing benches
+                    # excess local agents just like native step mode.
+                    if backend.get('location') == 'local' and backend.get('adapter') != 'cointos_scheduler.control_socket':
+                        wall_s = float(summary.get('wall_seconds') or 0.0)
+                        pf_s = summary.get('prefill_seconds')
+                        if pf_s is None:
+                            pf_s = summary.get('first_output_seconds')
+                        dec_s = summary.get('generation_seconds')
+                        if dec_s is None and pf_s is not None:
+                            dec_s = max(0.0, wall_s - float(pf_s))
+                        prompt_toks = int(summary.get('prompt_tokens') or 0)
+                        cached_toks = int(summary.get('cached_tokens') or 0)
+                        uncached_pf = max(0, prompt_toks - cached_toks)
+                        gen_toks = int(summary.get('completion_tokens') or 0)
+                        cache_reset = prompt_toks >= 8192 and cached_toks == 0
+                        window_s = float(service['config'].get(
+                            'local_agent_overload_window_seconds', local_agents.DEFAULT_OVERLOAD_WINDOW_SECONDS))
+                        samples = service.setdefault('local_agents_samples', [])
+                        sample_now = time.time()
+                        local_agents.record_step(
+                            samples, now=sample_now, owner=instance['id'],
+                            seconds=wall_s, prefill=uncached_pf, generated=gen_toks,
+                            cache_reset=cache_reset, window_seconds=window_s,
+                            prefill_seconds=pf_s, decode_seconds=dec_s,
+                        )
+                        if (uncached_pf > 0 or cache_reset or (pf_s and float(pf_s) >= 1.0)) and not (service.get('local_agents_status') or {}).get('overloaded'):
+                            ratio = float(service['config'].get(
+                                'local_agent_overload_prefill_ratio', local_agents.DEFAULT_OVERLOAD_PREFILL_RATIO))
+                            if local_agents.prefill_grind(samples, now=sample_now, window_seconds=window_s, prefill_ratio=ratio)[0]:
+                                _notify_local_agents(service)
             finally:
                 if inflight.get(ident) is done_event:inflight.pop(ident,None)
                 done_event.set()

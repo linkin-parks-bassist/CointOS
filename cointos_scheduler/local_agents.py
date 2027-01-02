@@ -189,23 +189,35 @@ def can_preempt(candidate, victim, *, now, preempt_ratio, min_active_seconds):
     return candidate_priority >= victim_priority * float(preempt_ratio)
 
 
-def record_step(samples, *, now, owner, seconds, prefill, generated, cache_reset=False, window_seconds=60.0):
-    """Record one bounded native step for overload detection (in-place helper)."""
+def _finite_nonneg(value):
+    return max(0.0, float(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def record_step(samples, *, now, owner, seconds, prefill, generated, cache_reset=False, window_seconds=60.0,
+                prefill_seconds=None, decode_seconds=None):
+    """Record one bounded inference step or HTTP request for overload detection (in-place helper)."""
     if not isinstance(samples, list):
         return
     prefill = max(0, int(prefill or 0))
     generated = max(0, int(generated or 0))
-    seconds = max(0.0, float(seconds)) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds) else 0.0
-    if seconds <= 0 and not prefill and not generated and not cache_reset:
+    seconds = _finite_nonneg(seconds) or 0.0
+    pf_s = _finite_nonneg(prefill_seconds)
+    dec_s = _finite_nonneg(decode_seconds)
+    if seconds <= 0 and not pf_s and not dec_s and not prefill and not generated and not cache_reset:
         return
-    samples.append({
+    entry = {
         'at': float(now),
         'owner': owner,
         'seconds': seconds,
         'prefill': prefill,
         'generated': generated,
         'cache_reset': bool(cache_reset),
-    })
+    }
+    if pf_s is not None:
+        entry['prefill_seconds'] = pf_s
+    if dec_s is not None:
+        entry['decode_seconds'] = dec_s
+    samples.append(entry)
     horizon = float(now) - max(float(window_seconds), 1.0) * 2.0
     while samples and samples[0].get('at', 0) < horizon:
         samples.pop(0)
@@ -215,7 +227,7 @@ def record_step(samples, *, now, owner, seconds, prefill, generated, cache_reset
 
 
 def prefill_grind(samples, *, now, window_seconds, prefill_ratio, minimum_seconds=2.0, minimum_events=2):
-    """Detect repeated/predominantly-prefill execution in recent step samples."""
+    """Detect repeated/predominantly-prefill execution in recent step or request samples."""
     horizon = float(now) - float(window_seconds)
     recent = [item for item in samples or () if isinstance(item, dict) and item.get('at', 0) >= horizon]
     if not recent:
@@ -225,6 +237,18 @@ def prefill_grind(samples, *, now, window_seconds, prefill_ratio, minimum_second
     prefill_events = 0
     owners = set()
     for item in recent:
+        pf_s = item.get('prefill_seconds')
+        dec_s = item.get('decode_seconds')
+        if pf_s is not None or dec_s is not None:
+            pf_val = _finite_nonneg(pf_s) or 0.0
+            dec_val = _finite_nonneg(dec_s) or 0.0
+            if pf_val > 0 and (item.get('prefill') or item.get('cache_reset') or pf_val >= 1.0):
+                prefill_seconds += pf_val
+                prefill_events += 1
+                owners.add(item.get('owner'))
+            if dec_val > 0:
+                decode_seconds += dec_val
+            continue
         elapsed = float(item.get('seconds') or 0.0)
         if item.get('generated'):
             decode_seconds += elapsed

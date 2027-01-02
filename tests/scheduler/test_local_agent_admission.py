@@ -460,6 +460,40 @@ class DispatchPoolAgentAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 service.lifecycle_push.close_watcher(svc)
                 await asyncio.wait_for(task, timeout=2.0)
 
+    def test_http_request_mode_prefill_seconds_triggers_overload_even_when_generated_nonzero(self):
+        samples = []
+        # Two HTTP /v1/chat/completions requests that spent 38s prefilling 60k tokens
+        # and 1.5s decoding 130 tokens each (previously miscounted as 100% decode!).
+        local_agents.record_step(
+            samples, now=100.0, owner='agent_a', seconds=39.5,
+            prefill=60000, generated=130, cache_reset=True,
+            prefill_seconds=38.0, decode_seconds=1.5, window_seconds=60.0,
+        )
+        local_agents.record_step(
+            samples, now=140.0, owner='agent_b', seconds=37.5,
+            prefill=58000, generated=120, cache_reset=True,
+            prefill_seconds=36.0, decode_seconds=1.5, window_seconds=60.0,
+        )
+        overloaded, detail = local_agents.prefill_grind(
+            samples, now=141.0, window_seconds=60.0, prefill_ratio=0.65,
+        )
+        self.assertTrue(overloaded, detail)
+        self.assertGreater(detail['prefill_share'], 0.90)
+        self.assertEqual(detail['prefill_events'], 2)
+
+        # Normal cached HTTP requests (0.4s prefill, 6.0s decode) must NOT trip overload.
+        cached_samples = []
+        for idx in range(3):
+            local_agents.record_step(
+                cached_samples, now=200.0 + idx * 10, owner='agent_a', seconds=6.4,
+                prefill=300, generated=400, cache_reset=False,
+                prefill_seconds=0.4, decode_seconds=6.0, window_seconds=60.0,
+            )
+        ok_over, ok_detail = local_agents.prefill_grind(
+            cached_samples, now=230.0, window_seconds=60.0, prefill_ratio=0.65,
+        )
+        self.assertFalse(ok_over, ok_detail)
+
     def test_reconcile_uses_partial_indexes_and_skips_noop_write_transaction(self):
         tmp = tempfile.TemporaryDirectory(prefix='local-agents-idx-')
         self.addCleanup(tmp.cleanup)
